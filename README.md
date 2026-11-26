@@ -56,18 +56,20 @@
 
 ```powershell
 # pio 不在 PATH 时用 %USERPROFILE%\.platformio\penv\Scripts\pio.exe
-pio run                     # 编译（首次会联网拉 Adafruit 库）
+pio run                     # 编译（首次会联网拉 Adafruit 库，并自动生成演示证书）
 pio run -t upload           # 走原生 USB 烧录（自动找 COM 口）
 pio device monitor -b 115200
 ```
 
 要点：
 
+- 仓库里**没有任何密钥**：`certs/` 与 `include/PortalCerts.h` 由首次编译自动生成（`tools/gen_certs_pio.py`），AI 的 key 要么在 `include/Secrets.h`（`copy include\Secrets.example.h include\Secrets.h` 后填，已 gitignore），要么开机后到 `/setup` 页粘贴（存 NVS，换机器/重烧都不丢）。
+
 - 板子插上后会出现一个 **USB-Serial/JTAG** 设备（VID:PID `303A:1001`），串口与烧录共用这一条 D+/D-。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
 - 想换 ILI9341 版本的 28005：把 `include/Config.h` 里的 `CAPTURE_PANEL` 改成 `PANEL_ILI9341` 重编。
-- 分区用 `huge_app.csv`（3 MB app），当前固件 Flash 31.6%（993 KB）、RAM 39.5%。
+- 分区用 `huge_app.csv`（3 MB app），当前固件 Flash 34.9%（1098 KB）、RAM 47.5%。
 
 ## 4. 三分钟演示流程
 
