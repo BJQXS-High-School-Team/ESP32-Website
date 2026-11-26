@@ -28,6 +28,7 @@
 #include <WiFiClientSecure.h>
 
 #include "NetManager.h"
+#include "AiKey.h"
 
 namespace {
 
@@ -162,6 +163,28 @@ void testConfigApi(const IPAddress& ip) {
                  4000, head);
   Serial.printf("[selftest] api-wifi-cleanup: %s\n", firstLine(head).c_str());
   reportBody("api-wifi-cleanup", body);
+
+  // The API key lives in NVS, never in the binary: store a fixture value, check
+  // that /api/status reports it as ready (masked), then wipe it again.
+  const String keyForm = F("key=selftest-key-0123456789");
+  String keyPost = F("POST /api/aikey HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+                     "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ");
+  keyPost += String(static_cast<unsigned>(keyForm.length()));
+  keyPost += F("\r\nUser-Agent: selftest/1.0\r\nConnection: close\r\n\r\n");
+  keyPost += keyForm;
+  body = request(ip, keyPost, 4000, head);
+  Serial.printf("[selftest] api-aikey-save: %s\n", firstLine(head).c_str());
+  Serial.printf("[selftest] api-aikey ready=%d masked=%s\n", AiKey::present() ? 1 : 0,
+                AiKey::masked().c_str());
+
+  body = request(ip,
+                 "POST /api/aikey HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+                 "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 4\r\n"
+                 "User-Agent: selftest/1.0\r\nConnection: close\r\n\r\nkey=",
+                 4000, head);
+  Serial.printf("[selftest] api-aikey-clear: %s\n", firstLine(head).c_str());
+  Serial.printf("[selftest] api-aikey ready=%d (0 = repo build has no key)\n",
+                AiKey::present() ? 1 : 0);
 }
 
 void testPlainHttp(const IPAddress& ip) {
