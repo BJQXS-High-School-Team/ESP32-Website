@@ -1,0 +1,252 @@
+#include "NetManager.h"
+
+#include <Preferences.h>
+#include <WiFi.h>
+#include <time.h>
+
+#include "Config.h"
+
+NetManager gNet;
+
+namespace {
+
+constexpr const char* kNamespace = "netcfg";
+constexpr const char* kKeySsid = "ssid";
+constexpr const char* kKeyPass = "pass";
+
+// A failed association is retried a few times before the board settles on
+// "no uplink" - otherwise a mistyped password keeps the radio busy forever.
+constexpr uint32_t kAttemptWindowMs = 15000;
+constexpr uint8_t kMaxAttempts = 3;
+
+String jsonEscape(const String& text) {
+  String out;
+  out.reserve(text.length() + 8);
+  for (size_t i = 0; i < text.length(); ++i) {
+    const char c = text[i];
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (static_cast<unsigned char>(c) < 0x20) {
+          char buf[8];
+          snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+          out += buf;
+        } else {
+          out += c;
+        }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+void NetManager::loadPrefs() {
+  Preferences prefs;
+  if (!prefs.begin(kNamespace, true)) return;
+  savedSsid_ = prefs.getString(kKeySsid, "");
+  savedPass_ = prefs.getString(kKeyPass, "");
+  prefs.end();
+  savedSsid_.trim();
+  if (savedSsid_.length() > 32) savedSsid_ = savedSsid_.substring(0, 32);
+  if (savedPass_.length() > 64) savedPass_ = savedPass_.substring(0, 64);
+}
+
+void NetManager::storePrefs(const String& ssid, const String& pass) {
+  Preferences prefs;
+  if (!prefs.begin(kNamespace, false)) {
+    Serial.println("[sta] nvs open failed, credentials not saved");
+    return;
+  }
+  if (ssid.isEmpty()) {
+    prefs.remove(kKeySsid);
+    prefs.remove(kKeyPass);
+  } else {
+    prefs.putString(kKeySsid, ssid);
+    prefs.putString(kKeyPass, pass);
+  }
+  prefs.end();
+}
+
+void NetManager::begin() {
+  loadPrefs();
+
+  WiFi.persistent(false);
+  WiFi.setSleep(false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setAutoReconnect(true);
+
+  const IPAddress ip(AP_IP_A, AP_IP_B, AP_IP_C, AP_IP_D);
+  WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
+  if (!WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, 0, AP_MAX_STA)) {
+    Serial.println("[ap] softAP failed - check AP_PASSWORD length");
+  }
+  Serial.printf("[ap] ssid=%s pass=%s ip=%s\n", AP_SSID, AP_PASSWORD,
+                WiFi.softAPIP().toString().c_str());
+
+  if (hasCredentials()) {
+    Serial.printf("[sta] saved network \"%s\" found\n", savedSsid_.c_str());
+    startSta();
+  } else {
+    Serial.println("[sta] no saved network - open www.iflytek.com to pick one");
+  }
+}
+
+void NetManager::startSta() {
+  if (!hasCredentials()) return;
+  attemptAt_ = millis();
+  state_ = kConnecting;
+  ++attempts_;
+  Serial.printf("[sta] connecting to \"%s\" (attempt %u)\n", savedSsid_.c_str(),
+                static_cast<unsigned>(attempts_));
+  WiFi.begin(savedSsid_.c_str(), savedPass_.length() > 0 ? savedPass_.c_str() : nullptr);
+}
+
+bool NetManager::saveSta(const String& ssid, const String& pass) {
+  String name = ssid;
+  name.trim();
+  if (name.length() == 0 || name.length() > 32) return false;
+  String secret = pass;
+  if (secret.length() > 64) secret = secret.substring(0, 64);
+
+  savedSsid_ = name;
+  savedPass_ = secret;
+  storePrefs(savedSsid_, savedPass_);
+
+  attempts_ = 0;
+  ntpStarted_ = false;
+  WiFi.disconnect(false, false);
+  vTaskDelay(pdMS_TO_TICKS(150));
+  startSta();
+  return true;
+}
+
+void NetManager::forgetSta() {
+  storePrefs("", "");
+  savedSsid_ = "";
+  savedPass_ = "";
+  attempts_ = 0;
+  ntpStarted_ = false;
+  state_ = kIdle;
+  WiFi.disconnect(true, false);
+  Serial.println("[sta] credentials erased");
+}
+
+void NetManager::poll() {
+  if (!hasCredentials()) return;
+  const wl_status_t status = WiFi.status();
+
+  if (state_ == kConnecting) {
+    if (status == WL_CONNECTED) {
+      state_ = kConnected;
+      attempts_ = 0;
+      Serial.printf("[sta] connected ssid=%s ip=%s rssi=%d\n", WiFi.SSID().c_str(),
+                    WiFi.localIP().toString().c_str(), static_cast<int>(WiFi.RSSI()));
+      if (!ntpStarted_) {
+        configTime(TIMEZONE_OFFSET_SEC, 0, NTP_SERVER_1, NTP_SERVER_2);
+        ntpStarted_ = true;
+        Serial.println("[sta] ntp configured");
+      }
+      return;
+    }
+    if (millis() - attemptAt_ > kAttemptWindowMs) {
+      if (attempts_ < kMaxAttempts) {
+        startSta();
+      } else {
+        state_ = kFailed;
+        Serial.printf("[sta] gave up on \"%s\" (status %d)\n", savedSsid_.c_str(),
+                      static_cast<int>(status));
+      }
+    }
+    return;
+  }
+
+  if (state_ == kConnected && status != WL_CONNECTED) {
+    state_ = kConnecting;
+    attemptAt_ = millis();
+    attempts_ = 1;
+    Serial.println("[sta] link lost, reconnecting");
+  }
+}
+
+bool NetManager::staConnected() { return WiFi.status() == WL_CONNECTED; }
+
+String NetManager::staSsid() { return staConnected() ? WiFi.SSID() : String(); }
+
+String NetManager::staIp() { return staConnected() ? WiFi.localIP().toString() : String(); }
+
+int32_t NetManager::staRssi() { return staConnected() ? WiFi.RSSI() : 0; }
+
+const char* NetManager::staStateText() const {
+  switch (state_) {
+    case kConnecting: return "connecting";
+    case kConnected: return "connected";
+    case kFailed: return "failed";
+    case kIdle:
+    default: return "idle";
+  }
+}
+
+String NetManager::scanJson() {
+  struct Entry {
+    String ssid;
+    int32_t rssi;
+    bool secure;
+  };
+  constexpr size_t kMaxEntries = 16;
+  Entry entries[kMaxEntries];
+  size_t count = 0;
+
+  WiFi.scanDelete();
+  const int found = WiFi.scanNetworks(false, true);
+  for (int i = 0; i < found; ++i) {
+    String name = WiFi.SSID(i);
+    if (name.isEmpty()) continue;
+    const int32_t rssi = WiFi.RSSI(i);
+    const bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+
+    bool merged = false;
+    for (size_t k = 0; k < count; ++k) {
+      if (entries[k].ssid == name) {
+        if (rssi > entries[k].rssi) entries[k].rssi = rssi;
+        merged = true;
+        break;
+      }
+    }
+    if (merged || count >= kMaxEntries) continue;
+    entries[count].ssid = name;
+    entries[count].rssi = rssi;
+    entries[count].secure = secure;
+    ++count;
+  }
+  WiFi.scanDelete();
+
+  // Strongest first: that is the order the config page shows them in.
+  for (size_t i = 1; i < count; ++i) {
+    for (size_t k = i; k > 0 && entries[k].rssi > entries[k - 1].rssi; --k) {
+      Entry tmp = entries[k];
+      entries[k] = entries[k - 1];
+      entries[k - 1] = tmp;
+    }
+  }
+
+  String json;
+  json.reserve(64 + count * 48);
+  json += '[';
+  for (size_t i = 0; i < count; ++i) {
+    if (i > 0) json += ',';
+    json += F("{\"ssid\":\"");
+    json += jsonEscape(entries[i].ssid);
+    json += F("\",\"rssi\":");
+    json += String(entries[i].rssi);
+    json += F(",\"secure\":");
+    json += entries[i].secure ? "true" : "false";
+    json += '}';
+  }
+  json += ']';
+  return json;
+}

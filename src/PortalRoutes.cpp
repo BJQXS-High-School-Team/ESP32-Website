@@ -1,0 +1,309 @@
+#include "PortalRoutes.h"
+
+#include <WiFi.h>
+
+#include "Config.h"
+#include "AiKey.h"
+#include "AiPage.h"
+#include "ChatPage.h"
+#include "ChatStore.h"
+#include "ConfigPage.h"
+#include "PortalCerts.h"
+#include "PortalPages.h"
+
+namespace {
+
+void setJson(PortalRoutes::Response& out, const String& json) {
+  out.contentType = "application/json";
+  out.body = json;
+}
+
+String jsonString(const String& text) {
+  String out;
+  out.reserve(text.length() + 4);
+  for (size_t i = 0; i < text.length(); ++i) {
+    const char c = text[i];
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
+  const CaptureStats stats = log != nullptr ? log->stats() : CaptureStats{};
+  String json;
+  json.reserve(420);
+  json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
+  json += String(static_cast<unsigned long>(millis() / 1000));
+  json += F(",\"ap\":{\"ssid\":\"");
+  json += jsonString(apSsid);
+  json += F("\",\"ip\":\"");
+  json += apIp;
+  json += F("\",\"clients\":");
+  json += String(static_cast<unsigned>(WiFi.softAPgetStationNum()));
+  json += F("},\"sta\":{\"state\":\"");
+  json += net != nullptr ? net->staStateText() : "idle";
+  json += F("\",\"connected\":");
+  const bool linked = net != nullptr && net->staConnected();
+  json += linked ? F("true") : F("false");
+  json += F(",\"ssid\":\"");
+  json += linked ? jsonString(net->staSsid()) : String();
+  json += F("\",\"ip\":\"");
+  json += linked ? net->staIp() : String();
+  json += F("\",\"rssi\":");
+  json += String(linked ? net->staRssi() : 0);
+  json += F(",\"saved\":\"");
+  json += net != nullptr ? jsonString(net->savedSsid()) : String();
+  json += F("\"},\"heap\":{\"free\":");
+  json += String(static_cast<unsigned long>(ESP.getFreeHeap()));
+  json += F(",\"min\":");
+  json += String(static_cast<unsigned long>(ESP.getMinFreeHeap()));
+  json += F("},\"captures\":{\"dns\":");
+  json += String(static_cast<unsigned>(stats.dns));
+  json += F(",\"tls\":");
+  json += String(static_cast<unsigned>(stats.tls));
+  json += F(",\"http\":");
+  json += String(static_cast<unsigned>(stats.http));
+  json += F(",\"dot\":");
+  json += String(static_cast<unsigned>(stats.dot));
+  json += F(",\"bytes\":");
+  json += String(static_cast<unsigned long>(stats.bytes));
+  json += F("},\"ai\":{\"model\":\"");
+  json += jsonString(String(AI_MODEL_DEFAULT));
+  json += F("\",\"key\":\"");
+  json += AiKey::masked();
+  json += F("\",\"ready\":");
+  json += AiKey::present() ? F("true") : F("false");
+  json += F("}}");
+  return json;
+}
+
+}  // namespace
+
+namespace PortalRoutes {
+
+String formValue(const String& body, const char* key) {
+  const size_t keyLen = strlen(key);
+  size_t pos = 0;
+  while (pos <= body.length()) {
+    const int amp = body.indexOf('&', pos);
+    const String field = amp < 0 ? body.substring(pos) : body.substring(pos, amp);
+    const int eq = field.indexOf('=');
+    const String name = eq < 0 ? field : field.substring(0, eq);
+    if (name.length() == keyLen && name.equals(String(key))) {
+      String value = eq < 0 ? String() : field.substring(eq + 1);
+      value.replace("+", " ");
+      // %XX decoding, in place enough for ssid/password fields.
+      String decoded;
+      decoded.reserve(value.length());
+      for (size_t i = 0; i < value.length(); ++i) {
+        if (value[i] == '%' && i + 2 < value.length()) {
+          char hex[3] = {value[i + 1], value[i + 2], 0};
+          char* end = nullptr;
+          const long v = strtol(hex, &end, 16);
+          if (end != nullptr && *end == '\0') {
+            decoded += static_cast<char>(v);
+            i += 2;
+            continue;
+          }
+        }
+        decoded += value[i];
+      }
+      return decoded;
+    }
+    if (amp < 0) break;
+    pos = static_cast<size_t>(amp) + 1;
+  }
+  return String();
+}
+
+void resolve(const String& method, const String& path, const String& host, const String& agent,
+             const String& body, NetManager* net, CaptureLog* log, const String& apIp,
+             const String& apSsid, bool secure, Response& out) {
+  const bool post = method.equalsIgnoreCase("POST");
+
+  // The chat room and the AI page are plain-HTTP only: over TLS we just point
+  // the browser at the http:// address instead of paying for a second handshake.
+  if (secure &&
+      (path.startsWith("/chat") || path == "/ai" || path == "/ai/" || path.startsWith("/api/chat") ||
+       path == "/api/ai")) {
+    out.code = 302;
+    out.reason = "Found";
+    out.contentType = "text/plain; charset=utf-8";
+    out.extraHeader = "Location: http://" + apIp + path + "\r\n";
+    out.body = "这个页面只在 http://" + apIp + path + " 提供（不加密，省一次握手）。\n";
+    return;
+  }
+
+  if (path == "/ca.crt") {
+    out.contentType = "application/x-x509-ca-cert";
+    out.extraHeader = "Content-Disposition: attachment; filename=\"iflytek-trace-ca.crt\"\r\n";
+    out.body = PORTAL_CA_PEM;
+    return;
+  }
+  if (path == "/favicon.svg") {
+    out.contentType = "image/svg+xml";
+    out.body = ConfigPage::icon();
+    return;
+  }
+  if (path == "/favicon.ico") {
+    out.code = 404;
+    out.reason = "Not Found";
+    out.contentType = "text/plain";
+    out.body = "";
+    return;
+  }
+
+  if (path == "/api/status") {
+    setJson(out, statusJson(net, log, apIp, apSsid));
+    return;
+  }
+  if (path == "/api/scan") {
+    if (net == nullptr) {
+      setJson(out, F("[]"));
+      return;
+    }
+    setJson(out, net->scanJson());
+    return;
+  }
+  if (path == "/api/wifi") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const String ssid = formValue(body, "ssid");
+    const String pass = formValue(body, "pass");
+    if (net == nullptr || !net->saveSta(ssid, pass)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, F("{\"ok\":false,\"message\":\"SSID 不能为空，且不超过 32 字节\"}"));
+      return;
+    }
+    Serial.printf("[cfg] wifi saved ssid=\"%s\" pass=%s\n", ssid.c_str(),
+                  pass.length() > 0 ? "(set)" : "(open)");
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/wifi/forget") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    if (net != nullptr) net->forgetSta();
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/aikey") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const String key = formValue(body, "key");
+    if (key.length() > 200) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, F("{\"ok\":false,\"message\":\"key 太长（上限 200 字节）\"}"));
+      return;
+    }
+    AiKey::save(key);
+    Serial.printf("[cfg] api key %s\n", key.length() > 0 ? "saved" : "cleared");
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/log") {
+    setJson(out, log != nullptr ? PortalPages::logJson(*log) : String("[]"));
+    return;
+  }
+  if (path == "/api/clear") {
+    if (log != nullptr) log->clear();
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path.startsWith("/api/chat")) {
+    // GET /api/chat/<lastId> returns everything newer than that id;
+    // POST /api/chat appends {name,text}. Path-style keeps the query string out
+    // of the parser (HttpPortal strips it).
+    if (path == "/api/chat/clear") {
+      if (!post) {
+        out.code = 405;
+        out.reason = "Method Not Allowed";
+        setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+        return;
+      }
+      gChat.clear();
+      setJson(out, F("{\"ok\":true}"));
+      return;
+    }
+    if (path.startsWith("/api/chat/")) {
+      const uint32_t since = static_cast<uint32_t>(path.substring(10).toInt());
+      setJson(out, gChat.json(since));
+      return;
+    }
+    if (path == "/api/chat") {
+      if (!post) {
+        setJson(out, gChat.json(0));
+        return;
+      }
+      const String name = formValue(body, "name");
+      const String text = formValue(body, "text");
+      const uint32_t id = gChat.add(name, text);
+      if (id == 0) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        setJson(out, F("{\"ok\":false,\"message\":\"消息不能为空，且不超过 240 字节\"}"));
+        return;
+      }
+      String json = F("{\"ok\":true,\"id\":");
+      json += String(static_cast<unsigned long>(id));
+      json += '}';
+      setJson(out, json);
+      return;
+    }
+  }
+  if (path.startsWith("/api/")) {
+    out.code = 404;
+    out.reason = "Not Found";
+    setJson(out, F("{\"error\":\"not found\"}"));
+    return;
+  }
+
+  if (path == "/chat" || path == "/chat/" || path == "/chat.html") {
+    out.body = ChatPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
+    return;
+  }
+  if (path == "/ai" || path == "/ai/") {
+    out.body = AiPage::html(apIp, apSsid);
+    return;
+  }
+
+  // The hijacked host is the setup UI now: www.iflytek.com lands on the config
+  // page instead of a marketing mock.
+  if (PortalPages::isIflytekHost(host) || path == "/setup" || path == "/config") {
+    out.body = ConfigPage::html(apIp, apSsid);
+    return;
+  }
+  if (path == "/" || path.equalsIgnoreCase("/index.html") || path == "/dashboard") {
+    if (log != nullptr) {
+      out.body = PortalPages::dashboard(*log, apIp, apSsid);
+    } else {
+      out.body = F("<h1>capture log unavailable</h1>");
+    }
+    return;
+  }
+
+  out.body = PortalPages::capture(host, path, agent);
+}
+
+}  // namespace PortalRoutes

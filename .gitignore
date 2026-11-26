@@ -1,0 +1,24 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+.vscode/
+
+# build/test artifacts
+tests/host/test_parse
+tests/host/test_parse.exe
+tests/host/*.o
+tests/host/hello.bin
+
+# Generated certificates. The demo CA + server key are produced on the first
+# build by tools/gen_certs_pio.py (or manually: python tools/gen_certs.py) and
+# must never be committed.
+certs/
+include/PortalCerts.h
+
+# Personal / secret overrides: the AI key lives here, not in the repository.
+include/Secrets.h
+
+__pycache__/
+*.pyc
+.DS_Store

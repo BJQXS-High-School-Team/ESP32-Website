@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IFLYTEK TRACE · 设备配置</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0b1220;--line:#1e2b45;--line2:#2b3b5c;--txt:#e8eef8;--dim:#93a6c4;
+--acc:#2f6bff;--acc2:#4dd6c1;--bad:#ff6b6b;--warn:#ffc861}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--bg)}
+body{min-height:100vh;color:var(--txt);background:var(--bg);
+background-image:radial-gradient(900px 460px at 84% -14%,#1a3b7a 0%,rgba(11,18,32,0) 62%);
+font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",Arial,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:0 18px 40px}
+header{display:flex;align-items:center;gap:12px;padding:18px 0 16px;border-bottom:1px solid var(--line)}
+.mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:#04101f;
+background:linear-gradient(135deg,#2f6bff,#4dd6c1);font-weight:800;font-size:13px}
+.brand b{display:block;font-size:15px;letter-spacing:.3px}
+.brand span{font-size:11px;color:var(--dim);letter-spacing:1.4px;text-transform:uppercase}
+.pill{margin-left:auto;display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+border:1px solid var(--line);font-size:12px;color:var(--dim);white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--dim);display:block}
+.pill.ok{border-color:#1f6f5c;color:#9ff0dc}.pill.ok i{background:var(--acc2)}
+.pill.bad{border-color:#6f2b2b;color:#ffb4b4}.pill.bad i{background:var(--bad)}
+h2{font-size:13px;color:var(--dim);font-weight:600;letter-spacing:.6px;margin:26px 0 10px;text-transform:uppercase}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi{border:1px solid var(--line);border-radius:13px;padding:13px 15px;
+background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.015))}
+.kpi span{display:block;font-size:11px;color:var(--dim);letter-spacing:.4px}
+.kpi b{display:block;font-size:17px;font-weight:600;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kpi em{display:block;font-style:normal;font-size:11px;color:var(--dim);margin-top:2px;
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card{border:1px solid var(--line);border-radius:14px;padding:16px;
+background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.012))}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+label{display:block;font-size:12px;color:var(--dim);margin-bottom:5px}
+input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line2);
+background:#0d1526;color:var(--txt);font-size:14px;outline:none}
+input:focus{border-color:var(--acc)}
+.f1{flex:1 1 200px;min-width:0}
+.btn{appearance:none;border:1px solid var(--line2);background:#101a2e;color:var(--txt);
+padding:11px 18px;border-radius:10px;font-size:14px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--acc)}
+.btn.p{background:linear-gradient(135deg,#2f6bff,#1d4ed8);border-color:transparent;font-weight:600}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.sm{padding:8px 13px;font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 4px;min-height:6px}
+.chip{border:1px solid var(--line2);border-radius:9px;padding:6px 10px;font-size:12.5px;
+cursor:pointer;background:#0d1526;display:inline-flex;gap:7px;align-items:center}
+.chip:hover{border-color:var(--acc)}
+.chip s{text-decoration:none;color:var(--dim);font-size:11px}
+.chip.tight s{color:var(--warn)}
+.hint{font-size:12px;color:var(--dim);margin-top:10px}
+.hint b{color:var(--acc2);font-weight:600}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:#bcd2ff}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+td{padding:5px 0;border-bottom:1px solid rgba(30,43,69,.7);color:var(--dim)}
+td:last-child{text-align:right;color:var(--txt);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+tr:last-child td{border-bottom:none}
+.links{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+a.link{color:#bcd2ff;text-decoration:none;border-bottom:1px dashed #35507f;font-size:12.5px}
+footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--line);color:var(--dim);font-size:11.5px;
+display:flex;gap:4px 16px;flex-wrap:wrap}
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,26px);opacity:0;pointer-events:none;
+background:#12213c;border:1px solid var(--line2);color:var(--txt);padding:10px 16px;border-radius:11px;
+font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.err{border-color:#6f2b2b;color:#ffc9c9}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="mark">iF</div>
+  <div class="brand"><b>IFLYTEK TRACE</b><span>device setup</span></div>
+  <div class="pill" id="pill"><i></i><span id="pillText">读取中</span></div>
+</header>
+
+<h2>当前状态</h2>
+<div class="kpis">
+  <div class="kpi"><span>上游 WiFi</span><b id="kSta">-</b><em id="kStaSub">未配置</em></div>
+  <div class="kpi"><span>本机热点</span><b id="kAp">IFLYTEK-DEMO</b><em id="kApSub">192.168.4.1</em></div>
+  <div class="kpi"><span>运行时长</span><b id="kUp">-</b><em id="kUpSub">固件 IFLYTEK TRACE</em></div>
+</div>
+
+<h2>连接 WiFi</h2>
+<div class="card">
+  <div class="row">
+    <div class="f1">
+      <label for="ssid">网络名称（SSID）</label>
+      <input id="ssid" name="ssid" placeholder="点下面扫描，或直接输入" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="f1">
+      <label for="pass">密码</label>
+      <input id="pass" name="pass" type="password" placeholder="开放网络留空" autocomplete="off">
+    </div>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="row" style="margin-top:12px">
+    <button class="btn" id="scan">扫描附近网络</button>
+    <button class="btn p" id="save">保存并连接</button>
+    <button class="btn" id="forget">忘记网络</button>
+    <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin:0 0 11px auto;color:var(--dim)">
+      <input type="checkbox" id="show" style="width:auto;padding:0"> 显示密码
+    </label>
+  </div>
+  <div class="hint">凭据存在板载 NVS（命名空间 <span class="mono">netcfg</span>），重启后自动重连；
+  热点 <b>IFLYTEK-DEMO</b> 始终开启，配置过程中不会掉线。</div>
+</div>
+
+<h2>AI 助手</h2>
+<div class="card">
+  <div class="row">
+    <div class="f1">
+      <label for="aikey">Command Code API key</label>
+      <input id="aikey" name="aikey" type="password" placeholder="user_…（留空即清除）" autocomplete="off" spellcheck="false">
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="btn p" id="saveKey">保存 key</button>
+    <button class="btn" id="clearKey">清除</button>
+    <span class="hint" style="margin:0 0 11px 4px">当前：<span class="mono" id="keyState">-</span></span>
+  </div>
+  <div class="hint">key 只存在板子的 NVS（命名空间 <span class="mono">aikey</span>），浏览器请求 /ai 时先到板子、再由板子带上 key 转给上游，页面和源码里都不会出现它。</div>
+</div>
+
+<h2>设备</h2>
+<div class="card">
+  <table>
+    <tr><td>热点地址</td><td>192.168.4.1</td></tr>
+    <tr><td>已连客户端</td><td id="tClients">-</td></tr>
+    <tr><td>上游 IP / 信号</td><td id="tStaIp">-</td></tr>
+    <tr><td>已保存网络</td><td id="tSaved">-</td></tr>
+    <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
+    <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
+  </table>
+  <div class="links">
+    <a class="link" href="http://192.168.4.1/chat">聊天室 /chat</a>
+    <a class="link" href="http://192.168.4.1/ai">AI 对话 /ai</a>
+    <a class="link" href="/">捕获面板</a>
+    <a class="link" href="/ca.crt">下载根证书</a>
+    <a class="link" href="/api/status" target="_blank" rel="noreferrer">status.json</a>
+  </div>
+</div>
+
+<footer>
+  <span>ESP32-S3 · DNS 劫持 + 请求捕获演示</span>
+  <span>www.iflytek.com 已指向本机</span>
+</footer>
+</div>
+
+<div id="toast"></div>
+
+<script>
+var FIXTURE_STATUS = "{\n  \"firmware\": \"IFLYTEK TRACE 1.0\",\n  \"uptime\": 754,\n  \"ap\": {\"ssid\": \"IFLYTEK-DEMO\", \"ip\": \"192.168.4.1\", \"clients\": 2},\n  \"sta\": {\"state\": \"connected\", \"connected\": true, \"ssid\": \"HOME-WIFI-2G\",\n          \"ip\": \"192.168.1.42\", \"rssi\": -57, \"saved\": \"HOME-WIFI-2G\"},\n  \"heap\": {\"free\": 214328, \"min\": 198640},\n  \"captures\": {\"dns\": 42, \"tls\": 18, \"http\": 9, \"dot\": 0, \"bytes\": 18422},\n  \"ai\": {\"model\": \"deepseek/deepseek-v4.1-flash\", \"key\": \"****aB3d\", \"ready\": true}\n}";
+var FIXTURE_SCAN = "[\n  {\"ssid\": \"HOME-WIFI-2G\", \"rssi\": -57, \"secure\": true},\n  {\"ssid\": \"ChinaNet-Home\", \"rssi\": -68, \"secure\": true},\n  {\"ssid\": \"IFLYTEK-DEMO-lab\", \"rssi\": -74, \"secure\": true},\n  {\"ssid\": \"Free-Guest\", \"rssi\": -83, \"secure\": false}\n]";
+window.fetch = function (url) {
+  var body = String(url).indexOf('/api/scan') >= 0 ? FIXTURE_SCAN : FIXTURE_STATUS;
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    json: function () { return Promise.resolve(JSON.parse(body)); }
+  });
+};
+</script>
+<script>
+(function () {
+  var origin = location.origin;
+  var $ = function (id) { return document.getElementById(id); };
+  var busy = false;
+
+  function toast(msg, isError) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.className = 'show' + (isError ? ' err' : '');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.className = ''; }, 3200);
+  }
+
+  function api(path, opts) {
+    var init = opts || {};
+    init.cache = 'no-store';
+    return fetch(origin + path, init).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  function fmtUptime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + s + 's';
+  }
+
+  function setPill(ok, text) {
+    var pill = $('pill');
+    pill.className = 'pill' + (ok === null ? '' : ok ? ' ok' : ' bad');
+    $('pillText').textContent = text;
+  }
+
+  function render(status) {
+    var sta = status.sta || {}, ap = status.ap || {}, cap = status.captures || {};
+    var connected = !!sta.connected;
+    setPill(connected, connected ? '已联网' : (sta.state === 'connecting' ? '连接中' : '仅热点'));
+    $('kSta').textContent = connected ? (sta.ssid || '已连接') : (sta.state === 'failed' ? '连接失败' : '未连接');
+    $('kStaSub').textContent = connected ? (sta.ip + ' · ' + sta.rssi + ' dBm')
+      : (sta.saved ? ('已保存 ' + sta.saved) : '未配置');
+    $('kAp').textContent = ap.ssid || 'IFLYTEK-DEMO';
+    $('kApSub').textContent = (ap.ip || '192.168.4.1') + ' · ' + (ap.clients || 0) + ' 台';
+    $('kUp').textContent = fmtUptime(status.uptime || 0);
+    $('kUpSub').textContent = status.firmware || 'IFLYTEK TRACE';
+    $('tClients').textContent = (ap.clients || 0) + ' 台';
+    $('tStaIp').textContent = connected ? (sta.ip + ' / ' + sta.rssi + ' dBm') : '-';
+    $('tSaved').textContent = sta.saved || '-';
+    $('tHeap').textContent = Math.round((status.heap.free || 0) / 1024) + ' KB / ' +
+      Math.round((status.heap.min || 0) / 1024) + ' KB';
+    $('tCap').textContent = (cap.dns || 0) + ' / ' + (cap.tls || 0) + ' / ' + (cap.http || 0);
+    var ai = status.ai || {};
+    $('keyState').textContent = ai.ready ? (ai.key || '已设置') : '未设置';
+    if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;
+  }
+
+  function refresh() {
+    return api('/api/status').then(render).catch(function () {
+      setPill(false, '离线');
+    });
+  }
+
+  $('scan').addEventListener('click', function () {
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '扫描中…';
+    api('/api/scan').then(function (list) {
+      var box = $('chips');
+      box.innerHTML = '';
+      if (!list.length) {
+        box.innerHTML = '<span class="hint">没扫到网络，再试一次</span>';
+        return;
+      }
+      list.forEach(function (net) {
+        var chip = document.createElement('button');
+        chip.className = 'chip' + (net.rssi < -78 ? ' tight' : '');
+        chip.type = 'button';
+        chip.innerHTML = '<span></span><s></s>';
+        chip.firstChild.textContent = net.ssid;
+        chip.lastChild.textContent = net.rssi + ' dBm' + (net.secure ? ' · 加密' : ' · 开放');
+        chip.addEventListener('click', function () {
+          $('ssid').value = net.ssid;
+          $('pass').focus();
+        });
+        box.appendChild(chip);
+      });
+      toast('找到 ' + list.length + ' 个网络');
+    }).catch(function (e) {
+      toast('扫描失败：' + e.message, true);
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = '扫描附近网络';
+    });
+  });
+
+  $('save').addEventListener('click', function () {
+    var ssid = $('ssid').value.trim();
+    var pass = $('pass').value;
+    if (!ssid) { toast('先填 SSID', true); return; }
+    busy = true;
+    var body = new URLSearchParams();
+    body.set('ssid', ssid);
+    body.set('pass', pass);
+    api('/api/wifi', { method: 'POST', body: body }).then(function (res) {
+      if (!res.ok) { toast(res.message || '保存失败', true); busy = false; return; }
+      toast('已保存，正在连接 ' + ssid + ' …');
+      var tries = 0;
+      var timer = setInterval(function () {
+        refresh().then(function () {
+          tries += 1;
+          var text = $('pillText').textContent;
+          if (text === '已联网' || tries > 9) {
+            clearInterval(timer);
+            busy = false;
+            toast(text === '已联网' ? '连上了，可以上网了' : '还没连上，检查密码或信号', text !== '已联网');
+          }
+        });
+      }, 2000);
+    }).catch(function (e) {
+      busy = false;
+      toast('保存失败：' + e.message, true);
+    });
+  });
+
+  $('saveKey').addEventListener('click', function () {
+    var key = $('aikey').value.trim();
+    if (!key) { toast('先粘贴一个 key', true); return; }
+    var body = new URLSearchParams();
+    body.set('key', key);
+    api('/api/aikey', { method: 'POST', body: body }).then(function (res) {
+      if (!res.ok) { toast(res.message || '保存失败', true); return; }
+      $('aikey').value = '';
+      toast('key 已保存到板子');
+      refresh();
+    }).catch(function (e) {
+      toast('保存失败：' + e.message, true);
+    });
+  });
+
+  $('clearKey').addEventListener('click', function () {
+    api('/api/aikey', { method: 'POST', body: new URLSearchParams({ key: '' }) }).then(function () {
+      toast('key 已清除');
+      refresh();
+    }).catch(function (e) {
+      toast('清除失败：' + e.message, true);
+    });
+  });
+
+  $('forget').addEventListener('click', function () {
+    api('/api/wifi/forget', { method: 'POST' }).then(function () {
+      busy = false;
+      $('pass').value = '';
+      toast('已清除保存的网络');
+      refresh();
+    }).catch(function (e) {
+      toast('操作失败：' + e.message, true);
+    });
+  });
+
+  $('show').addEventListener('change', function () {
+    $('pass').type = this.checked ? 'text' : 'password';
+  });
+
+  refresh();
+  setInterval(function () { if (!busy) refresh(); }, 5000);
+})();
+</script>
+</body>
+</html>

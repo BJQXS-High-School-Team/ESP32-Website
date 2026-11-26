@@ -1,0 +1,51 @@
+#pragma once
+
+#include <Arduino.h>
+#include <IPAddress.h>
+
+// Owns the radio: the soft AP the demo clients join, plus an optional upstream
+// STA link that the config page fills in. The two coexist (WIFI_AP_STA), so the
+// board itself can reach the internet (NTP, future OTA) while still serving the
+// captive portal - the single 2.4 GHz radio time-slices between the two.
+//
+// Note on client internet access: the AP clients can only route through the
+// board when lwIP NAT is compiled in. The stock Arduino-ESP32 prebuilt libraries
+// ship with CONFIG_LWIP_IP_FORWARD disabled, so AP clients stay offline; the STA
+// side is what gets connectivity. See README §12.
+class NetManager {
+ public:
+  enum StaState : uint8_t { kIdle = 0, kConnecting, kConnected, kFailed };
+
+  void begin();
+  void poll();
+
+  // Persists the credentials to NVS and (re)starts the STA link.
+  bool saveSta(const String& ssid, const String& pass);
+  void forgetSta();
+
+  bool staConnected();
+  bool hasCredentials() const { return savedSsid_.length() > 0; }
+  const String& savedSsid() const { return savedSsid_; }
+  String staSsid();
+  String staIp();
+  int32_t staRssi();
+  StaState staState() const { return state_; }
+  const char* staStateText() const;
+
+  // Blocking scan (~1-3 s) formatted as a JSON array for the config page.
+  String scanJson();
+
+ private:
+  void startSta();
+  void loadPrefs();
+  void storePrefs(const String& ssid, const String& pass);
+
+  String savedSsid_;
+  String savedPass_;
+  StaState state_ = kIdle;
+  uint32_t attemptAt_ = 0;
+  uint8_t attempts_ = 0;
+  bool ntpStarted_ = false;
+};
+
+extern NetManager gNet;

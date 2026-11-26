@@ -1,0 +1,135 @@
+#pragma once
+
+#include <Arduino.h>
+
+// ===========================================================================
+// IFLYTEK TRACE - ESP32-S3 DNS hijack capture console
+//
+// Hardware: ESP32-S3 N16R8 (16 MB flash / 8 MB OPI PSRAM)
+//           Hongxun 28005 2.8" 240x320 SPI TFT, FT6336U capacitive touch
+//           Programmed through the native USB D+/D- pair (GPIO19/GPIO20)
+//
+// The firmware runs a soft AP whose DHCP hands itself out as the DNS server.
+// Every DNS lookup is answered with 192.168.4.1, plain HTTP is parsed and
+// displayed, and HTTPS connections are fingerprinted from the TLS ClientHello
+// (SNI / ALPN / cipher list) before a local TLS portal (self-signed CA) takes
+// over and exposes the request line itself.
+// ===========================================================================
+
+// ------------------------------- TFT panel ---------------------------------
+#define PANEL_ST7789 1
+#define PANEL_ILI9341 2
+
+#ifndef CAPTURE_PANEL
+#define CAPTURE_PANEL PANEL_ST7789
+#endif
+
+#define SCREEN_W 320
+#define SCREEN_H 240
+#define SCREEN_ROTATION 1
+#define TFT_SPI_HZ 40000000UL  // 80 MHz works on short wiring; 40 MHz is stable
+#define TFT_INVERT 1  // this 28005 panel reports inverted colours out of reset
+#define TFT_BRIGHTNESS 255
+
+#define PIN_TFT_SCLK 12
+#define PIN_TFT_MOSI 11
+#define PIN_TFT_MISO 13
+#define PIN_TFT_CS 10
+#define PIN_TFT_DC 14
+#define PIN_TFT_RST 15
+#define PIN_TFT_BL 16
+
+// ---------------------------- FT6336U touch --------------------------------
+#define TOUCH_ENABLED 1
+#define PIN_TOUCH_SDA 8
+#define PIN_TOUCH_SCL 9
+#define PIN_TOUCH_RST 17
+#define PIN_TOUCH_INT 18
+#define TOUCH_I2C_ADDR 0x38
+#define TOUCH_I2C_HZ 400000UL
+// Default mapping, identical to the Amap-for-ESP32 reference on this panel:
+//   screen_x = 319 - raw_y      screen_y = raw_x     (landscape, rotation 1)
+// These flags are only the fallback: once a 3 point calibration is stored in
+// NVS it takes over and absorbs any rotation/mirror/offset error.
+#define TOUCH_SWAP_XY 1
+#define TOUCH_INVERT_X 1
+#define TOUCH_INVERT_Y 0
+#define TOUCH_THRESHOLD 40
+
+// ------------------------------ soft AP ------------------------------------
+#define AP_SSID "IFLYTEK-DEMO"
+#define AP_PASSWORD "iflytek123"     // 8+ chars; set "" for an open AP
+#define AP_CHANNEL 6
+#define AP_MAX_STA 4
+#define AP_IP_A 192
+#define AP_IP_B 168
+#define AP_IP_C 4
+#define AP_IP_D 1
+
+// Upstream (STA) credentials are no longer compiled in: open www.iflytek.com
+// (or /setup) on the demo AP and save them there - NetManager keeps them in NVS
+// namespace "netcfg" and reconnects on boot. The radio runs AP+STA, so the board
+// itself can reach NTP while the portal stays up.
+#define NTP_SERVER_1 "ntp.aliyun.com"
+#define NTP_SERVER_2 "cn.pool.ntp.org"
+#define TIMEZONE_OFFSET_SEC (8 * 3600)
+
+// ------------------------------- services ----------------------------------
+#define DNS_PORT 53
+#define HTTP_PORT 80
+#define TLS_PORT 443
+#define DOT_PORT 853
+
+#define CAPTURE_TLS_PORTAL 1  // self-signed TLS portal on :443 (plaintext GET)
+#define CAPTURE_DOT_SNIFF 1   // log DoT (TCP :853) SNI attempts
+#define CAPTURE_JA3 1         // compute JA3 MD5 from the ClientHello
+#define CAPTURE_QUIET_DNS 1   // hide captive-portal probe lookups from the log
+#define CAPTURE_DEDUPE_MS 2500
+#define CAPTURE_LOG_CAPACITY 64
+
+// Power-on loopback self check: the board talks to its own portals so the
+// parsers, TLS handshake and logging path can be verified without a client.
+// Set to 0 for normal use (boots ~40 s faster and never touches the saved WiFi).
+#define CAPTURE_SELFTEST 0
+
+// ------------------------------ LAN chat room ------------------------------
+// Messages live in RAM (a fixed ring; reboot clears them). Clients poll
+// /api/chat?since=<id> every ~1.5 s, so a "chat room" needs no WebSocket.
+#define CHAT_CAPACITY 48
+#define CHAT_TEXT_MAX 240
+#define CHAT_NAME_MAX 16
+
+// ------------------------------- AI assistant ------------------------------
+// /ai is proxied by the board: the browser never sees the key. Command Code's
+// Provider API is OpenAI-compatible at <host>/provider/v1/chat/completions and
+// speaks SSE, so the answer streams into the page token by token.
+//
+// The key is NEVER a source file: put it in include/Secrets.h (gitignored, see
+// Secrets.example.h) for a fixed build-time default, or type it into the device
+// config page (stored in NVS, overrides the compile-time value).
+#define AI_API_HOST "api.commandcode.ai"
+#define AI_API_PORT 443
+#define AI_API_PATH "/provider/v1/chat/completions"
+#define AI_API_KEY ""  // fallback only; keep empty in the repo
+#define AI_MODEL_DEFAULT "deepseek/deepseek-v4.1-flash"
+#define AI_MAX_TOKENS 900
+#define AI_SYSTEM_PROMPT                                                       \
+  "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
+  "一块 320x240 的 SPI 屏和浏览器里。请用简体中文回答，简洁、具体，除非用户另有要求，"    \
+  "不要超过 200 字。"
+
+#define AI_READ_TIMEOUT_MS 12000   // per read from the provider (idle gap)
+#define AI_TOTAL_TIMEOUT_MS 75000  // hard cap for the whole upstream call
+// A TLS client needs a large contiguous block; refuse instead of crashing when
+// the heap has been eaten by the portals.
+#define AI_MIN_FREE_HEAP 52000
+
+// ------------------------------- UI geometry -------------------------------
+#define UI_HEADER_H 24
+#define UI_STATUS_H 18
+#define UI_STATS_Y 44
+#define UI_STATS_H 36
+#define UI_TABLE_Y 92
+#define UI_ROW_H 15
+#define UI_ROWS 9
+#define UI_FOOTER_Y 227

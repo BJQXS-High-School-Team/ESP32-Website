@@ -1,0 +1,275 @@
+#include "HttpPortal.h"
+
+#include <string.h>
+
+#include "Config.h"
+#include "AiServer.h"
+#include "PortalRoutes.h"
+
+namespace {
+
+// StreamSink over a plain socket, used by the /api/ai SSE proxy.
+class SocketSink : public StreamSink {
+ public:
+  explicit SocketSink(WiFiClient& client) : client_(client) {}
+
+  size_t write(const uint8_t* data, size_t len) override {
+    size_t sent = 0;
+    const uint32_t deadline = millis() + 8000;
+    while (sent < len) {
+      if (!client_.connected()) break;
+      const size_t n = client_.write(data + sent, len - sent);
+      if (n == 0) {
+        if (static_cast<int32_t>(millis() - deadline) > 0) break;
+        vTaskDelay(pdMS_TO_TICKS(2));
+        continue;
+      }
+      sent += n;
+    }
+    return sent;
+  }
+
+ private:
+  WiFiClient& client_;
+};
+
+const char* kProbePaths[] = {
+    "/generate_204",
+    "/gen_204",
+    "/hotspot-detect.html",
+    "/library/test/success.html",
+    "/ncsi.txt",
+    "/connecttest.txt",
+    "/redirect",
+    "/canonical.html",
+    "/success.txt",
+    "/captiveportal",
+};
+
+bool isProbe(const String& path) {
+  for (const char* probe : kProbePaths) {
+    if (path.equalsIgnoreCase(probe)) return true;
+  }
+  return false;
+}
+
+// The API paths are the device's own plumbing: logging them would bury the
+// interesting traffic under 3-second dashboard refreshes.
+bool isAdminPath(const String& path) {
+  return path.startsWith("/api/") || path.startsWith("/ca.crt") || path == "/favicon.ico" ||
+         path == "/favicon.svg";
+}
+
+void sendResponse(WiFiClient& client, int code, const char* reason, const char* contentType,
+                  const String& body, const char* extraHeader = nullptr) {
+  client.printf("HTTP/1.1 %d %s\r\n", code, reason);
+  client.print("Server: esp32-trace\r\n");
+  client.printf("Content-Type: %s\r\n", contentType);
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(body.length()));
+  client.print("Cache-Control: no-store\r\n");
+  client.print("Connection: close\r\n");
+  if (extraHeader != nullptr && extraHeader[0] != '\0') client.print(extraHeader);
+  client.print("\r\n");
+
+  // Pages here are a few KB: write in chunks and survive short writes, otherwise
+  // a slow client truncates the body and the page renders half-done.
+  const uint8_t* data = reinterpret_cast<const uint8_t*>(body.c_str());
+  const size_t total = body.length();
+  size_t sent = 0;
+  const uint32_t deadline = millis() + 6000;
+  while (sent < total && client.connected() && static_cast<int32_t>(millis() - deadline) < 0) {
+    const size_t chunk = (total - sent) > 1024 ? 1024 : (total - sent);
+    const size_t written = client.write(data + sent, chunk);
+    if (written == 0) {
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+    sent += written;
+  }
+  client.flush();
+}
+
+bool headersComplete(const char* data, size_t length) {
+  if (length < 4) return false;
+  for (size_t i = 0; i + 3 < length; ++i) {
+    if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
+      return true;
+    }
+  }
+  return false;
+}
+
+int readRequest(WiFiClient& client, const uint8_t* preload, size_t preloadLen, char* out,
+                size_t outCap, uint32_t idleMs) {
+  size_t got = 0;
+  if (preload != nullptr && preloadLen > 0) {
+    const size_t n = preloadLen < outCap - 1 ? preloadLen : outCap - 1;
+    memcpy(out, preload, n);
+    got = n;
+  }
+
+  uint32_t lastActivity = millis();
+  while (got < outCap - 1) {
+    const int avail = client.available();
+    if (avail > 0) {
+      const int r = client.read(reinterpret_cast<uint8_t*>(out) + got, (outCap - 1) - got);
+      if (r > 0) {
+        got += static_cast<size_t>(r);
+        lastActivity = millis();
+        if (headersComplete(out, got)) break;
+        continue;
+      }
+    }
+    if (!client.connected()) break;
+    if (millis() - lastActivity > idleMs) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  out[got] = '\0';
+  return static_cast<int>(got);
+}
+
+String headerValue(const char* request, const char* name) {
+  const size_t nameLen = strlen(name);
+  const char* line = strstr(request, "\r\n");
+  while (line != nullptr) {
+    line += 2;
+    if (strncasecmp(line, name, nameLen) == 0 && line[nameLen] == ':') {
+      const char* value = line + nameLen + 1;
+      while (*value == ' ') value++;
+      const char* end = strstr(value, "\r\n");
+      if (end == nullptr) end = value + strlen(value);
+      String out;
+      out.reserve(static_cast<size_t>(end - value) + 1);
+      for (const char* p = value; p < end; ++p) out += *p;
+      return out;
+    }
+    line = strstr(line, "\r\n");
+  }
+  return String();
+}
+
+// Reads the form body of a POST. Anything beyond the header terminator that was
+// already buffered counts, the rest comes off the socket.
+String collectBody(WiFiClient& client, const char* request, size_t got, uint32_t idleMs,
+                   size_t cap = 512) {
+  const String declared = headerValue(request, "Content-Length");
+  if (declared.isEmpty()) return String();
+  size_t want = static_cast<size_t>(declared.toInt());
+  if (want == 0) return String();
+  if (want > cap) want = cap;
+
+  String body;
+  body.reserve(want + 1);
+  const char* sep = strstr(request, "\r\n\r\n");
+  if (sep != nullptr) {
+    const size_t start = static_cast<size_t>(sep - request) + 4;
+    for (size_t i = start; i < got && body.length() < want; ++i) body += request[i];
+  }
+  const uint32_t deadline = millis() + idleMs;
+  while (body.length() < want && static_cast<int32_t>(millis() - deadline) < 0) {
+    while (client.available() && body.length() < want) body += static_cast<char>(client.read());
+    if (!client.connected() && !client.available()) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  return body;
+}
+
+}  // namespace
+
+void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
+  log_ = log;
+  net_ = net;
+  ssid_ = ssid;
+  server_.begin();
+  server_.setNoDelay(true);
+  Serial.printf("[http] portal on tcp/%u\n", HTTP_PORT);
+}
+
+void HttpPortal::poll() {
+  WiFiClient client = server_.available();
+  if (!client) return;
+  serve(client);
+}
+
+void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloadLen) {
+  client.setTimeout(1500);
+
+  char request[1280];
+  const int length = readRequest(client, preload, preloadLen, request, sizeof(request), 1200);
+  if (length <= 0) {
+    client.stop();
+    return;
+  }
+
+  // Request line: METHOD SP TARGET SP VERSION
+  char method[12] = {0};
+  char target[512] = {0};
+  const char* firstSpace = strchr(request, ' ');
+  if (firstSpace == nullptr) {
+    sendResponse(client, 400, "Bad Request", "text/plain", "bad request");
+    client.stop();
+    return;
+  }
+  size_t methodLen = static_cast<size_t>(firstSpace - request);
+  if (methodLen >= sizeof(method)) methodLen = sizeof(method) - 1;
+  memcpy(method, request, methodLen);
+  const char* targetStart = firstSpace + 1;
+  const char* secondSpace = strchr(targetStart, ' ');
+  size_t targetLen = secondSpace ? static_cast<size_t>(secondSpace - targetStart) : strlen(targetStart);
+  if (targetLen >= sizeof(target)) targetLen = sizeof(target) - 1;
+  memcpy(target, targetStart, targetLen);
+
+  String path(target);
+  String host = headerValue(request, "Host");
+
+  // Absolute-form target (proxy style) carries the host itself.
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    const int slash = path.indexOf('/', 8);
+    if (slash > 0) {
+      if (host.isEmpty()) host = path.substring(path.indexOf("://") + 3, slash);
+      path = path.substring(slash);
+    }
+  }
+  const int query = path.indexOf('?');
+  if (query > 0) path = path.substring(0, query);
+  if (path.isEmpty()) path = "/";
+
+  const String agent = headerValue(request, "User-Agent");
+  // The AI call carries a transcript, so it needs a bigger body than the config
+  // form (which is capped at 512 bytes).
+  const bool aiCall = path == "/api/ai";
+  const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
+                                  aiCall ? 4096 : 512);
+
+  if (log_ != nullptr && !isAdminPath(path)) {
+    String info = String(method) + " " + path;
+    log_->add(CAP_HTTP, host, client.remoteIP().toString(), HTTP_PORT, info,
+              static_cast<uint16_t>(length));
+  }
+
+  route(client, String(method), path, host, agent, body);
+  client.stop();
+}
+
+void HttpPortal::route(WiFiClient& client, const String& method, const String& path,
+                       const String& host, const String& agent, const String& body) {
+  const String apIp = WiFi.softAPIP().toString();
+
+  if (isProbe(path)) {
+    // Captive-portal probes look for a redirect or a 204; bouncing them to the
+    // setup page makes the "sign in to network" sheet appear on phones.
+    String headers = "Location: http://" + apIp + "/setup\r\n";
+    sendResponse(client, 302, "Found", "text/html", "", headers.c_str());
+    return;
+  }
+
+  if (path == "/api/ai") {
+    SocketSink sink(client);
+    AiServer::stream(sink, method, body, net_);
+    return;
+  }
+
+  PortalRoutes::Response out;
+  PortalRoutes::resolve(method, path, host, agent, body, net_, log_, apIp, ssid_, false, out);
+  sendResponse(client, out.code, out.reason, out.contentType.c_str(), out.body, out.extraHeader.c_str());
+}

@@ -1,0 +1,310 @@
+#include "PortalPages.h"
+
+#include <stdio.h>
+
+namespace {
+
+const char* kindLabel(CaptureKind kind) {
+  switch (kind) {
+    case CAP_DNS: return "DNS";
+    case CAP_TLS: return "TLS";
+    case CAP_HTTP: return "HTTP";
+    case CAP_DOT: return "DOT";
+    default: return "?";
+  }
+}
+
+const char* kindColor(CaptureKind kind) {
+  switch (kind) {
+    case CAP_DNS: return "#4fc3f7";
+    case CAP_TLS: return "#ffb74d";
+    case CAP_HTTP: return "#81c784";
+    case CAP_DOT: return "#ba68c8";
+    default: return "#90a4ae";
+  }
+}
+
+String ago(uint32_t ms) {
+  const uint32_t seconds = ms / 1000UL;
+  char buf[24];
+  if (seconds < 60) {
+    snprintf(buf, sizeof(buf), "%lus", static_cast<unsigned long>(seconds));
+  } else if (seconds < 3600) {
+    snprintf(buf, sizeof(buf), "%lum%02lus", static_cast<unsigned long>(seconds / 60),
+             static_cast<unsigned long>(seconds % 60));
+  } else {
+    snprintf(buf, sizeof(buf), "%luh%02lum", static_cast<unsigned long>(seconds / 3600),
+             static_cast<unsigned long>((seconds % 3600) / 60));
+  }
+  return String(buf);
+}
+
+const char* kStyle =
+    "<style>"
+    ":root{color-scheme:dark}"
+    "*{box-sizing:border-box}"
+    "body{margin:0;padding:18px;background:#0b0f14;color:#e6edf3;"
+    "font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',sans-serif}"
+    "h1{font-size:19px;margin:0 0 4px;letter-spacing:.4px}"
+    ".sub{color:#8b98a5;font-size:12px;margin-bottom:16px}"
+    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:16px}"
+    ".card{background:#131a23;border:1px solid #1f2a36;border-radius:10px;padding:10px 12px}"
+    ".card b{display:block;font-size:22px;font-weight:600}"
+    ".card span{color:#8b98a5;font-size:11px;text-transform:uppercase;letter-spacing:.6px}"
+    "table{width:100%;border-collapse:collapse;font-size:13px}"
+    "th{text-align:left;color:#8b98a5;font-weight:500;font-size:11px;text-transform:uppercase;"
+    "letter-spacing:.6px;padding:6px 8px;border-bottom:1px solid #1f2a36}"
+    "td{padding:7px 8px;border-bottom:1px solid #151d26;vertical-align:top;font-family:ui-monospace,"
+    "SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}"
+    "tr.hit td{background:rgba(255,183,77,.07)}"
+    ".tag{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;letter-spacing:.5px;"
+    "font-family:inherit}"
+    ".muted{color:#8b98a5}"
+    ".warn{background:#2a1d10;border:1px solid #5b4020;color:#ffcc80;padding:10px 12px;"
+    "border-radius:10px;font-size:12.5px;margin-bottom:16px}"
+    "a{color:#4fc3f7}"
+    ".nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}"
+    ".nav a{display:inline-flex;align-items:baseline;gap:7px;padding:7px 12px;border-radius:10px;"
+    "background:#131a23;border:1px solid #1f2a36;color:#e6edf3;text-decoration:none;font-size:13.5px}"
+    ".nav a:hover{border-color:#2f6bff}"
+    ".nav a.cur{background:rgba(79,195,247,.12);border-color:#4fc3f7;color:#d6f1ff}"
+    ".nav small{color:#8b98a5;font-size:11px}"
+    "</style>";
+
+// Root-site navigation: every page is one tap away, and the chat/AI entries
+// point straight at the plain-HTTP address so nothing has to bounce off :443.
+String navHtml(const String& apIp, int active) {
+  struct Item {
+    const char* path;
+    const char* label;
+    const char* note;
+  };
+  static const Item kItems[] = {
+      {"/", "看板", "请求列表"},   {"/chat", "聊天室", "局域网互发"},
+      {"/ai", "AI 对话", "Command Code"}, {"/setup", "配置", "WiFi"},
+  };
+  String out;
+  out.reserve(420);
+  out += F("<div class=\"nav\">");
+  for (int i = 0; i < 4; ++i) {
+    out += (i == active) ? F("<a class=\"cur\" href=\"") : F("<a href=\"");
+    out += F("http://");
+    out += apIp;
+    out += kItems[i].path;
+    out += F("\">");
+    out += kItems[i].label;
+    out += F(" <small>");
+    out += kItems[i].note;
+    out += F("</small></a>");
+  }
+  out += F("</div>");
+  return out;
+}
+
+}  // namespace
+
+String PortalPages::escape(const String& text) {
+  String out;
+  out.reserve(text.length() + 8);
+  for (size_t i = 0; i < text.length(); ++i) {
+    const char c = text[i];
+    switch (c) {
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      case '&': out += "&amp;"; break;
+      case '"': out += "&quot;"; break;
+      default: out += c; break;
+    }
+  }
+  return out;
+}
+
+String PortalPages::jsonEscape(const String& text) {
+  String out;
+  out.reserve(text.length() + 16);
+  for (size_t i = 0; i < text.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    switch (c) {
+      case '"': out += F("\\\""); break;
+      case '\\': out += F("\\\\"); break;
+      case '\n': out += F("\\n"); break;
+      case '\r': break;
+      case '\t': out += F("\\t"); break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out += static_cast<char>(c);
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+String PortalPages::capture(const String& host, const String& path, const String& agent) {
+  String html;
+  html.reserve(2200);
+  html += F("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">");
+  html += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+  html += F("<title>请求已被 ESP32 捕获</title>");
+  html += kStyle;
+  html += F("</head><body><h1>请求已被捕获</h1>");
+  html += F("<div class=\"sub\">这台 ESP32-S3 接管了 DNS，正在把你访问的站点画在它的 2.8 寸屏上。</div>");
+  html += F("<div class=\"warn\">你看到的不是真实站点。DNS 已指向 <b>192.168.4.1</b>，");
+  html += F("证书由板载 CA 签发，用来演示 HTTPS 请求同样可见。</div>");
+  html += F("<div class=\"grid\">");
+  html += F("<div class=\"card\"><span>Host</span><b style=\"font-size:15px\">");
+  html += escape(host);
+  html += F("</b></div><div class=\"card\"><span>Path</span><b style=\"font-size:15px\">");
+  html += escape(path);
+  html += F("</b></div></div>");
+  if (agent.length() > 0) {
+    html += F("<p class=\"muted\" style=\"font-family:ui-monospace,monospace;font-size:11.5px\">");
+    html += escape(agent);
+    html += F("</p>");
+  }
+  html += F("<p><a href=\"/\">查看板载看板</a> · <a href=\"/ca.crt\">下载 CA 证书</a> · ");
+  html += F("<a href=\"/api/log\">JSON</a></p>");
+  html += F("</body></html>");
+  return html;
+}
+
+String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const String& ssid) {
+  static CaptureEvent events[CAPTURE_LOG_CAPACITY];
+  const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
+  const CaptureStats stats = log.stats();
+
+  String html;
+  html.reserve(6000);
+  html += F("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">");
+  html += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+  html += F("<meta http-equiv=\"refresh\" content=\"3\">");
+  html += F("<title>IFLYTEK TRACE</title>");
+  html += kStyle;
+  html += F("</head><body><h1>IFLYTEK TRACE</h1><div class=\"sub\">AP ");
+  html += escape(ssid);
+  html += F(" · DNS ");
+  html += apIp;
+  html += F(" · 明文/解密请求 ");
+  html += String(static_cast<unsigned long>(stats.portal));
+  html += F("</div>");
+  html += navHtml(apIp, 0);
+  html += F("<div class=\"grid\">");
+
+  auto card = [&html](const char* label, uint32_t value) {
+    html += F("<div class=\"card\"><span>");
+    html += label;
+    html += F("</span><b>");
+    html += String(static_cast<unsigned long>(value));
+    html += F("</b></div>");
+  };
+  card("DNS", stats.dns);
+  card("TLS", stats.tls);
+  card("HTTP", stats.http);
+  card("DoT", stats.dot);
+  card("bytes", stats.bytes);
+  html += F("</div>");
+
+  if (count == 0) {
+    html += F("<p class=\"muted\">还没有请求。把设备的 DNS 指向这里，然后访问任意站点。</p>");
+  } else {
+    html += F("<table><thead><tr><th>类型</th><th>主机 / 请求</th><th>来源</th>");
+    html += F("<th>次数</th><th>最近</th></tr></thead><tbody>");
+    for (size_t i = 0; i < count; ++i) {
+      const CaptureEvent& e = events[i];
+      html += e.iflytek ? F("<tr class=\"hit\">") : F("<tr>");
+      html += F("<td><span class=\"tag\" style=\"color:");
+      html += kindColor(e.kind);
+      html += F(";background:rgba(255,255,255,.05)\">");
+      html += kindLabel(e.kind);
+      html += F("</span></td><td>");
+      html += escape(String(e.host));
+      if (e.info[0] != '\0') {
+        html += F("<br><span class=\"muted\">");
+        html += escape(String(e.info));
+        html += F("</span>");
+      }
+      html += F("</td><td class=\"muted\">");
+      html += escape(String(e.peer));
+      html += F(":");
+      html += String(e.port);
+      html += F("</td><td>");
+      html += String(e.hits);
+      html += F("</td><td class=\"muted\">");
+      html += ago(millis() - e.lastMs);
+      html += F("</td></tr>");
+    }
+    html += F("</tbody></table>");
+  }
+
+  html += F("<p style=\"margin-top:18px\"><a href=\"/ca.crt\">下载 CA 证书</a> · ");
+  html += F("<a href=\"/api/log\">JSON</a> · <a href=\"/api/clear\">清空</a></p>");
+  html += F("</body></html>");
+  return html;
+}
+
+String PortalPages::logJson(const CaptureLog& log) {
+  static CaptureEvent events[CAPTURE_LOG_CAPACITY];
+  const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
+  const CaptureStats stats = log.stats();
+
+  String json;
+  json.reserve(2000 + count * 160);
+  json += F("{\"stats\":{\"dns\":");
+  json += String(static_cast<unsigned long>(stats.dns));
+  json += F(",\"tls\":");
+  json += String(static_cast<unsigned long>(stats.tls));
+  json += F(",\"http\":");
+  json += String(static_cast<unsigned long>(stats.http));
+  json += F(",\"dot\":");
+  json += String(static_cast<unsigned long>(stats.dot));
+  json += F(",\"portal\":");
+  json += String(static_cast<unsigned long>(stats.portal));
+  json += F(",\"bytes\":");
+  json += String(static_cast<unsigned long>(stats.bytes));
+  json += F("},\"events\":[");
+  for (size_t i = 0; i < count; ++i) {
+    const CaptureEvent& e = events[i];
+    if (i > 0) json += ',';
+    json += F("{\"kind\":\"");
+    json += kindLabel(e.kind);
+    json += F("\",\"host\":\"");
+    json += escape(String(e.host));
+    json += F("\",\"info\":\"");
+    json += escape(String(e.info));
+    json += F("\",\"peer\":\"");
+    json += escape(String(e.peer));
+    json += F("\",\"port\":");
+    json += String(e.port);
+    json += F(",\"hits\":");
+    json += String(e.hits);
+    json += F(",\"decrypted\":");
+    json += e.decrypted ? F("true") : F("false");
+    json += F(",\"iflytek\":");
+    json += e.iflytek ? F("true") : F("false");
+    json += F(",\"age_ms\":");
+    json += String(static_cast<unsigned long>(millis() - e.lastMs));
+    json += F("}");
+  }
+  json += F("]}");
+  return json;
+}
+
+String PortalPages::notFound() {
+  return String(F("<!doctype html><meta charset=\"utf-8\"><title>404</title>"
+                  "<body style=\"background:#0b0f14;color:#e6edf3;font:14px sans-serif;padding:24px\">"
+                  "<h1 style=\"font-size:18px\">404</h1><p>没有这个资源。</p>"
+                  "<p><a style=\"color:#4fc3f7\" href=\"/\">返回看板</a></p>"));
+}
+
+bool PortalPages::isIflytekHost(const String& host) {
+  if (host.length() == 0) return false;
+  String name = host;
+  name.toLowerCase();
+  const int colon = name.indexOf(':');
+  if (colon >= 0) name = name.substring(0, colon);
+  return name.indexOf("iflytek") >= 0;
+}
