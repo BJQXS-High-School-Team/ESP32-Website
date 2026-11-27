@@ -2,6 +2,13 @@
 
 #include <Arduino.h>
 
+// The `esp32-s3-napt` env builds lwIP from source through ESP-IDF, and its
+// CONFIG_* switches (IP_FORWARD / IPV4_NAPT) live in sdkconfig.h. Pull it in
+// first so the CAPTURE_NAPT probe below sees the real values.
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+
 // ===========================================================================
 // IFLYTEK TRACE - ESP32-S3 DNS hijack capture console
 //
@@ -80,6 +87,11 @@
 #define TLS_PORT 443
 #define DOT_PORT 853
 
+// The board resolves everything it does not hijack itself, because a client on
+// an AP that really routes (CAPTURE_NAPT) must get the real answer.
+#define DNS_FORWARD_PORT 5533
+#define DNS_FORWARD_TIMEOUT_MS 800
+
 #define CAPTURE_TLS_PORTAL 1  // self-signed TLS portal on :443 (plaintext GET)
 #define CAPTURE_DOT_SNIFF 1   // log DoT (TCP :853) SNI attempts
 #define CAPTURE_JA3 1         // compute JA3 MD5 from the ClientHello
@@ -87,10 +99,46 @@
 #define CAPTURE_DEDUPE_MS 2500
 #define CAPTURE_LOG_CAPACITY 64
 
+// --------------------------- pass-through (relay) ---------------------------
+// Only the iflytek hosts are answered locally; everything else is spliced to
+// the real server through the STA uplink. A TCP relay, not NAT: the Arduino
+// build ships lwIP without CONFIG_LWIP_IP_FORWARD, so AP clients can never be
+// routed off-board - they can only be proxied a socket at a time.
+#define CAPTURE_PASS_THROUGH 1
+#define RELAY_MAX_SESSIONS 4        // concurrent relays (each one costs a task)
+#define RELAY_TASK_STACK 6144       // bytes; the splice loop uses a 1 KB buffer
+#define RELAY_PRELOAD_MAX 1024      // bytes of the request already read and replayed
+#define RELAY_CONNECT_TIMEOUT_MS 8000
+#define RELAY_IDLE_MS 20000         // close a session after this much silence
+#define RELAY_MAX_MS 120000         // hard cap for one relayed connection
+#define RELAY_MIN_FREE_HEAP 16000   // refuse a new relay below this
+
+// ------------------------------- NAPT mode ---------------------------------
+// Real routing (AP clients borrow the STA uplink) is only possible when lwIP
+// itself is compiled from source with CONFIG_LWIP_IP_FORWARD + IPV4_NAPT.
+// PlatformIO's prebuilt Arduino SDK ships liblwip.a without them, so the normal
+// Arduino env is 0 and this turns itself on for the `esp32-s3-napt` env
+// (framework = arduino, espidf -> see sdkconfig.defaults).
+// With NAPT on, DNS stops answering every name with the AP address: only the
+// iflytek hosts are hijacked, everything else is resolved upstream.
+#if defined(CONFIG_LWIP_IP_FORWARD) && CONFIG_LWIP_IP_FORWARD && defined(CONFIG_LWIP_IPV4_NAPT) && \
+    CONFIG_LWIP_IPV4_NAPT
+#define CAPTURE_NAPT 1
+#else
+#define CAPTURE_NAPT 0
+#endif
+
 // Power-on loopback self check: the board talks to its own portals so the
 // parsers, TLS handshake and logging path can be verified without a client.
 // Set to 0 for normal use (boots ~40 s faster and never touches the saved WiFi).
+// While it is 1 the self test saves and then deletes a WiFi profile, so a demo
+// needs the uplink filled in again afterwards.
 #define CAPTURE_SELFTEST 0
+// Optional: let the self test join an uplink of its own so the relay and the AI
+// proxy can be exercised without a desktop. Leave commented for normal builds.
+// #define SELFTEST_UPLINK_SSID "ESP32-LINK"
+// #define SELFTEST_UPLINK_PASS "esp32link123"
+// #define SELFTEST_KEEP_UPLINK 0
 
 // ------------------------------ LAN chat room ------------------------------
 // Messages live in RAM (a fixed ring; reboot clears them). Clients poll
@@ -110,7 +158,13 @@
 #define AI_API_HOST "api.commandcode.ai"
 #define AI_API_PORT 443
 #define AI_API_PATH "/provider/v1/chat/completions"
-#define AI_API_KEY ""  // fallback only; keep empty in the repo
+// Leave empty in the repository. To bake a key into the image without editing
+// tracked files, either put it in include/Secrets.h (gitignored) or pass
+//   build_flags = -DAI_API_KEY=\"user_...\"   (or ...=-DSECRET_AI_API_KEY=...)
+// in platformio.ini / the environment; this #ifndef lets the flag win.
+#ifndef AI_API_KEY
+#define AI_API_KEY ""
+#endif
 #define AI_MODEL_DEFAULT "deepseek/deepseek-v4.1-flash"
 #define AI_MAX_TOKENS 900
 #define AI_SYSTEM_PROMPT                                                       \

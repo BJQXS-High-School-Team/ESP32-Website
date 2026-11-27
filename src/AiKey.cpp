@@ -6,6 +6,7 @@
 
 #if __has_include("Secrets.h")
 #include "Secrets.h"
+#define AIKEY_HAS_SECRETS 1
 #endif
 
 #ifndef SECRET_AI_API_KEY
@@ -74,4 +75,18 @@ String AiKey::masked() {
   String out = "****";
   if (tail > 0) out += key.substring(key.length() - tail);
   return out;
+}
+
+const char* AiKey::source() {
+  Preferences prefs;
+  if (prefs.begin(kNamespace, true)) {
+    const String stored = prefs.getString(kField, "");
+    prefs.end();
+    if (stored.length() > 0) return "nvs";
+  }
+#ifdef AIKEY_HAS_SECRETS
+  if (trimCopy(String(SECRET_AI_API_KEY)).length() > 0) return "secrets";
+#endif
+  if (trimCopy(String(AI_API_KEY)).length() > 0) return "config";
+  return "none";
 }

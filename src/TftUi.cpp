@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "Config.h"
+#include "NaptState.h"
 
 namespace {
 
@@ -227,6 +228,19 @@ void TftUi::drawStatus() {
     snprintf(clock, sizeof(clock), "T+%lus", static_cast<unsigned long>(millis() / 1000));
   }
   textRight(SCREEN_W - 6, y + 5, C_DIM, C_BG, clock);
+
+  // Middle badge: either the NAPT router is live (clients browse for real) or we
+  // are splicing connections to the real server. Both mean "not hijacked".
+  if (NaptState::enabled()) {
+    const char* badge = "NAT";
+    const int16_t w = static_cast<int16_t>(strlen(badge) * kCharW);
+    text((SCREEN_W - w) / 2, y + 5, C_GREEN, C_BG, badge);
+  } else if (stats.relay > 0) {
+    char pass[24];
+    snprintf(pass, sizeof(pass), "PASS %lu", static_cast<unsigned long>(stats.relay));
+    const int16_t w = static_cast<int16_t>(strlen(pass) * kCharW);
+    text((SCREEN_W - w) / 2, y + 5, C_GREEN, C_BG, pass);
+  }
 }
 
 void TftUi::drawStats() {
@@ -291,7 +305,12 @@ void TftUi::drawRow(size_t row) {
   if (idx >= viewCount_) return;
   const CaptureEvent& e = view_[idx];
 
-  gfx_->fillRect(0, y, 3, UI_ROW_H - 1, e.iflytek ? C_AMBER : kindColor(e.kind));
+  // A relayed connection is not stopped, it is let through: say so instead of
+  // pretending it was captured.
+  const char* label = e.relayed ? "PASS" : kindLabel(e.kind);
+  const uint16_t kcol = e.relayed ? C_GREEN : kindColor(e.kind);
+
+  gfx_->fillRect(0, y, 3, UI_ROW_H - 1, e.iflytek ? C_AMBER : kcol);
 
   char host[80];
   if (e.host[0] != '\0') {
@@ -302,8 +321,8 @@ void TftUi::drawRow(size_t row) {
   textClipped(8, y + 2, 222, e.iflytek ? C_AMBER : C_TEXT, bg, host);
 
   char kind[16];
-  snprintf(kind, sizeof(kind), "%s%c", kindLabel(e.kind), e.decrypted ? '*' : ' ');
-  text(238, y + 2, kindColor(e.kind), bg, kind);
+  snprintf(kind, sizeof(kind), "%s%c", label, e.decrypted ? '*' : ' ');
+  text(238, y + 2, kcol, bg, kind);
 
   char hits[12];
   if (e.hits > 1) {
@@ -476,7 +495,8 @@ void TftUi::drawDetail() {
   if (e.iflytek) {
     text(6, 158, C_AMBER, C_BG, "matched host: iflytek");
   }
-  snprintf(line, sizeof(line), "kind %s   flag %s", kindLabel(e.kind), e.iflytek ? "hit" : "pass");
+  snprintf(line, sizeof(line), "kind %s   route %s", e.relayed ? "PASS" : kindLabel(e.kind),
+           e.relayed ? "relay" : (e.iflytek ? "hijack" : "local"));
   text(6, 170, C_DIM, C_BG, line);
 
   const int16_t by = 200;

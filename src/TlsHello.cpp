@@ -106,7 +106,9 @@ bool parseClientHello(const uint8_t* data, size_t length, TlsHello& out) {
 
   if (pos >= end) {
     out.valid = true;
-    snprintf(out.ja3, sizeof(out.ja3), "%s", ja3);
+    // %.32s keeps the compiler quiet under ESP-IDF's -Werror=format-truncation;
+    // a JA3 digest is 32 hex chars anyway.
+    snprintf(out.ja3, sizeof(out.ja3), "%.32s", ja3);
     return true;
   }
 

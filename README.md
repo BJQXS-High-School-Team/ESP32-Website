@@ -19,14 +19,15 @@
 | --- | --- | --- |
 | DNS 查询（UDP 53） | ✅ 完整域名 | 通配应答，任何域名都指回 `192.168.4.1`，只记录 A 类真实查询 |
 | TLS ClientHello（TCP 443） | ✅ SNI / 版本 / 密码套件 / ALPN / JA3 | 握手第一包本来就是明文 |
-| DoT（TCP 853） | ✅ SNI / JA3 | 只嗅探，不透传（客户端会连接失败） |
+| DoT（TCP 853） | ✅ SNI / JA3 | 同样被中继放行，查询内容仍是密文 |
 | HTTPS 请求行、Host、User-Agent | ⚠️ 需在客户端装 CA | 屏上该行带 `*` 标记，表示已解密 |
 | HTTP 请求（TCP 80） | ✅ 完整 | 含热点的连通性探测，会 302 到面板 |
 | HTTP/3（QUIC，UDP 443） | ❌ | 固件不处理 UDP 443，浏览器会回落到 TCP |
 | 证书固定（pinning）的 App | ❌ | 会直接握手失败，只能在日志里看到失败 |
 | 装 CA 后的正文/表单内容 | ❌ | 只读第一行请求头，不做完整代理与内容解密 |
+| 其它网站的访问（放行） | ⚠️ 只看到目的地 | 默认 env：非 `iflytek` 域名走 TCP 中继原样透传，屏上记一条绿色 `PASS`；`esp32-s3-napt` env：NAPT 直接路由，屏上只显示 `NAT`，看不到逐条目的地。两者都不解密内容 |
 
-设计目标就是**演示 DNS 劫持 + 请求可视化**，所以 :443 上既不转发也不伪造正常响应，只回一个「请求已被捕获」的页面（Host 带 `iflytek` 时回设备配置页，见 §6）。
+设计目标是**演示 DNS 劫持 + 请求可视化**：`iflytek` 域名（HTTP 与 HTTPS 都算）落到板子上被记录，并回设备配置页（见 §6）；访问板子自己的地址得到面板/配置/聊天/AI；**其余网站全部放行**，由板子按 Host/SNI 中继到真实服务器，见 §6「其它网站怎么办」。
 
 ## 2. 接线
 
@@ -64,12 +65,53 @@ pio device monitor -b 115200
 要点：
 
 - 仓库里**没有任何密钥**：`certs/` 与 `include/PortalCerts.h` 由首次编译自动生成（`tools/gen_certs_pio.py`），AI 的 key 要么在 `include/Secrets.h`（`copy include\Secrets.example.h include\Secrets.h` 后填，已 gitignore），要么开机后到 `/setup` 页粘贴（存 NVS，换机器/重烧都不丢）。
+- **想把 key 编译进固件**（每次烧录都自带、不用再进 `/setup`）两种做法：
+  ```text
+  1) 本地文件（推荐，不进仓库）
+     copy include\Secrets.example.h include\Secrets.h
+     然后填 #define SECRET_AI_API_KEY "user_..."
+
+  2) 写进 platformio.ini 的 build_flags 末尾（注意引号要转义）
+     build_flags =
+       -O2
+       -D ARDUINO_USB_MODE=1
+       ...
+       -D AI_API_KEY=\"user_...\"
+  ```
+  `Config.h` 里那行 `AI_API_KEY` 已经用 `#ifndef` 包住，所以 ini 里的 `-D` 会盖掉它。运行时优先级仍是 **NVS（`/setup` 填的）> `Secrets.h` > `Config.h` > `-D`**，`/api/status` 的 `ai.source` 会告诉你这次真正用的是哪一个（`nvs` / `secrets` / `config` / `none`）；想改用编译期那个，先在 `/setup` 点「清除」把 NVS 里的旧 key 删掉。
 
 - 板子插上后会出现一个 **USB-Serial/JTAG** 设备（VID:PID `303A:1001`），串口与烧录共用这一条 D+/D-。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
 - 想换 ILI9341 版本的 28005：把 `include/Config.h` 里的 `CAPTURE_PANEL` 改成 `PANEL_ILI9341` 重编。
 - 分区用 `huge_app.csv`（3 MB app），当前固件 Flash 34.9%（1098 KB）、RAM 47.5%。
+
+### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
+
+| env | framework | AP 下的客户端能否借板上网 | 除 `iflytek` 外的流量 |
+| --- | --- | --- | --- |
+| `esp32-s3-n16r8` | `arduino`（PlatformIO 预编译 IDF 库） | 不能：`liblwip.a` 里没开 `CONFIG_LWIP_IP_FORWARD` | 用户态 **TCP 中继**（`RelayGateway`），屏上记 `PASS` |
+| `esp32-s3-napt` | `arduino, espidf`（IDF **4.4.7** 从源码编 lwIP） | **能**：`CONFIG_LWIP_IP_FORWARD=y` + `CONFIG_LWIP_IPV4_NAPT=y` | 客户端按真实 IP **直连**，板子只做 NAT，屏上显示 `NAT` |
+
+```powershell
+pio run -e esp32-s3-n16r8                    # 默认（Arduino，最稳）
+pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
+```
+
+两套环境共用同一份 `src/`，差别只有 `include/Config.h` 里由 `CONFIG_LWIP_*` 推出来的 `CAPTURE_NAPT`：
+
+- `CAPTURE_NAPT=1` 时：DNS 只劫持含 `iflytek` 的名字，其余原包转发给上游解析器并原样回吐（`src/CaptureDns.cpp` 的 `forward()`）；`main.cpp` 在 AP netif 上 `ip_napt_enable()`，屏上状态栏出现绿色 `NAT`，`/api/status` 的 `pass.napt` 变成 `true`。
+- `CAPTURE_NAPT=0`（默认 env）时：DNS 通配劫持全部 A 记录，非 `iflytek` 流量走 TCP 中继。
+
+踩过的坑，改 `sdkconfig.defaults` 时注意：
+
+- **PSRAM 必须写 `CONFIG_ESP32S3_SPIRAM_SUPPORT=y`**：IDF 4.4 里 S3 只认这个符号（它会 `select CONFIG_SPIRAM`），单独写 `CONFIG_SPIRAM=y` 会被**静默忽略**，`# CONFIG_ESP32S3_SPIRAM_SUPPORT is not set` 就是这么来的。
+- **`CONFIG_LWIP_MAX_SOCKETS` 上限是 16**（Kconfig `range 1 16`），写 20 不会报错，只会被丢掉退回 10。
+- **`CONFIG_MBEDTLS_PSK_MODES` 等 5 个 PSK 开关必须打开**：arduino-esp32 的 `libraries/WiFiClientSecure/src/ssl_client.cpp` 整个实现被 `#if !defined(MBEDTLS_KEY_EXCHANGE_SOME_PSK_ENABLED)` 包着，不打开的话这个文件编成空壳，链接期报一串 `undefined reference to start_ssl_client / ssl_init / send_ssl_data`。
+- 生成的 `sdkconfig.esp32-s3-napt` 已 gitignore；**改了 `sdkconfig.defaults` 要把它删掉**，PlatformIO 只在文件缺失或比 `build.ninja` 旧时才重新生成。
+- 分区表得给 IDF 一个**项目内的 csv**（`partitions_napt.csv`，factory 6 MB + coredump），它不认 PlatformIO 自带的 `huge_app.csv`。
+- `src/idf_app.cpp` 提供 `app_main()`：Arduino-as-component 不会自动生成它，缺了链接报 `undefined reference to app_main`。
+- 文件名大小写要小心：`include/CaptureDns.h` 原来叫 `DnsServer.h`，Windows 大小写不敏感，IDF 构建会把它解析成 Arduino 自带的 `DNSServer.h`。
 
 ## 4. 三分钟演示流程
 
@@ -91,6 +133,7 @@ pio device monitor -b 115200
 6. **打开面板** `http://192.168.4.1/` 可以看到同一份日志的网页版（3 秒自动刷新）。
 7. **聊天室**：`http://192.168.4.1/chat`（只走 HTTP），手机和电脑各自打开就能互发消息，屏上看不到但日志里会有 `HTTP /chat`。
 8. **AI 对话**：`http://192.168.4.1/ai`，先在第 5 步配好上游网络，选个模型直接问；回答是板子用 `WiFiClientSecure` 转发 Command Code 的 SSE 流回来的，`/ai?ask=用一句话介绍 ESP32-S3` 可以直接带问题打开。
+9. **放行验证**：在被测设备上打开**任意别的网站**（`https://example.com`、百度、学校官网都行）——能正常打开，屏上多一行绿色 `PASS`，状态栏 `PASS n` +1。原理与限制见 §6「其它网站怎么办」。
 
 ## 5. 屏幕界面与手势
 
@@ -104,11 +147,14 @@ pio device monitor -b 115200
 │ ▌www.iflytek.com            TLS     x2       │ 9 行，每行 15px
 │ ▌www.iflytek.com            HTTP*   -        │ 左色条=类型，*=已解密
 │ ▌xktptapi.changyan.com      TLS     -        │
+│ ▌github.com                 PASS    -        │ 绿色=已放行（中继到真实站点）
 │ ...                                          │
 ├──────────────────────────────────────────────┤
 │ hold head=CAL   swipe=scroll    S1 X1 Y0     │ 页脚
 └──────────────────────────────────────────────┘
 ```
+
+状态行在有放行流量时会多出 `PASS n` 计数器（绿色）；编 `esp32-s3-napt` 时这个位置改成绿色的 **`NAT`**（表示 AP 已经在做真路由，不再逐条中继）。详情页 `kind/route` 一行会写 `hijack`（落到板子的 iflytek）、`relay`（放行）或 `local`（本机页面）。
 
 手势（FT6336U 轮询，阈值见 `Config.h`）：
 
@@ -174,7 +220,7 @@ pio device monitor -b 115200
 | `/api/chat/clear` | `POST` 清空聊天记录（仅 HTTP） |
 | `/ai` | **AI 对话页**（仅 HTTP，DeepSeek 风格，SSE 流式），`/ai?ask=问题` 可直接提问 |
 | `/api/ai` | `POST` JSON `{"prompt":"…","model":"…"}` → `text/event-stream` 流式应答（仅 HTTP） |
-| `/api/status` | 设备状态 JSON（固件/运行时长/热点/上游/堆/捕获计数） |
+| `/api/status` | 设备状态 JSON（固件/运行时长/热点/上游/堆/捕获计数，`pass` 段是中继计数） |
 | `/api/scan` | 扫描附近 2.4 GHz 网络，返回 `[{"ssid","rssi","secure"}]`（阻塞 1–3 s） |
 | `/api/wifi` | `POST` 表单 `ssid` + `pass`：写入 NVS 并存进内存，随即开始连接；空 SSID 返回 400 |
 | `/api/wifi/forget` | `POST`：清除已保存的上游网络 |
@@ -183,8 +229,8 @@ pio device monitor -b 115200
 | `/api/clear` | 清空日志 |
 | `/ca.crt` | 下载根证书（`application/x-x509-ca-cert`） |
 | `/favicon.svg` | 内置站点图标（`image/svg+xml`） |
-| 其它任意路径 | 返回「请求已被捕获」页面（同时记一条 HTTP 日志） |
-| `/generate_204` 等探测路径 | 302 到 `http://192.168.4.1/setup`，触发系统「登录网络」提示并直接落到配置页 |
+| 其它任意路径 | **中继放行**：Host 不是本机时把连接拼到真实服务器（TLS 端到端），屏上记一条绿色 `PASS` |
+| `/generate_204` 等探测路径 | 302 到 `http://192.168.4.1/setup`，触发系统「登录网络」提示并直接落到配置页（探测路径永远不被放行，否则提示就弹不出来） |
 
 ### 设备配置页：`www.iflytek.com`
 
@@ -203,10 +249,54 @@ pio device monitor -b 115200
 
 ### 板子自己能不能上网？
 
-- 射频是 **AP + STA 并存**（单 2.4 GHz 分时），所以在配置页里存好路由器之后，**板子自身**可以联网：NTP 对时、以后做 OTA 都能用，热点与门户照旧工作；
-- **AP 下的客户端不能借板子上网**：这需要 lwIP 编译期打开 `CONFIG_LWIP_IP_FORWARD` + NAPT，而 Arduino-ESP32 官方预编译库没开（`liblwip.a` 里 `ip4_napt.c.obj` 存在但导不出符号，`esp_netif_napt_enable()` 不可用），所以本项目只做 DNS 劫持，不做热点路由；
-- 真要给客户端做“连热点就能上网”，得用自定义 `sdkconfig` 重编 Arduino core（或直接写 ESP-IDF 工程）打开 `CONFIG_LWIP_IP_FORWARD`，本项目不依赖这条路径；
+- 射频是 **AP + STA 并存**（单 2.4 GHz 分时），所以在配置页里存好路由器之后，**板子自身**可以联网：NTP 对时、AI 对话、以后做 OTA 都能用，热点与门户照旧工作；
+- **AP 下的客户端能不能借板子上网，取决于编的是哪个 env**：
+  - `esp32-s3-n16r8`（默认）：不能。Arduino-ESP32 官方预编译库没开 `CONFIG_LWIP_IP_FORWARD`（`liblwip.a` 里导不出 NAPT 符号），这种情况下放行走用户态中继；
+  - `esp32-s3-napt`：能。lwIP 从源码编译，NAPT 打开后 `192.168.4.0/24` 直接被 NAT 到 STA 侧，客户端按真实 IP 上网，板子不再逐条搬字节；
 - 上游连接失败（密码错 / 5 GHz-only / 信号弱）不会影响热点与劫持演示，状态栏照常显示 `T+123s` 运行时长。
+
+### 其它网站怎么办：默认全部放行
+
+只有 `iflytek` 域名被劫持到板子里；**其余网站全部放行**，两条实现路径按 env 自动切换：
+
+**A. `esp32-s3-napt`：真路由（推荐，速度是 Wi-Fi 级的）**
+
+- DNS 只把含 `iflytek` 的名字答成 `192.168.4.1`，其余查询原样转发给上游解析器（`WiFi.dnsIP(0)`，拿不到时回落 `223.5.5.5`），把上游应答一字不改回吐给客户端——所以客户端拿到的是**真实 IP**；
+- 板子在 AP netif 上 `ip_napt_enable()`，源地址改写后从 STA 侧发出，回包再改回来；客户端看到的是「连热点就能上网」；
+- 屏幕状态栏中间显示绿色 **`NAT`**，`/api/status` 里 `pass.napt=true`；
+- **代价：放行流量不再终结在板子上，屏上就看不到它们的 SNI / Host**。要同时保留可视性，只能对 `iflytek` 继续留门户（现在的做法），或者上 `esp_wifi_set_promiscuous` 抓帧自己解。
+
+**B. `esp32-s3-n16r8`：用户态中继（默认，能看能记）**
+
+- DNS 仍然把每个 A 记录都答成 `192.168.4.1`（劫持率 100%，演示才有料），客户端于是把连接打到板子上；
+- 板子看这次连接的 `Host`（HTTP）或 ClientHello 里的 **SNI**（TLS），自己用 STA 侧另开一条连接去连真实服务器，把已读到的请求原样回放，然后双向搬字节；
+- **TLS 端到端**：板子只搬密文，不终止、不重签，客户端看到的证书仍是真实站点的（真机自检里 `example.com` 拿到的是 `Cloudflare TLS Issuing ECC CA 3` 签发的证书）；
+- 只有 Host 是本机（热点 IP `192.168.4.1`、`192.168.4.*`、热点名、`www.iflytek.com`、以及板子的 STA IP）或者命中系统探测路径（`/generate_204` 等）才留在本地，所以「登录网络」提示照样弹、演示页照样进；
+- 屏幕与面板上这类连接标成绿色 **`PASS`**，状态栏多一个 `PASS n` 计数器，`/api/status` 里对应 `pass.{active,sessions,bytes,denied}`；
+- 并发 4 条连接（`RELAY_MAX_SESSIONS`）、空闲 20 s 或单条 120 s 强制收尾、空闲堆 < 16 KB 时拒绝新连接（回 503 `pass-through busy`），所以中继不会把演示拖垮；
+- 实测速度：单射频分时，1 MB 静态文件约 **48 KB/s（≈0.4 Mbps）**，普通网页、图片够用，**看视频不行**。
+
+**为什么默认 env 不能只靠「DNS 解析到真实 IP」？** 两种客户端要分开看：
+
+| 客户端 | DNS 回真实 IP 够不够 | 说明 |
+| --- | --- | --- |
+| 电脑插着网线、只把 DNS 手动指到板子 | 够 | 流量走网线，板子只当解析器 |
+| 手机 / 只有一块网卡的电脑连着 `IFLYTEK-DEMO` | 不够（除非编 `esp32-s3-napt`） | 默认网关就是板子，回真实 IP 之后包仍然先到板子；预编译 lwIP 没开 `CONFIG_LWIP_IP_FORWARD`，板子转发不了也 NAT 不了，包会被静默丢弃（连 RST 都不回），浏览器只能白屏等到超时 |
+
+所以「放行」必须在板子上把字节搬过去：默认 env 用用户态中继（B 条），`esp32-s3-napt` 走真 NAPT 路由（A 条）。
+
+### NAPT 版（`esp32-s3-napt`）实测记录
+
+- 编译：RAM 44.5%（145 656 / 327 680）、Flash 16.9%（1 060 733 / 6 291 456）；启动日志 `[napt] routing 192.168.4.1/<mask 255.255.255.0> -> uplink is on (lwIP NAT, no relay)`、`[dns] hijack iflytek only, forward the rest upstream on udp/53`；
+- **DNS 分流**（电脑在 `ESP32-LINK` 热点侧，直接 `Resolve-DnsName -Server 192.168.137.50`）：
+  - `www.iflytek.com` → `192.168.4.1`（仍劫持到板子）
+  - `example.com` → `172.67.192.100`（真实 Cloudflare 地址）
+  - `www.baidu.com` → `CNAME www.a.shifen.com` + `110.242.70.57 / 110.242.69.21`（真实）
+- **门户**（从 STA 侧打进来，和 AP 客户端走同一套 `HttpPortal`）：`/`（`Host: www.iflytek.com`）`200 / 14 628 B`、`/setup` `200`、`/chat` `200`、`/ai` `200`、`/api/log` `200`、`/ca.crt` `200`；
+- **AI 流式**：`/api/ai` 13 个事件（12 段正文 + `end`），答复「我是 IFLYTEK TRACE 的板载 AI 助手，运行在 ESP32-S3 上…」；
+- **`/api/status`**：`"pass":{...,"napt":true}`、`sta.ip=192.168.137.50`、`heap.free≈100 KB`。
+
+> 这套 env 有个反直觉的副作用：**板子连不上自己的地址**（`192.168.4.1` 与 STA IP 都不行——lwIP 在这版是转发而不是本地终结）。因此 `CAPTURE_SELFTEST` 的 socket 探针在 NAPT 版会自动跳过，只打印 NAPT / 上行 / key 状态；验证请从电脑打 STA IP，或让手机连热点实测。
 
 ### 局域网聊天室：`/chat`
 
@@ -220,7 +310,7 @@ pio device monitor -b 115200
 ### AI 对话：`/ai`（Command Code 代理）
 
 - 页面参考 DeepSeek 开源的 chat 界面重画（单文件、无外部资源）：模型下拉、思考过程折叠块、markdown-lite 正文、停止按钮、建议问题 chips、`/ai?ask=问题` 深链；
-- 真正的推理在云端，**API key 只在芯片里**：仓库里 `AI_API_KEY` 是空串，key 通过 `/setup` 页写进板子 NVS（命名空间 `aikey`），或者放在 `include/Secrets.h`（gitignored，见 `include/Secrets.example.h`）。浏览器只请求 `/api/ai`，永远看不到 key；
+- 真正的推理在云端，**API key 只在芯片里**：仓库里 `AI_API_KEY` 是空串，key 通过 `/setup` 页写进板子 NVS（命名空间 `aikey`），或者放在 `include/Secrets.h`（gitignored，见 `include/Secrets.example.h`）**编译进固件**——后者烧完即用，不用再进配置页；`/api/status` 的 `ai.source` 会显示当前生效的是 `nvs` 还是 `secrets`。浏览器只请求 `/api/ai`，永远看不到 key；
 - 链路：浏览器 `POST /api/ai` → 板子用 `WiFiClientSecure` 连 `api.commandcode.ai:443` → 上游 SSE 逐块回传 → 板子转成 `data: {"t":"think|text","d":"…"}` 的 `text/event-stream`（chunked）→ 页面边收边渲染；
 - **只在 HTTP 提供**：`https://…/ai` 与 `/api/ai` 都 `302` 到 `http://192.168.4.1/...`；TLS 通道只用来做「装了 CA 看明文请求」的演示，不承担这些页面；
 - 免费档实测可用的模型（写死在 `src/AiClient.cpp` 的白名单里）：`deepseek/deepseek-v4.1-flash`（默认）、`Qwen/Qwen3.8-Flash`、`z-ai/glm-5.3-flash`、`moonshotai/Kimi-K3`、`tencent/hy4-flash`、`inclusionai/ling-3.1-flash`、`minimax/minimax-m3.1-flash`、`meituan/LongCat-2.0`、`ornith/ornith-1.5-122b`；`gpt-5.x` / `claude-*` 需要 Pro 档，会直接回 `err` 事件；
@@ -244,10 +334,18 @@ pio device monitor -b 115200
 | `CAPTURE_QUIET_DNS` | 1 | 过滤系统连通性探测的域名 |
 | `CAPTURE_DEDUPE_MS` | 2500 | 同一条请求在该窗口内合并计数 |
 | `CAPTURE_LOG_CAPACITY` | 64 | 环形日志条数 |
+| `CAPTURE_PASS_THROUGH` | 1 | 非 iflytek 域名走 TCP 中继放行（见 §6「其它网站怎么办」）；编 `esp32-s3-napt` 时这些流量走 NAT，中继只做兜底 |
+| `CAPTURE_NAPT` | 由 `CONFIG_LWIP_*` 推出 | 只在 `esp32-s3-napt` 里为 1：DNS 只劫持 iflytek + `ip_napt_enable()` 真路由 |
+| `DNS_FORWARD_PORT` / `DNS_FORWARD_TIMEOUT_MS` | 5533 / 800 | NAPT 模式下转发上游查询的本地端口 / 等应答的超时（超时回 SERVFAIL） |
+| `RELAY_MAX_SESSIONS` / `RELAY_TASK_STACK` | 4 / 6144 | 并发中继条数 / 每条中继任务栈 |
+| `RELAY_IDLE_MS` / `RELAY_MAX_MS` | 20000 / 120000 | 空闲多久收尾 / 单条连接硬上限 |
+| `RELAY_CONNECT_TIMEOUT_MS` / `RELAY_MIN_FREE_HEAP` | 8000 / 16000 | 连真实服务器的超时 / 空闲堆低于此值拒绝新中继 |
 | `CAPTURE_SELFTEST` | 0 | 开机自检（见 §8） |
+| `SELFTEST_UPLINK_SSID` / `_PASS` | 注释掉 | 让自检自己配网（写进 NVS），用于无电脑时的 AI / 中继验证 |
+| `SELFTEST_KEEP_UPLINK` / `SELFTEST_WIFI_FIXTURE` | 0 / 0 | 保留自检写进去的上游凭据 / 是否跑「假 SSID 写入再删」这段 |
 | `CHAT_CAPACITY` / `CHAT_TEXT_MAX` / `CHAT_NAME_MAX` | 48 / 240 / 16 | 聊天室容量与单条长度（字节） |
 | `AI_API_HOST` / `AI_API_PATH` | `api.commandcode.ai` / `/provider/v1/chat/completions` | AI 代理的目标端点（OpenAI 兼容） |
-| `AI_API_KEY` | `""`（空） | 编译期兜底 key，**仓库里保持空**；实际 key 优先级：NVS（`/setup` 页填写）> `include/Secrets.h` > 这里 |
+| `AI_API_KEY` | `""`（空） | 编译期兜底 key，**仓库里保持空**；实际 key 优先级：NVS（`/setup` 页填写）> `include/Secrets.h` > 这里 > `-D AI_API_KEY=...`（`#ifndef` 保护，命令行可覆盖） |
 | `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | 默认模型（白名单见 `src/AiClient.cpp`） |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
@@ -255,7 +353,7 @@ pio device monitor -b 115200
 
 ## 8. 自检（没有客户端也能验证）
 
-把 `CAPTURE_SELFTEST` 置 1 重编，开机 2.5 s 后板子会用**自己的网络栈**连自己的两个门户：
+把 `CAPTURE_SELFTEST` 置 1 重编，开机 2.5 s 后板子会用**自己的网络栈**连自己的两个门户（下面是 `esp32-s3-n16r8` 的输出；`esp32-s3-napt` 见本节末尾）：
 
 ```
 [selftest] probing own portals (loopback through the soft AP)
@@ -278,30 +376,52 @@ pio device monitor -b 115200
 [selftest] done - open the dashboard to see the captured rows
 ```
 
-配好上游网络（或临时在 `Config.h` 里填 `SELFTEST_UPLINK_SSID` / `SELFTEST_UPLINK_PASS` 让自检自己配网）后，同一个自检会真的问一次模型：
+配好上游网络（或临时在 `Config.h` 里填 `SELFTEST_UPLINK_SSID` / `SELFTEST_UPLINK_PASS`，自检会直接把凭据写进 NVS 自己配网）后，同一个自检会真的问一次模型，并顺手验一遍中继放行：
 
 ```
-[selftest] uplink: joining "MY-2G-HOTSPOT" -> HTTP/1.1 200 OK
+[selftest] uplink: joining "MY-2G-HOTSPOT" -> saved
 [sta] connected ssid=MY-2G-HOTSPOT ip=192.168.1.57 rssi=-36
+[selftest] probing own portals over the uplink at 192.168.1.57
 [ai] heap free=90256 min=14352
 [ai] done deepseek/deepseek-v4.1-flash 100 bytes in 11508ms
 [selftest] ai: HTTP/1.1 200 OK in 13252ms, 720 bytes, events=16 text~300 think~263
+[pass] example.com:80 closed 931 bytes in 2617ms (active=0)
+[selftest] pass-http: HTTP/1.1 200 OK, 589 bytes, real-server=1        ← 真的从 example.com 拉到了页面
+[selftest] pass-tls: sni=example.com rc=0 TLSv1.2 TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256 in 2023ms,
+                     issuer=C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3   ← 真证书透传，没被 MITM
+[selftest] pass-guard: sni=192.168.4.1 rc=0 ... CN=IFLYTEK TRACE Demo Root CA  ← 连自己不会回环
+[selftest] pass: 2 new sessions, 5198 bytes relayed, active=0 denied=0
 ```
 
-一次跑通就说明 HTTP 解析、ClientHello 解析、mbedtls 服务端握手、请求解密、路由分发、表单解析、聊天室读写与 NVS 写入全链路正常，自检结束后会把测试用的 `selftest-fixture` 凭据删掉。默认关闭，避免污染演示日志。
+`esp32-s3-napt` 版自检会跳过所有 socket 探针（板子在这版连不上自己的地址），只报状态：
 
-> ⚠️ 自检会 `POST /api/wifi` 写入一条假凭据再 `forget`，**因此会清掉你之前存进 NVS 的上游网络**。演示前请先在 `/setup` 里重新填一次路由器密码。
+```
+[selftest] socket probes skipped: this build routes with lwIP NAPT
+[selftest] napt=1 uplink=connected/192.168.137.50 heap=103427 ai=****aB3d
+[selftest] relay slots=4 sessions=0 bytes=0 denied=0
+```
+
+三个开关都默认「不动你的东西」：
+
+- `SELFTEST_KEEP_UPLINK 1` → 自检写进去的上游凭据**保留**，方便接着从电脑打 STA IP；默认 `0` 会在结尾 `forgetSta()` 清掉；
+- `SELFTEST_WIFI_FIXTURE 1` → 才跑「写一条假 SSID 再删」这段；默认 `0`，**不会清掉你自己在 `/setup` 里存的上游网络**（早期版本没这个开关，踩过坑）；
+- `/api/aikey` 的存取测试只在 NVS 里没 key 时执行（key 来自 `Secrets.h` 时完全不碰 NVS）。
+
+一次跑通就说明 HTTP 解析、ClientHello 解析、mbedtls 服务端握手、请求解密、路由分发、表单解析、聊天室读写与 NVS 写入全链路正常。默认关闭，避免污染演示日志。
 
 ## 9. 代码结构
 
 ```
 include/Config.h        引脚、热点、端口、UI 几何、功能开关
 include/CaptureLog.h    环形日志（64 条，去重合并，互斥锁）
-include/DnsServer.h     UDP 53 通配应答 + 域名记录
+include/DnsServer.h     UDP 53 通配应答 + 域名记录（文件已改名 CaptureDns.h，见下方说明）
+include/CaptureDns.h    DNS 服务：默认通配劫持；`CAPTURE_NAPT=1` 时只劫持 iflytek、其余转发上游
+include/NaptState.h     运行期 NAPT 标志（屏上 `NAT` 徽标与 `/api/status` 的 `pass.napt`）
 include/NetManager.h    AP + STA 射频管理，NVS 存上游凭据，扫描与重连
 include/TlsHello.h      ClientHello 解析（SNI / ALPN / 密码套件 / JA3）
 include/TlsSniffer.h    TCP 443 / 853 嗅探，分发到门户或只记录
 include/TlsPortal.h     mbedtls 服务端，回放已读 ClientHello，读出明文请求
+include/RelayGateway.h  非 iflytek 域名的 TCP 中继（按 SNI/Host 拼真实服务器，TLS 端到端）
 include/HttpPortal.h    TCP 80 门户（读请求 + 表单体）
 include/PortalRoutes.h  :80 与 :443 共用的路由（页面 / JSON API / 配网）
 include/ConfigPage.h    设备配置页 + 图标模板
@@ -310,18 +430,22 @@ include/ChatPage.h      聊天室页面（轮询 /api/chat/<id>，textContent �
 include/AiPage.h        AI 对话页面（SSE 增量渲染、思考块、markdown-lite）
 include/AiClient.h      上游客户端：白名单模型、SSE 解析、reasoning/content 分流
 include/AiServer.h      /api/ai 的分块转发（ChunkSink 包 HTTP socket）
-include/AiKey.h         API key 来源：NVS → Secrets.h → Config.h（仓库里为空）
+include/AiKey.h         API key 来源：NVS → Secrets.h → Config.h → -D，并报告 source
 include/Secrets.example.h  Secrets.h 模板（真文件 gitignored）
 include/PortalPages.h   内嵌 HTML（捕获页 / 捕获面板 / 转义 / JSON 转义）
 include/TftUi.h         320×240 深色控制台 + 详情层 + 手势
 include/TouchInput.h    FT6336U 直读驱动 + 手势识别 + 3 点仿射校准（NVS）
 include/SelfTest.h      开机环路自检
-src/main.cpp            SoftAP、服务装配、core 0 上的四个任务
+src/main.cpp            SoftAP、NAPT 装配、core 0 上的四个任务
+src/idf_app.cpp         仅 `esp32-s3-napt` 用：Arduino-as-component 的 `app_main()`
+sdkconfig.defaults      `esp32-s3-napt` 的 Kconfig 基线（NAPT / PSRAM / PSK / 16 个 socket）
+partitions_napt.csv     `esp32-s3-napt` 的分区表（factory 6 MB + coredump），IDF builder 只认项目内文件
 tools/gen_certs.py      生成 CA + *.iflytek.com 证书 → include/PortalCerts.h
 tools/gen_certs_pio.py  PlatformIO 预构建钩子：证书缺失时自动生成（产物 gitignored）
 tools/preview_page.py   从 ConfigPage.cpp 抠出 HTML（带假数据）做离线预览
 tools/cdp_shot.py       用 Chrome DevTools 协议给真机页面截图（含 JS 执行）
 tools/serial_capture.py 抓串口日志（pyserial）
+tools/hotspot.ps1       用 Windows PowerShell 5.1 + WinRT 开 2.4 GHz 移动热点（做真机联调时给板子当上游）
 docs/config-page.png    配置页效果图（1100×960）
 docs/chat-page.png      聊天室效果图（真机 430×900）
 docs/ai-page.png        AI 对话效果图（真机 1100×1000，真实模型回答）
@@ -356,7 +480,9 @@ CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`
 | 校准后仍偏移 | 校准前先确认 `Wire.setTimeOut`/I2C 正常（串口有 `[touch] FT6336U ready, chip id 0x64`），三个校准点要尽量离得远；页脚显示 `CAL` 才说明校准生效 |
 | 连上热点但网页打不开 | 设备没用热点下发的 DNS，手工把 DNS 设为 `192.168.4.1` |
 | 配置页里扫描不到网络 | 扫描是单射频分时操作，连热点期间会短暂影响自身链路，属正常；路由器若是 5 GHz-only 则扫不到，换 2.4 GHz SSID |
-| 配好上游后手机还是上不了网 | 预期行为：固件没编 lwIP NAT（见 §6「板子自己能不能上网」），热点只用于看门户与劫持演示 |
+| 配好上游后手机还是上不了网 | 默认 env 没有 NAT（见 §6「板子自己能不能上网」），热点只用于看门户与劫持演示；要真上网请编 `esp32-s3-napt` |
+| 编 `esp32-s3-napt` 报 `undefined reference to start_ssl_client` | `sdkconfig.defaults` 里的 `CONFIG_MBEDTLS_PSK_MODES` 没生效：删掉 `sdkconfig.esp32-s3-napt` 再编（PlatformIO 不会因为 defaults 变了就重建它） |
+| 编 napt 版后 `/api/status` 里 `pass.napt` 还是 `false` | 串口会打 `[napt] AP netif not ready ...`：等 STA 连上（走 `/setup` 配网）后会自己重试并打印 `[napt] routing 192.168.4.1/<mask ...> -> uplink is on` |
 | 配网提示「还没连上」 | 密码错、信号弱或路由器拒绝：串口会打 `[sta] connect failed ...` 与重试计数，改密码后再存一次即可 |
 | 浏览器报 `ERR_CERT_AUTHORITY_INVALID` | 预期行为：没装 CA 的样子，装了才会走明文分支 |
 | 装了 CA 仍只有 TLS 行、没有 `*` 的 HTTP 行 | 客户端坚持 TLS 1.3，或开了 QUIC/HTTP3；关掉浏览器 QUIC 再试 |
@@ -368,6 +494,9 @@ CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`
 | 聊天室消息重启就没了 | 设计如此：只存 RAM，48 条环形 |
 | 聊天室/配置页右侧被切掉 | 用手机浏览器打开；桌面窗口过窄时页头会隐藏「看板」入口 |
 | 打开 `https://…/chat` 被跳到 `http://192.168.4.1/chat` | 设计如此：聊天室与 AI 页只在 HTTP 提供，`302` 是正常的 |
+| 其它网站打不开、一直转圈 | 上游 WiFi 没连（`/setup` 配 2.4 GHz 路由）、或路由只有 5 GHz；空口分时下大页面本来就慢 |
+| 看视频卡成幻灯片 | 中继实测约 48 KB/s（单射频分时），只适合网页/图片；视频请用真路由器 |
+| 屏上 `PASS` 行很多、日志被刷满 | 放行请求也记一条（绿色 `PASS`），`CAPTURE_LOG_CAPACITY` 是 64 条环形；长按列表空白处清空 |
 
 错误码速查：`-0x7280`（`MBEDTLS_ERR_SSL_WANT_READ`，正常轮询）、`-0x2700`（`X509_CERT_VERIFY_FAILED`，客户端不信任证书）、`-0x7780`（`FATAL_ALERT_MESSAGE`，对端发了 alert）。
 
@@ -378,7 +507,10 @@ CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`
 - ClientHello 缓冲 4 KB，个别带超大 post-quantum key share 的浏览器可能被截断。
 - 不处理 UDP 443（QUIC）、不做 DoH 解密、不转发真实站点内容。
 - 只解析 HTTP/1.1 请求行；ALPN 被刻意限制在 `http/1.1`，避免 h2 帧解析。
-- **不做 NAT**：AP 客户端不能借板子上网（Arduino 预编译 core 未开 `CONFIG_LWIP_IP_FORWARD`），只有板子自身能通过 STA 侧联网。
+- **默认 env 不做 NAT**：AP 客户端不能借板子上网（Arduino 预编译 core 未开 `CONFIG_LWIP_IP_FORWARD`）；放行靠用户态 TCP 中继，见下一条。要真路由请编 §3 里的 `esp32-s3-napt`。
+- `esp32-s3-napt` 有 NAT，但**放行流量不再终结在板子上**：屏上只显示 `NAT` 徽标，看不到那些站点的 SNI / Host（只有 `iflytek` 走的门户还完整可见）。两者都要就别开 NAPT，或用 `esp_wifi_set_promiscuous` 自己抓帧。
+- 中继是**单射频分时**：AP 与 STA 共用 2.4 GHz，实测 1 MB 静态文件约 48 KB/s（≈0.4 Mbps），并发 4 条、空闲 20 s 收尾；够开网页与图片，**看不了视频**，也不适合大文件下载。（`esp32-s3-napt` 走 NAT 后不受这条限制）
+- 中继只做明文 TCP 搬运：不缓存、不压缩、不改内容；QUIC/HTTP3（UDP 443）的连接不会被中继，浏览器会自动降级到 TCP 443。
 - 配网扫描是阻塞操作（1–3 s），期间门户会短暂停摆；扫描结果不缓存，每次都要重新扫。
 - `/api/ai` 是**同步**转发：一次提问会占住 `http` 任务直到上游答完或超时（最长 75 s），期间其它面板/聊天请求排队；要并发得改成独立任务 + 队列。
 - 聊天室与 AI 页面**只在 `:80` 提供**，`:443` 上对这几个路径只回 `302`，不做 TLS 版的流式转发。

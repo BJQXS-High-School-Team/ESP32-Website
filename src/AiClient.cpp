@@ -113,17 +113,6 @@ bool scanJsonString(const String& blob, const char* key, String& out) {
   }
 }
 
-int readByte(WiFiClientSecure& client, String& line) {
-  while (client.available() > 0) {
-    const int c = client.read();
-    if (c < 0) break;
-    if (c == '\n') return 1;
-    if (c != '\r' && line.length() < 8192) line += static_cast<char>(c);
-    return 0;
-  }
-  return -1;
-}
-
 // Reads one CRLF-terminated line; returns false on idle timeout / disconnect.
 bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
   line = "";

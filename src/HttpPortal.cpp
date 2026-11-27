@@ -4,7 +4,9 @@
 
 #include "Config.h"
 #include "AiServer.h"
+#include "PortalPages.h"
 #include "PortalRoutes.h"
+#include "RelayGateway.h"
 
 namespace {
 
@@ -58,6 +60,24 @@ bool isProbe(const String& path) {
 bool isAdminPath(const String& path) {
   return path.startsWith("/api/") || path.startsWith("/ca.crt") || path == "/favicon.ico" ||
          path == "/favicon.svg";
+}
+
+// Hosts that belong to the demo: the device itself (dashboard, config, chat,
+// AI) and the iflytek spoof. Everything else is relayed to the real server.
+bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
+  if (host.isEmpty()) return true;
+  String h = host;
+  h.toLowerCase();
+  h.trim();
+  if (h == "localhost" || h == apIp || h.startsWith("192.168.4.")) return true;
+  // Also reachable from the LAN side over the STA address, which is handy when
+  // the board is joined to a normal network and a desktop wants the dashboard.
+  const String staIp = WiFi.localIP().toString();
+  if (staIp != "0.0.0.0" && h == staIp) return true;
+  String s = ssid;
+  s.toLowerCase();
+  if (!s.isEmpty() && h == s) return true;
+  return PortalPages::isIflytekHost(h);
 }
 
 void sendResponse(WiFiClient& client, int code, const char* reason, const char* contentType,
@@ -235,17 +255,47 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   if (path.isEmpty()) path = "/";
 
   const String agent = headerValue(request, "User-Agent");
+
+  // Host may carry a port suffix ("example.com:8080"), which lwIP will not
+  // resolve; the relay needs the bare name.
+  String relayHost = host;
+  const int hostColon = relayHost.indexOf(':');
+  if (hostColon > 0) relayHost = relayHost.substring(0, hostColon);
+  relayHost.trim();
+
+#if CAPTURE_PASS_THROUGH
+  // Captive-portal probes stay local even when they are aimed at a real host:
+  // answering them is what pops the "sign in to network" sheet on a phone.
+  const bool passThrough =
+      !isProbe(path) && !isDeviceHost(relayHost, WiFi.softAPIP().toString(), ssid_);
+#else
+  const bool passThrough = false;
+#endif
+
+  if (log_ != nullptr && !passThrough && !isAdminPath(path)) {
+    const String info = String(method) + " " + path;
+    log_->add(CAP_HTTP, host, client.remoteIP().toString(), HTTP_PORT, info,
+              static_cast<uint16_t>(length));
+  }
+
+  if (passThrough) {
+    // Whatever we read to find the Host header is the preload; the rest of the
+    // stream is spliced byte for byte.
+    if (RelayGateway::pass(client, relayHost, HTTP_PORT, reinterpret_cast<const uint8_t*>(request),
+                           static_cast<size_t>(length))) {
+      return;  // ownership moved to the relay worker
+    }
+    sendResponse(client, 503, "Service Unavailable", "text/plain",
+                 "pass-through busy, try again in a moment");
+    client.stop();
+    return;
+  }
+
   // The AI call carries a transcript, so it needs a bigger body than the config
   // form (which is capped at 512 bytes).
   const bool aiCall = path == "/api/ai";
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
                                   aiCall ? 4096 : 512);
-
-  if (log_ != nullptr && !isAdminPath(path)) {
-    String info = String(method) + " " + path;
-    log_->add(CAP_HTTP, host, client.remoteIP().toString(), HTTP_PORT, info,
-              static_cast<uint16_t>(length));
-  }
 
   route(client, String(method), path, host, agent, body);
   client.stop();

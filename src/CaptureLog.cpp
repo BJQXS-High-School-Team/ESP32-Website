@@ -32,7 +32,7 @@ void CaptureLog::begin() {
 }
 
 void CaptureLog::add(CaptureKind kind, const String& host, const String& peer, uint16_t port,
-                     const String& info, uint16_t bytes, bool decrypted) {
+                     const String& info, uint16_t bytes, bool decrypted, bool relayed) {
   if (mutex_ == nullptr) return;
   if (xSemaphoreTake(mutex_, portMAX_DELAY) != pdTRUE) return;
 
@@ -47,6 +47,7 @@ void CaptureLog::add(CaptureKind kind, const String& host, const String& peer, u
     default: break;
   }
   if (decrypted) stats_.portal++;
+  if (relayed) stats_.relay++;
   stats_.bytes += bytes;
 
   // Collapse repeated lookups/requests from the same peer/host into one row so
@@ -61,6 +62,7 @@ void CaptureLog::add(CaptureKind kind, const String& host, const String& peer, u
       newest.lastMs = now;
       newest.bytes = bytes;
       newest.decrypted = newest.decrypted || decrypted;
+      newest.relayed = newest.relayed || relayed;
       copyField(newest.info, sizeof(newest.info), info);
       version_++;
       xSemaphoreGive(mutex_);
@@ -80,6 +82,7 @@ void CaptureLog::add(CaptureKind kind, const String& host, const String& peer, u
   e.bytes = bytes;
   e.iflytek = isIflytek;
   e.decrypted = decrypted;
+  e.relayed = relayed;
   copyField(e.host, sizeof(e.host), host);
   copyField(e.peer, sizeof(e.peer), peer);
   copyField(e.info, sizeof(e.info), info);

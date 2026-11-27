@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "Config.h"
+#include "PortalPages.h"
+#include "RelayGateway.h"
 #include "TlsHello.h"
 
 namespace {
@@ -25,6 +27,22 @@ String composeInfo(const TlsHello& hello, bool dot) {
 #endif
   if (dot) info += F(" (DoT)");
   return info;
+}
+
+// A ClientHello may carry a literal IP as SNI (that is what a client does when
+// it connects to an address). Relaying such a target would bounce straight back
+// into this sniffer, so those are never handed to the relay.
+bool ipLiteral(const char* text) {
+  bool digit = false;
+  for (const char* p = text; *p != '\0'; ++p) {
+    if (*p >= '0' && *p <= '9') {
+      digit = true;
+      continue;
+    }
+    if (*p == '.' || *p == ':') continue;
+    return false;
+  }
+  return digit;
 }
 
 }  // namespace
@@ -127,6 +145,20 @@ void TlsSniffer::handle(WiFiClient& client, uint16_t port) {
     log_->add(port == DOT_PORT ? CAP_DOT : CAP_TLS, "<unknown>", peer, port, info,
               static_cast<uint16_t>(total));
   }
+
+#if CAPTURE_PASS_THROUGH
+  // Anything that is not the iflytek demo is spliced to the real server. The
+  // SNI is only used to pick the destination: the connection stays end-to-end,
+  // so the client still sees the genuine certificate chain.
+  if (hello.valid && hello.sni[0] != '\0' && !ipLiteral(hello.sni) &&
+      !PortalPages::isIflytekHost(String(hello.sni))) {
+    const String target(hello.sni);
+    if (RelayGateway::pass(client, target, port, buffer_, total)) return;
+    Serial.printf("[pass] %s:%u relay refused\n", target.c_str(), port);
+    client.stop();
+    return;
+  }
+#endif
 
 #if CAPTURE_TLS_PORTAL
   if (port == TLS_PORT && portal_ != nullptr && portal_->ready()) {

@@ -222,7 +222,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
       Math.round((status.heap.min || 0) / 1024) + ' KB';
     $('tCap').textContent = (cap.dns || 0) + ' / ' + (cap.tls || 0) + ' / ' + (cap.http || 0);
     var ai = status.ai || {};
-    $('keyState').textContent = ai.ready ? (ai.key || '已设置') : '未设置';
+    $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';
     if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;
   }
 

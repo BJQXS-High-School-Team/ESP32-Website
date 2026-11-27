@@ -1,0 +1,48 @@
+# IFLYTEK TRACE - ESP-IDF base config for the `esp32-s3-napt` env.
+# PlatformIO's plain Arduino env links a *prebuilt* liblwip.a, and that build
+# has CONFIG_LWIP_IP_FORWARD=n, so the board can never route AP clients.
+# With framework = arduino, espidf the same sources are compiled by ESP-IDF and
+# lwIP is rebuilt from source here, which is what turns NAPT on.
+
+CONFIG_IDF_TARGET="esp32s3"
+
+# ---- 16 MB QIO flash + 8 MB octal PSRAM (ESP32-S3 N16R8) ----
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# ESP-IDF 4.4 still gates S3 PSRAM behind the chip-specific symbol
+# (it `select`s the generic CONFIG_SPIRAM). Writing CONFIG_SPIRAM=y alone is
+# silently ignored and leaves PSRAM off.
+CONFIG_ESP32S3_SPIRAM_SUPPORT=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# ---- console on the native USB-Serial-JTAG (the only port on this board) ----
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# ---- Arduino components want a 1 kHz tick ----
+CONFIG_FREERTOS_HZ=1000
+
+# ---- arduino-esp32's ssl_client.cpp only compiles with PSK exchange modes on
+# ---- (checked via MBEDTLS_KEY_EXCHANGE_SOME_PSK_ENABLED); the prebuilt SDK
+# ---- has them, our from-source build needs them spelled out.
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_DHE_PSK=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDHE_PSK=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_RSA_PSK=y
+
+# ---- the whole point of this env: route AP clients onto the STA uplink ----
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+# Kconfig range is 1..16 in IDF 4.4, anything larger is dropped silently.
+CONFIG_LWIP_MAX_SOCKETS=16
+# 8 * MSS: the portal/AI/relay sockets move more than the 5.7 KB default.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11680
+CONFIG_LWIP_TCP_WND_DEFAULT=11680
+
+# ---- headroom for the relay/AI stacks and a bit more speed ----
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

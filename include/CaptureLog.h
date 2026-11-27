@@ -23,6 +23,7 @@ struct CaptureEvent {
   uint16_t bytes = 0;
   bool iflytek = false;
   bool decrypted = false;
+  bool relayed = false;  // spliced to the real server (pass-through, not stopped)
   char host[72] = {0};
   char peer[18] = {0};
   char info[128] = {0};
@@ -34,6 +35,7 @@ struct CaptureStats {
   uint32_t http = 0;
   uint32_t dot = 0;
   uint32_t portal = 0;
+  uint32_t relay = 0;  // sessions spliced to the real server (pass-through)
   uint32_t bytes = 0;
 };
 
@@ -45,7 +47,7 @@ class CaptureLog {
   void begin();
 
   void add(CaptureKind kind, const String& host, const String& peer, uint16_t port,
-           const String& info, uint16_t bytes, bool decrypted = false);
+           const String& info, uint16_t bytes, bool decrypted = false, bool relayed = false);
 
   size_t snapshot(CaptureEvent* out, size_t max) const;
   CaptureStats stats() const;

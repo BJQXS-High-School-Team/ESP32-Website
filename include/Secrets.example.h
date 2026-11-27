@@ -8,5 +8,9 @@
 //
 // You can also skip this file entirely and paste the key into the device config
 // page (/setup) - it is stored in NVS and overrides this compile-time default.
+//
+// Third option, no extra file: append -DAI_API_KEY=\"user_...\" to build_flags in
+// platformio.ini. Config.h guards its empty default with #ifndef, so the flag
+// wins. /api/status reports which source is in use as ai.source.
 
 #define SECRET_AI_API_KEY "user_REPLACE_WITH_YOUR_OWN_KEY"

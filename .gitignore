@@ -16,6 +16,16 @@ tests/host/hello.bin
 certs/
 include/PortalCerts.h
 
+# ESP-IDF generates the resolved Kconfig per env from sdkconfig.defaults.
+sdkconfig
+sdkconfig.esp32-s3-napt
+sdkconfig.old
+dependencies.lock
+
+# ...and the Arduino-as-component glue CMakeLists are regenerated on every build.
+CMakeLists.txt
+src/CMakeLists.txt
+
 # Personal / secret overrides: the AI key lives here, not in the repository.
 include/Secrets.h
 

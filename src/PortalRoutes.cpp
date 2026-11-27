@@ -8,8 +8,10 @@
 #include "ChatPage.h"
 #include "ChatStore.h"
 #include "ConfigPage.h"
+#include "NaptState.h"
 #include "PortalCerts.h"
 #include "PortalPages.h"
+#include "RelayGateway.h"
 
 namespace {
 
@@ -38,7 +40,7 @@ String jsonString(const String& text) {
 String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
   const CaptureStats stats = log != nullptr ? log->stats() : CaptureStats{};
   String json;
-  json.reserve(420);
+  json.reserve(560);
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
   json += F(",\"ap\":{\"ssid\":\"");
@@ -72,15 +74,31 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += String(static_cast<unsigned>(stats.http));
   json += F(",\"dot\":");
   json += String(static_cast<unsigned>(stats.dot));
+  json += F(",\"relay\":");
+  json += String(static_cast<unsigned>(stats.relay));
   json += F(",\"bytes\":");
   json += String(static_cast<unsigned long>(stats.bytes));
+  json += F("},\"pass\":{\"active\":");
+  json += String(static_cast<unsigned>(RelayGateway::activeCount()));
+  json += F(",\"sessions\":");
+  json += String(static_cast<unsigned>(RelayGateway::sessionCount()));
+  json += F(",\"bytes\":");
+  json += String(static_cast<unsigned long>(RelayGateway::byteCount()));
+  json += F(",\"denied\":");
+  json += String(static_cast<unsigned>(RelayGateway::deniedCount()));
+  json += F(",\"enabled\":");
+  json += CAPTURE_PASS_THROUGH ? F("true") : F("false");
+  json += F(",\"napt\":");
+  json += NaptState::enabled() ? F("true") : F("false");
   json += F("},\"ai\":{\"model\":\"");
   json += jsonString(String(AI_MODEL_DEFAULT));
   json += F("\",\"key\":\"");
   json += AiKey::masked();
   json += F("\",\"ready\":");
   json += AiKey::present() ? F("true") : F("false");
-  json += F("}}");
+  json += F(",\"source\":\"");
+  json += AiKey::source();
+  json += F("\"}}");
   return json;
 }
 

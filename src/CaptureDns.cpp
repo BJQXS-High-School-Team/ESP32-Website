@@ -1,6 +1,7 @@
-#include "DnsServer.h"
+#include "CaptureDns.h"
 
 #include <WiFi.h>
+#include <ctype.h>
 #include <string.h>
 
 #include "Config.h"
@@ -19,7 +20,11 @@ void write16(uint8_t* p, uint16_t value) {
 void DnsServer::begin(CaptureLog* log) {
   log_ = log;
   udp_.begin(DNS_PORT);
-  Serial.printf("[dns] wildcard responder on udp/%u\n", DNS_PORT);
+  if (CAPTURE_NAPT) {
+    Serial.printf("[dns] hijack iflytek only, forward the rest upstream on udp/%u\n", DNS_PORT);
+  } else {
+    Serial.printf("[dns] wildcard responder on udp/%u\n", DNS_PORT);
+  }
 }
 
 void DnsServer::poll() {
@@ -48,6 +53,42 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
   const uint16_t qclass = read16(packet + offset + 2);
   const size_t questionEnd = offset + 4;
   if (questionEnd > length) return;
+
+  // NAPT mode: clients really browse, so only the iflytek names may land on the
+  // board. Everything else is answered by the upstream resolver, verbatim.
+  if (CAPTURE_NAPT && !isHijackHost(qname)) {
+    size_t outLength = 0;
+    if (forward(packet, length, outLength)) {
+      udp_.beginPacket(peer, peerPort);
+      udp_.write(fwdReply_, outLength);
+      udp_.endPacket();
+      if (log_ != nullptr && (qtype == 1 || qtype == 28) && !isQuietHost(qname)) {
+        log_->add(CAP_DNS, String(qname), peer.toString(), DNS_PORT, "resolved upstream", 0);
+      }
+      Serial.printf("[dns] %s type=%u -> upstream %u bytes\n", qname, qtype,
+                    static_cast<unsigned>(outLength));
+      return;
+    }
+    // Upstream is silent: answer SERVFAIL instead of a wrong address.
+    memcpy(response_, packet, 12);
+    response_[2] = 0x81;  // QR=1, RD=1
+    response_[3] = 0x82;  // RA=1, RCODE=2 SERVFAIL
+    write16(response_ + 4, 1);
+    write16(response_ + 6, 0);
+    write16(response_ + 8, 0);
+    write16(response_ + 10, 0);
+    size_t failOut = 12;
+    const size_t failQuestion = questionEnd - 12;
+    if (failOut + failQuestion <= sizeof(response_)) {
+      memcpy(response_ + failOut, packet + 12, failQuestion);
+      failOut += failQuestion;
+      udp_.beginPacket(peer, peerPort);
+      udp_.write(response_, failOut);
+      udp_.endPacket();
+    }
+    Serial.printf("[dns] %s type=%u upstream silent -> SERVFAIL\n", qname, qtype);
+    return;
+  }
 
   // ---- build the reply ----------------------------------------------------
   memcpy(response_, packet, 12);
@@ -169,4 +210,52 @@ bool DnsServer::isQuietHost(const char* name) {
   if (n > 0 && name[0] == '_') return true;  // service discovery
   return false;
 #endif
+}
+
+bool DnsServer::isHijackHost(const char* name) {
+  // Same rule as PortalRoutes/PortalPages::isIflytekHost: any name that carries
+  // "iflytek" belongs to the demo, everything else must reach the real server.
+  if (name == nullptr || name[0] == '\0') return false;
+  static const char kNeedle[] = "iflytek";
+  const size_t needleLen = sizeof(kNeedle) - 1;
+  for (const char* p = name; *p != '\0'; ++p) {
+    size_t i = 0;
+    while (i < needleLen && p[i] != '\0' && tolower(static_cast<unsigned char>(p[i])) == kNeedle[i]) ++i;
+    if (i == needleLen) return true;
+  }
+  return false;
+}
+
+bool DnsServer::forward(const uint8_t* packet, size_t length, size_t& outLength) {
+  outLength = 0;
+  // Resolver learned from the uplink's DHCP, with a public fallback so the demo
+  // still resolves when the router hands out nothing useful.
+  IPAddress upstream = WiFi.dnsIP(0);
+  if (static_cast<uint32_t>(upstream) == 0) upstream = IPAddress(223, 5, 5, 5);
+
+  if (!fwdReady_) {
+    fwd_.begin(DNS_FORWARD_PORT);
+    fwdReady_ = true;
+  }
+
+  if (fwd_.beginPacket(upstream, DNS_PORT) == 0) return false;
+  fwd_.write(packet, length);
+  if (fwd_.endPacket() == 0) return false;
+
+  const uint32_t deadline = millis() + DNS_FORWARD_TIMEOUT_MS;
+  while (static_cast<int32_t>(millis() - deadline) < 0) {
+    const int available = fwd_.parsePacket();
+    if (available <= 0) {
+      delay(4);
+      continue;
+    }
+    const int got = fwd_.read(fwdReply_, sizeof(fwdReply_));
+    if (got < 12) continue;
+    const bool isResponse = (fwdReply_[2] & 0x80) != 0;
+    const bool sameId = fwdReply_[0] == packet[0] && fwdReply_[1] == packet[1];
+    if (!isResponse || !sameId) continue;  // somebody else's late answer
+    outLength = static_cast<size_t>(got);
+    return true;
+  }
+  return false;
 }
