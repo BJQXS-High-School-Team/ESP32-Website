@@ -306,5 +306,8 @@ bool PortalPages::isIflytekHost(const String& host) {
   name.toLowerCase();
   const int colon = name.indexOf(':');
   if (colon >= 0) name = name.substring(0, colon);
-  return name.indexOf("iflytek") >= 0;
+  while (name.endsWith(".")) name.remove(name.length() - 1);  // "www.iflytek.com."
+  // Exactly one name is hijacked. Other iflytek names (mail./sso./apex/…) keep
+  // their real address and are pass-through, so the demo stays out of their way.
+  return name == F("www.iflytek.com");
 }

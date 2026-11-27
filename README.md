@@ -25,9 +25,9 @@
 | HTTP/3（QUIC，UDP 443） | ❌ | 固件不处理 UDP 443，浏览器会回落到 TCP |
 | 证书固定（pinning）的 App | ❌ | 会直接握手失败，只能在日志里看到失败 |
 | 装 CA 后的正文/表单内容 | ❌ | 只读第一行请求头，不做完整代理与内容解密 |
-| 其它网站的访问（放行） | ⚠️ 只看到目的地 | 默认 env：非 `iflytek` 域名走 TCP 中继原样透传，屏上记一条绿色 `PASS`；`esp32-s3-napt` env：NAPT 直接路由，屏上只显示 `NAT`，看不到逐条目的地。两者都不解密内容 |
+| 其它网站的访问（放行） | ⚠️ 只看到目的地 | 默认 env：其余域名（含 `mail.`、`sso.` 等 iflytek 同名域）走 TCP 中继原样透传，屏上记一条绿色 `PASS`；`esp32-s3-napt` env：NAPT 直接路由，屏上只显示 `NAT`，看不到逐条目的地。两者都不解密内容 |
 
-设计目标是**演示 DNS 劫持 + 请求可视化**：`iflytek` 域名（HTTP 与 HTTPS 都算）落到板子上被记录，并回设备配置页（见 §6）；访问板子自己的地址得到面板/配置/聊天/AI；**其余网站全部放行**，由板子按 Host/SNI 中继到真实服务器，见 §6「其它网站怎么办」。
+设计目标是**演示 DNS 劫持 + 请求可视化**：只有 `www.iflytek.com`（HTTP 与 HTTPS 都算）落到板子上被记录并回设备配置页（见 §6），同域的 `mail.` / `sso.` / apex 等名字照旧走真实服务器；访问板子自己的地址得到面板/配置/聊天/AI；**其余网站全部放行**，由板子按 Host/SNI 中继到真实服务器，见 §6「其它网站怎么办」。
 
 ## 2. 接线
 
@@ -88,7 +88,7 @@ pio device monitor -b 115200
 
 ### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
 
-| env | framework | AP 下的客户端能否借板上网 | 除 `iflytek` 外的流量 |
+| env | framework | AP 下的客户端能否借板上网 | 除 `www.iflytek.com` 外的流量 |
 | --- | --- | --- | --- |
 | `esp32-s3-n16r8` | `arduino`（PlatformIO 预编译 IDF 库） | 不能：`liblwip.a` 里没开 `CONFIG_LWIP_IP_FORWARD` | 用户态 **TCP 中继**（`RelayGateway`），屏上记 `PASS` |
 | `esp32-s3-napt` | `arduino, espidf`（IDF **4.4.7** 从源码编 lwIP） | **能**：`CONFIG_LWIP_IP_FORWARD=y` + `CONFIG_LWIP_IPV4_NAPT=y` | 客户端按真实 IP **直连**，板子只做 NAT，屏上显示 `NAT` |
@@ -100,8 +100,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 两套环境共用同一份 `src/`，差别只有 `include/Config.h` 里由 `CONFIG_LWIP_*` 推出来的 `CAPTURE_NAPT`：
 
-- `CAPTURE_NAPT=1` 时：DNS 只劫持含 `iflytek` 的名字，其余原包转发给上游解析器并原样回吐（`src/CaptureDns.cpp` 的 `forward()`）；`main.cpp` 在 AP netif 上 `ip_napt_enable()`，屏上状态栏出现绿色 `NAT`，`/api/status` 的 `pass.napt` 变成 `true`。
-- `CAPTURE_NAPT=0`（默认 env）时：DNS 通配劫持全部 A 记录，非 `iflytek` 流量走 TCP 中继。
+- `CAPTURE_NAPT=1` 时：DNS 只劫持 `www.iflytek.com`，其余名字原包转发给上游解析器并原样回吐（`src/CaptureDns.cpp` 的 `forward()`）；`main.cpp` 在 AP netif 上 `ip_napt_enable()`，屏上状态栏出现绿色 `NAT`，`/api/status` 的 `pass.napt` 变成 `true`。
+- `CAPTURE_NAPT=0`（默认 env）时：DNS 通配劫持全部 A 记录，非 `www.iflytek.com` 的流量走 TCP 中继（对端看到的是真证书）。
 
 踩过的坑，改 `sdkconfig.defaults` 时注意：
 
@@ -119,7 +119,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 2. **连热点**：`IFLYTEK-DEMO` / 密码 `iflytek123`（2.4 GHz，最多 4 台）。
    - 热点 DHCP 下发的 DNS 就是 `192.168.4.1`，连上即生效；个别设备不认，手工把 DNS 设成 `192.168.4.1`。
 3. **在被测设备上打开** `https://www.iflytek.com`：
-   - 屏上立刻出现 `DNS www.iflytek.com`（命中 `iflytek` 关键字，域名显示为琥珀色）；
+   - 屏上立刻出现 `DNS www.iflytek.com`（命中劫持名单，域名显示为琥珀色）；
    - 紧跟着一条 `TLS` 行：`sni=www.iflytek.com TLS1.2 ECDHE-...-AES128-GCM alpn=http/1.1 ja3=...`；
    - 浏览器随后报证书错误，因为用的是自签 CA。**这一步已经证明劫持成功**。
 4. （可选）**装 CA 看明文**：在被测设备上访问 `http://192.168.4.1/ca.crt` 下载根证书并装成受信任的 CA：
@@ -168,7 +168,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | 长按**顶栏**（y < 24） | 进入 3 点触摸校准（跟着三个校准环各点一次） |
 | 长按**状态行**（24 ≤ y < 42） | 手动循环 8 种 `SWAP/FLIP` 组合，`MAP S1 X1 Y0 → … → S0 X0 Y0`；会清掉已存校准 |
 | 长按**页脚**（y ≥ 227） | 切换屏幕颜色反相（换屏批次时现场救急） |
-| 点任一统计块 | 切换「只看 iflytek」过滤 |
+| 点任一统计块 | 切换「只看 `www.iflytek.com`」过滤 |
 
 ### 触摸校准：3 点仿射（推荐）
 
@@ -213,7 +213,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | --- | --- |
 | `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/setup` |
 | `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，页脚同样带 `/chat`、`/ai` 链接） |
-| **Host 含 `iflytek`** 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
+| Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |
 | `/api/chat` | `GET` 全量 / `POST` 表单 `name` + `text` 发消息（仅 HTTP） |
 | `/api/chat/<id>` | `GET` 增量拉取（`id` 之后的新消息），前端 1.2 s 轮询用（仅 HTTP） |
@@ -243,7 +243,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 设备表格显示热点地址、已连客户端、上游 IP/信号、已保存网络、空闲堆/最低堆、捕获计数，底部直链捕获面板、`/ca.crt`、`/api/status`；
 - 凭据存在 NVS 命名空间 `netcfg`（键 `ssid` / `pass`），掉电保留、开机自动重连；改完不用重启，`NetManager` 会断开旧链路重连；
 - 三个占位符 `@@SSID@@` / `@@IP@@` 在响应时替换成热点名与热点 IP；页面里的 `fetch` 用 `location.origin` 拼绝对地址，HTTP 与 HTTPS 两条路径都能用；
-- 只要 Host 里带 `iflytek`（`www.iflytek.com`、`login.iflytek.com`、`iflytek.com:8443` 都算），HTTP 与 HTTPS 都会命中；
+- **只有 `www.iflytek.com` 命中**（大小写不敏感、容忍结尾的根点）。`login.iflytek.com`、`mail.iflytek.com`、裸域 `iflytek.com` 一律放行到真实服务器，不会被这套 demo 接管；
 - 改页面：直接编辑 `kTemplate` 里的 HTML → `pio run -t upload`；
 - 想在电脑上先看效果：`python tools/preview_page.py` 会从 C++ 源码里把 HTML 抠出来、注入一份假的 `/api/status` 数据，写成 `docs/config-page.html`（截图见 `docs/config-page.png`）。
 
@@ -257,14 +257,14 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ### 其它网站怎么办：默认全部放行
 
-只有 `iflytek` 域名被劫持到板子里；**其余网站全部放行**，两条实现路径按 env 自动切换：
+只有 `www.iflytek.com` 被劫持到板子里；**其余网站全部放行**，两条实现路径按 env 自动切换：
 
 **A. `esp32-s3-napt`：真路由（推荐，速度是 Wi-Fi 级的）**
 
-- DNS 只把含 `iflytek` 的名字答成 `192.168.4.1`，其余查询原样转发给上游解析器（`WiFi.dnsIP(0)`，拿不到时回落 `223.5.5.5`），把上游应答一字不改回吐给客户端——所以客户端拿到的是**真实 IP**；
+- DNS 只把 `www.iflytek.com` 答成 `192.168.4.1`，其余查询原样转发给上游解析器（`WiFi.dnsIP(0)`，拿不到时回落 `223.5.5.5`），把上游应答一字不改回吐给客户端——所以客户端拿到的是**真实 IP**；
 - 板子在 AP netif 上 `ip_napt_enable()`，源地址改写后从 STA 侧发出，回包再改回来；客户端看到的是「连热点就能上网」；
 - 屏幕状态栏中间显示绿色 **`NAT`**，`/api/status` 里 `pass.napt=true`；
-- **代价：放行流量不再终结在板子上，屏上就看不到它们的 SNI / Host**。要同时保留可视性，只能对 `iflytek` 继续留门户（现在的做法），或者上 `esp_wifi_set_promiscuous` 抓帧自己解。
+- **代价：放行流量不再终结在板子上，屏上就看不到它们的 SNI / Host**。要同时保留可视性，只能对 `www.iflytek.com` 继续留门户（现在的做法），或者上 `esp_wifi_set_promiscuous` 抓帧自己解。
 
 **B. `esp32-s3-n16r8`：用户态中继（默认，能看能记）**
 
@@ -287,14 +287,32 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ### NAPT 版（`esp32-s3-napt`）实测记录
 
-- 编译：RAM 44.5%（145 656 / 327 680）、Flash 16.9%（1 060 733 / 6 291 456）；启动日志 `[napt] routing 192.168.4.1/<mask 255.255.255.0> -> uplink is on (lwIP NAT, no relay)`、`[dns] hijack iflytek only, forward the rest upstream on udp/53`；
-- **DNS 分流**（电脑在 `ESP32-LINK` 热点侧，直接 `Resolve-DnsName -Server 192.168.137.50`）：
-  - `www.iflytek.com` → `192.168.4.1`（仍劫持到板子）
-  - `example.com` → `172.67.192.100`（真实 Cloudflare 地址）
-  - `www.baidu.com` → `CNAME www.a.shifen.com` + `110.242.70.57 / 110.242.69.21`（真实）
-- **门户**（从 STA 侧打进来，和 AP 客户端走同一套 `HttpPortal`）：`/`（`Host: www.iflytek.com`）`200 / 14 628 B`、`/setup` `200`、`/chat` `200`、`/ai` `200`、`/api/log` `200`、`/ca.crt` `200`；
+- 编译：RAM 44.5%（145 656 / 327 680）、Flash 16.9%（1 061 216 / 6 291 456）；启动日志 `[napt] routing 192.168.4.1/<mask 255.255.255.0> -> uplink is on (lwIP NAT, no relay)`、`[dns] hijack www.iflytek.com only, forward the rest upstream on udp/53`；
+- **DNS 严格分流**（电脑在 `ESP32-LINK` 热点侧，直接 `Resolve-DnsName -Server 192.168.137.50`）——只有一行是板子，其余都是上游解析器给的真地址：
+
+  | 查询 | 应答 |
+  |---|---|
+  | `www.iflytek.com` | `192.168.4.1`（劫持到板子） |
+  | `mail.iflytek.com` | `117.48.148.116`（真实） |
+  | `sso.iflytek.com` | `36.33.26.186`（真实） |
+  | `iflytek.com`（裸域） | `42.62.43.163`（真实） |
+  | `example.com` | `162.159.128.100 / 172.67.192.100`（真实） |
+  | `www.baidu.com` | `CNAME www.a.shifen.com` + `110.242.70.57 / 110.242.69.21` |
+
+- **HTTP 按 Host 分流**（`curl -H "Host: …" http://192.168.137.50/`）：`www.iflytek.com` → `200 / 14 628 B`（板子的配置页）；`mail.iflytek.com` → `200 / 18 942 B`（真实站点，被中继）；`iflytek.com` → `302 → https://www.iflytek.com/`（真实服务器的跳转）；`sso.iflytek.com` → `403 / 38 869 B`（真实服务器）；
+- **TLS 端到端没被碰**（`openssl s_client -servername …`）：
+
+  | SNI | 证书 subject / issuer |
+  |---|---|
+  | `www.iflytek.com` | `CN=www.iflytek.com` ← `IFLYTEK TRACE Demo Root CA`（板子自己签发，明文可见） |
+  | `mail.iflytek.com` | `CN=*.iflytek.com, O=科大讯飞股份有限公司` ← `GlobalSign RSA OV SSL CA 2018`（**真证书**，说明只是转发） |
+
+- **门户**（从 STA 侧打进来，和 AP 客户端走同一套 `HttpPortal`）：`/setup` `200`、`/chat` `200`、`/ai` `200`、`/api/log` `200`、`/ca.crt` `200`；
 - **AI 流式**：`/api/ai` 13 个事件（12 段正文 + `end`），答复「我是 IFLYTEK TRACE 的板载 AI 助手，运行在 ESP32-S3 上…」；
 - **`/api/status`**：`"pass":{...,"napt":true}`、`sta.ip=192.168.137.50`、`heap.free≈100 KB`。
+
+> 劫持名单是**精确匹配**：实现见 `src/CaptureDns.cpp` 的 `isHijackHost()` 与 `src/PortalPages.cpp` 的 `isIflytekHost()`（大小写不敏感、容忍结尾根点，只认 `www.iflytek.com`）。想让别的名字也落到板子上，就往这两处各加一条。
+
 
 > 这套 env 有个反直觉的副作用：**板子连不上自己的地址**（`192.168.4.1` 与 STA IP 都不行——lwIP 在这版是转发而不是本地终结）。因此 `CAPTURE_SELFTEST` 的 socket 探针在 NAPT 版会自动跳过，只打印 NAPT / 上行 / key 状态；验证请从电脑打 STA IP，或让手机连热点实测。
 
@@ -334,8 +352,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `CAPTURE_QUIET_DNS` | 1 | 过滤系统连通性探测的域名 |
 | `CAPTURE_DEDUPE_MS` | 2500 | 同一条请求在该窗口内合并计数 |
 | `CAPTURE_LOG_CAPACITY` | 64 | 环形日志条数 |
-| `CAPTURE_PASS_THROUGH` | 1 | 非 iflytek 域名走 TCP 中继放行（见 §6「其它网站怎么办」）；编 `esp32-s3-napt` 时这些流量走 NAT，中继只做兜底 |
-| `CAPTURE_NAPT` | 由 `CONFIG_LWIP_*` 推出 | 只在 `esp32-s3-napt` 里为 1：DNS 只劫持 iflytek + `ip_napt_enable()` 真路由 |
+| `CAPTURE_PASS_THROUGH` | 1 | 除 `www.iflytek.com` 外的域名走 TCP 中继放行（见 §6「其它网站怎么办」）；编 `esp32-s3-napt` 时这些流量走 NAT，中继只做兜底 |
+| `CAPTURE_NAPT` | 由 `CONFIG_LWIP_*` 推出 | 只在 `esp32-s3-napt` 里为 1：DNS 只劫持 `www.iflytek.com` + `ip_napt_enable()` 真路由 |
 | `DNS_FORWARD_PORT` / `DNS_FORWARD_TIMEOUT_MS` | 5533 / 800 | NAPT 模式下转发上游查询的本地端口 / 等应答的超时（超时回 SERVFAIL） |
 | `RELAY_MAX_SESSIONS` / `RELAY_TASK_STACK` | 4 / 6144 | 并发中继条数 / 每条中继任务栈 |
 | `RELAY_IDLE_MS` / `RELAY_MAX_MS` | 20000 / 120000 | 空闲多久收尾 / 单条连接硬上限 |

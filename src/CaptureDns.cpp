@@ -21,7 +21,7 @@ void DnsServer::begin(CaptureLog* log) {
   log_ = log;
   udp_.begin(DNS_PORT);
   if (CAPTURE_NAPT) {
-    Serial.printf("[dns] hijack iflytek only, forward the rest upstream on udp/%u\n", DNS_PORT);
+    Serial.printf("[dns] hijack www.iflytek.com only, forward the rest upstream on udp/%u\n", DNS_PORT);
   } else {
     Serial.printf("[dns] wildcard responder on udp/%u\n", DNS_PORT);
   }
@@ -213,17 +213,20 @@ bool DnsServer::isQuietHost(const char* name) {
 }
 
 bool DnsServer::isHijackHost(const char* name) {
-  // Same rule as PortalRoutes/PortalPages::isIflytekHost: any name that carries
-  // "iflytek" belongs to the demo, everything else must reach the real server.
+  // Same rule as PortalPages::isIflytekHost: exactly one name is answered with
+  // the AP address. Every other name — including mail./sso./apex iflytek ones —
+  // is resolved upstream, so this demo only ever touches www.iflytek.com.
   if (name == nullptr || name[0] == '\0') return false;
-  static const char kNeedle[] = "iflytek";
-  const size_t needleLen = sizeof(kNeedle) - 1;
-  for (const char* p = name; *p != '\0'; ++p) {
-    size_t i = 0;
-    while (i < needleLen && p[i] != '\0' && tolower(static_cast<unsigned char>(p[i])) == kNeedle[i]) ++i;
-    if (i == needleLen) return true;
+  static const char kWanted[] = "www.iflytek.com";
+  const size_t wantLen = sizeof(kWanted) - 1;
+  size_t len = 0;
+  while (name[len] != '\0') ++len;
+  while (len > 0 && name[len - 1] == '.') --len;  // tolerate the root label
+  if (len != wantLen) return false;
+  for (size_t i = 0; i < len; ++i) {
+    if (tolower(static_cast<unsigned char>(name[i])) != kWanted[i]) return false;
   }
-  return false;
+  return true;
 }
 
 bool DnsServer::forward(const uint8_t* packet, size_t length, size_t& outLength) {

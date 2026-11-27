@@ -100,7 +100,7 @@
 #define CAPTURE_LOG_CAPACITY 64
 
 // --------------------------- pass-through (relay) ---------------------------
-// Only the iflytek hosts are answered locally; everything else is spliced to
+// Only www.iflytek.com is answered locally; everything else is spliced to
 // the real server through the STA uplink. A TCP relay, not NAT: the Arduino
 // build ships lwIP without CONFIG_LWIP_IP_FORWARD, so AP clients can never be
 // routed off-board - they can only be proxied a socket at a time.
@@ -120,7 +120,8 @@
 // Arduino env is 0 and this turns itself on for the `esp32-s3-napt` env
 // (framework = arduino, espidf -> see sdkconfig.defaults).
 // With NAPT on, DNS stops answering every name with the AP address: only the
-// iflytek hosts are hijacked, everything else is resolved upstream.
+// www.iflytek.com is hijacked, everything else (incl. other iflytek names) is
+    // resolved upstream.
 #if defined(CONFIG_LWIP_IP_FORWARD) && CONFIG_LWIP_IP_FORWARD && defined(CONFIG_LWIP_IPV4_NAPT) && \
     CONFIG_LWIP_IPV4_NAPT
 #define CAPTURE_NAPT 1

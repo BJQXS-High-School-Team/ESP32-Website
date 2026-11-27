@@ -63,7 +63,7 @@ bool isAdminPath(const String& path) {
 }
 
 // Hosts that belong to the demo: the device itself (dashboard, config, chat,
-// AI) and the iflytek spoof. Everything else is relayed to the real server.
+// AI) and the www.iflytek.com spoof. Everything else is relayed to the real server.
 bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
   if (host.isEmpty()) return true;
   String h = host;

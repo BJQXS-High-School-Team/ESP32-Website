@@ -18,7 +18,8 @@ String logJson(const CaptureLog& log);
 String notFound();
 
 // Hosts that resolve to the ESP32 and get the device setup page instead of the
-// "request captured" notice (www.iflytek.com and friends).
+// "request captured" notice. Only www.iflytek.com matches: other iflytek names
+// (mail./sso./the apex/…) keep their real address and are passed through.
 bool isIflytekHost(const String& host);
 
 }  // namespace PortalPages

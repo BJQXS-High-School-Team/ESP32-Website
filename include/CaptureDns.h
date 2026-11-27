@@ -10,7 +10,7 @@
 // address, AAAA/HTTPS/SVCB get an empty NOERROR so clients fall back to IPv4
 // immediately instead of waiting for a timeout.
 //
-// In NAPT mode (CAPTURE_NAPT) the AP really routes, so only the iflytek hosts
+// In NAPT mode (CAPTURE_NAPT) the AP really routes, so only www.iflytek.com
 // are hijacked; every other question is forwarded to the upstream resolver and
 // its answer is relayed verbatim. Both paths are always compiled - CAPTURE_NAPT
 // just picks which one handle() takes at run time, so the Arduino build does not

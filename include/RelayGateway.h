@@ -5,7 +5,7 @@
 
 #include "CaptureLog.h"
 
-// Pass-through for everything that is not part of the iflytek demo.
+// Pass-through for everything that is not www.iflytek.com.
 //
 // Why a relay and not NAT: the Arduino ESP32 core ships lwIP without
 // CONFIG_LWIP_IP_FORWARD, so the AP side can never be routed off-board. Instead

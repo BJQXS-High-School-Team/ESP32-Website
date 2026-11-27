@@ -4,14 +4,15 @@
 
 namespace {
 
-bool containsNoCase(const char* haystack, const char* needle) {
-  if (haystack == nullptr || needle == nullptr) return false;
-  const size_t needleLen = strlen(needle);
-  if (needleLen == 0) return true;
-  for (const char* p = haystack; *p != '\0'; ++p) {
-    if (strncasecmp(p, needle, needleLen) == 0) return true;
-  }
-  return false;
+// True only for the one host the demo hijacks; mail./sso./the apex stay normal
+// traffic and must not be highlighted as if they were captured by the spoof.
+bool isHijackedHost(const char* host) {
+  if (host == nullptr) return false;
+  static const char kWanted[] = "www.iflytek.com";
+  const size_t wantLen = sizeof(kWanted) - 1;
+  size_t len = strlen(host);
+  if (len > 0 && host[len - 1] == '.') --len;
+  return len == wantLen && strncasecmp(host, kWanted, wantLen) == 0;
 }
 
 void copyField(char* dst, size_t cap, const String& src) {
@@ -37,7 +38,7 @@ void CaptureLog::add(CaptureKind kind, const String& host, const String& peer, u
   if (xSemaphoreTake(mutex_, portMAX_DELAY) != pdTRUE) return;
 
   const uint32_t now = millis();
-  const bool isIflytek = containsNoCase(host.c_str(), "iflytek");
+  const bool isIflytek = isHijackedHost(host.c_str());
 
   switch (kind) {
     case CAP_DNS: stats_.dns++; break;

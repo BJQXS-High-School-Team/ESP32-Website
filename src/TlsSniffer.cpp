@@ -147,7 +147,7 @@ void TlsSniffer::handle(WiFiClient& client, uint16_t port) {
   }
 
 #if CAPTURE_PASS_THROUGH
-  // Anything that is not the iflytek demo is spliced to the real server. The
+  // Anything that is not www.iflytek.com is spliced to the real server. The
   // SNI is only used to pick the destination: the connection stays end-to-end,
   // so the client still sees the genuine certificate chain.
   if (hello.valid && hello.sni[0] != '\0' && !ipLiteral(hello.sni) &&
