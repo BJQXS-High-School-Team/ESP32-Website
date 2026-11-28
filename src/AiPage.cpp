@@ -118,8 +118,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       <option value="meituan/LongCat-2.0">LongCat-2.0</option>
     </select>
     <button class="btn" id="new" title="清空这轮对话">新对话</button>
-    <a class="btn" href="/chat">聊天室</a>
-    <a class="btn" href="/">看板</a>
+    <a class="btn" href="@@SITE@@/chat">聊天室</a>
+    <a class="btn" href="@@SITE@@/">看板</a>
   </header>
 
   <main id="main">
@@ -370,5 +370,6 @@ String AiPage::html(const String& apIp, const String& apSsid) {
   page.replace("@@HOST@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));
   page.replace("@@MODEL@@", PortalPages::escape(String(AI_MODEL_DEFAULT)));
   page.replace("@@IP@@", apIp);
+  page.replace("@@SITE@@", SITE_ORIGIN);
   return page;
 }

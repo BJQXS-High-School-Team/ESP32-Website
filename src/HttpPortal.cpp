@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "AgentServer.h"
 #include "AiServer.h"
 #include "PortalPages.h"
 #include "PortalRoutes.h"
@@ -294,8 +295,9 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   // The AI call carries a transcript, so it needs a bigger body than the config
   // form (which is capped at 512 bytes).
   const bool aiCall = path == "/api/ai";
+  const bool agentCall = path == "/api/agent";
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
-                                  aiCall ? 4096 : 512);
+                                  (aiCall || agentCall) ? 4096 : 512);
 
   route(client, String(method), path, host, agent, body);
   client.stop();
@@ -308,14 +310,18 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
   if (isProbe(path)) {
     // Captive-portal probes look for a redirect or a 204; bouncing them to the
     // setup page makes the "sign in to network" sheet appear on phones.
-    String headers = "Location: http://" + apIp + "/setup\r\n";
+    String headers = "Location: " SITE_ORIGIN "/setup\r\n";
     sendResponse(client, 302, "Found", "text/html", "", headers.c_str());
     return;
   }
 
-  if (path == "/api/ai") {
+  if (path == "/api/ai" || path == "/api/agent") {
     SocketSink sink(client);
-    AiServer::stream(sink, method, body, net_);
+    if (path == "/api/agent") {
+      AgentServer::stream(sink, method, body, net_);
+    } else {
+      AiServer::stream(sink, method, body, net_);
+    }
     return;
   }
 

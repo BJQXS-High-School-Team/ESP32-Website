@@ -75,8 +75,14 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}
 td{padding:5px 0;border-bottom:1px solid rgba(30,43,69,.7);color:var(--dim)}
 td:last-child{text-align:right;color:var(--txt);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 tr:last-child td{border-bottom:none}
-.links{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-a.link{color:#bcd2ff;text-decoration:none;border-bottom:1px dashed #35507f;font-size:12.5px}
+.sites{display:grid;grid-template-columns:repeat(auto-fit,minmax(172px,1fr));gap:12px}
+.sites a{display:block;padding:11px 13px;border-radius:12px;border:1px solid var(--line);
+background:#0d1526;color:var(--txt);text-decoration:none;transition:border-color .18s,background .18s}
+.sites a:hover{border-color:var(--acc);background:#111c31}
+.sites b{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
+.sites span{display:block;color:var(--dim);font-size:11.5px;line-height:1.45}
+.sites em{display:block;font-style:normal;margin-top:7px;color:#8fb4ff;font-size:11px;
+font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
 footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--line);color:var(--dim);font-size:11.5px;
 display:flex;gap:4px 16px;flex-wrap:wrap}
 #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,26px);opacity:0;pointer-events:none;
@@ -99,6 +105,19 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <div class="kpi"><span>上游 WiFi</span><b id="kSta">-</b><em id="kStaSub">未配置</em></div>
   <div class="kpi"><span>本机热点</span><b id="kAp">@@SSID@@</b><em id="kApSub">@@IP@@</em></div>
   <div class="kpi"><span>运行时长</span><b id="kUp">-</b><em id="kUpSub">固件 IFLYTEK TRACE</em></div>
+</div>
+
+<h2>子站点</h2>
+<div class="sites">
+  <a href="@@SITE@@/"><b>捕获面板</b><span>请求列表，3 秒自动刷新</span><em>www.iflytek.com/</em></a>
+  <a href="@@SITE@@/chat"><b>聊天室</b><span>同一热点下互发消息，只存在板子 RAM</span><em>www.iflytek.com/chat</em></a>
+  <a href="@@SITE@@/ai"><b>AI 对话</b><span>板载 TLS 转发 Command Code 的 SSE 流</span><em>www.iflytek.com/ai</em></a>
+  <a href="@@SITE@@/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>www.iflytek.com/agent</em></a>
+  <a href="@@SITE@@/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
+  <a href="@@SITE@@/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
+  <a href="@@SITE@@/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>
+  <a href="@@SITE@@/api/status"><b>status.json</b><span>设备状态原始数据</span><em>www.iflytek.com/api/status</em></a>
+  <a href="@@SITE@@/api/log"><b>log.json</b><span>捕获记录原始数据</span><em>www.iflytek.com/api/log</em></a>
 </div>
 
 <h2>连接 WiFi</h2>
@@ -152,13 +171,6 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
   </table>
-  <div class="links">
-    <a class="link" href="http://@@IP@@/chat">聊天室 /chat</a>
-    <a class="link" href="http://@@IP@@/ai">AI 对话 /ai</a>
-    <a class="link" href="/">捕获面板</a>
-    <a class="link" href="/ca.crt">下载根证书</a>
-    <a class="link" href="/api/status" target="_blank" rel="noreferrer">status.json</a>
-  </div>
 </div>
 
 <footer>
@@ -355,6 +367,7 @@ String html(const String& apIp, const String& apSsid) {
   String page(kTemplate);
   page.replace("@@SSID@@", apSsid);
   page.replace("@@IP@@", apIp);
+  page.replace("@@SITE@@", SITE_ORIGIN);
   return page;
 }
 

@@ -14,6 +14,9 @@ class TftUi {
   bool begin(CaptureLog* log, TouchInput* touch);
   void tick();
   void onTouch(const TouchEvent& event);
+  // One-line status toast; used by the agent's screen_text tool and by boot
+  // notices. Copies the text, so the caller's buffer may die immediately.
+  void notify(const char* text, uint32_t ms = 3000);
 
  private:
   void refreshView();

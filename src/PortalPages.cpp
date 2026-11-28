@@ -2,6 +2,8 @@
 
 #include <stdio.h>
 
+#include "Config.h"
+
 namespace {
 
 const char* kindLabel(CaptureKind kind) {
@@ -69,11 +71,24 @@ const char* kStyle =
     ".nav a:hover{border-color:#2f6bff}"
     ".nav a.cur{background:rgba(79,195,247,.12);border-color:#4fc3f7;color:#d6f1ff}"
     ".nav small{color:#8b98a5;font-size:11px}"
+    // Sub-site index on the board's home page: one card per page the board
+    // serves, spaced apart so the tiles never read as one long link soup.
+    ".sites{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 18px}"
+    ".sites a{flex:1 1 168px;min-width:158px;display:block;text-decoration:none;color:#e6edf3;"
+    "background:#131a23;border:1px solid #1f2a36;border-radius:12px;padding:12px 14px}"
+    ".sites a:hover{border-color:#2f6bff;background:#16202b}"
+    ".sites b{display:block;font-size:15px;font-weight:600;margin:0 0 4px}"
+    ".sites span{display:block;color:#8b98a5;font-size:11.5px;line-height:1.45}"
+    ".sites em{display:block;margin-top:8px;color:#4fc3f7;font-style:normal;font-size:11px;"
+    "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}"
     "</style>";
 
-// Root-site navigation: every page is one tap away, and the chat/AI entries
-// point straight at the plain-HTTP address so nothing has to bounce off :443.
-String navHtml(const String& apIp, int active) {
+// Root-site navigation: every page is one tap away, and every entry is written
+// against the demo origin (SITE_ORIGIN, i.e. http://www.iflytek.com) instead of
+// the AP address, so a link the user copies or reopens still looks like the
+// site the DNS hijack pretends to be. The chat/AI entries stay on plain HTTP so
+// nothing has to bounce off :443.
+String navHtml(int active) {
   struct Item {
     const char* path;
     const char* label;
@@ -81,15 +96,16 @@ String navHtml(const String& apIp, int active) {
   };
   static const Item kItems[] = {
       {"/", "看板", "请求列表"},   {"/chat", "聊天室", "局域网互发"},
-      {"/ai", "AI 对话", "Command Code"}, {"/setup", "配置", "WiFi"},
+      {"/ai", "AI 对话", "Command Code"}, {"/agent", "Agent", "工具调用"},
+      {"/p", "网页", "agent 发布"}, {"/setup", "配置", "WiFi"},
   };
   String out;
   out.reserve(420);
   out += F("<div class=\"nav\">");
-  for (int i = 0; i < 4; ++i) {
+  const int kCount = sizeof(kItems) / sizeof(kItems[0]);
+  for (int i = 0; i < kCount; ++i) {
     out += (i == active) ? F("<a class=\"cur\" href=\"") : F("<a href=\"");
-    out += F("http://");
-    out += apIp;
+    out += SITE_ORIGIN;
     out += kItems[i].path;
     out += F("\">");
     out += kItems[i].label;
@@ -166,8 +182,9 @@ String PortalPages::capture(const String& host, const String& path, const String
     html += escape(agent);
     html += F("</p>");
   }
-  html += F("<p><a href=\"/\">查看板载看板</a> · <a href=\"/ca.crt\">下载 CA 证书</a> · ");
-  html += F("<a href=\"/api/log\">JSON</a></p>");
+  html += F("<p><a href=\"" SITE_ORIGIN "/\">查看板载看板</a> · <a href=\"" SITE_ORIGIN
+            "/ca.crt\">下载 CA 证书</a> · ");
+  html += F("<a href=\"" SITE_ORIGIN "/api/log\">JSON</a></p>");
   html += F("</body></html>");
   return html;
 }
@@ -178,7 +195,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   const CaptureStats stats = log.stats();
 
   String html;
-  html.reserve(6000);
+  html.reserve(7600);
   html += F("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">");
   html += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
   html += F("<meta http-equiv=\"refresh\" content=\"3\">");
@@ -191,7 +208,36 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   html += F(" · 明文/解密请求 ");
   html += String(static_cast<unsigned long>(stats.portal));
   html += F("</div>");
-  html += navHtml(apIp, 0);
+  html += navHtml(0);
+
+  // Sub-site index: every page the board serves, one tile each, spaced by the
+  // flex gap so the entries stay visually separate on narrow phone screens.
+  static const struct {
+    const char* path;
+    const char* title;
+    const char* note;
+  } kSites[] = {
+      {"/chat", "聊天室", "同一热点下互发消息，只存在板子 RAM"},
+      {"/ai", "AI 对话", "板载 TLS 转发 Command Code 的 SSE 流"},
+      {"/agent", "Agent", "工具调用面板：状态、抓包、发布网页"},
+      {"/p", "网页列表", "agent 用 page_write 发布过的页面"},
+      {"/setup", "配置", "配网 / Wi-Fi 扫描 / 状态 / API key"},
+  };
+  html += F("<div class=\"sites\">");
+  for (size_t i = 0; i < sizeof(kSites) / sizeof(kSites[0]); ++i) {
+    html += F("<a href=\"" SITE_ORIGIN);
+    html += kSites[i].path;
+    html += F("\"><b>");
+    html += kSites[i].title;
+    html += F("</b><span>");
+    html += kSites[i].note;
+    html += F("</span><em>");
+    html += SITE_HOST;
+    html += kSites[i].path;
+    html += F("</em></a>");
+  }
+  html += F("</div>");
+
   html += F("<div class=\"grid\">");
 
   auto card = [&html](const char* label, uint32_t value) {
@@ -240,8 +286,8 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
     html += F("</tbody></table>");
   }
 
-  html += F("<p style=\"margin-top:18px\"><a href=\"/ca.crt\">下载 CA 证书</a> · ");
-  html += F("<a href=\"/api/log\">JSON</a> · <a href=\"/api/clear\">清空</a></p>");
+  html += F("<p style=\"margin-top:18px\"><a href=\"" SITE_ORIGIN "/ca.crt\">下载 CA 证书</a> · ");
+  html += F("<a href=\"" SITE_ORIGIN "/api/log\">JSON</a> · <a href=\"" SITE_ORIGIN "/api/clear\">清空</a></p>");
   html += F("</body></html>");
   return html;
 }
@@ -297,7 +343,7 @@ String PortalPages::notFound() {
   return String(F("<!doctype html><meta charset=\"utf-8\"><title>404</title>"
                   "<body style=\"background:#0b0f14;color:#e6edf3;font:14px sans-serif;padding:24px\">"
                   "<h1 style=\"font-size:18px\">404</h1><p>没有这个资源。</p>"
-                  "<p><a style=\"color:#4fc3f7\" href=\"/\">返回看板</a></p>"));
+                  "<p><a style=\"color:#4fc3f7\" href=\"" SITE_ORIGIN "/\">返回看板</a></p>"));
 }
 
 bool PortalPages::isIflytekHost(const String& host) {

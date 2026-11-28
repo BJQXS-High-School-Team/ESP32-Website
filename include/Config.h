@@ -87,6 +87,14 @@
 #define TLS_PORT 443
 #define DOT_PORT 853
 
+// ---------------------------- demo site identity ----------------------------
+// Every page the board serves navigates through this one origin, never through
+// the AP address: the hijacked DNS answers www.iflytek.com with 192.168.4.1, so
+// the address bar and every link keep showing the site the demo pretends to be.
+// SITE_ORIGIN stays a bare literal so it can be spliced inside F("...").
+#define SITE_HOST "www.iflytek.com"
+#define SITE_ORIGIN "http://" SITE_HOST
+
 // The board resolves everything it does not hijack itself, because a client on
 // an AP that really routes (CAPTURE_NAPT) must get the real answer.
 #define DNS_FORWARD_PORT 5533
@@ -178,6 +186,37 @@
 // A TLS client needs a large contiguous block; refuse instead of crashing when
 // the heap has been eaten by the portals.
 #define AI_MIN_FREE_HEAP 52000
+
+// ---------------------------- in-board agent loop ---------------------------
+// The model decides, the board acts: every round trip carries the tool catalog
+// and the whole transcript so far. Four steps is enough for "look, then act"
+// while keeping one request under the http task's 20 KB stack and the board's
+// TLS memory budget.
+#define AI_AGENT_ENABLED 1
+#define AI_AGENT_MAX_STEPS 8
+#define AI_AGENT_STEP_TIMEOUT_MS 20000    // one upstream request
+#define AI_AGENT_TOTAL_TIMEOUT_MS 240000   // the whole loop, all steps
+#define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
+#define AI_AGENT_READ_TIMEOUT_MS 40000  // non-streaming: the answer arrives all at once
+#define AI_AGENT_FETCH_MAX 6000   // chars returned by fetch_url
+#define AI_AGENT_FETCH_MS 12000   // one page, whole response
+#define AI_AGENT_STEP_FLOOR_MS 9000   // no new step if less budget than this is left
+#define AI_AGENT_TOOL_MAX 1024            // one tool result handed back to the model
+#define AI_AGENT_RESP_MAX (24 * 1024)     // one JSON response body
+#define AI_AGENT_MIN_FREE_HEAP 64000      // refuse instead of crashing mid-loop
+#define AI_AGENT_SYSTEM_PROMPT                                                  \
+  "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
+  "在 320x240 屏上显示文字、发布网页到 /p/<名字>。先用工具看真实数据，再回答。"          \
+  "写操作只有在用户明确要求时才做；同一个工具不要用相同参数重复调用。"              \
+  "用简体中文，结论控制在 120 字内。"
+
+// ----------------------------- agent page store -----------------------------
+// Pages the agent publishes live in PSRAM and are served at /p/<name>. Nine
+// slots keep a misbehaving loop from eating the heap the TLS client needs.
+#define PAGE_SLOTS 8
+#define PAGE_NAME_MAX 24
+#define PAGE_MAX_BYTES (12 * 1024)
+#define PAGE_POOL_BYTES (96 * 1024)
 
 // ------------------------------- UI geometry -------------------------------
 #define UI_HEADER_H 24

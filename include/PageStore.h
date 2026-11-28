@@ -1,0 +1,24 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Tiny page registry for the in-board agent: the model can write an HTML page
+// and the board immediately serves it at /p/<name>. Pages live in PSRAM (not
+// flash), so nothing is repartitioned and a reboot wipes them.
+namespace PageStore {
+
+void begin();
+
+// name: [a-z0-9._-], 1..PAGE_NAME_MAX-1 chars, no slashes.
+bool put(const String& name, const String& html, String& err);
+bool get(const String& name, String& html);
+bool remove(const String& name);
+bool validName(const String& name);
+
+// [{"name":"demo","bytes":812}, ...]
+String listJson();
+// "demo (812 B), about (1.2 KB)" - one line for the model / the screen.
+String listText();
+size_t usedBytes();
+
+}  // namespace PageStore

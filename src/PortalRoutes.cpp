@@ -10,6 +10,8 @@
 #include "ConfigPage.h"
 #include "NaptState.h"
 #include "PortalCerts.h"
+#include "AgentPage.h"
+#include "PageStore.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
 
@@ -150,12 +152,13 @@ void resolve(const String& method, const String& path, const String& host, const
   // the browser at the http:// address instead of paying for a second handshake.
   if (secure &&
       (path.startsWith("/chat") || path == "/ai" || path == "/ai/" || path.startsWith("/api/chat") ||
-       path == "/api/ai")) {
+       path == "/api/ai" || path == "/api/agent" || path == "/p" || path.startsWith("/p/") ||
+       path == "/agent" || path == "/agent/")) {
     out.code = 302;
     out.reason = "Found";
     out.contentType = "text/plain; charset=utf-8";
-    out.extraHeader = "Location: http://" + apIp + path + "\r\n";
-    out.body = "这个页面只在 http://" + apIp + path + " 提供（不加密，省一次握手）。\n";
+    out.extraHeader = "Location: " SITE_ORIGIN + path + "\r\n";
+    out.body = "这个页面只在 " SITE_ORIGIN + path + " 提供（不加密，省一次握手）。\n";
     return;
   }
 
@@ -168,6 +171,34 @@ void resolve(const String& method, const String& path, const String& host, const
   if (path == "/favicon.svg") {
     out.contentType = "image/svg+xml";
     out.body = ConfigPage::icon();
+    return;
+  }
+  if (path == "/agent" || path == "/agent/") {
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = AgentPage::html(apIp, apSsid);
+    return;
+  }
+  // Pages the in-board agent published live in PSRAM: /p/<name>.
+  if (path == "/p") {
+    setJson(out, PageStore::listJson());
+    return;
+  }
+  if (path.startsWith("/p/")) {
+    String html;
+    if (PageStore::get(path.substring(3), html)) {
+      out.contentType = "text/html; charset=utf-8";
+      out.extraHeader = "Cache-Control: no-store\r\nX-Agent-Page: 1\r\n";
+      out.body = html;
+    } else {
+      out.code = 404;
+      out.reason = "Not Found";
+      out.contentType = "text/html; charset=utf-8";
+      out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
+                          "<body style='font:16px/1.6 system-ui;padding:2rem'>"
+                          "<h1>没有这一页</h1><p>/p/")) + path.substring(3) +
+                  F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"" SITE_ORIGIN "/p\">/p</a> 列表。</p>");
+    }
     return;
   }
   if (path == "/favicon.ico") {

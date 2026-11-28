@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "AgentTools.h"
 #include "CaptureLog.h"
 #include "ChatStore.h"
 #include "Config.h"
@@ -10,6 +11,7 @@
 #include "HttpPortal.h"
 #include "NetManager.h"
 #include "NaptState.h"
+#include "PageStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "TftUi.h"
@@ -134,13 +136,16 @@ void setup() {
 
   gLog.begin();
   gChat.begin();
+  PageStore::begin();
   gUi.begin(&gLog, &gTouch);
   gTouch.begin();
+  // The agent tools read the same log/net/ui the portals use.
+  AgentTools::begin(&gLog, &gNet, &gUi);
 
   // ------------------------------- radio -----------------------------------
   gNet.begin();
-  Serial.printf("[ap] dhcp hands out dns=%s (default), portal http://%s/setup\n",
-                WiFi.softAPIP().toString().c_str(), WiFi.softAPIP().toString().c_str());
+  Serial.printf("[ap] dhcp hands out dns=%s (default), portal " SITE_ORIGIN "/setup\n",
+                WiFi.softAPIP().toString().c_str());
 
 #if CAPTURE_NAPT
   if (!startNapt()) {
@@ -164,7 +169,7 @@ void setup() {
 
   xTaskCreatePinnedToCore(taskDns, "dns", 6144, nullptr, 4, nullptr, 0);
   // The HTTP task also runs the /api/ai TLS client, so it needs mbedtls' stack.
-  xTaskCreatePinnedToCore(taskHttp, "http", 16384, nullptr, 3, nullptr, 0);
+  xTaskCreatePinnedToCore(taskHttp, "http", 20480, nullptr, 3, nullptr, 0);
   xTaskCreatePinnedToCore(taskTls, "tls", 20480, nullptr, 3, nullptr, 0);
   xTaskCreatePinnedToCore(taskNet, "net", 6144, nullptr, 2, nullptr, 0);
 

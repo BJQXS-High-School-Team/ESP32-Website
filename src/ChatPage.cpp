@@ -1,6 +1,7 @@
 #include "ChatPage.h"
 
 #include "ChatStore.h"
+#include "Config.h"
 #include "PortalPages.h"
 
 namespace {
@@ -98,8 +99,8 @@ a.inline:hover{text-decoration:underline}
     </div>
     <div class="tools">
       <button class="pill" id="whoami" title="点击改昵称">@@NICK@@</button>
-      <a class="pill" href="/ai">AI 对话</a>
-      <a class="pill" href="/" id="boardLink">看板</a>
+      <a class="pill" href="@@SITE@@/ai">AI 对话</a>
+      <a class="pill" href="@@SITE@@/" id="boardLink">看板</a>
     </div>
   </header>
   <div class="log" id="log">
@@ -236,6 +237,7 @@ String ChatPage::html(const String& apIp, const String& apSsid, size_t clients) 
   page.replace("@@NAMEMAX@@", String(CHAT_NAME_MAX));
   page.replace("@@NICK@@", "游客");
   page.replace("@@IP@@", apIp);
+  page.replace("@@SITE@@", SITE_ORIGIN);
   (void)clients;
   return page;
 }

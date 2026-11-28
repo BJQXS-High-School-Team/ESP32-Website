@@ -522,6 +522,12 @@ void TftUi::showToast(const char* value, uint32_t ms) {
   toastUntil_ = millis() + ms;
 }
 
+void TftUi::notify(const char* text, uint32_t ms) {
+  if (text == nullptr) return;
+  showToast(text, ms);
+  dirty_ = true;
+}
+
 void TftUi::tick() {
   if (gfx_ == nullptr) return;
   const uint32_t now = millis();

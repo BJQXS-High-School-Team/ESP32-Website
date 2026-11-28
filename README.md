@@ -122,7 +122,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
    - 屏上立刻出现 `DNS www.iflytek.com`（命中劫持名单，域名显示为琥珀色）；
    - 紧跟着一条 `TLS` 行：`sni=www.iflytek.com TLS1.2 ECDHE-...-AES128-GCM alpn=http/1.1 ja3=...`；
    - 浏览器随后报证书错误，因为用的是自签 CA。**这一步已经证明劫持成功**。
-4. （可选）**装 CA 看明文**：在被测设备上访问 `http://192.168.4.1/ca.crt` 下载根证书并装成受信任的 CA：
+4. （可选）**装 CA 看明文**：在被测设备上访问 `http://www.iflytek.com/ca.crt` 下载根证书并装成受信任的 CA：
    - Android：设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书 → 选 `ca.crt`；
    - iOS：下载描述文件 → 设置 → 通用 → VPN 与设备管理 安装 → 通用 → 关于本机 → 证书信任设置 → 打开完全信任；
    - Windows：`certutil -addstore -f "ROOT" ca.crt`；
@@ -130,9 +130,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
    装完再打开 `https://www.iflytek.com`，浏览器会直接渲染**板子自己的设备配置页**（见 §6「设备配置页」），屏上同时多出一行带 `*` 的 `HTTP` 记录：`GET / (decrypted)`。演示结束把这张 CA 删掉即可。
 5. **配网（可选）**：在这个配置页里扫描并填上家里路由器的 SSID/密码 → 保存，板子就会自己连上游 WiFi（AP 热点不掉），之后可以做 NTP 对时、也能用 AI 对话。
-6. **打开面板** `http://192.168.4.1/` 可以看到同一份日志的网页版（3 秒自动刷新）。
-7. **聊天室**：`http://192.168.4.1/chat`（只走 HTTP），手机和电脑各自打开就能互发消息，屏上看不到但日志里会有 `HTTP /chat`。
-8. **AI 对话**：`http://192.168.4.1/ai`，先在第 5 步配好上游网络，选个模型直接问；回答是板子用 `WiFiClientSecure` 转发 Command Code 的 SSE 流回来的，`/ai?ask=用一句话介绍 ESP32-S3` 可以直接带问题打开。
+6. **打开面板** `http://www.iflytek.com/` 可以看到同一份日志的网页版（3 秒自动刷新）。
+7. **聊天室**：`http://www.iflytek.com/chat`（只走 HTTP），手机和电脑各自打开就能互发消息，屏上看不到但日志里会有 `HTTP /chat`。
+8. **AI 对话**：`http://www.iflytek.com/ai`，先在第 5 步配好上游网络，选个模型直接问；回答是板子用 `WiFiClientSecure` 转发 Command Code 的 SSE 流回来的，`/ai?ask=用一句话介绍 ESP32-S3` 可以直接带问题打开。
 9. **放行验证**：在被测设备上打开**任意别的网站**（`https://example.com`、百度、学校官网都行）——能正常打开，屏上多一行绿色 `PASS`，状态栏 `PASS n` +1。原理与限制见 §6「其它网站怎么办」。
 
 ## 5. 屏幕界面与手势
@@ -211,8 +211,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 | 路径 | 作用 |
 | --- | --- |
-| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/setup` |
-| `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，页脚同样带 `/chat`、`/ai` 链接） |
+| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/setup`，下面还有一排子站点卡片 |
+| `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成九宫格卡片） |
 | Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |
 | `/api/chat` | `GET` 全量 / `POST` 表单 `name` + `text` 发消息（仅 HTTP） |
@@ -220,6 +220,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/chat/clear` | `POST` 清空聊天记录（仅 HTTP） |
 | `/ai` | **AI 对话页**（仅 HTTP，DeepSeek 风格，SSE 流式），`/ai?ask=问题` 可直接提问 |
 | `/api/ai` | `POST` JSON `{"prompt":"…","model":"…"}` → `text/event-stream` 流式应答（仅 HTTP） |
+| `/agent` | **板内 agent 控制台**（仅 HTTP）：一个输入框，䬋务调用卡片实时流出来 |
+| `/api/agent` | `POST` JSON `{"prompt":"…"}` → SSE：`step` / `tool` / `text` / `err` / `end`（仅 HTTP） |
+| `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
 | `/api/status` | 设备状态 JSON（固件/运行时长/热点/上游/堆/捕获计数，`pass` 段是中继计数） |
 | `/api/scan` | 扫描附近 2.4 GHz 网络，返回 `[{"ssid","rssi","secure"}]`（阻塞 1–3 s） |
 | `/api/wifi` | `POST` 表单 `ssid` + `pass`：写入 NVS 并存进内存，随即开始连接；空 SSID 返回 400 |
@@ -230,7 +233,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/ca.crt` | 下载根证书（`application/x-x509-ca-cert`） |
 | `/favicon.svg` | 内置站点图标（`image/svg+xml`） |
 | 其它任意路径 | **中继放行**：Host 不是本机时把连接拼到真实服务器（TLS 端到端），屏上记一条绿色 `PASS` |
-| `/generate_204` 等探测路径 | 302 到 `http://192.168.4.1/setup`，触发系统「登录网络」提示并直接落到配置页（探测路径永远不被放行，否则提示就弹不出来） |
+| `/generate_204` 等探测路径 | 302 到 `http://www.iflytek.com/setup`，触发系统「登录网络」提示并直接落到配置页（探测路径永远不被放行，否则提示就弹不出来） |
+
+> 页面里所有超链接都写成 `http://www.iflytek.com/<path>` 的绝对地址（统一走 `include/Config.h` 的 `SITE_HOST` / `SITE_ORIGIN`），不再出现 `http://192.168.4.1/...`；热点 IP 只在纯文本状态信息里出现。agent 通过 `page_write` 发布的 `/p/<name>` 页面在落盘前也会把 `http://192.168.4.1` 折叠成 `http://www.iflytek.com`。
 
 ### 设备配置页：`www.iflytek.com`
 
@@ -240,7 +245,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 顶部三宫格是实时状态：上游 WiFi（SSID / IP / 信号）、本机热点（SSID / IP / 客户端数）、运行时长与固件标识；
 - WiFi 表单支持**扫描附近网络**（点 chip 直接填 SSID）、密码明文开关、保存并连接、忘记网络；
 - **AI 助手**卡片可以粘贴 Command Code 的 API key（存 NVS 命名空间 `aikey`，也可清除），页面只显示掩码 `****后四位`；
-- 设备表格显示热点地址、已连客户端、上游 IP/信号、已保存网络、空闲堆/最低堆、捕获计数，底部直链捕获面板、`/ca.crt`、`/api/status`；
+- **子站点**区块紧跟在三宫格下面：九张卡片分别指向 `/`、`/chat`、`/ai`、`/agent`、`/p`、`/setup`、`/ca.crt`、`/api/status`、`/api/log`，卡片之间用 `grid gap:12px` 隔开、窄屏自动折成一列，每张卡片上直接写着 `www.iflytek.com/...` 的地址；
+- 设备表格显示热点地址、已连客户端、上游 IP/信号、已保存网络、空闲堆/最低堆、捕获计数；热点 IP 只作为纯文本出现，链接一律走域名；
 - 凭据存在 NVS 命名空间 `netcfg`（键 `ssid` / `pass`），掉电保留、开机自动重连；改完不用重启，`NetManager` 会断开旧链路重连；
 - 三个占位符 `@@SSID@@` / `@@IP@@` 在响应时替换成热点名与热点 IP；页面里的 `fetch` 用 `location.origin` 拼绝对地址，HTTP 与 HTTPS 两条路径都能用；
 - **只有 `www.iflytek.com` 命中**（大小写不敏感、容忍结尾的根点）。`login.iflytek.com`、`mail.iflytek.com`、裸域 `iflytek.com` 一律放行到真实服务器，不会被这套 demo 接管；
@@ -318,8 +324,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ### 局域网聊天室：`/chat`
 
-- 浏览器打开 `http://192.168.4.1/chat`，同一热点下所有设备看到同一份消息，**消息只存在板子 RAM**，重启即清空；
-- **只在 HTTP 提供**：`https://www.iflytek.com/chat` 会 `302` 到 `http://192.168.4.1/chat`（不为了一个局域网页面再跑一次 TLS 握手）；
+- 浏览器打开 `http://www.iflytek.com/chat`，同一热点下所有设备看到同一份消息，**消息只存在板子 RAM**，重启即清空；
+- **只在 HTTP 提供**：`https://www.iflytek.com/chat` 会 `302` 到 `http://www.iflytek.com/chat`（不为了一个局域网页面再跑一次 TLS 握手）；
 - 存储是 `include/ChatStore.h` 里的 48 槽环形队列：单条正文 ≤ 240 字节、昵称 ≤ 16 字节，超出按 UTF-8 边界截断；超过 48 条自动覆盖最旧的；
 - 前端 1.2 s 轮询 `/api/chat/<lastId>` 增量拉取（不是 WebSocket，省内存），消息用 `textContent` 渲染，粘贴的 HTML 不会被执行；
 - 昵称存在浏览器 `localStorage`，默认 `游客+4 位数字`；Enter 发送、Shift+Enter 换行；
@@ -330,10 +336,73 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 页面参考 DeepSeek 开源的 chat 界面重画（单文件、无外部资源）：模型下拉、思考过程折叠块、markdown-lite 正文、停止按钮、建议问题 chips、`/ai?ask=问题` 深链；
 - 真正的推理在云端，**API key 只在芯片里**：仓库里 `AI_API_KEY` 是空串，key 通过 `/setup` 页写进板子 NVS（命名空间 `aikey`），或者放在 `include/Secrets.h`（gitignored，见 `include/Secrets.example.h`）**编译进固件**——后者烧完即用，不用再进配置页；`/api/status` 的 `ai.source` 会显示当前生效的是 `nvs` 还是 `secrets`。浏览器只请求 `/api/ai`，永远看不到 key；
 - 链路：浏览器 `POST /api/ai` → 板子用 `WiFiClientSecure` 连 `api.commandcode.ai:443` → 上游 SSE 逐块回传 → 板子转成 `data: {"t":"think|text","d":"…"}` 的 `text/event-stream`（chunked）→ 页面边收边渲染；
-- **只在 HTTP 提供**：`https://…/ai` 与 `/api/ai` 都 `302` 到 `http://192.168.4.1/...`；TLS 通道只用来做「装了 CA 看明文请求」的演示，不承担这些页面；
+- **只在 HTTP 提供**：`https://…/ai` 与 `/api/ai` 都 `302` 到 `http://www.iflytek.com/...`；TLS 通道只用来做「装了 CA 看明文请求」的演示，不承担这些页面；
 - 免费档实测可用的模型（写死在 `src/AiClient.cpp` 的白名单里）：`deepseek/deepseek-v4.1-flash`（默认）、`Qwen/Qwen3.8-Flash`、`z-ai/glm-5.3-flash`、`moonshotai/Kimi-K3`、`tencent/hy4-flash`、`inclusionai/ling-3.1-flash`、`minimax/minimax-m3.1-flash`、`meituan/LongCat-2.0`、`ornith/ornith-1.5-122b`；`gpt-5.x` / `claude-*` 需要 Pro 档，会直接回 `err` 事件；
 - 上游要求先配好 WiFi（`/setup`），没连上游时 `/api/ai` 直接回 503 `上游 WiFi 未连接`；没有 key 时回 503 `还没有 API key`；
 - 第一次调用约 3–5 s 出首字（板子要跑一次完整 TLS 握手），整轮最长 75 s 强制收尾；空闲堆低于 `AI_MIN_FREE_HEAP`（52 KB）时直接回 503，不会因为内存不足把板子拖挂；
+### 板内 agent：`/agent`（工具调用循环）
+
+云端只负责「下一步做什么」，真正动手的是板子：`/api/agent` 把工具表 + 整段 transcript 发给
+`api.commandcode.ai`（`stream:false`），模型回 `tool_calls`，板子本地执行后再把结果喂回去，
+最多 8 步（`AI_AGENT_MAX_STEPS`）；最后一步后再补一次「不带工具」的请求，让模型把已有结果
+写成结论。
+
+- 工具表（`src/AgentTools.cpp`，模型看到的就是能做的）：
+
+  | 工具 | 作用 |
+  | --- | --- |
+  | `device_status` | 堆 / 最小堆 / 运行时长 / 上游 SSID·RSSI·状态 / 热点客户端 / 捕获计数 |
+  | `capture_recent` | 最新 1–8 条被抓的 DNS·TLS·HTTP 事件（host、端口、次数） |
+  | `screen_text` | 在 320×240 屏上弹一行 3 秒提示（ASCII，截 40 字符） |
+  | `page_write` | 发布一个 HTML 页面，立即在 `GET /p/<name>` 可访问 |
+  | `page_list` / `page_remove` | 列出 / 删除已发布页面 |
+  | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
+  | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
+
+- **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 12 KB、总计 96 KB），`PortalRoutes`
+  直接以 `text/html` 回吐，不落 flash、不动分区，重启即清空。适合让模型写「状态页 / 演示页」
+  这类自包含小页面；要持久化再换成 LittleFS 分区（`partitions_napt.csv` 里 0x650000 之后还有
+  9.7 MB 空闲，可直接加 `storage, data, spiffs, 0x650000, 0x400000`）。
+- **刷 flash**：当前**不做**。`Update.h` / `esp_https_ota` 需要 `otadata` + 两个 app 分区，
+  而现在 `partitions_napt.csv` 只有单个 `factory`；要开得重排分区（`nvs` → `otadata` →
+  `ota_0` / `ota_1` 各 3 MB → `storage` → `coredump`），并打开
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 让起不来的镜像自动回滚。这一步必须靠 USB 烧一次
+  才能生效，所以留到下一轮做。
+- **联网**：`fetch_url` 让 agent 真的能读外面的网页——它在板子上发一个 `GET`（https 走
+  `WiFiClientSecure`、不校验证书），把 `<script>/<style>` 和所有标签去掉后只留正文，所以模型
+  看到的是「Example Domain\nThis domain is for use in illustrative examples…」这种纯文本。
+  拒绝 `localhost` / `127.0.0.1` / 板子自己的两个 IP，免得被网页反向驱动去打自己的门户。
+  只支持 `GET`、不跟随 301、不带 cookie，单次 12 s（`AI_AGENT_FETCH_MS`）。
+  注意：agent 自己的出站流量走 NAPT，**不会**出现在抓包日志里——日志只记经过板子 AP 的请求。
+- 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步读 40 s、写 20 s、
+  整轮 240 s、工具结果截 1 KB、8 步封顶，剩余预算不足 9 s 就不再开新步；空闲堆低于
+  `AI_AGENT_MIN_FREE_HEAP`（64 KB）直接回 503。
+- 回填细节（踩过的坑）：`tool_calls[].id` 必须原样回填到 `role:"tool"` 的 `tool_call_id`，
+  否则上游 400；assistant 消息整段原样拼回 `messages`（而不是自己重建），省掉一次转义；
+  解析用「字符串感知的花括号扫描」（`spanAfterKey()`），`arguments` 里的引号/尖括号不会
+  把 span 算错——这两个解析函数用 `g++` 在 PC 上对着真实上游响应跑过单测。
+- **模型会思考，而且能看见**：上游 `deepseek/deepseek-v4.1-flash` 在非流式响应里也带
+  `message.reasoning_content`（实测一句「17×23 等于多少」就用了 47 个 reasoning token），
+  早先的循环只取 `content`，这部分被丢掉了。现在每步先发一条 `{"t":"think"}`，页面渲成
+  「思考 N 字」的可折叠卡片（默认收着，点开就是模型原文）。注意它思考用的是英文——
+  那是模型自己的语言，回答才是中文。
+- 页面：`/agent`（仅 HTTP），工具调用以可折叠卡片实时流出（卡片插在答案上方，保持时间顺序）；
+  答案按 markdown-lite 渲染——`**粗体**`、`` `行内代码` ``、`[链接](url)`、`#` 标题、有序/无序列表、
+  ``` 代码块——都是页面里 30 行的 `md()` / `mdInline()`，不引第三方库。`/p` 是已发布页面列表。
+- 截图（真机 `/agent`）：`docs/agent-page.png`（四步都跑完）、`docs/agent-page-md.png`
+  （markdown 渲染：粗体 + 列表 + 代码块）、`docs/agent-page-fetch.png`（`fetch_url` 读
+  `https://example.com` 后自己总结）、`docs/agent-page-think.png`（两步的「思考」卡片展开）；模型发布出来的 `http://<板子 IP>/p/status`：
+  `docs/agent-page-published.png`。
+- 调试期间抓到、值得记住的三个坑：
+
+  1. **`WiFiClientSecure::print()` 会短写**：一步的请求体到 4.7 KB 时，`print()` 只把前面
+     一截交给了 mbedTLS，服务器一直在等剩下的字节，15 s 后连接被关掉，板子看到的是
+     「没有响应」。改成 `writeAll()` 循环直到 `write()` 返回 0 才认为失败。
+  2. **模型会重复调用同一个工具**：同一组 `name + arguments` 在一步里再出现时，直接回
+     `{"ok":false,"error":"重复调用已跳过…"}`，不真的再执行一遍（`page_write` 被执行三次会
+     把步数烧光）。
+  3. **`body.textContent = ans` 会清空气泡**：答案开头几个字一到，先前插进去的工具卡片就
+     全没了。改成单独的 `<span class=ans>` 只更新它自己。
 - 截图：`docs/ai-page.png`（真机 `1100×1000`，问题与回答都是板子转发回来的真实内容）。
 
 ## 7. 配置项（`include/Config.h`）
@@ -367,6 +436,15 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | 默认模型（白名单见 `src/AiClient.cpp`） |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
+| `AI_AGENT_MAX_STEPS` | 8 | 板内 agent 最多跑几轮工具调用（用完后会再要一次「纯文字总结」） |
+| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 20000 / 240000 | 单步 / 整轮硬上限（整轮比上限小 9 s 就不再开新步） |
+| `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 40000 / 20000 | 读一次响应 / 写完一整条请求体的上限 |
+| `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
+| `AI_AGENT_FETCH_MAX` | 6000 | `fetch_url` 最多回多少字符正文 |
+| `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
+| `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 1024 / 24 KB | 工具结果截断 / 单次响应体上限 |
+| `AI_AGENT_MIN_FREE_HEAP` | 64000 | agent 循环的内存门槛（比普通对话更高） |
+| `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 12 KB / 96 KB | agent 发布页面的槽位、单页上限、总池子 |
 | `NTP_SERVER_1/2`、`TIMEZONE_OFFSET_SEC` | 阿里/国家授时、+8 | 连上上游网络后对时（上游凭据在配置页里填，不再编译进固件） |
 
 ## 8. 自检（没有客户端也能验证）
@@ -448,6 +526,11 @@ include/ChatPage.h      聊天室页面（轮询 /api/chat/<id>，textContent �
 include/AiPage.h        AI 对话页面（SSE 增量渲染、思考块、markdown-lite）
 include/AiClient.h      上游客户端：白名单模型、SSE 解析、reasoning/content 分流
 include/AiServer.h      /api/ai 的分块转发（ChunkSink 包 HTTP socket）
+include/AgentTools.h    工具表（OpenAI function schema）+ 同步执行器
+include/AgentLoop.h     工具调用循环：发 messages → 读 tool_calls → 回填 tool 结果
+include/AgentServer.h   /api/agent 的 SSE 包装（与 /api/ai 同样的 chunked 框）
+include/AgentPage.h     /agent 控制台页面（单文件、无外部资源）
+include/PageStore.h     PSRAM 页面注册表，/p/<name> 直接服务
 include/AiKey.h         API key 来源：NVS → Secrets.h → Config.h → -D，并报告 source
 include/Secrets.example.h  Secrets.h 模板（真文件 gitignored）
 include/PortalPages.h   内嵌 HTML（捕获页 / 捕获面板 / 转义 / JSON 转义）
@@ -484,7 +567,7 @@ python tools/gen_certs.py --openssl /path/to/openssl --days 3650
 
 生成物：`certs/`（CA、服务器证书、私钥）+ `include/PortalCerts.h`（PEM 已转成 C 字符串，重编即生效）。
 CA 主题 `CN=IFLYTEK TRACE Demo Root CA`；服务器证书 SAN 覆盖 `iflytek.com`、`*.iflytek.com`、`www/login/passport/account.iflytek.com` 与 `IP:192.168.4.1`。
-CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`。
+CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.crt`。
 
 ## 11. 常见问题
 
@@ -511,7 +594,7 @@ CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`
 | `/ai` 只吐出思考片段就停 | 该模型先流 `reasoning_content`，等正文即可；一直不结束就是上游拒绝（换模型） |
 | 聊天室消息重启就没了 | 设计如此：只存 RAM，48 条环形 |
 | 聊天室/配置页右侧被切掉 | 用手机浏览器打开；桌面窗口过窄时页头会隐藏「看板」入口 |
-| 打开 `https://…/chat` 被跳到 `http://192.168.4.1/chat` | 设计如此：聊天室与 AI 页只在 HTTP 提供，`302` 是正常的 |
+| 打开 `https://…/chat` 被跳到 `http://www.iflytek.com/chat` | 设计如此：聊天室与 AI 页只在 HTTP 提供，`302` 是正常的 |
 | 其它网站打不开、一直转圈 | 上游 WiFi 没连（`/setup` 配 2.4 GHz 路由）、或路由只有 5 GHz；空口分时下大页面本来就慢 |
 | 看视频卡成幻灯片 | 中继实测约 48 KB/s（单射频分时），只适合网页/图片；视频请用真路由器 |
 | 屏上 `PASS` 行很多、日志被刷满 | 放行请求也记一条（绿色 `PASS`），`CAPTURE_LOG_CAPACITY` 是 64 条环形；长按列表空白处清空 |
@@ -532,6 +615,10 @@ CA 换了之后，手机/电脑里要重新装一次 `http://192.168.4.1/ca.crt`
 - 配网扫描是阻塞操作（1–3 s），期间门户会短暂停摆；扫描结果不缓存，每次都要重新扫。
 - `/api/ai` 是**同步**转发：一次提问会占住 `http` 任务直到上游答完或超时（最长 75 s），期间其它面板/聊天请求排队；要并发得改成独立任务 + 队列。
 - 聊天室与 AI 页面**只在 `:80` 提供**，`:443` 上对这几个路径只回 `302`，不做 TLS 版的流式转发。
+- 板内 agent 的**工具调用是串行的**：一次 `/api/agent` 会占住 `http` 任务最长 60 s（最多 4 步），期间其它面板请求排队。
+- agent 发布的页面在 **PSRAM**：重启就没了，而且没有路径隔离（只能生成 `[a-z0-9._-]` 的名字）；同一热点内任何人都能读、也能通过 `/api/agent` 让板子写页面，演示环境不要开放到不可信网络。
+- agent **不能刷写 flash**：分区表没有 `otadata` / 双 app 槽，`Update.h` 会直接报错；要开得重排分区并重烧一次 USB（见 §6「板内 agent」一节末尾）。
+- agent 不支持并行工具调用：一轮里模型返回多个 `tool_calls` 会按顺序一个个执行，不会并发。
 - AI 走 `WiFiClientSecure::setInsecure()`（不校验云端证书）以省 40 KB 堆；只连 `api.commandcode.ai:443` 这一个固定域名。
 - 聊天室消息只在 RAM：48 条环形、单条 ≤240 字节，重启即清空；没有鉴权，同一热点内任何人都能读和发。
 - 上游只支持 2.4 GHz：路由器如果只开 5 GHz，`/api/scan` 看不到、也连不上（ESP32-S3 没有 5 GHz 射频）。

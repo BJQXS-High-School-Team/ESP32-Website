@@ -3,7 +3,8 @@
 src/ConfigPage.cpp.
 
 The HTML is extracted straight out of the C++ raw string literal, the @@SSID@@ /
-@@IP@@ placeholders are substituted with demo values, and a tiny fetch() stub
+@@IP@@ placeholders are substituted with demo values (the link origin becomes
+http://www.iflytek.com, matching include/Config.h), and a tiny fetch() stub
 feeds the page fixture JSON so it can be screenshotted without a board attached.
 
     python tools/preview_page.py [outdir]
@@ -65,6 +66,7 @@ def main() -> None:
     page = extract_literal(SRC, "kTemplate")
     page = page.replace("@@SSID@@", "IFLYTEK-DEMO")
     page = page.replace("@@IP@@", "192.168.4.1")
+    page = page.replace("@@SITE@@", "http://www.iflytek.com")
 
     marker = page.find("<script>")
     if marker < 0:
