@@ -224,7 +224,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/agent` | `POST` JSON `{"prompt":"…"}` → SSE：`step` / `tool` / `text` / `err` / `end`（仅 HTTP） |
 | `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
 | `/web` | **网页代理首页**：一个地址栏 + 几个快捷站点 + 这一版的限制说明（离线页面，不碰网络） |
-| `/web/r?u=<urlencode>` | 板子用自己的上行抓一页，改写后回吐：`href`/`src`/`action`/`srcset` 全改成 `/web/r?u=…`，所以点链接、开图片都还在代理里；`&text=1` 走纯文本视图 |
+| `/<scheme>://<host>/<path>` | **路径式代理**（ghproxy 形状）：`/https://example.com/a`、`/http://host/a`；`/raw/…` 不瘦身、`/text/…` 只留文字、`/fresh/…` 跳过缓存。被代理页里的 `href`/`src`/`action`/`srcset` 与 CSS 的 `url()` 全部改成同一形状，所以点链接、开图片都还在代理里 |
+| `/web/r?u=<urlencode>` | 老形状：解出 `u`、补 `&text=1`/`&full=1` 后 302 到上面的路径式地址（书签仍然能用） |
 | `/api/status` | 设备状态 JSON（固件/运行时长/热点/上游/堆/捕获计数，`pass` 段是中继计数） |
 | `/api/scan` | 扫描附近 2.4 GHz 网络，返回 `[{"ssid","rssi","secure"}]`（阻塞 1–3 s） |
 | `/api/wifi` | `POST` 表单 `ssid` + `pass`：写入 NVS 并存进内存，随即开始连接；空 SSID 返回 400 |
@@ -409,41 +410,76 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ### 网页代理：`/web`（板子替浏览器抓外站）
 
-`/web` 是地址栏：输入 `https://example.com` 提交，浏览器请求的是
-`/web/r?u=https%3A%2F%2Fexample.com`，**真正去外网的是板子**（走 STA 上行，`WiFiClientSecure`
-+ `setInsecure()`，理由跟 AI 那边一样：板子没有实时时钟，谈不上验证证书）。抓回来的 HTML
-被改写后再交给浏览器，这就是「外链也留在域名里」的实现方式。
+`/web` 是地址栏；真正的代理入口是**路径式**的，形状跟 ghproxy 一样：
+
+| 写法 | 作用 |
+| --- | --- |
+| `/https://example.com/a/b?x=1` | 默认视图：改写链接 + 瘦身 |
+| `/http://example.com/a` | 同上，走明文 |
+| `/raw/https://example.com/a` | 不删任何东西，只改写指向 |
+| `/text/https://example.com/a` | 只留文字 |
+| `/fresh/https://example.com/a` | 跳过 PSRAM 缓存，强制回源 |
+| `/web/r?u=<urlencode>` | 老形状：解出 `u` 后 302 到上面某个路径 |
+
+**为什么把 `https://` 放进路径而不是 query**：`<form method="get">` 提交时浏览器会用表单字段
+**整体替换** action 的 query，`u=` 会被第一个字段冲掉 —— 代理后的百度「百度一下」按钮就是这么
+跑到外站去的。路径式地址没有这个坑：action 写成 `/https://www.baidu.com/s`，字段照常拼在后面。
+`/web` 地址栏接受裸域名，提交后 302 到 `/https://<你输入的东西>`。
 
 - **为白名单设备准备**：有的设备只放行 `www.iflytek.com` 一个域名，别的地址连 DNS 都不给解析。
   所以被代理页面里**每一个请求**都必须回到 `www.iflytek.com`：`href`、`src`、`action`、`formaction`、
-  `poster`、`xlink:href`、`data`、`srcset` 逐个解析成绝对地址再包成 `/web/r?u=<urlencode>`；
+  `poster`、`xlink:href`、`data`、`srcset` 逐个解析成绝对地址再包成 `/<scheme>://<host>/<path>`；
   `style` 属性与 `<style>` 块里的 `url()`、`@import` 也改写；独立的 `.css`（`Content-Type: text/css`）
   同样逐条改写后再吐回去。`#锚点`、`javascript:`、`data:`、`mailto:`、`tel:`、`about:`、`blob:`、
   `cid:` 原样保留。
-- **`<base>` 的作用**：远端自带的 `<base>` 会被删掉，换成我们插入的 `<base href="<origin><path>">`，
-  这样页面里没改写的相对地址（内联脚本拼出来的路径）仍然按原站解析，而不是按板子的地址。
-- **JS 后插的东西也能兜住**：页面尾部注入两段脚本（合计约 3 KB）。第一段扫 `a[href]`、挂捕获阶段
+- **`<base>` 的作用**：远端自带的 `<base>` 会被删掉，换成 `<base href="/<scheme>://<origin><dir>">`，
+  这样连没改写的相对地址也自动走代理，不必逐个编码。
+- **JS 后插的东西也能兜住**：页面尾部注入三段脚本（合计约 3 KB）。第一段扫 `a[href]`、挂捕获阶段
   `click` 委托，并改写 `<meta http-equiv=refresh>` 的 `content="…url=…"`；第二段盯
   `img/script/link/iframe/source/video/audio/embed/object/input` 的 `src`/`href`/`data`/`poster`/`srcset`，
   用 `MutationObserver` 处理动态插入的节点和属性变更，另外把 `fetch`（非 GET 直接拒绝）、
-  `XMLHttpRequest.open`（非 GET 只在控制台 warn）、`sendBeacon`（丢弃）接管。所以链接是页面脚本
-  刚渲染出来的、图片是懒加载换上去的，请求依旧落在 `www.iflytek.com` 上。
-- **底部浮动条**：`← 代理首页` + 当前真实地址 + 「ESP32 转发」标记，截断时多一枚「已截断到 48 KB」。
+  `XMLHttpRequest.open`（非 GET 只在控制台 warn）、`sendBeacon`（丢弃）接管；第三段兜 `submit`
+  事件与 `HTMLFormElement.prototype.submit`。所以链接是页面脚本刚渲染出来的、图片是懒加载换上去的，
+  请求依旧落在 `www.iflytek.com` 上。
+- **PSRAM 缓存是快的原因**：图片、字体、JSON 这类不改写的东西按 `模式 + host + path` 存进 PSRAM
+  （默认最多 4 MB、单条 256 KB，LRU 淘汰）。命中时直接从内存吐字节，连 TCP 都不开，响应头带
+  `X-Cache: hit`；刚抓回来的那次标 `stored`；没进缓存的标 `bypass`。`/raw/` 与 `/fresh/` 不读缓存。
+- **预取**：一页改写完就把它的 `img[src]`、`link[rel=stylesheet]`、`script[src]`、`source[srcset]`
+  排进队列（每页最多 12 条），由独立的 `prefetch` 任务在核心 0 上一条一条抓。浏览器随后自己来要
+  这些资源时，命中率就很高 —— 这是「刷新一次图片全出来」的关键。预取与门户**互斥**：门户在服务
+  请求时预取让路，预取抓着连接时门户最多等 2.5 s，避免两个 TLS 握手同时抢内部 RAM。
+- **底部浮动条**：`← 代理首页` + 当前真实地址 + 「ESP32 转发」标记，截断时多一枚「已截断到 24 KB」。
 - **抓取细节**：请求头伪装成桌面 Chrome（UA + `Accept-Language` + 首跳 `Referer`），
-  `Accept-Encoding: identity`、`Connection: close`，自己解 `chunked`、按 `Content-Length` 收尾；
-  跟随 5 跳 `3xx`（相对 `Location` 按当前目录解析，跨跳降级成 GET 并把 `Referer` 设成上一跳）；
-  上游强制 `gzip`/`br` 直接报错而不是吐乱码；正文超过 `WEB_PROXY_MAX_BYTES`（48 KB）截断并在页面
-  顶部标出来；空闲堆低于 `WEB_PROXY_MIN_FREE_HEAP`（90 KB）宁可直接 503 也不去分配。
+  `Accept-Encoding: identity`、`Connection: close`，自己解 `chunked`、按 `Content-Length` 收尾
+  （不用「遇 0 就断」那种启发式，PNG/JPEG/WOFF 里全是零字节）；跟随 5 跳 `3xx`（相对 `Location`
+  按当前目录解析，跨跳降级成 GET 并把 `Referer` 设成上一跳）。上游硬塞 `gzip` 时：`/raw/` 原样透传
+  给浏览器解，默认视图直接报错而不是吐乱码。
+- **读得多、给得少**：交回去的 markup 最多 `WEB_PROXY_MAX_BYTES`（24 KB，超了截断并标注），
+  但**读**的时候按 `WEB_PROXY_MAX_SOURCE_BYTES`（320 KB）收 —— 大站的首屏常常是几十上百 KB 的
+  `<head>`，只读 24 KB 就只剩 `<head>`。瘦身模式下如果 `<head>` 超过 `WEB_PROXY_MAX_HEAD_KEEP`
+  （8 KB），会被换成一行精简头，再从 `<body>` 起取 `WEB_PROXY_MAX_TAIL`（64 KB）做改写；
+  一旦拿到 `<body>` 后面这 64 KB 就提前收工，不再往下载剩余部分。
+- **两张上限**：改写过的 markup 最多 `WEB_PROXY_MAX_BYTES`（24 KB，超了截断并标注），图片这类
+  不改写的资源最多 `WEB_PROXY_MAX_ASSET_BYTES`（1 MB）。正文缓冲全部落在 PSRAM，内部堆只放
+  一份源文本，写出去的是 PSRAM 里的结果 —— 这是从「两张 40 KB 的 String 同时存在就重启」改过来的。
+- **瘦身细则**：丢外链 `script`（保留前 4 个）、广告 `iframe`、`video/audio/source`、预加载类
+  `link`、超过 4 KB 的内联 `<script>`、超过 8 KB 的内联 `<style>`；`img` 只留前 8 张。
+- **两个门槛**：空闲内部堆低于 `WEB_PROXY_MIN_FREE_HEAP`（12 KB）或最大连续块低于
+  `WEB_PROXY_MIN_BLOCK`（8 KB）时直接 503。门槛压得低是有意的：真正的重启来自两个 TLS 握手
+  撞在一起（已经互斥），单次分配失败只会得到一张截断页。
 - **表单 POST 也转发**：首跳按 `application/x-www-form-urlencoded` 带 `Content-Length` 投出去，
   这样 `<form method=post>` 在白名单设备上也能用（重定向之后一律 GET）。
 - **不许自抓**：`localhost`、`127.0.0.1`、热点 IP、STA IP、`www.iflytek.com` 一律 400 —— 否则
   代理会绕回自己的门户，转一圈把堆吃光。
 - **做不到的**：不保存 Cookie（登录态带不过来）、不校验证书（板子没有实时时钟）、WebSocket /
-  `EventSource` 不走代理。纯 JS 渲染的页面可能一片空白 —— 这时换 `&text=1` 的纯文本视图，至少文字能读。
-- `/web` 与 `/web/r` 在 HTTP 和 TLS 上都提供（不在 `resolve()` 的「仅 HTTP」清单里）：从 TLS 入口进来，
-  页面里的链接就写成 `https://www.iflytek.com/...`，从 HTTP 进来写 `http://…`，保证一个客户端
-  始终待在同一套地址里。
-- 截图：`docs/web-proxy.png`（`/web` 地址栏）、`docs/web-proxy-page.png`（`/web/r` 抓回来的
+  `EventSource` 不走代理、`location.href='https://外站'` 这种硬跳拦不住。**靠 JS 画出来的内容
+  拿不到**：板子只读服务端那段 HTML，所以百度/必应这类「先跑脚本再渲染列表」的搜索页，代理后
+  能看到搜索框、提交也留在域名内，但结果列表是空的 —— 换 `/text/` 至少文字能读，换 `/raw/`
+  保留原样的脚本（脚本里绝对地址已被改写，能不能跑通看它自己的跨域策略）。
+- `/web` 与路径式入口在 HTTP 和 TLS 上都提供（不在 `resolve()` 的「仅 HTTP」清单里）：从 TLS
+  入口进来，`<base>` 与浮动条里的链接就写成 `https://www.iflytek.com/...`，从 HTTP 进来写
+  `http://…`，保证一个客户端始终待在同一套地址里。
+- 截图：`docs/web-proxy.png`（`/web` 地址栏）、`docs/web-proxy-page.png`（抓回来的
   `info.cern.ch`，底部那条浮动是板子插的）。
 
 ## 7. 配置项（`include/Config.h`）
@@ -486,10 +522,18 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 1024 / 24 KB | 工具结果截断 / 单次响应体上限 |
 | `AI_AGENT_MIN_FREE_HEAP` | 64000 | agent 循环的内存门槛（比普通对话更高） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 12 KB / 96 KB | agent 发布页面的槽位、单页上限、总池子 |
-| `WEB_PROXY_MAX_BYTES` | 48 KB | `/web/r` 单次最多收多少正文，超了截断并标注 |
+| `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
+| `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
+| `WEB_PROXY_MAX_TAIL` | 64 KB | 从 `<body>` 起取多少字节进改写；够数就提前收工 |
+| `WEB_PROXY_MAX_HEAD_KEEP` | 8 KB | 瘦身模式下 `<head>` 超过这个长度就换成精简头 |
+| `WEB_PROXY_MAX_ASSET_BYTES` | 1 MB | 图片/字体这类不改写的资源上限 |
 | `WEB_PROXY_TIMEOUT_MS` | 9000 | 一次代理的整段预算（连接 + 头 + 正文，含重定向在内） |
 | `WEB_PROXY_MAX_REDIRECTS` | 5 | 最多跟几跳 `3xx` |
-| `WEB_PROXY_MIN_FREE_HEAP` | 90000 | 空闲堆低于此值直接 503，不去分配缓冲 |
+| `WEB_PROXY_MIN_FREE_HEAP` / `WEB_PROXY_MIN_BLOCK` | 12000 / 8192 | 空闲内部堆或最大连续块不够就直接 503，不去赌分配 |
+| `WEB_PROXY_CACHE_BYTES` / `WEB_PROXY_CACHE_ITEM` | 4 MB / 256 KB | PSRAM 缓存总量与单条上限（LRU，命中带 `X-Cache: hit`） |
+| `WEB_PROXY_PREFETCH_MAX` | 12 | 每页最多预取几条资源（`img`/`link[stylesheet]`/`script`/`source`） |
+| `WEB_PROXY_MAX_IMAGES` / `WEB_PROXY_MAX_SCRIPTS` | 8 / 4 | 瘦身视图保留的图片与外部脚本条数，其余丢弃（`/raw/` 全留） |
+| `WEB_PROXY_MAX_INLINE` / `WEB_PROXY_MAX_INLINE_STYLE` | 4 KB / 8 KB | 超过这个长度的内联 `<script>` / `<style>` 在瘦身视图里丢掉 |
 | `NTP_SERVER_1/2`、`TIMEZONE_OFFSET_SEC` | 阿里/国家授时、+8 | 连上上游网络后对时（上游凭据在配置页里填，不再编译进固件） |
 
 ## 8. 自检（没有客户端也能验证）

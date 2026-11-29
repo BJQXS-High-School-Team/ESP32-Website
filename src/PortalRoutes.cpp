@@ -69,6 +69,12 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += String(static_cast<unsigned long>(ESP.getFreeHeap()));
   json += F(",\"min\":");
   json += String(static_cast<unsigned long>(ESP.getMinFreeHeap()));
+  json += F(",\"block\":");
+  json += String(static_cast<unsigned long>(ESP.getMaxAllocHeap()));
+  // The proxy keeps its cache in PSRAM; seeing the free side makes a "why did
+  // that image not get cached" question answerable from /api/status alone.
+  json += F(",\"psram\":");
+  json += String(static_cast<unsigned long>(ESP.getFreePsram()));
   json += F("},\"captures\":{\"dns\":");
   json += String(static_cast<unsigned>(stats.dns));
   json += F(",\"tls\":");
@@ -210,21 +216,54 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
 
-  // The page proxy: /web is the address bar, /web/r?u=<encoded> does the fetch.
-  // It lives on HTTP and TLS alike - the links handed back are absolute
-  // http://www.iflytek.com/... ones, so a client that landed here over TLS
-  // still ends up in one consistent place.
+  // The page proxy. /web is the address bar; every other entry carries the
+  // target URL in the path, ghproxy style: /https://host/x, /raw/https://host/x,
+  // /text/..., /fresh/... . It lives on HTTP and TLS alike, and the links it
+  // hands back are root-relative, so both schemes work.
   if (path == "/web" || path == "/web/") {
+    // The address bar submits here; a filled-in u means a redirect to the
+    // canonical path form (never a fetch, so a form GET cannot lose the target).
+    const String typed = formValue(query, "u");
+    if (typed.length() > 0) {
+      out.code = 302;
+      out.reason = "Found";
+      out.contentType = "text/plain";
+      out.body = "";
+      out.extraHeader = String(F("Location: ")) +
+                        WebProxy::canonical(typed, formValue(query, "text") == "1",
+                                            formValue(query, "full") == "1") +
+                        F("\r\nCache-Control: no-store\r\n");
+      return;
+    }
     out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
     out.body = WebProxy::page(secure);
     return;
   }
   if (path == "/web/r") {
-    // formValue already decodes %XX, and our own encoder never emits '+', so
-    // the decoded value is the URL the browser asked for. A proxied page's own
-    // form may post here too, which is why method and body come along.
-    WebProxy::handle(method, formValue(query, "u"), formValue(query, "text") == "1", body, secure,
-                     out);
+    // Legacy shape, kept so an old bookmark (or a page that copied it) still
+    // lands somewhere: decode ?u= and bounce to the path form.
+    const String typed = formValue(query, "u");
+    if (typed.isEmpty()) {
+      out.code = 302;
+      out.reason = "Found";
+      out.contentType = "text/plain";
+      out.body = "";
+      out.extraHeader = String(F("Location: ")) + SITE_ORIGIN + F("/web\r\n");
+      return;
+    }
+    out.code = 302;
+    out.reason = "Found";
+    out.contentType = "text/plain";
+    out.body = "";
+    out.extraHeader = String(F("Location: ")) +
+                      WebProxy::canonical(typed, formValue(query, "text") == "1",
+                                          formValue(query, "full") == "1") +
+                      F("\r\n");
+    return;
+  }
+  if (WebProxy::matches(path)) {
+    WebProxy::handle(method, path, query, body, secure, out);
     return;
   }
 

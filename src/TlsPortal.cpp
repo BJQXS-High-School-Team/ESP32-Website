@@ -194,7 +194,7 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
 
   char method[12] = {0};
   // /web/r?u=<percent-encoded url> needs more room than a plain page path.
-  char path[640] = {0};
+  char path[1024] = {0};
   String host;
   String agent;
   if (got > 0) {
@@ -290,7 +290,8 @@ void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const Strin
                         WiFi.softAPIP().toString(), ssid_, true, out);
 
   String head;
-  head.reserve(220);
+  head.reserve(260);
+  const bool raw = out.rawLen > 0;
   head += F("HTTP/1.1 ");
   head += String(out.code);
   head += ' ';
@@ -298,18 +299,23 @@ void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const Strin
   head += F("\r\nServer: esp32-trace\r\nContent-Type: ");
   head += out.contentType;
   head += F("\r\nContent-Length: ");
-  head += String(static_cast<unsigned>(out.body.length()));
-  head += F("\r\nCache-Control: no-store\r\nConnection: close\r\n");
+  head += String(static_cast<unsigned>(raw ? out.rawLen : out.body.length()));
+  // Same rule as the plain portal: a handler that manages its own caching (the
+  // proxy does) puts Cache-Control in extraHeader, and we do not add a second.
+  head += F("\r\n");
+  if (out.extraHeader.indexOf("Cache-Control") < 0) head += F("Cache-Control: no-store\r\n");
+  head += F("Connection: close\r\n");
   if (out.extraHeader.length() > 0) head += out.extraHeader;
   head += F("\r\n");
 
   mbedtls_ssl_write(ssl, reinterpret_cast<const unsigned char*>(head.c_str()), head.length());
-  const String& payload = out.body;
+  // Proxied images arrive as PSRAM bytes; pages as a String.
+  const char* payload = raw ? out.raw : out.body.c_str();
+  const size_t total = raw ? out.rawLen : out.body.length();
   size_t sent = 0;
-  while (sent < payload.length()) {
-    const int n = mbedtls_ssl_write(
-        ssl, reinterpret_cast<const unsigned char*>(payload.c_str()) + sent,
-        payload.length() - sent);
+  while (sent < total) {
+    const int n = mbedtls_ssl_write(ssl, reinterpret_cast<const unsigned char*>(payload) + sent,
+                                   total - sent);
     if (n <= 0) {
       if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) {
         vTaskDelay(pdMS_TO_TICKS(2));

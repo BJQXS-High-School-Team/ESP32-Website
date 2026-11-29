@@ -81,26 +81,28 @@ bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
   return PortalPages::isIflytekHost(h);
 }
 
-void sendResponse(WiFiClient& client, int code, const char* reason, const char* contentType,
-                  const String& body, const char* extraHeader = nullptr) {
+void sendResponseData(WiFiClient& client, int code, const char* reason, const char* contentType,
+                      const char* data, size_t total, const char* extraHeader = nullptr) {
   client.printf("HTTP/1.1 %d %s\r\n", code, reason);
   client.print("Server: esp32-trace\r\n");
   client.printf("Content-Type: %s\r\n", contentType);
-  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(body.length()));
-  client.print("Cache-Control: no-store\r\n");
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(total));
+  // A handler that has its own caching story (the proxy hands back PSRAM-cached
+  // assets) says so in extraHeader; everything else stays uncacheable.
+  const bool ownCache = extraHeader != nullptr && strstr(extraHeader, "Cache-Control") != nullptr;
+  if (!ownCache) client.print("Cache-Control: no-store\r\n");
   client.print("Connection: close\r\n");
   if (extraHeader != nullptr && extraHeader[0] != '\0') client.print(extraHeader);
   client.print("\r\n");
 
   // Pages here are a few KB: write in chunks and survive short writes, otherwise
   // a slow client truncates the body and the page renders half-done.
-  const uint8_t* data = reinterpret_cast<const uint8_t*>(body.c_str());
-  const size_t total = body.length();
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   size_t sent = 0;
   const uint32_t deadline = millis() + 6000;
   while (sent < total && client.connected() && static_cast<int32_t>(millis() - deadline) < 0) {
     const size_t chunk = (total - sent) > 1024 ? 1024 : (total - sent);
-    const size_t written = client.write(data + sent, chunk);
+    const size_t written = client.write(bytes + sent, chunk);
     if (written == 0) {
       vTaskDelay(pdMS_TO_TICKS(2));
       continue;
@@ -108,6 +110,11 @@ void sendResponse(WiFiClient& client, int code, const char* reason, const char* 
     sent += written;
   }
   client.flush();
+}
+
+void sendResponse(WiFiClient& client, int code, const char* reason, const char* contentType,
+                  const String& body, const char* extraHeader = nullptr) {
+  sendResponseData(client, code, reason, contentType, body.c_str(), body.length(), extraHeader);
 }
 
 bool headersComplete(const char* data, size_t length) {
@@ -215,7 +222,9 @@ void HttpPortal::poll() {
 void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloadLen) {
   client.setTimeout(1500);
 
-  char request[1280];
+  // A path-style proxy target carries a whole URL after the leading slash, so
+  // the request line needs room for it.
+  char request[1536];
   const int length = readRequest(client, preload, preloadLen, request, sizeof(request), 1200);
   if (length <= 0) {
     client.stop();
@@ -224,9 +233,9 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
 
   // Request line: METHOD SP TARGET SP VERSION
   char method[12] = {0};
-  // Big enough for a proxied target: /web/r?u=<percent-encoded url> can run a
-  // few hundred bytes before the first space.
-  char target[768] = {0};
+  // Big enough for a proxied target: /https://host/<long path> can run a few
+  // hundred bytes before the first space.
+  char target[1024] = {0};
   const char* firstSpace = strchr(request, ' ');
   if (firstSpace == nullptr) {
     sendResponse(client, 400, "Bad Request", "text/plain", "bad request");
@@ -336,5 +345,13 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
   PortalRoutes::Response out;
   PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_, apIp, ssid_, false,
                         out);
-  sendResponse(client, out.code, out.reason, out.contentType.c_str(), out.body, out.extraHeader.c_str());
+  // A proxied image or font comes back as raw PSRAM bytes instead of a String,
+  // so the copy into the response body never happens.
+  if (out.rawLen > 0) {
+    sendResponseData(client, out.code, out.reason, out.contentType.c_str(), out.raw, out.rawLen,
+                     out.extraHeader.c_str());
+    return;
+  }
+  sendResponse(client, out.code, out.reason, out.contentType.c_str(), out.body,
+               out.extraHeader.c_str());
 }

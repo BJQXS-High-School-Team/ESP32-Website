@@ -18,6 +18,7 @@
 #include "TlsPortal.h"
 #include "TlsSniffer.h"
 #include "TouchInput.h"
+#include "WebProxy.h"
 
 #if CAPTURE_NAPT
 #include "esp_netif.h"
@@ -137,6 +138,9 @@ void setup() {
   gLog.begin();
   gChat.begin();
   PageStore::begin();
+  // The proxy's prefetch worker lives in its own task so the portal never waits
+  // for a background fetch.
+  WebProxy::begin();
   gUi.begin(&gLog, &gTouch);
   gTouch.begin();
   // The agent tools read the same log/net/ui the portals use.

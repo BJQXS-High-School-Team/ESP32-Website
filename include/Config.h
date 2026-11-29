@@ -221,12 +221,29 @@
 // -------------------------------- web proxy ---------------------------------
 // /web lets the board fetch a page for the client: the TLS handshake and the
 // download happen on our uplink, and the markup comes back rewritten so every
-// link, image and form still goes through /web/r?u=<encoded>. One page at a
-// time; the body is capped so a fat page cannot eat the heap DNS/relay/AI need.
-#define WEB_PROXY_MAX_BYTES 49152      // 48 KB of remote body per request
-#define WEB_PROXY_TIMEOUT_MS 9000      // per hop: connect + headers + body
-#define WEB_PROXY_MAX_REDIRECTS 5      // 3xx hops followed before giving up
-#define WEB_PROXY_MIN_FREE_HEAP 90000  // refuse before allocating, not after
+// link, image and form still goes through /web/<scheme>://host/path. One page at
+// a time; the body is capped so a fat page cannot eat the heap DNS/relay/AI need.
+#define WEB_PROXY_MAX_BYTES 24576        // 24 KB of markup/CSS we hand back
+#define WEB_PROXY_MAX_SOURCE_BYTES 327680  // 320 KB of raw markup we will read
+#define WEB_PROXY_MAX_ASSET_BYTES 1048576  // 1 MB for images, fonts, media
+#define WEB_PROXY_TIMEOUT_MS 9000        // per hop: connect + headers + body
+#define WEB_PROXY_MAX_REDIRECTS 5        // 3xx hops followed before giving up
+#define WEB_PROXY_MIN_FREE_HEAP 12000    // refuse before allocating, not after
+#define WEB_PROXY_MIN_BLOCK 8192         // largest contiguous block required
+// A page we hand back is a PSRAM budget, not a heap budget: assets are cached
+// whole (gzip included) and served back without a second uplink.
+#define WEB_PROXY_CACHE_BYTES (4 * 1024 * 1024)
+#define WEB_PROXY_CACHE_ITEM (256 * 1024)
+#define WEB_PROXY_CACHE_MAX_ENTRIES 96
+#define WEB_PROXY_CACHE_MS 600000
+#define WEB_PROXY_PREFETCH_MAX 12
+#define WEB_PROXY_PREFETCH_PAUSE_MS 60
+#define WEB_PROXY_MAX_IMAGES 8
+#define WEB_PROXY_MAX_SCRIPTS 4
+#define WEB_PROXY_MAX_INLINE 4096        // inline <script> bigger than this goes
+#define WEB_PROXY_MAX_INLINE_STYLE 8192  // inline <style> bigger than this goes
+#define WEB_PROXY_MAX_HEAD_KEEP 8192     // bigger <head> is replaced with a stub
+#define WEB_PROXY_MAX_TAIL 65536         // body slice we start the rewrite from
 
 // ------------------------------- UI geometry -------------------------------
 #define UI_HEADER_H 24

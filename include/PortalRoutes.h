@@ -16,6 +16,13 @@ struct Response {
   const char* reason = "OK";
   String contentType = "text/html; charset=utf-8";
   String body;
+  // Binary payload (images, fonts, archives) is served from PSRAM: the producer
+  // owns the bytes and keeps them alive until the portal has written them out,
+  // which happens synchronously right after resolve() returns. When rawLen is
+  // non-zero the portal sends these bytes and ignores `body`.
+  const char* raw = nullptr;
+  size_t rawLen = 0;
+  // Extra response headers, each line terminated with \r\n.
   String extraHeader;
 };
 
