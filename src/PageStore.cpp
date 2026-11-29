@@ -68,16 +68,21 @@ bool validName(const String& name) {
 }
 
 bool put(const String& name, const String& html, String& err) {
+  return put(name, html.c_str(), html.length(), err);
+}
+
+bool put(const String& name, const char* html, size_t len, String& err) {
   if (!validName(name)) {
     err = "name must match [a-z0-9._-] and be shorter than " + String(PAGE_NAME_MAX - 1);
     return false;
   }
-  if (html.length() == 0) {
+  if (html == nullptr || len == 0) {
     err = "html is empty";
     return false;
   }
-  if (html.length() > PAGE_MAX_BYTES) {
-    err = "page is " + String(html.length()) + " B, limit is " + String(PAGE_MAX_BYTES) + " B";
+  if (len > PAGE_MAX_BYTES) {
+    err = "page is " + String(static_cast<unsigned>(len)) + " B, limit is " +
+          String(PAGE_MAX_BYTES) + " B";
     return false;
   }
 
@@ -93,21 +98,22 @@ bool put(const String& name, const String& html, String& err) {
     release(*slot);
   }
 
-  if (gUsed + html.length() > PAGE_POOL_BYTES) {
-    err = "page memory full (" + String(gUsed) + "/" + String(PAGE_POOL_BYTES) + " B)";
+  if (gUsed + len > PAGE_POOL_BYTES) {
+    err = "page memory full (" + String(static_cast<unsigned>(gUsed)) + "/" +
+          String(PAGE_POOL_BYTES) + " B)";
     return false;
   }
 
-  char* copy = allocPage(html.length() + 1);
+  char* copy = allocPage(len + 1);
   if (copy == nullptr) {
-    err = "out of memory for " + String(html.length()) + " B";
+    err = "out of memory for " + String(static_cast<unsigned>(len)) + " B";
     return false;
   }
-  memcpy(copy, html.c_str(), html.length());
-  copy[html.length()] = '\0';
+  memcpy(copy, html, len);
+  copy[len] = '\0';
 
   slot->html = copy;
-  slot->len = html.length();
+  slot->len = len;
   snprintf(slot->name, sizeof(slot->name), "%s", name.c_str());
   gUsed += slot->len;
   return true;

@@ -14,3 +14,7 @@
 // wins. /api/status reports which source is in use as ai.source.
 
 #define SECRET_AI_API_KEY "user_REPLACE_WITH_YOUR_OWN_KEY"
+
+// DeepSeek 官方通道（/ai 的通道下拉里那一项）。和上面一样，只在没有 NVS key
+// 时生效；NVS 里对应字段是 aikey/keyds（/setup 页写入）。
+#define SECRET_DEEPSEEK_API_KEY "sk-REPLACE_WITH_YOUR_OWN_KEY"

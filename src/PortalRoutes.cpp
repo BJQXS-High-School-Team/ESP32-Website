@@ -1,9 +1,10 @@
-#include "PortalRoutes.h"
+﻿#include "PortalRoutes.h"
 
 #include <WiFi.h>
 
 #include "Config.h"
 #include "AiKey.h"
+#include "AiProvider.h"
 #include "AiPage.h"
 #include "ChatPage.h"
 #include "ChatStore.h"
@@ -107,7 +108,9 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += AiKey::present() ? F("true") : F("false");
   json += F(",\"source\":\"");
   json += AiKey::source();
-  json += F("\"}}");
+  json += F("\",\"providers\":");
+  json += AiProvider::listJson();
+  json += F("}}");
   return json;
 }
 

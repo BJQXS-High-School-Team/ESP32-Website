@@ -4,17 +4,10 @@
 
 #include "Config.h"
 #include "AiKey.h"
+#include "AiProvider.h"
 #include "PortalPages.h"
 
 namespace {
-
-// The free tier is picky: only these answered with 200 during the probe (see
-// tools/_models_probe.py). Anything else is rejected before we spend a socket.
-const char* kModels[] = {
-    "deepseek/deepseek-v4.1-flash", "Qwen/Qwen3.8-Flash",   "z-ai/glm-5.3-flash",
-    "moonshotai/Kimi-K3",           "tencent/hy4-flash",    "inclusionai/ling-3.1-flash",
-    "minimax/minimax-m3.1-flash",   "meituan/LongCat-2.0",  "ornith/ornith-1.5-122b",
-};
 
 void emitEvent(StreamSink& sink, const char* type, const String& data) {
   String line;
@@ -142,22 +135,22 @@ bool jsonString(const String& blob, const char* key, String& out) {
   return scanJsonString(blob, key, out);
 }
 
-String defaultModel() { return String(AI_MODEL_DEFAULT); }
+String defaultModel() { return AiProvider::defaultModel(AiProvider::fallbackDefault()); }
 
 bool modelAllowed(const String& model) {
-  if (model.isEmpty()) return false;
-  for (const char* allowed : kModels) {
-    if (model == allowed) return true;
-  }
-  return false;
+  return AiProvider::modelAllowed(AiProvider::fallbackDefault(), model);
 }
 
-bool stream(const String& prompt, const String& model, StreamSink& sink) {
-  const String useModel = modelAllowed(model) ? model : String(AI_MODEL_DEFAULT);
-  const String apiKey = AiKey::load();
+bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
+            StreamSink& sink) {
+  const String useModel = AiProvider::modelAllowed(provider, model)
+                              ? model
+                              : AiProvider::defaultModel(provider);
+  const String apiKey = AiProvider::key(provider);
 
   if (apiKey.length() < 16) {
-    emitEvent(sink, "err", "还没有 API key：打开 /setup 粘贴一个，或写进 include/Secrets.h");
+    emitEvent(sink, "err", String("还没有 ") + provider.label +
+                              " 的 API key：打开 /setup 粘贴一个，或写进 include/Secrets.h");
     emitEvent(sink, "end", "");
     return false;
   }
@@ -185,9 +178,10 @@ bool stream(const String& prompt, const String& model, StreamSink& sink) {
   client.setHandshakeTimeout(15);
 
   const uint32_t started = millis();
-  if (!client.connect(AI_API_HOST, AI_API_PORT)) {
-    Serial.printf("[ai] connect %s:%u failed\n", AI_API_HOST, AI_API_PORT);
-    emitEvent(sink, "err", "连不上 api.commandcode.ai（检查上游网络）");
+  if (!client.connect(provider.host, provider.port)) {
+    Serial.printf("[ai] connect %s:%u failed\
+", provider.host, provider.port);
+    emitEvent(sink, "err", String("连不上 ") + provider.host + "（检查上游网络）");
     emitEvent(sink, "end", "");
     return false;
   }
@@ -195,9 +189,9 @@ bool stream(const String& prompt, const String& model, StreamSink& sink) {
   String head;
   head.reserve(320);
   head += F("POST ");
-  head += AI_API_PATH;
+  head += provider.path;
   head += F(" HTTP/1.1\r\nHost: ");
-  head += AI_API_HOST;
+  head += provider.host;
   head += F("\r\nAuthorization: Bearer ");
   head += apiKey;
   head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");

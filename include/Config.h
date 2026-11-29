@@ -175,7 +175,17 @@
 #define AI_API_KEY ""
 #endif
 #define AI_MODEL_DEFAULT "deepseek/deepseek-v4.1-flash"
-#define AI_MAX_TOKENS 900
+
+// Second provider: DeepSeek official. Same OpenAI-compatible shape, different
+// host and a much shorter model list (it only serves its own checkpoints).
+// The key lives in include/Secrets.h as SECRET_DEEPSEEK_API_KEY (gitignored),
+// or in NVS under namespace "aikey" field "keyds".
+#define AI_OFFICIAL_HOST "api.deepseek.com"
+#define AI_OFFICIAL_PORT 443
+#define AI_OFFICIAL_PATH "/chat/completions"
+#define AI_OFFICIAL_MODEL_DEFAULT "deepseek-chat"
+
+#define AI_MAX_TOKENS 6000
 #define AI_SYSTEM_PROMPT                                                       \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
   "一块 320x240 的 SPI 屏和浏览器里。请用简体中文回答，简洁、具体，除非用户另有要求，"    \
@@ -187,23 +197,40 @@
 // the heap has been eaten by the portals.
 #define AI_MIN_FREE_HEAP 52000
 
+// --------------------- /ai with web access (tool calls) ---------------------
+// When the page ticks 允许联网抓取 /api/ai runs the same tool loop the agent
+// uses, restricted to fetch_url: the model asks for a page, the board downloads
+// it, the model answers with the text in hand. Every round is bounded, because
+// a chat turn must not hold the only portal socket for minutes.
+#define AI_CHAT_TOOLS 1
+#define AI_CHAT_TOOL_STEPS 3          // fetch rounds per question
+#define AI_CHAT_TOOL_TOTAL_MS 90000   // whole question, all fetch rounds
+#define AI_CHAT_TOOL_FETCH_MAX 6000   // chars of one fetched page handed back
+#define AI_CHAT_SYSTEM_PROMPT                                                  \
+  "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3 上，答案会显示在浏览器的聊天页里。"    \
+  "用户问的东西你拿不准、或者需要最新的网页内容时，调用 fetch_url 去抓一页（一个"        \
+  "问题最多抓三次，每次 max_chars 用 6000 就够），拿到结果再回答。抓不到就说抓不到，"     \
+  "不要编造链接和数字。回答用简体中文，先给结论，控制在 200 字内。"
+
 // ---------------------------- in-board agent loop ---------------------------
 // The model decides, the board acts: every round trip carries the tool catalog
-// and the whole transcript so far. Four steps is enough for "look, then act"
-// while keeping one request under the http task's 20 KB stack and the board's
-// TLS memory budget.
+// and the whole transcript so far. The transcript, the request body and the
+// answer all live in PSRAM (PsramString), so the ceiling is no longer "does the
+// internal heap survive a second TLS session": a step may carry ~100 KB of
+// tool output and the board still has its handshake buffers.
 #define AI_AGENT_ENABLED 1
 #define AI_AGENT_MAX_STEPS 8
-#define AI_AGENT_STEP_TIMEOUT_MS 20000    // one upstream request
-#define AI_AGENT_TOTAL_TIMEOUT_MS 240000   // the whole loop, all steps
+#define AI_AGENT_STEP_TIMEOUT_MS 60000    // one upstream request (a 4 K-token answer)
+#define AI_AGENT_TOTAL_TIMEOUT_MS 300000   // the whole loop, all steps
 #define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
-#define AI_AGENT_READ_TIMEOUT_MS 40000  // non-streaming: the answer arrives all at once
-#define AI_AGENT_FETCH_MAX 6000   // chars returned by fetch_url
+#define AI_AGENT_READ_TIMEOUT_MS 90000  // non-streaming: the answer arrives all at once
+#define AI_AGENT_FETCH_MAX 24000   // chars returned by fetch_url
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
 #define AI_AGENT_STEP_FLOOR_MS 9000   // no new step if less budget than this is left
-#define AI_AGENT_TOOL_MAX 1024            // one tool result handed back to the model
-#define AI_AGENT_RESP_MAX (24 * 1024)     // one JSON response body
-#define AI_AGENT_MIN_FREE_HEAP 64000      // refuse instead of crashing mid-loop
+#define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
+#define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
+#define AI_AGENT_CONTEXT_BYTES (256 * 1024)  // transcript budget before the loop stops
+#define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
   "在 320x240 屏上显示文字、发布网页到 /p/<名字>。先用工具看真实数据，再回答。"          \
@@ -211,12 +238,13 @@
   "用简体中文，结论控制在 120 字内。"
 
 // ----------------------------- agent page store -----------------------------
-// Pages the agent publishes live in PSRAM and are served at /p/<name>. Nine
-// slots keep a misbehaving loop from eating the heap the TLS client needs.
+// Pages the agent publishes live in PSRAM and are served at /p/<name>. Each page
+// may now be a real document (48 KB); the pool cap keeps a misbehaving loop from
+// eating the PSRAM the proxy cache and the prefetch queue also want.
 #define PAGE_SLOTS 8
 #define PAGE_NAME_MAX 24
-#define PAGE_MAX_BYTES (12 * 1024)
-#define PAGE_POOL_BYTES (96 * 1024)
+#define PAGE_MAX_BYTES (48 * 1024)
+#define PAGE_POOL_BYTES (512 * 1024)
 
 // -------------------------------- web proxy ---------------------------------
 // /web lets the board fetch a page for the client: the TLS handshake and the

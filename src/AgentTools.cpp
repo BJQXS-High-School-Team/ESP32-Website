@@ -9,6 +9,7 @@
 #include "NetManager.h"
 #include "PageStore.h"
 #include "PortalPages.h"
+#include "PsramJson.h"
 #include "TftUi.h"
 
 namespace AgentTools {
@@ -33,8 +34,10 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{"limit":{"type":"integer","description":"1-8, default 5"}},"additionalProperties":false})"},
     {"screen_text", "Show one line of text on the 320x240 TFT (toast, 3 seconds)",
      R"({"type":"object","properties":{"text":{"type":"string","description":"ASCII, max 40 chars"}},"required":["text"],"additionalProperties":false})"},
-    {"page_write", "Publish an HTML page that the board serves at /p/<name>. Use for small self-contained pages (no external assets). Every link must use http://www.iflytek.com/<path>, never http://192.168.4.1",
-     R"({"type":"object","properties":{"name":{"type":"string","description":"[a-z0-9._-], max 23 chars"},"html":{"type":"string","description":"full document, max 12 KB; links must be absolute http://www.iflytek.com/<path>"}},"required":["name","html"],"additionalProperties":false})"},
+    // The page store is PSRAM now, so a page may be a real document: 48 KB of
+    // markup, kept until the board reboots.
+    {"page_write", "Publish an HTML page that the board serves at /p/<name>. Use for self-contained pages (no external assets). Every link must use http://www.iflytek.com/<path>, never http://192.168.4.1",
+     R"({"type":"object","properties":{"name":{"type":"string","description":"[a-z0-9._-], max 23 chars"},"html":{"type":"string","description":"full document, max 48 KB; links must be absolute http://www.iflytek.com/<path>"}},"required":["name","html"],"additionalProperties":false})"},
     {"page_list", "List the pages currently published by the agent",
      R"({"type":"object","properties":{},"additionalProperties":false})"},
     {"page_remove", "Delete a published page",
@@ -44,73 +47,92 @@ const ToolSpec kTools[] = {
     {"fetch_url",
      "Fetch one absolute http(s) URL over the board's uplink and return the page text "
      "(tags stripped). Use it to read a site the user points at.",
-     R"({"type":"object","properties":{"url":{"type":"string","description":"absolute http:// or https:// URL"},"max_chars":{"type":"integer","description":"100-6000, default 3000"}},"required":["url"],"additionalProperties":false})"},
+     R"({"type":"object","properties":{"url":{"type":"string","description":"absolute http:// or https:// URL"},"max_chars":{"type":"integer","description":"100-24000, default 6000"}},"required":["url"],"additionalProperties":false})"},
 };
 
-String argString(const String& args, const char* key) {
-  String value;
-  if (!AiClient::jsonString(args, key, value)) value = "";
-  return value;
+bool nameIs(const char* name, size_t len, const char* expected) {
+  return strlen(expected) == len && memcmp(name, expected, len) == 0;
 }
 
-int argInt(const String& args, const char* key, int fallback) {
-  const String text = argString(args, key);
-  if (text.length() == 0) return fallback;
+// Pulls one string argument out of the raw JSON the model produced.
+void argText(const char* args, size_t len, const char* quotedKey, PsramString& out) {
+  if (!PsramJson::stringValue(args, len, quotedKey, out)) out.clear();
+}
+
+int argInt(const char* args, size_t len, const char* quotedKey, int fallback) {
+  long number = 0;
+  if (PsramJson::numberValue(args, len, quotedKey, number)) return static_cast<int>(number);
+  PsramString text;
+  argText(args, len, quotedKey, text);
+  if (text.empty()) return fallback;
   return text.toInt();
 }
 
-bool argBool(const String& args, const char* key) {
-  const String text = argString(args, key);
-  return text == "true" || text == "1";
+bool argBool(const char* args, size_t len, const char* quotedKey) {
+  PsramString text;
+  argText(args, len, quotedKey, text);
+  return text.startsWith("true") || text.startsWith("1");
 }
 
-String toolStatus() {
-  String out;
-  out.reserve(320);
+void appendJsonNumber(PsramString& out, int value) {
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%d", value);
+  out.append(buf);
+}
+
+void appendJsonNumber(PsramString& out, size_t value) {
+  char buf[24];
+  snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(value));
+  out.append(buf);
+}
+
+void toolStatus(PsramString& out) {
   out += F("{\"free_heap\":");
-  out += String(ESP.getFreeHeap());
+  appendJsonNumber(out, ESP.getFreeHeap());
   out += F(",\"min_heap\":");
-  out += String(ESP.getMinFreeHeap());
+  appendJsonNumber(out, ESP.getMinFreeHeap());
+  out += F(",\"free_psram\":");
+  appendJsonNumber(out, static_cast<size_t>(Psram::freeBytes()));
   out += F(",\"uptime_s\":");
-  out += String(millis() / 1000);
+  appendJsonNumber(out, static_cast<size_t>(millis() / 1000));
   out += F(",\"sta\":\"");
   out += gNet != nullptr ? gNet->staStateText() : String("n/a");
   out += F("\",\"rssi\":");
-  out += String(gNet != nullptr ? gNet->staRssi() : 0);
+  appendJsonNumber(out, gNet != nullptr ? gNet->staRssi() : 0);
   out += F(",\"ap_clients\":");
-  out += String(WiFi.softAPgetStationNum());
+  appendJsonNumber(out, WiFi.softAPgetStationNum());
   if (gLog != nullptr) {
     const CaptureStats stats = gLog->stats();
     out += F(",\"captures\":{\"dns\":");
-    out += String(stats.dns);
+    appendJsonNumber(out, stats.dns);
     out += F(",\"tls\":");
-    out += String(stats.tls);
+    appendJsonNumber(out, stats.tls);
     out += F(",\"http\":");
-    out += String(stats.http);
+    appendJsonNumber(out, stats.http);
     out += F(",\"relay\":");
-    out += String(stats.relay);
+    appendJsonNumber(out, stats.relay);
     out += '}';
   }
   out += F(",\"pages\":");
-  out += String(PageStore::usedBytes());
+  appendJsonNumber(out, PageStore::usedBytes());
   out += '}';
-  return out;
 }
 
-String toolCapture(const String& args) {
-  int limit = argInt(args, "\"limit\"", 5);
+void toolCapture(const char* args, size_t argsLen, PsramString& out) {
+  int limit = argInt(args, argsLen, "\"limit\"", 5);
   if (limit < 1) limit = 1;
   if (limit > 8) limit = 8;
-  if (gLog == nullptr) return F("{\"error\":\"capture log unavailable\"}");
+  if (gLog == nullptr) {
+    out += F("{\"error\":\"capture log unavailable\"}");
+    return;
+  }
 
   CaptureEvent events[8];
   const size_t count = gLog->snapshot(events, static_cast<size_t>(limit));
   static const char* kKind[] = {"DNS", "TLS", "HTTP", "DoT"};
 
-  String out;
-  out.reserve(64 + count * 110);
   out += F("{\"count\":");
-  out += String(static_cast<unsigned>(count));
+  appendJsonNumber(out, count);
   out += F(",\"events\":[");
   for (size_t i = 0; i < count; ++i) {
     if (i > 0) out += ',';
@@ -118,186 +140,345 @@ String toolCapture(const String& args) {
     out += F("{\"kind\":\"");
     out += e.relayed ? "PASS" : kKind[e.kind & 3];
     out += F("\",\"host\":\"");
-    out += e.host;
+    PsramJson::escapeAppend(out, e.host, strlen(e.host));
     out += F("\",\"port\":");
-    out += String(e.port);
+    appendJsonNumber(out, e.port);
     out += F(",\"hits\":");
-    out += String(e.hits);
+    appendJsonNumber(out, e.hits);
     out += F(",\"info\":\"");
-    out += PortalPages::jsonEscape(String(e.info));
+    PsramJson::escapeAppend(out, e.info, strlen(e.info));
     out += F("\"}");
   }
   out += F("]}");
-  return out;
 }
 
-String toolScreenText(const String& args) {
-  String text = argString(args, "\"text\"");
-  if (text.length() == 0) return F("{\"error\":\"text is required\"}");
-  if (text.length() > 40) text = text.substring(0, 40);
-  if (gUi == nullptr) return F("{\"error\":\"display not ready\"}");
+void toolScreenText(const char* args, size_t argsLen, PsramString& out) {
+  PsramString text;
+  argText(args, argsLen, "\"text\"", text);
+  if (text.empty()) {
+    out += F("{\"error\":\"text is required\"}");
+    return;
+  }
+  text.truncate(40);
+  if (gUi == nullptr) {
+    out += F("{\"error\":\"display not ready\"}");
+    return;
+  }
   gUi->notify(text.c_str(), 3000);
-  String out = F("{\"ok\":true,\"shown\":\"");
-  out += text;
+  out += F("{\"ok\":true,\"shown\":\"");
+  PsramJson::escapeAppend(out, text.c_str(), text.length());
   out += F("\"}");
-  return out;
 }
 
 // Pages authored by the model tend to hardcode http://<hotspot ip>; rewrite
 // those origins to the demo domain so every link on the board stays on
-// SITE_HOST no matter who wrote the page.
-String foldSiteLinks(const String& html) {
-  String out = html;
-  const String ip = WiFi.softAPIP().toString();
-  if (ip.length() == 0) return out;
-  out.replace("https://" + ip, "https://" SITE_HOST);
-  out.replace("//" + ip, "//" SITE_HOST);
-  return out;
-}
-
-String toolPageWrite(const String& args) {
-  const String name = argString(args, "\"name\"");
-  String html = foldSiteLinks(argString(args, "\"html\""));
-  if (html.length() == 0) return F("{\"error\":\"html is required\"}");
-  String err;
-  if (!PageStore::put(name, html, err)) {
-    String out = F("{\"error\":\"");
-    out += err;
-    out += F("\"}");
-    return out;
+// SITE_HOST no matter who wrote the page. In place: the page can be 48 KB and
+// we do not want a second copy of it.
+void replaceInPlace(PsramString& text, const char* needle, const char* replacement) {
+  const size_t needleLen = strlen(needle);
+  const size_t replacementLen = strlen(replacement);
+  size_t from = 0;
+  while (from + needleLen <= text.length()) {
+    const size_t at = text.indexOf(needle, from);
+    if (at >= text.length()) return;
+    const size_t tail = text.length() - at - needleLen;
+    if (replacementLen <= needleLen) {
+      memcpy(text.mutableData() + at, replacement, replacementLen);
+      memmove(text.mutableData() + at + replacementLen, text.mutableData() + at + needleLen, tail);
+      text.setLength(at + replacementLen + tail);
+    } else {
+      const size_t grow = replacementLen - needleLen;
+      if (!text.reserve(text.length() + grow)) return;
+      char* base = text.mutableData();
+      memmove(base + at + replacementLen, base + at + needleLen, tail);
+      memcpy(base + at, replacement, replacementLen);
+      text.setLength(at + replacementLen + tail);
+    }
+    from = at + replacementLen;
   }
-  String out = F("{\"ok\":true,\"url\":\"/p/");
-  out += name;
+}
+
+void foldSiteLinks(PsramString& html) {
+  const String ip = WiFi.softAPIP().toString();
+  if (ip.length() == 0) return;
+  const String tlsFrom = "https://" + ip;
+  const String bareFrom = "//" + ip;
+  replaceInPlace(html, tlsFrom.c_str(), "https://" SITE_HOST);
+  replaceInPlace(html, bareFrom.c_str(), "//" SITE_HOST);
+}
+
+void toolPageWrite(const char* args, size_t argsLen, PsramString& out) {
+  PsramString name;
+  argText(args, argsLen, "\"name\"", name);
+  PsramString html;
+  argText(args, argsLen, "\"html\"", html);
+  if (html.empty()) {
+    out += F("{\"error\":\"html is required\"}");
+    return;
+  }
+  foldSiteLinks(html);
+
+  String err;
+  if (!PageStore::put(name.toString(), html.c_str(), html.length(), err)) {
+    out += F("{\"error\":\"");
+    PsramJson::escapeAppend(out, err.c_str(), err.length());
+    out += F("\"}");
+    return;
+  }
+  out += F("{\"ok\":true,\"url\":\"/p/");
+  PsramJson::escapeAppend(out, name.c_str(), name.length());
   out += F("\",\"bytes\":");
-  out += String(html.length());
+  appendJsonNumber(out, html.length());
   out += '}';
-  return out;
 }
 
-String toolPageList() {
-  String out = F("{\"pages\":");
-  out += PageStore::listJson();
+void toolPageList(PsramString& out) {
+  out += F("{\"pages\":");
+  const String json = PageStore::listJson();
+  out += json;
   out += F(",\"used_bytes\":");
-  out += String(PageStore::usedBytes());
+  appendJsonNumber(out, PageStore::usedBytes());
   out += F(",\"text\":\"");
-  out += PageStore::listText();
+  const String text = PageStore::listText();
+  PsramJson::escapeAppend(out, text.c_str(), text.length());
   out += F("\"}");
-  return out;
 }
 
-String toolPageRemove(const String& args) {
-  const String name = argString(args, "\"name\"");
-  if (!PageStore::remove(name)) return F("{\"error\":\"no such page\"}");
-  String out = F("{\"ok\":true,\"removed\":\"");
-  out += name;
+void toolPageRemove(const char* args, size_t argsLen, PsramString& out) {
+  PsramString name;
+  argText(args, argsLen, "\"name\"", name);
+  if (!PageStore::remove(name.toString())) {
+    out += F("{\"error\":\"no such page\"}");
+    return;
+  }
+  out += F("{\"ok\":true,\"removed\":\"");
+  PsramJson::escapeAppend(out, name.c_str(), name.length());
   out += F("\"}");
-  return out;
+}
+
+// Text of the first `<openTag ...>text</...>` in the markup, bounded by `cap`.
+// Used when a page turns out to be a JS shell: the <title> is at least real.
+bool grabTagText(const PsramString& html, const char* openTag, PsramString& dst, size_t cap) {
+  const char* base = html.c_str();
+  const size_t n = html.length();
+  const size_t openLen = strlen(openTag);
+  for (size_t i = 0; i + openLen <= n; ++i) {
+    if (memcmp(base + i, openTag, openLen) != 0) continue;
+    size_t j = i + openLen;
+    while (j < n && base[j] != '>') ++j;
+    if (j >= n) return false;
+    ++j;
+    const size_t start = j;
+    while (j < n && base[j] != '<') ++j;
+    if (j <= start) return false;
+    for (size_t q = start; q < j && dst.length() < cap; ++q) dst += base[q];
+    return dst.length() > 0;
+  }
+  return false;
 }
 
 // Crude but cheap: drop <script>/<style> blocks, then all tags, then squeeze
-// whitespace. Enough for reading headlines, not for parsing tables.
-String stripHtml(const String& html) {
-  String out;
-  out.reserve(html.length() / 2 + 32);
-  const int n = static_cast<int>(html.length());
-  int i = 0;
-  while (i < n) {
+// whitespace. Enough for reading headlines, not for parsing tables. `cap` is
+// the caller's byte budget for the text, so a 1 MB page stops being walked as
+// soon as the answer is long enough.
+void stripHtml(const char* html, size_t len, PsramString& out, size_t cap) {
+  const size_t n = len;
+  size_t i = 0;
+  bool pendingSpace = false;
+  out.clear();
+
+  auto flushSpace = [&out]() {
+    const size_t last = out.length();
+    if (last == 0) return;
+    const char previous = out[last - 1];
+    if (previous == ' ' || previous == '\n') return;
+    out += ' ';
+  };
+
+  while (i < n && out.length() < cap) {
     if (html[i] == '<') {
-      const int end = html.indexOf('>', i);
-      if (end < 0) break;
-      String tag = html.substring(i + 1, end);
-      tag.toLowerCase();
-      if (tag.startsWith("script") || tag.startsWith("style")) {
-        const String close = String("</") + (tag.startsWith("script") ? "script" : "style");
-        const int stop = html.indexOf(close, end);
-        int after = stop < 0 ? n : stop + close.length();
-        const int gt = html.indexOf('>', after);
-        i = gt < 0 ? n : gt + 1;
-        out += ' ';
+      const char* close = static_cast<const char*>(memchr(html + i, '>', n - i));
+      if (close == nullptr) break;
+      const size_t end = static_cast<size_t>(close - html);
+      // Tag name, lowercased into a small local buffer (they are short).
+      char tag[12] = {0};
+      size_t t = 0;
+      size_t k = i + 1;
+      while (k < end && t + 1 < sizeof(tag)) {
+        const char c = html[k];
+        // Any of these ends the name: attributes, self-closing slash, or a
+        // newline inside the tag (`<style\n>` showed up on a real page and made
+        // the whole CSS block leak into the text).
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '>' || c == '/') break;
+        tag[t++] = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        ++k;
+      }
+      const bool isStyle = strncmp(tag, "style", 5) == 0;
+      const bool isScript = strncmp(tag, "script", 6) == 0;
+      if (isStyle || isScript) {
+        char needle[16];
+        snprintf(needle, sizeof(needle), "</%s", isStyle ? "style" : "script");
+        const size_t needleLen = strlen(needle);
+        size_t stop = n;
+        for (size_t s = end; s + needleLen <= n; ++s) {
+          if (memcmp(html + s, needle, needleLen) == 0) {
+            stop = s;
+            break;
+          }
+        }
+        size_t after = stop >= n ? n : stop + needleLen;
+        const char* gt = after < n ? static_cast<const char*>(memchr(html + after, '>', n - after)) : nullptr;
+        i = gt == nullptr ? n : static_cast<size_t>(gt - html) + 1;
+        flushSpace();
         continue;
       }
-      if (tag.startsWith("br") || tag.startsWith("/p") || tag.startsWith("/div") ||
-          tag.startsWith("/li") || tag.startsWith("/h") || tag.startsWith("/tr")) {
+      if (strncmp(tag, "br", 2) == 0 || strncmp(tag, "p", 1) == 0) {
         out += '\n';
       }
       i = end + 1;
       continue;
     }
-    out += html[i++];
-  }
-  String squeezed;
-  squeezed.reserve(out.length());
-  bool space = false;
-  for (int k = 0; k < static_cast<int>(out.length()); ++k) {
-    const char c = out[k];
+    const char c = html[i++];
     if (c == ' ' || c == '\t' || c == '\r') {
-      space = true;
+      pendingSpace = true;
       continue;
     }
     if (c == '\n') {
-      if (squeezed.length() > 0 && squeezed[squeezed.length() - 1] != '\n') squeezed += '\n';
-      space = false;
+      out += '\n';
+      pendingSpace = false;
       continue;
     }
-    if (space && squeezed.length() > 0 && squeezed[squeezed.length() - 1] != '\n') squeezed += ' ';
-    space = false;
-    squeezed += c;
+    if (pendingSpace) {
+      flushSpace();
+      pendingSpace = false;
+    }
+    out += c;
   }
-  return squeezed;
+  out.truncate(cap);
 }
 
-// Reads the status line + headers, then the body, into `body`.
-void readHttpResponse(WiFiClient& client, int& status, String& body, uint32_t budgetMs) {
-  const uint32_t started = millis();
-  String head;
-  head.reserve(128);
-  while (millis() - started < budgetMs) {
+// One CRLF/LF terminated line from the upstream socket. False on timeout.
+bool readHeadLine(WiFiClient& client, String& line, uint32_t deadline) {
+  line = "";
+  while (static_cast<int32_t>(millis() - deadline) < 0) {
     if (!client.available()) {
-      if (!client.connected()) break;
+      if (!client.connected()) return line.length() > 0;
       delay(2);
       continue;
     }
     const int c = client.read();
     if (c < 0) break;
     if (c == '\n') {
-      if (head.endsWith("\r")) head.remove(head.length() - 1);
-      if (head.length() == 0) break;
-      if (status == 0) {
-        const int sp = head.indexOf(' ');
-        if (sp > 0) status = head.substring(sp + 1, sp + 4).toInt();
-      }
-      head = "";
-      continue;
+      if (line.endsWith("\r")) line.remove(line.length() - 1);
+      return true;
     }
-    if (head.length() < 400) head += static_cast<char>(c);
+    if (line.length() < 400) line += static_cast<char>(c);
   }
-  while (millis() - started < budgetMs && body.length() < AI_AGENT_FETCH_MAX * 6) {
+  return line.length() > 0;
+}
+
+// Copies `count` payload bytes, then the caller eats the trailing CRLF.
+bool readHeadBytes(WiFiClient& client, size_t count, PsramString& body, size_t cap,
+                   uint32_t deadline) {
+  size_t got = 0;
+  while (got < count && body.length() < cap) {
     if (!client.available()) {
-      if (!client.connected()) break;
+      if (!client.connected()) return false;
+      if (static_cast<int32_t>(millis() - deadline) >= 0) return false;
       delay(2);
       continue;
     }
-    char buf[256];
-    const int n = client.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
+    char buf[512];
+    const size_t want = min(min(sizeof(buf), count - got), cap - body.length());
+    const int n = client.read(reinterpret_cast<uint8_t*>(buf), want);
     if (n <= 0) continue;
-    body.concat(buf, static_cast<unsigned>(n));
+    if (!body.append(buf, static_cast<size_t>(n))) return false;
+    got += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+// Reads the status line + headers, then the body, into `body`. `cap` bounds the
+// body so a huge page cannot swallow the PSRAM budget in one call. Chunked
+// framing is decoded here: leaving the hex size lines in the text made every
+// modern page (example.com included) start with garbage like "241".
+void readHttpResponse(WiFiClient& client, int& status, PsramString& body, uint32_t budgetMs,
+                      size_t cap) {
+  const uint32_t deadline = millis() + budgetMs;
+  bool chunked = false;
+  String line;
+  while (readHeadLine(client, line, deadline)) {
+    if (line.length() == 0) break;  // end of headers
+    String lower = line;
+    lower.toLowerCase();
+    if (status == 0 && lower.startsWith("http/")) {
+      const int sp = line.indexOf(' ');
+      if (sp > 0) status = line.substring(sp + 1, sp + 4).toInt();
+    } else if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) {
+      chunked = true;
+    }
+  }
+
+  if (!chunked) {
+    while (body.length() < cap && static_cast<int32_t>(millis() - deadline) < 0) {
+      if (!client.available()) {
+        if (!client.connected()) break;
+        delay(2);
+        continue;
+      }
+      char buf[512];
+      const size_t want = min(sizeof(buf), cap - body.length());
+      const int n = client.read(reinterpret_cast<uint8_t*>(buf), want);
+      if (n <= 0) continue;
+      if (!body.append(buf, static_cast<size_t>(n))) break;
+    }
+    return;
+  }
+
+  while (body.length() < cap && static_cast<int32_t>(millis() - deadline) < 0) {
+    if (!readHeadLine(client, line, deadline)) break;
+    line.trim();
+    const int semi = line.indexOf(';');
+    if (semi >= 0) line = line.substring(0, semi);
+    if (line.length() == 0) continue;
+    const long size = strtol(line.c_str(), nullptr, 16);
+    if (size <= 0) break;  // last chunk
+    if (!readHeadBytes(client, static_cast<size_t>(size), body, cap, deadline)) break;
+    String crlf;
+    readHeadLine(client, crlf, deadline);
   }
 }
 
 // One GET, one host, one page. Anything that smells like the board itself is
 // refused so a page cannot make the agent talk to its own portal in a loop.
-String toolFetch(const String& args) {
-  String url = argString(args, "\"url\"");
-  url.trim();
-  int maxChars = argInt(args, "\"max_chars\"", 3000);
+void toolFetch(const char* args, size_t argsLen, PsramString& out) {
+  PsramString url;
+  argText(args, argsLen, "\"url\"", url);
+  // Trim surrounding whitespace the model likes to add.
+  size_t begin = 0;
+  while (begin < url.length() && isspace(static_cast<unsigned char>(url[begin]))) ++begin;
+  if (begin > 0) {
+    const size_t keep = url.length() - begin;
+    memmove(url.mutableData(), url.mutableData() + begin, keep);
+    url.truncate(keep);
+  }
+  while (url.length() > 0 && isspace(static_cast<unsigned char>(url[url.length() - 1]))) {
+    url.truncate(url.length() - 1);
+  }
+
+  int maxChars = argInt(args, argsLen, "\"max_chars\"", 6000);
   if (maxChars < 100) maxChars = 100;
   if (maxChars > AI_AGENT_FETCH_MAX) maxChars = AI_AGENT_FETCH_MAX;
 
   const bool secure = url.startsWith("https://");
   const bool plain = url.startsWith("http://");
-  if (!secure && !plain) return F("{\"error\":\"only absolute http:// or https:// URLs\"}");
+  if (!secure && !plain) {
+    out += F("{\"error\":\"only absolute http:// or https:// URLs\"}");
+    return;
+  }
 
-  const String rest = url.substring(secure ? 8 : 7);
+  const String full = url.toString();
+  const String rest = full.substring(secure ? 8 : 7);
   const int cut = rest.indexOf('/');
   const String hostPort = cut < 0 ? rest : rest.substring(0, cut);
   String path = cut < 0 ? String("/") : rest.substring(cut);
@@ -308,76 +489,106 @@ String toolFetch(const String& args) {
     host = hostPort.substring(0, colon);
     port = static_cast<uint16_t>(hostPort.substring(colon + 1).toInt());
   }
-  if (host.length() == 0) return F("{\"error\":\"no host in url\"}");
+  if (host.length() == 0) {
+    out += F("{\"error\":\"no host in url\"}");
+    return;
+  }
   String lower = host;
   lower.toLowerCase();
   const String apIp = WiFi.softAPIP().toString();
   const String staIp = WiFi.localIP().toString();
   if (lower == "localhost" || lower == "127.0.0.1" || host == apIp ||
       (staIp != "0.0.0.0" && host == staIp)) {
-    return F("{\"error\":\"refusing to fetch the board itself\"}");
+    out += F("{\"error\":\"refusing to fetch the board itself\"}");
+    return;
   }
   if (path.length() == 0) path = "/";
 
   const uint32_t started = millis();
   int status = 0;
-  String body;
+  // 24 KB of text is worth ~120 KB of markup; stop reading there.
+  const size_t bodyCap = static_cast<size_t>(AI_AGENT_FETCH_MAX) * 5;
+  PsramString body;
+  body.reserve(bodyCap / 4);
   if (secure) {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(AI_AGENT_FETCH_MS);
     client.setHandshakeTimeout(15);
-    if (!client.connect(host.c_str(), port)) return F("{\"error\":\"connect failed\"}");
+    if (!client.connect(host.c_str(), port)) {
+      out += F("{\"error\":\"connect failed\"}");
+      return;
+    }
     client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
                   "Accept: text/html,application/json,text/plain\r\n"
                   "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
                   path.c_str(), host.c_str());
     client.flush();
-    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS);
+    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
     client.stop();
   } else {
     WiFiClient client;
     client.setTimeout(AI_AGENT_FETCH_MS);
-    if (!client.connect(host.c_str(), port)) return F("{\"error\":\"connect failed\"}");
+    if (!client.connect(host.c_str(), port)) {
+      out += F("{\"error\":\"connect failed\"}");
+      return;
+    }
     client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
                   "Accept: text/html,application/json,text/plain\r\n"
                   "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
                   path.c_str(), host.c_str());
     client.flush();
-    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS);
+    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
     client.stop();
   }
 
-  String text = stripHtml(body);
-  if (static_cast<int>(text.length()) > maxChars) text = text.substring(0, maxChars);
-  String out;
-  out.reserve(text.length() + 200);
+  PsramString text;
+  text.reserve(static_cast<size_t>(maxChars) + 32);
+  stripHtml(body.c_str(), body.length(), text, static_cast<size_t>(maxChars));
+  // A JS-rendered shell strips down to nothing. Say so, and keep the <title> so
+  // the model still learns what the page was.
+  if (text.length() < 40) {
+    PsramString title;
+    grabTagText(body, "<title", title, 200);
+    text.clear();
+    text += F("(HTML 里没有可读正文，页面由 JS 渲染)");
+    if (title.length() > 0) {
+      text += F(" 标题：");
+      text += title;
+    }
+  }
+
   out += F("{\"status\":");
-  out += String(status);
+  appendJsonNumber(out, status);
   out += F(",\"host\":\"");
-  out += PortalPages::jsonEscape(host);
+  PsramJson::escapeAppend(out, host.c_str(), host.length());
   out += F("\",\"chars\":");
-  out += String(text.length());
+  appendJsonNumber(out, text.length());
   out += F(",\"elapsed_ms\":");
-  out += String(millis() - started);
+  appendJsonNumber(out, static_cast<size_t>(millis() - started));
   out += F(",\"text\":\"");
-  out += PortalPages::jsonEscape(text);
+  PsramJson::escapeAppend(out, text.c_str(), text.length());
   out += F("\"}");
-  return out;
 }
 
-String toolLogClear(const String& args) {
-  if (!argBool(args, "\"confirm\"")) return F("{\"error\":\"pass confirm=true to wipe the log\"}");
-  if (gLog == nullptr) return F("{\"error\":\"capture log unavailable\"}");
+void toolLogClear(const char* args, size_t argsLen, PsramString& out) {
+  if (!argBool(args, argsLen, "\"confirm\"")) {
+    out += F("{\"error\":\"pass confirm=true to wipe the log\"}");
+    return;
+  }
+  if (gLog == nullptr) {
+    out += F("{\"error\":\"capture log unavailable\"}");
+    return;
+  }
   gLog->clear();
-  return F("{\"ok\":true}");
+  out += F("{\"ok\":true}");
 }
 
-String clampToolResult(String out) {
-  if (out.length() <= AI_AGENT_TOOL_MAX) return out;
-  out = out.substring(0, AI_AGENT_TOOL_MAX - 20);
+void clampToolResult(PsramString& out) {
+  if (out.length() <= AI_AGENT_TOOL_MAX) return;
+  out.truncate(AI_AGENT_TOOL_MAX - 20);
   out += F("...truncated\"}");
-  return out;
+  Serial.printf("[agent] tool result clamped to %u B\n", static_cast<unsigned>(out.length()));
 }
 
 }  // namespace
@@ -411,28 +622,59 @@ const char* catalog() {
   return built.c_str();
 }
 
-String run(const String& name, const String& args) {
-  String out;
-  if (name == "device_status") {
-    out = toolStatus();
-  } else if (name == "capture_recent") {
-    out = toolCapture(args);
-  } else if (name == "screen_text") {
-    out = toolScreenText(args);
-  } else if (name == "page_write") {
-    out = toolPageWrite(args);
-  } else if (name == "page_list") {
-    out = toolPageList();
-  } else if (name == "page_remove") {
-    out = toolPageRemove(args);
-  } else if (name == "fetch_url") {
-    return toolFetch(args);
-  } else if (name == "log_clear") {
-    out = toolLogClear(args);
-  } else {
-    out = F("{\"error\":\"unknown tool\"}");
+const char* catalogFetchOnly() {
+  // One tool, one schema: the chat page must not be able to publish pages or
+  // wipe the log by asking nicely.
+  static String built;
+  if (built.length() > 0) return built.c_str();
+  built.reserve(700);
+  built += '[';
+  for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); ++i) {
+    if (!nameIs(kTools[i].name, strlen(kTools[i].name), "fetch_url")) continue;
+    built += F("{\"type\":\"function\",\"function\":{\"name\":\"");
+    built += kTools[i].name;
+    built += F("\",\"description\":\"");
+    built += kTools[i].summary;
+    built += F("\",\"parameters\":");
+    built += kTools[i].schema;
+    built += F("}}");
   }
-  return clampToolResult(out);
+  built += ']';
+  return built.c_str();
+}
+
+void run(const char* name, size_t nameLen, const char* args, size_t argsLen, PsramString& out) {
+  // Room for the biggest plausible answer before the first append, so the
+  // buffer is not reallocated a dozen times while it fills up.
+  out.clear();
+  out.reserve(4096);
+
+  if (nameIs(name, nameLen, "device_status")) {
+    toolStatus(out);
+  } else if (nameIs(name, nameLen, "capture_recent")) {
+    toolCapture(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "screen_text")) {
+    toolScreenText(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "page_write")) {
+    toolPageWrite(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "page_list")) {
+    toolPageList(out);
+  } else if (nameIs(name, nameLen, "page_remove")) {
+    toolPageRemove(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "fetch_url")) {
+    toolFetch(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "log_clear")) {
+    toolLogClear(args, argsLen, out);
+  } else {
+    out += F("{\"error\":\"unknown tool\"}");
+  }
+  clampToolResult(out);
+}
+
+String run(const String& name, const String& args) {
+  PsramString out;
+  run(name.c_str(), name.length(), args.c_str(), args.length(), out);
+  return out.toString();
 }
 
 String names() {

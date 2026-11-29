@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "AiProvider.h"
+
 // Destination for streamed bytes. HTTP sends them straight to a socket, TLS
 // encrypts them, and the SSE layer wraps them in chunked framing.
 class StreamSink {
@@ -16,8 +18,8 @@ class StreamSink {
   size_t print(const char* text) { return writeAll(text, strlen(text)); }
 };
 
-// Streaming proxy for Command Code's OpenAI-compatible endpoint. The key lives
-// in Config.h and is only ever sent from the board to the provider.
+// Streaming proxy for the OpenAI-compatible providers in AiProvider.h. Keys are
+// never sent to the browser: the board holds them and dials upstream itself.
 namespace AiClient {
 
 bool modelAllowed(const String& model);
@@ -32,6 +34,7 @@ bool jsonString(const String& blob, const char* key, String& out);
 //   data: {"t":"think|text","d":"..."}
 //   data: {"t":"end"}
 // so the page can render thinking and answer tokens as they arrive.
-bool stream(const String& prompt, const String& model, StreamSink& sink);
+bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
+            StreamSink& sink);
 
 }  // namespace AiClient

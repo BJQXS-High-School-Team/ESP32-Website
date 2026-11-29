@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include "AiClient.h"
+#include "AiProvider.h"
 
 // In-board agent loop: the provider decides which tool to call, the board runs
 // it and feeds the result back, up to AI_AGENT_MAX_STEPS times. Events go to the
@@ -14,6 +15,10 @@
 //   data: {"t":"end"}
 namespace AgentLoop {
 
-bool run(const String& prompt, const String& model, StreamSink& sink);
+// fetchOnly restricts the catalog to fetch_url and the budget to
+// AI_CHAT_TOOL_STEPS: that is the "let the answer look things up" mode the /ai
+// page turns on with its 联网抓取 checkbox. The /agent page uses the full set.
+bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
+         StreamSink& sink, bool fetchOnly = false);
 
 }  // namespace AgentLoop

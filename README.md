@@ -218,8 +218,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/chat` | `GET` 全量 / `POST` 表单 `name` + `text` 发消息（仅 HTTP） |
 | `/api/chat/<id>` | `GET` 增量拉取（`id` 之后的新消息），前端 1.2 s 轮询用（仅 HTTP） |
 | `/api/chat/clear` | `POST` 清空聊天记录（仅 HTTP） |
-| `/ai` | **AI 对话页**（仅 HTTP，DeepSeek 风格，SSE 流式），`/ai?ask=问题` 可直接提问 |
-| `/api/ai` | `POST` JSON `{"prompt":"…","model":"…"}` → `text/event-stream` 流式应答（仅 HTTP） |
+| `/ai` | **AI 对话页**（仅 HTTP，DeepSeek 风格，SSE 流式），顶部可选 AI 通道与「联网抓取」，`/ai?ask=问题` 可直接提问 |
+| `/api/ai` | `POST` JSON `{"prompt":"…","model":"…","provider":"deepseek","tools":true}` → `text/event-stream` 流式应答（仅 HTTP）；`tools` 为真时模型可以自己调 `fetch_url` 抓网页 |
 | `/agent` | **板内 agent 控制台**（仅 HTTP）：一个输入框，䬋务调用卡片实时流出来 |
 | `/api/agent` | `POST` JSON `{"prompt":"…"}` → SSE：`step` / `tool` / `text` / `err` / `end`（仅 HTTP） |
 | `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
@@ -334,15 +334,21 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 昵称存在浏览器 `localStorage`，默认 `游客+4 位数字`；Enter 发送、Shift+Enter 换行；
 - 截图：`docs/chat-page.png`（真机 `430×900`，用 `tools/cdp_shot.py` 通过 DevTools 协议截的）。
 
-### AI 对话：`/ai`（Command Code 代理）
+### AI 对话：`/ai`（两条通道 + 可选联网抓取）
 
-- 页面参考 DeepSeek 开源的 chat 界面重画（单文件、无外部资源）：模型下拉、思考过程折叠块、markdown-lite 正文、停止按钮、建议问题 chips、`/ai?ask=问题` 深链；
+- 页面参考 DeepSeek 开源的 chat 界面重画（单文件、无外部资源）：通道下拉 + 模型下拉、「联网抓取」开关、思考过程折叠块、markdown-lite 正文、停止按钮、建议问题 chips、`/ai?ask=问题` 深链；
+- **两条通道**（`src/AiProvider.cpp`）：
+  - `commandcode` — Command Code 代理，主机 `api.commandcode.ai`，key 走 NVS 的 `aikey/key`；
+  - `deepseek` — **DeepSeek 官方**，主机 `api.deepseek.com`、路径 `/chat/completions`，key 走 NVS 的 `aikey/keyds`，或 `include/Secrets.h` 里的 `SECRET_DEEPSEEK_API_KEY`；
+  - `/api/status` 的 `ai.providers` 会逐条列出通道、当前模型、key 来源（`nvs`/`secrets`）、是否可用；
 - 真正的推理在云端，**API key 只在芯片里**：仓库里 `AI_API_KEY` 是空串，key 通过 `/setup` 页写进板子 NVS（命名空间 `aikey`），或者放在 `include/Secrets.h`（gitignored，见 `include/Secrets.example.h`）**编译进固件**——后者烧完即用，不用再进配置页；`/api/status` 的 `ai.source` 会显示当前生效的是 `nvs` 还是 `secrets`。浏览器只请求 `/api/ai`，永远看不到 key；
-- 链路：浏览器 `POST /api/ai` → 板子用 `WiFiClientSecure` 连 `api.commandcode.ai:443` → 上游 SSE 逐块回传 → 板子转成 `data: {"t":"think|text","d":"…"}` 的 `text/event-stream`（chunked）→ 页面边收边渲染；
+- 链路：浏览器 `POST /api/ai` → 板子用 `WiFiClientSecure` 连所选通道的 443 → 上游 SSE 逐块回传 → 板子转成 `data: {"t":"think|text","d":"…"}` 的 `text/event-stream`（chunked）→ 页面边收边渲染；
+- **联网抓取**（页面开关，默认开）：勾上时 `/api/ai` 不再走纯流式，而是复用 agent 的工具循环（`AgentLoop::run(..., fetchOnly=true)`），工具表里**只放 `fetch_url`**，最多 3 步（`AI_CHAT_TOOL_STEPS`）、总预算 90 s。模型自己决定抓哪个地址；抓回的正文会先丢掉整块 `<script>`/`<style>`、自动解 chunked 帧、上限 6 KB，再回填给模型，最后由流式把结论讲出来，页面在结论上方显示一条「抓取 <url>」提示行。对纯 JS 渲染的站点（百度首页就是）板子会如实回「HTML 里没有可读正文」，不假装抓到了；
 - **只在 HTTP 提供**：`https://…/ai` 与 `/api/ai` 都 `302` 到 `http://www.iflytek.com/...`；TLS 通道只用来做「装了 CA 看明文请求」的演示，不承担这些页面；
-- 免费档实测可用的模型（写死在 `src/AiClient.cpp` 的白名单里）：`deepseek/deepseek-v4.1-flash`（默认）、`Qwen/Qwen3.8-Flash`、`z-ai/glm-5.3-flash`、`moonshotai/Kimi-K3`、`tencent/hy4-flash`、`inclusionai/ling-3.1-flash`、`minimax/minimax-m3.1-flash`、`meituan/LongCat-2.0`、`ornith/ornith-1.5-122b`；`gpt-5.x` / `claude-*` 需要 Pro 档，会直接回 `err` 事件；
-- 上游要求先配好 WiFi（`/setup`），没连上游时 `/api/ai` 直接回 503 `上游 WiFi 未连接`；没有 key 时回 503 `还没有 API key`；
-- 第一次调用约 3–5 s 出首字（板子要跑一次完整 TLS 握手），整轮最长 75 s 强制收尾；空闲堆低于 `AI_MIN_FREE_HEAP`（52 KB）时直接回 503，不会因为内存不足把板子拖挂；
+- 模型白名单（`src/AiProvider.cpp`）：`commandcode` 通道有 `deepseek/deepseek-v4.1-flash`（默认）、`Qwen/Qwen3.8-Flash`、`z-ai/glm-5.3-flash`、`moonshotai/Kimi-K3`、`tencent/hy4-flash`、`inclusionai/ling-3.1-flash`、`minimax/minimax-m3.1-flash`、`meituan/LongCat-2.0`、`ornith/ornith-1.5-122b`，`gpt-5.x` / `claude-*` 需要 Pro 档，会直接回 `err` 事件；`deepseek` 通道有 `deepseek-chat`、`deepseek-reasoner`；
+- 上游要求先配好 WiFi（`/setup`），没连上游时 `/api/ai` 直接回 503 `上游 WiFi 未连接`；该通道没有 key 时回 503 `还没有 API key`；
+- 第一次调用约 3–5 s 出首字（板子要跑一次完整 TLS 握手），纯流式最长 75 s 强制收尾，联网抓取模式另算 90 s；空闲堆低于 `AI_MIN_FREE_HEAP`（52 KB）时直接回 503，不会因为内存不足把板子拖挂；
+- 截图（真机 `/ai`，通道下拉 + 模型下拉 + 联网开关）：`docs/ai-page.png`。
 ### 板内 agent：`/agent`（工具调用循环）
 
 云端只负责「下一步做什么」，真正动手的是板子：`/api/agent` 把工具表 + 整段 transcript 发给
@@ -510,7 +516,10 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `CHAT_CAPACITY` / `CHAT_TEXT_MAX` / `CHAT_NAME_MAX` | 48 / 240 / 16 | 聊天室容量与单条长度（字节） |
 | `AI_API_HOST` / `AI_API_PATH` | `api.commandcode.ai` / `/provider/v1/chat/completions` | AI 代理的目标端点（OpenAI 兼容） |
 | `AI_API_KEY` | `""`（空） | 编译期兜底 key，**仓库里保持空**；实际 key 优先级：NVS（`/setup` 页填写）> `include/Secrets.h` > 这里 > `-D AI_API_KEY=...`（`#ifndef` 保护，命令行可覆盖） |
-| `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | 默认模型（白名单见 `src/AiClient.cpp`） |
+| `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | Command Code 通道的默认模型（白名单见 `src/AiProvider.cpp`） |
+| `AI_OFFICIAL_HOST` / `AI_OFFICIAL_PATH` / `AI_OFFICIAL_MODEL_DEFAULT` | `api.deepseek.com` / `/chat/completions` / `deepseek-chat` | DeepSeek 官方通道的主机、路径、默认模型 |
+| `AI_CHAT_TOOLS` / `AI_CHAT_TOOL_STEPS` / `AI_CHAT_TOOL_TOTAL_MS` | 1 / 3 / 90000 | `/ai` 的「联网抓取」开关、最多几步工具调用、整轮预算 |
+| `AI_CHAT_TOOL_FETCH_MAX` | 6000 | 联网抓取时一次最多回填多少字符给模型 |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
 | `AI_AGENT_MAX_STEPS` | 8 | 板内 agent 最多跑几轮工具调用（用完后会再要一次「纯文字总结」） |
@@ -612,9 +621,10 @@ include/PortalRoutes.h  :80 与 :443 共用的路由（页面 / JSON API / 配�
 include/ConfigPage.h    设备配置页 + 图标模板
 include/ChatStore.h     48 槽环形聊天记录（互斥锁、UTF-8 安全截断、JSON 输出）
 include/ChatPage.h      聊天室页面（轮询 /api/chat/<id>，textContent 防 XSS）
-include/AiPage.h        AI 对话页面（SSE 增量渲染、思考块、markdown-lite）
-include/AiClient.h      上游客户端：白名单模型、SSE 解析、reasoning/content 分流
-include/AiServer.h      /api/ai 的分块转发（ChunkSink 包 HTTP socket）
+include/AiPage.h        AI 对话页面（SSE 增量渲染、通道/模型下拉、联网开关、思考块、markdown-lite）
+include/AiProvider.h    两条 AI 通道的清单：主机、路径、默认模型、白名单、各自的 key
+include/AiClient.h      上游客户端：按通道发请求、SSE 解析、reasoning/content 分流
+include/AiServer.h      /api/ai 的分块转发（ChunkSink 包 HTTP socket；联网开关改走 AgentLoop）
 include/AgentTools.h    工具表（OpenAI function schema）+ 同步执行器
 include/AgentLoop.h     工具调用循环：发 messages → 读 tool_calls → 回填 tool 结果
 include/AgentServer.h   /api/agent 的 SSE 包装（与 /api/ai 同样的 chunked 框）
@@ -704,7 +714,7 @@ CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.
 - 中继是**单射频分时**：AP 与 STA 共用 2.4 GHz，实测 1 MB 静态文件约 48 KB/s（≈0.4 Mbps），并发 4 条、空闲 20 s 收尾；够开网页与图片，**看不了视频**，也不适合大文件下载。（`esp32-s3-napt` 走 NAT 后不受这条限制）
 - 中继只做明文 TCP 搬运：不缓存、不压缩、不改内容；QUIC/HTTP3（UDP 443）的连接不会被中继，浏览器会自动降级到 TCP 443。
 - 配网扫描是阻塞操作（1–3 s），期间门户会短暂停摆；扫描结果不缓存，每次都要重新扫。
-- `/api/ai` 是**同步**转发：一次提问会占住 `http` 任务直到上游答完或超时（最长 75 s），期间其它面板/聊天请求排队；要并发得改成独立任务 + 队列。
+- `/api/ai` 是**同步**转发：一次提问会占住 `http` 任务直到上游答完或超时（最长 75 s；开着「联网抓取」时是 90 s，还要外加抓网页的时间），期间其它面板/聊天请求排队；要并发得改成独立任务 + 队列。
 - 聊天室与 AI 页面**只在 `:80` 提供**，`:443` 上对这几个路径只回 `302`，不做 TLS 版的流式转发。
 - 板内 agent 的**工具调用是串行的**：一次 `/api/agent` 会占住 `http` 任务最长 60 s（最多 4 步），期间其它面板请求排队。
 - agent 发布的页面在 **PSRAM**：重启就没了，而且没有路径隔离（只能生成 `[a-z0-9._-]` 的名字）；同一热点内任何人都能读、也能通过 `/api/agent` 让板子写页面，演示环境不要开放到不可信网络。

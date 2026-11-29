@@ -2,6 +2,7 @@
 
 #include "AgentLoop.h"
 #include "AiKey.h"
+#include "AiProvider.h"
 #include "Config.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
@@ -93,9 +94,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   }
   String prompt;
   String model;
+  String providerId;
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
+    if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
   } else {
     prompt = formValue(body, "prompt");
     model = formValue(body, "model");
@@ -109,7 +112,8 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
               F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
     return;
   }
-  if (!AiKey::present()) {
+  const AiProvider::Info& provider = AiProvider::find(providerId);
+  if (!AiProvider::ready(provider)) {
     sendPlain(sink, 503, "Service Unavailable",
               F("{\"ok\":false,\"message\":\"还没有 API key：打开 /setup 粘贴一个\"}"));
     return;
@@ -129,7 +133,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   sink.print(head);
 
   ChunkSink chunks(sink);
-  AgentLoop::run(prompt, model, chunks);
+  AgentLoop::run(provider, prompt, model, chunks);
   chunks.finish();
 }
 

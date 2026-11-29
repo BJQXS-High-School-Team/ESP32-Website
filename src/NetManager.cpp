@@ -6,6 +6,17 @@
 
 #include "Config.h"
 
+#if __has_include("Secrets.h")
+#include "Secrets.h"
+#endif
+
+#ifndef SECRET_WIFI_SSID
+#define SECRET_WIFI_SSID ""
+#endif
+#ifndef SECRET_WIFI_PASS
+#define SECRET_WIFI_PASS ""
+#endif
+
 NetManager gNet;
 
 namespace {
@@ -41,6 +52,17 @@ String jsonEscape(const String& text) {
     }
   }
   return out;
+}
+
+// The compiled-in uplink from Secrets.h. It is only a fallback: whatever /setup
+// saved to NVS stays the first choice, so a board in the field keeps talking to
+// the network it was pointed at.
+bool compiledUplink(String& ssid, String& pass) {
+  const String name = SECRET_WIFI_SSID;
+  if (name.length() == 0) return false;
+  ssid = name;
+  pass = SECRET_WIFI_PASS;
+  return true;
 }
 
 }  // namespace
@@ -92,7 +114,14 @@ void NetManager::begin() {
     Serial.printf("[sta] saved network \"%s\" found\n", savedSsid_.c_str());
     startSta();
   } else {
-    Serial.println("[sta] no saved network - open www.iflytek.com to pick one");
+    String fallbackSsid;
+    String fallbackPass;
+    if (compiledUplink(fallbackSsid, fallbackPass)) {
+      Serial.printf("[sta] nothing saved, using compiled uplink \"%s\"\n", fallbackSsid.c_str());
+      saveSta(fallbackSsid, fallbackPass);
+    } else {
+      Serial.println("[sta] no saved network - open www.iflytek.com to pick one");
+    }
   }
 }
 
@@ -157,9 +186,20 @@ void NetManager::poll() {
       if (attempts_ < kMaxAttempts) {
         startSta();
       } else {
-        state_ = kFailed;
-        Serial.printf("[sta] gave up on \"%s\" (status %d)\n", savedSsid_.c_str(),
-                      static_cast<int>(status));
+        // The saved network is gone (renamed AP, changed password, board carried
+        // somewhere else). Fall back to the compiled uplink once - after that
+        // savedSsid_ equals the fallback and the next give-up sticks.
+        String fallbackSsid;
+        String fallbackPass;
+        if (compiledUplink(fallbackSsid, fallbackPass) && fallbackSsid != savedSsid_) {
+          Serial.printf("[sta] \"%s\" unreachable, switching to compiled uplink \"%s\"\n",
+                        savedSsid_.c_str(), fallbackSsid.c_str());
+          saveSta(fallbackSsid, fallbackPass);
+        } else {
+          state_ = kFailed;
+          Serial.printf("[sta] gave up on \"%s\" (status %d)\n", savedSsid_.c_str(),
+                        static_cast<int>(status));
+        }
       }
     }
     return;

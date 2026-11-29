@@ -41,6 +41,7 @@ select,.btn{font:inherit;font-size:12px;color:var(--text);background:var(--panel
 select{max-width:190px;appearance:none;background-image:none}
 select:focus,.btn:focus-visible{border-color:#3a6d99;box-shadow:0 0 0 3px rgba(77,141,255,.15)}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
+.btn{white-space:nowrap}
 main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .hero{margin:6px auto 2px;text-align:center;max-width:560px}
 .hero h2{margin:0 0 6px;font-size:22px;letter-spacing:.01em}
@@ -79,6 +80,13 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
   vertical-align:-2px;animation:blink 1s steps(2) infinite;margin-left:2px}
 @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
 .err{border:1px solid #5b2a2a;background:#25141a;color:#ffb4b4;border-radius:11px;padding:10px 13px;font-size:13px}
+.tool{font-size:12px;color:var(--dim);border-left:2px solid var(--cyan);padding:2px 0 2px 9px;
+  margin-bottom:8px;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);
+  border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:6px 9px;cursor:pointer;
+  white-space:nowrap}
+.toggle input{accent-color:var(--cyan);margin:0}
+header select{max-width:132px}
 footer{position:sticky;bottom:0;z-index:5;background:linear-gradient(to top,rgba(13,16,22,.98) 55%,rgba(13,16,22,.75));
   backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 .composer{max-width:820px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
@@ -107,16 +115,17 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       <div class="meta">板载代理 · @@HOST@@ · 密钥不离开芯片</div>
     </div>
     <div class="spacer"></div>
-    <select id="model" title="模型">
-      <option value="deepseek/deepseek-v4.1-flash">deepseek-v4.1-flash</option>
-      <option value="Qwen/Qwen3.8-Flash">Qwen3.8-Flash</option>
-      <option value="z-ai/glm-5.3-flash">glm-5.3-flash</option>
-      <option value="moonshotai/Kimi-K3">Kimi-K3</option>
-      <option value="tencent/hy4-flash">hy4-flash</option>
-      <option value="inclusionai/ling-3.1-flash">ling-3.1-flash</option>
-      <option value="minimax/minimax-m3.1-flash">minimax-m3.1</option>
-      <option value="meituan/LongCat-2.0">LongCat-2.0</option>
+    <select id="provider" title="AI 通道">
+      <option value="deepseek">DeepSeek 官方</option>
+      <option value="commandcode">Command Code</option>
     </select>
+    <select id="model" title="模型">
+      <option value="deepseek-chat">deepseek-chat</option>
+      <option value="deepseek-reasoner">deepseek-reasoner</option>
+    </select>
+    <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
+      <input type="checkbox" id="tools" checked> 联网抓取
+    </label>
     <button class="btn" id="new" title="清空这轮对话">新对话</button>
     <a class="btn" href="@@SITE@@/chat">聊天室</a>
     <a class="btn" href="@@SITE@@/">看板</a>
@@ -141,7 +150,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       <button class="primary" id="send">发送</button>
       <button class="stop" id="stop" hidden>停止</button>
     </div>
-    <div class="hint">回复由 @@MODEL@@ 生成，经过板子的 TLS 客户端转发；控制器断开连接即中止。</div>
+    <div class="hint">回复由所选通道（DeepSeek 官方 / Command Code）生成；勾上「联网抓取」时，板子会先替你把网页抓下来再回答。控制器断开连接即中止。</div>
   </footer>
 </div>
 
@@ -150,8 +159,33 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   var main=document.getElementById('main'), hero=document.getElementById('hero'),
       form=null, field=document.getElementById('text'), sendBtn=document.getElementById('send'),
       stopBtn=document.getElementById('stop'), modelSel=document.getElementById('model'),
+      providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'),
       newBtn=document.getElementById('new');
   var busy=false, ctrl=null, turns=[];   // turns: {role:'user'|'bot', text:'...'}
+
+  // Each provider serves its own model names; swapping the list keeps the
+  // request valid instead of letting the board silently fall back to a default.
+  var MODELS={
+    deepseek:[['deepseek-chat','deepseek-chat'],['deepseek-reasoner','deepseek-reasoner']],
+    commandcode:[['deepseek/deepseek-v4.1-flash','deepseek-v4.1-flash'],
+                 ['Qwen/Qwen3.8-Flash','Qwen3.8-Flash'],['z-ai/glm-5.3-flash','glm-5.3-flash'],
+                 ['moonshotai/Kimi-K3','Kimi-K3'],['tencent/hy4-flash','hy4-flash'],
+                 ['inclusionai/ling-3.1-flash','ling-3.1-flash'],
+                 ['minimax/minimax-m3.1-flash','minimax-m3.1'],
+                 ['meituan/LongCat-2.0','LongCat-2.0']]
+  };
+
+  function fillModels(keep){
+    var list=MODELS[providerSel.value]||MODELS.deepseek, want=keep||modelSel.value;
+    while(modelSel.firstChild) modelSel.removeChild(modelSel.firstChild);
+    var hit=false;
+    list.forEach(function(pair){
+      var o=el('option',null,pair[1]); o.value=pair[0];
+      if(pair[0]===want){ o.selected=true; hit=true; }
+      modelSel.appendChild(o);
+    });
+    if(!hit) modelSel.value=list[0][0];
+  }
 
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
   function atBottom(){return main.scrollHeight-window.scrollY-window.innerHeight<120;}
@@ -241,7 +275,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     var out=addTurn('bot','');
     var caret=el('span','caret');
     out.appendChild(caret);
-    var thinkBox=null, thinkInner=null, buffer='', think='';
+    var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null;
 
     ctrl=new AbortController();
     setBusy(true);
@@ -249,7 +283,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     fetch('/api/ai',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({prompt:prompt,model:modelSel.value}),
+      body:JSON.stringify({prompt:prompt,model:modelSel.value,
+                           provider:providerSel.value,tools:toolsChk.checked}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){
@@ -284,6 +319,13 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
               }else if(evt.t==='text'){
                 buffer+=evt.d||'';
                 out.textContent=''; out.appendChild(render(buffer)); out.appendChild(caret);
+              }else if(evt.t==='tool'){
+                // The board ran fetch_url: show what it looked up, keep it short.
+                if(!toolLine){
+                  toolLine=el('div','tool');
+                  out.insertBefore(toolLine,caret);
+                }
+                toolLine.textContent='抓取 '+String(evt.d||'').slice(0,160);
               }else if(evt.t==='err'){
                 var box=el('div','err',('出错了：'+evt.d).slice(0,400));
                 out.textContent=''; out.appendChild(box); out.appendChild(caret);
@@ -336,14 +378,29 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   modelSel.addEventListener('change',function(){
     try{ localStorage.setItem('iflytek-ai-model',modelSel.value); }catch(e){}
   });
+  providerSel.addEventListener('change',function(){
+    try{ localStorage.setItem('iflytek-ai-provider',providerSel.value); }catch(e){}
+    try{ localStorage.removeItem('iflytek-ai-model'); }catch(e){}
+    fillModels('');
+    try{ localStorage.setItem('iflytek-ai-model',modelSel.value); }catch(e){}
+  });
+  toolsChk.addEventListener('change',function(){
+    // Default is on; only persist the "off" so a fresh browser gets web access.
+    try{
+      if(toolsChk.checked) localStorage.removeItem('iflytek-ai-tools');
+      else localStorage.setItem('iflytek-ai-tools','0');
+    }catch(e){}
+  });
   try{
-    var saved=localStorage.getItem('iflytek-ai-model');
-    if(saved){
-      for(var i=0;i<modelSel.options.length;i++){
-        if(modelSel.options[i].value===saved){ modelSel.value=saved; break; }
+    var savedProvider=localStorage.getItem('iflytek-ai-provider');
+    if(savedProvider){
+      for(var p=0;p<providerSel.options.length;p++){
+        if(providerSel.options[p].value===savedProvider){ providerSel.value=savedProvider; break; }
       }
     }
-  }catch(e){}
+    fillModels(localStorage.getItem('iflytek-ai-model')||'');
+    if(localStorage.getItem('iflytek-ai-tools')==='0') toolsChk.checked=false;
+  }catch(e){ fillModels(''); }
   field.focus();
   // Deep link: /ai?ask=<question> asks straight away (handy for demo links).
   try{
@@ -368,6 +425,8 @@ String AiPage::icon() {
 String AiPage::html(const String& apIp, const String& apSsid) {
   String page(kAiTemplate);
   page.replace("@@HOST@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));
+  // No @@MODEL@@ left in the markup: the picker is filled by script now, one
+  // list per provider. Kept as a no-op replacement in case an older asset cached.
   page.replace("@@MODEL@@", PortalPages::escape(String(AI_MODEL_DEFAULT)));
   page.replace("@@IP@@", apIp);
   page.replace("@@SITE@@", SITE_ORIGIN);

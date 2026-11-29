@@ -1,6 +1,8 @@
 #include "AiServer.h"
 
+#include "AgentLoop.h"
 #include "AiKey.h"
+#include "AiProvider.h"
 #include "Config.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
@@ -43,6 +45,24 @@ String formValue(const String& body, const char* key) {
     pos = static_cast<size_t>(amp) + 1;
   }
   return String();
+}
+
+// Reads a JSON boolean without a parser: find the key, skip the colon and any
+// spaces, then look at the first character. Covers true/1/"true"/"on".
+bool jsonFlag(const String& body, const char* quotedKey) {
+  const int at = body.indexOf(quotedKey);
+  if (at < 0) return false;
+  int i = body.indexOf(':', at + static_cast<int>(strlen(quotedKey)));
+  if (i < 0) return false;
+  ++i;
+  while (i < static_cast<int>(body.length()) && (body[i] == ' ' || body[i] == '\t')) ++i;
+  if (i >= static_cast<int>(body.length())) return false;
+  const char c = body[i];
+  if (c == '"') {
+    const char next = i + 1 < static_cast<int>(body.length()) ? body[i + 1] : 0;
+    return next == 't' || next == 'T' || next == '1' || next == 'o' || next == 'O';
+  }
+  return c == 't' || c == 'T' || c == '1';
 }
 
 void sendPlain(StreamSink& sink, int code, const char* reason, const String& body) {
@@ -94,13 +114,21 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // The page sends JSON (compact for Chinese); curl-style form posts also work.
   String prompt;
   String model;
+  String providerId;
+  bool tools = false;
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
+    if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
+    tools = jsonFlag(body, "\"tools\"");
   } else {
     prompt = formValue(body, "prompt");
     model = formValue(body, "model");
+    providerId = formValue(body, "provider");
+    const String flag = formValue(body, "tools");
+    tools = flag == "1" || flag.equalsIgnoreCase("true") || flag.equalsIgnoreCase("on");
   }
+  const AiProvider::Info& provider = AiProvider::find(providerId);
   if (prompt.length() == 0) {
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
     return;
@@ -110,9 +138,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
               F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
     return;
   }
-  if (!AiKey::present()) {
-    sendPlain(sink, 503, "Service Unavailable",
-              F("{\"ok\":false,\"message\":\"还没有 API key：打开 /setup 粘贴一个，或写进 include/Secrets.h\"}"));
+  if (!AiProvider::ready(provider)) {
+    String message = F("{\"ok\":false,\"message\":\"还没有 ");
+    message += provider.label;
+    message += F(" 的 API key：打开 /setup 粘贴一个，或写进 include/Secrets.h\"}");
+    sendPlain(sink, 503, "Service Unavailable", message);
     return;
   }
 
@@ -134,7 +164,15 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   sink.print(head);
 
   ChunkSink chunks(sink);
-  AiClient::stream(prompt, model, chunks);
+  if (tools) {
+    // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
+    // 所以页面不需要第二条代码路径。
+    Serial.printf("[ai] provider=%s model=%s tools=1\n", provider.id, model.c_str());
+    AgentLoop::run(provider, prompt, model, chunks, true);
+  } else {
+    Serial.printf("[ai] provider=%s model=%s tools=0\n", provider.id, model.c_str());
+    AiClient::stream(provider, prompt, model, chunks);
+  }
   chunks.finish();
 }
 

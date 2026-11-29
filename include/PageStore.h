@@ -11,6 +11,9 @@ void begin();
 
 // name: [a-z0-9._-], 1..PAGE_NAME_MAX-1 chars, no slashes.
 bool put(const String& name, const String& html, String& err);
+// Same, for callers holding the document in a PSRAM buffer: a 48 KB page never
+// has to be copied into the internal heap just to be stored.
+bool put(const String& name, const char* html, size_t len, String& err);
 bool get(const String& name, String& html);
 bool remove(const String& name);
 bool validName(const String& name);
