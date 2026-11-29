@@ -193,7 +193,8 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
   request[got] = '\0';
 
   char method[12] = {0};
-  char path[384] = {0};
+  // /web/r?u=<percent-encoded url> needs more room than a plain page path.
+  char path[640] = {0};
   String host;
   String agent;
   if (got > 0) {
@@ -251,9 +252,20 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
     }
   }
 
-  logRequest(hostForLog, String(method[0] ? method : "-"), String(path), agent,
+  // The target may carry ?query (only /web/r uses it): the logger and the router
+  // both want the bare path, so split it here once.
+  String pathStr(path);
+  String query;
+  const int queryMark = pathStr.indexOf('?');
+  if (queryMark >= 0) {
+    query = pathStr.substring(queryMark + 1);
+    pathStr = pathStr.substring(0, queryMark);
+  }
+
+  logRequest(hostForLog, String(method[0] ? method : "-"), pathStr, agent,
              client.remoteIP().toString());
-  answer(&ssl, client, String(method[0] ? method : "GET"), hostForLog, String(path), agent, body);
+  answer(&ssl, client, String(method[0] ? method : "GET"), hostForLog, pathStr, query, agent,
+         body);
   mbedtls_ssl_close_notify(&ssl);
   mbedtls_ssl_free(&ssl);
   client.stop();
@@ -269,13 +281,13 @@ void TlsPortal::logRequest(const String& host, const String& method, const Strin
 }
 
 void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const String& method,
-                       const String& host, const String& path, const String& agent,
-                       const String& body) {
+                       const String& host, const String& path, const String& query,
+                       const String& agent, const String& body) {
   (void)client;
   // /chat and /ai are plain-HTTP only; resolve() answers them with a redirect.
   PortalRoutes::Response out;
-  PortalRoutes::resolve(method, path, host, agent, body, net_, log_, WiFi.softAPIP().toString(),
-                        ssid_, true, out);
+  PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_,
+                        WiFi.softAPIP().toString(), ssid_, true, out);
 
   String head;
   head.reserve(220);

@@ -211,8 +211,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 | 路径 | 作用 |
 | --- | --- |
-| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/setup`，下面还有一排子站点卡片 |
-| `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成九宫格卡片） |
+| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/web`、`/setup`，下面还有一排子站点卡片 |
+| `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成十宫格卡片） |
 | Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |
 | `/api/chat` | `GET` 全量 / `POST` 表单 `name` + `text` 发消息（仅 HTTP） |
@@ -223,6 +223,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/agent` | **板内 agent 控制台**（仅 HTTP）：一个输入框，䬋务调用卡片实时流出来 |
 | `/api/agent` | `POST` JSON `{"prompt":"…"}` → SSE：`step` / `tool` / `text` / `err` / `end`（仅 HTTP） |
 | `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
+| `/web` | **网页代理首页**：一个地址栏 + 几个快捷站点 + 这一版的限制说明（离线页面，不碰网络） |
+| `/web/r?u=<urlencode>` | 板子用自己的上行抓一页，改写后回吐：`href`/`src`/`action`/`srcset` 全改成 `/web/r?u=…`，所以点链接、开图片都还在代理里；`&text=1` 走纯文本视图 |
 | `/api/status` | 设备状态 JSON（固件/运行时长/热点/上游/堆/捕获计数，`pass` 段是中继计数） |
 | `/api/scan` | 扫描附近 2.4 GHz 网络，返回 `[{"ssid","rssi","secure"}]`（阻塞 1–3 s） |
 | `/api/wifi` | `POST` 表单 `ssid` + `pass`：写入 NVS 并存进内存，随即开始连接；空 SSID 返回 400 |
@@ -245,7 +247,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 顶部三宫格是实时状态：上游 WiFi（SSID / IP / 信号）、本机热点（SSID / IP / 客户端数）、运行时长与固件标识；
 - WiFi 表单支持**扫描附近网络**（点 chip 直接填 SSID）、密码明文开关、保存并连接、忘记网络；
 - **AI 助手**卡片可以粘贴 Command Code 的 API key（存 NVS 命名空间 `aikey`，也可清除），页面只显示掩码 `****后四位`；
-- **子站点**区块紧跟在三宫格下面：九张卡片分别指向 `/`、`/chat`、`/ai`、`/agent`、`/p`、`/setup`、`/ca.crt`、`/api/status`、`/api/log`，卡片之间用 `grid gap:12px` 隔开、窄屏自动折成一列，每张卡片上直接写着 `www.iflytek.com/...` 的地址；
+- **子站点**区块紧跟在三宫格下面：十张卡片分别指向 `/`、`/chat`、`/ai`、`/agent`、`/p`、`/web`、`/setup`、`/ca.crt`、`/api/status`、`/api/log`，卡片之间用 `grid gap:12px` 隔开、窄屏自动折成一列，每张卡片上直接写着 `www.iflytek.com/...` 的地址；
 - 设备表格显示热点地址、已连客户端、上游 IP/信号、已保存网络、空闲堆/最低堆、捕获计数；热点 IP 只作为纯文本出现，链接一律走域名；
 - 凭据存在 NVS 命名空间 `netcfg`（键 `ssid` / `pass`），掉电保留、开机自动重连；改完不用重启，`NetManager` 会断开旧链路重连；
 - 三个占位符 `@@SSID@@` / `@@IP@@` 在响应时替换成热点名与热点 IP；页面里的 `fetch` 用 `location.origin` 拼绝对地址，HTTP 与 HTTPS 两条路径都能用；
@@ -405,6 +407,45 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
      全没了。改成单独的 `<span class=ans>` 只更新它自己。
 - 截图：`docs/ai-page.png`（真机 `1100×1000`，问题与回答都是板子转发回来的真实内容）。
 
+### 网页代理：`/web`（板子替浏览器抓外站）
+
+`/web` 是地址栏：输入 `https://example.com` 提交，浏览器请求的是
+`/web/r?u=https%3A%2F%2Fexample.com`，**真正去外网的是板子**（走 STA 上行，`WiFiClientSecure`
++ `setInsecure()`，理由跟 AI 那边一样：板子没有实时时钟，谈不上验证证书）。抓回来的 HTML
+被改写后再交给浏览器，这就是「外链也留在域名里」的实现方式。
+
+- **为白名单设备准备**：有的设备只放行 `www.iflytek.com` 一个域名，别的地址连 DNS 都不给解析。
+  所以被代理页面里**每一个请求**都必须回到 `www.iflytek.com`：`href`、`src`、`action`、`formaction`、
+  `poster`、`xlink:href`、`data`、`srcset` 逐个解析成绝对地址再包成 `/web/r?u=<urlencode>`；
+  `style` 属性与 `<style>` 块里的 `url()`、`@import` 也改写；独立的 `.css`（`Content-Type: text/css`）
+  同样逐条改写后再吐回去。`#锚点`、`javascript:`、`data:`、`mailto:`、`tel:`、`about:`、`blob:`、
+  `cid:` 原样保留。
+- **`<base>` 的作用**：远端自带的 `<base>` 会被删掉，换成我们插入的 `<base href="<origin><path>">`，
+  这样页面里没改写的相对地址（内联脚本拼出来的路径）仍然按原站解析，而不是按板子的地址。
+- **JS 后插的东西也能兜住**：页面尾部注入两段脚本（合计约 3 KB）。第一段扫 `a[href]`、挂捕获阶段
+  `click` 委托，并改写 `<meta http-equiv=refresh>` 的 `content="…url=…"`；第二段盯
+  `img/script/link/iframe/source/video/audio/embed/object/input` 的 `src`/`href`/`data`/`poster`/`srcset`，
+  用 `MutationObserver` 处理动态插入的节点和属性变更，另外把 `fetch`（非 GET 直接拒绝）、
+  `XMLHttpRequest.open`（非 GET 只在控制台 warn）、`sendBeacon`（丢弃）接管。所以链接是页面脚本
+  刚渲染出来的、图片是懒加载换上去的，请求依旧落在 `www.iflytek.com` 上。
+- **底部浮动条**：`← 代理首页` + 当前真实地址 + 「ESP32 转发」标记，截断时多一枚「已截断到 48 KB」。
+- **抓取细节**：请求头伪装成桌面 Chrome（UA + `Accept-Language` + 首跳 `Referer`），
+  `Accept-Encoding: identity`、`Connection: close`，自己解 `chunked`、按 `Content-Length` 收尾；
+  跟随 5 跳 `3xx`（相对 `Location` 按当前目录解析，跨跳降级成 GET 并把 `Referer` 设成上一跳）；
+  上游强制 `gzip`/`br` 直接报错而不是吐乱码；正文超过 `WEB_PROXY_MAX_BYTES`（48 KB）截断并在页面
+  顶部标出来；空闲堆低于 `WEB_PROXY_MIN_FREE_HEAP`（90 KB）宁可直接 503 也不去分配。
+- **表单 POST 也转发**：首跳按 `application/x-www-form-urlencoded` 带 `Content-Length` 投出去，
+  这样 `<form method=post>` 在白名单设备上也能用（重定向之后一律 GET）。
+- **不许自抓**：`localhost`、`127.0.0.1`、热点 IP、STA IP、`www.iflytek.com` 一律 400 —— 否则
+  代理会绕回自己的门户，转一圈把堆吃光。
+- **做不到的**：不保存 Cookie（登录态带不过来）、不校验证书（板子没有实时时钟）、WebSocket /
+  `EventSource` 不走代理。纯 JS 渲染的页面可能一片空白 —— 这时换 `&text=1` 的纯文本视图，至少文字能读。
+- `/web` 与 `/web/r` 在 HTTP 和 TLS 上都提供（不在 `resolve()` 的「仅 HTTP」清单里）：从 TLS 入口进来，
+  页面里的链接就写成 `https://www.iflytek.com/...`，从 HTTP 进来写 `http://…`，保证一个客户端
+  始终待在同一套地址里。
+- 截图：`docs/web-proxy.png`（`/web` 地址栏）、`docs/web-proxy-page.png`（`/web/r` 抓回来的
+  `info.cern.ch`，底部那条浮动是板子插的）。
+
 ## 7. 配置项（`include/Config.h`）
 
 | 宏 | 默认 | 说明 |
@@ -445,6 +486,10 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 1024 / 24 KB | 工具结果截断 / 单次响应体上限 |
 | `AI_AGENT_MIN_FREE_HEAP` | 64000 | agent 循环的内存门槛（比普通对话更高） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 12 KB / 96 KB | agent 发布页面的槽位、单页上限、总池子 |
+| `WEB_PROXY_MAX_BYTES` | 48 KB | `/web/r` 单次最多收多少正文，超了截断并标注 |
+| `WEB_PROXY_TIMEOUT_MS` | 9000 | 一次代理的整段预算（连接 + 头 + 正文，含重定向在内） |
+| `WEB_PROXY_MAX_REDIRECTS` | 5 | 最多跟几跳 `3xx` |
+| `WEB_PROXY_MIN_FREE_HEAP` | 90000 | 空闲堆低于此值直接 503，不去分配缓冲 |
 | `NTP_SERVER_1/2`、`TIMEZONE_OFFSET_SEC` | 阿里/国家授时、+8 | 连上上游网络后对时（上游凭据在配置页里填，不再编译进固件） |
 
 ## 8. 自检（没有客户端也能验证）
@@ -548,6 +593,8 @@ tools/cdp_shot.py       用 Chrome DevTools 协议给真机页面截图（含 JS
 tools/serial_capture.py 抓串口日志（pyserial）
 tools/hotspot.ps1       用 Windows PowerShell 5.1 + WinRT 开 2.4 GHz 移动热点（做真机联调时给板子当上游）
 docs/config-page.png    配置页效果图（1100×960）
+docs/web-proxy.png      `/web` 地址栏（真机页面）
+docs/web-proxy-page.png `/web/r` 抓到的一页（底部浮动条显示真实地址与「ESP32 转发」）
 docs/chat-page.png      聊天室效果图（真机 430×900）
 docs/ai-page.png        AI 对话效果图（真机 1100×1000，真实模型回答）
 docs/ui-preview.png     屏幕界面效果图（640×480，2 倍模拟）

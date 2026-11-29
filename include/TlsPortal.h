@@ -32,7 +32,8 @@ class TlsPortal {
   static int bioSend(void* ctx, const unsigned char* buf, size_t len);
   static int bioRecv(void* ctx, unsigned char* buf, size_t len);
   void answer(mbedtls_ssl_context* ssl, WiFiClient& client, const String& method,
-              const String& host, const String& path, const String& agent, const String& body);
+              const String& host, const String& path, const String& query, const String& agent,
+              const String& body);
   void logRequest(const String& host, const String& method, const String& path,
                   const String& agent, const String& peer);
 

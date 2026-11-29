@@ -14,6 +14,7 @@
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
+#include "WebProxy.h"
 
 namespace {
 
@@ -143,9 +144,9 @@ String formValue(const String& body, const char* key) {
   return String();
 }
 
-void resolve(const String& method, const String& path, const String& host, const String& agent,
-             const String& body, NetManager* net, CaptureLog* log, const String& apIp,
-             const String& apSsid, bool secure, Response& out) {
+void resolve(const String& method, const String& path, const String& query, const String& host,
+             const String& agent, const String& body, NetManager* net, CaptureLog* log,
+             const String& apIp, const String& apSsid, bool secure, Response& out) {
   const bool post = method.equalsIgnoreCase("POST");
 
   // The chat room and the AI page are plain-HTTP only: over TLS we just point
@@ -206,6 +207,24 @@ void resolve(const String& method, const String& path, const String& host, const
     out.reason = "Not Found";
     out.contentType = "text/plain";
     out.body = "";
+    return;
+  }
+
+  // The page proxy: /web is the address bar, /web/r?u=<encoded> does the fetch.
+  // It lives on HTTP and TLS alike - the links handed back are absolute
+  // http://www.iflytek.com/... ones, so a client that landed here over TLS
+  // still ends up in one consistent place.
+  if (path == "/web" || path == "/web/") {
+    out.contentType = "text/html; charset=utf-8";
+    out.body = WebProxy::page(secure);
+    return;
+  }
+  if (path == "/web/r") {
+    // formValue already decodes %XX, and our own encoder never emits '+', so
+    // the decoded value is the URL the browser asked for. A proxied page's own
+    // form may post here too, which is why method and body come along.
+    WebProxy::handle(method, formValue(query, "u"), formValue(query, "text") == "1", body, secure,
+                     out);
     return;
   }
 

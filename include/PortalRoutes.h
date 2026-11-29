@@ -19,9 +19,11 @@ struct Response {
   String extraHeader;
 };
 
-void resolve(const String& method, const String& path, const String& host, const String& agent,
-             const String& body, NetManager* net, CaptureLog* log, const String& apIp,
-             const String& apSsid, bool secure, Response& out);
+// `query` is whatever followed the '?' in the request target (already split off
+// `path`). Only /web/r reads it today; everything else ignores it.
+void resolve(const String& method, const String& path, const String& query, const String& host,
+             const String& agent, const String& body, NetManager* net, CaptureLog* log,
+             const String& apIp, const String& apSsid, bool secure, Response& out);
 
 // Pulls one field out of an application/x-www-form-urlencoded body.
 String formValue(const String& body, const char* key);

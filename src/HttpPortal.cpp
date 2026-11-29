@@ -224,7 +224,9 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
 
   // Request line: METHOD SP TARGET SP VERSION
   char method[12] = {0};
-  char target[512] = {0};
+  // Big enough for a proxied target: /web/r?u=<percent-encoded url> can run a
+  // few hundred bytes before the first space.
+  char target[768] = {0};
   const char* firstSpace = strchr(request, ' ');
   if (firstSpace == nullptr) {
     sendResponse(client, 400, "Bad Request", "text/plain", "bad request");
@@ -251,8 +253,13 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
       path = path.substring(slash);
     }
   }
-  const int query = path.indexOf('?');
-  if (query > 0) path = path.substring(0, query);
+  // Keep the query: /web/r?u=<encoded url> needs it, everything else ignores it.
+  String query;
+  const int queryMark = path.indexOf('?');
+  if (queryMark >= 0) {
+    query = path.substring(queryMark + 1);
+    path = path.substring(0, queryMark);
+  }
   if (path.isEmpty()) path = "/";
 
   const String agent = headerValue(request, "User-Agent");
@@ -299,12 +306,13 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
                                   (aiCall || agentCall) ? 4096 : 512);
 
-  route(client, String(method), path, host, agent, body);
+  route(client, String(method), path, query, host, agent, body);
   client.stop();
 }
 
 void HttpPortal::route(WiFiClient& client, const String& method, const String& path,
-                       const String& host, const String& agent, const String& body) {
+                       const String& query, const String& host, const String& agent,
+                       const String& body) {
   const String apIp = WiFi.softAPIP().toString();
 
   if (isProbe(path)) {
@@ -326,6 +334,7 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
   }
 
   PortalRoutes::Response out;
-  PortalRoutes::resolve(method, path, host, agent, body, net_, log_, apIp, ssid_, false, out);
+  PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_, apIp, ssid_, false,
+                        out);
   sendResponse(client, out.code, out.reason, out.contentType.c_str(), out.body, out.extraHeader.c_str());
 }

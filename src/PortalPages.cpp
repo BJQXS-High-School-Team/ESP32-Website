@@ -97,10 +97,10 @@ String navHtml(int active) {
   static const Item kItems[] = {
       {"/", "看板", "请求列表"},   {"/chat", "聊天室", "局域网互发"},
       {"/ai", "AI 对话", "Command Code"}, {"/agent", "Agent", "工具调用"},
-      {"/p", "网页", "agent 发布"}, {"/setup", "配置", "WiFi"},
+      {"/p", "网页", "agent 发布"}, {"/web", "代理", "抓外站"}, {"/setup", "配置", "WiFi"},
   };
   String out;
-  out.reserve(420);
+  out.reserve(480);
   out += F("<div class=\"nav\">");
   const int kCount = sizeof(kItems) / sizeof(kItems[0]);
   for (int i = 0; i < kCount; ++i) {
@@ -195,7 +195,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   const CaptureStats stats = log.stats();
 
   String html;
-  html.reserve(7600);
+  html.reserve(8400);
   html += F("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">");
   html += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
   html += F("<meta http-equiv=\"refresh\" content=\"3\">");
@@ -221,6 +221,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
       {"/ai", "AI 对话", "板载 TLS 转发 Command Code 的 SSE 流"},
       {"/agent", "Agent", "工具调用面板：状态、抓包、发布网页"},
       {"/p", "网页列表", "agent 用 page_write 发布过的页面"},
+      {"/web", "网页代理", "板子替你去抓外站，链接继续走代理"},
       {"/setup", "配置", "配网 / Wi-Fi 扫描 / 状态 / API key"},
   };
   html += F("<div class=\"sites\">");

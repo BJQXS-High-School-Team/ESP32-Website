@@ -218,6 +218,16 @@
 #define PAGE_MAX_BYTES (12 * 1024)
 #define PAGE_POOL_BYTES (96 * 1024)
 
+// -------------------------------- web proxy ---------------------------------
+// /web lets the board fetch a page for the client: the TLS handshake and the
+// download happen on our uplink, and the markup comes back rewritten so every
+// link, image and form still goes through /web/r?u=<encoded>. One page at a
+// time; the body is capped so a fat page cannot eat the heap DNS/relay/AI need.
+#define WEB_PROXY_MAX_BYTES 49152      // 48 KB of remote body per request
+#define WEB_PROXY_TIMEOUT_MS 9000      // per hop: connect + headers + body
+#define WEB_PROXY_MAX_REDIRECTS 5      // 3xx hops followed before giving up
+#define WEB_PROXY_MIN_FREE_HEAP 90000  // refuse before allocating, not after
+
 // ------------------------------- UI geometry -------------------------------
 #define UI_HEADER_H 24
 #define UI_STATUS_H 18

@@ -122,10 +122,11 @@ void reportBody(const char* tag, const String& body) {
   const bool setup = body.indexOf("设备配置") >= 0;
   const bool json = body.indexOf("\"firmware\"") >= 0;
   const bool ok = body.indexOf("\"ok\":true") >= 0;
-  // Root-site navigation must carry the /chat, /ai and /setup links; the config
-  // page carries the same two links in its footer strip.
+  // Root-site navigation must carry the /chat, /ai, /web and /setup links; the
+  // config page carries the same links in its footer strip.
   const bool nav = body.indexOf("class=\"nav\"") >= 0 && body.indexOf("/chat\"") >= 0 &&
-                   body.indexOf("/ai\"") >= 0 && body.indexOf("/setup\"") >= 0;
+                   body.indexOf("/ai\"") >= 0 && body.indexOf("/web\"") >= 0 &&
+                   body.indexOf("/setup\"") >= 0;
   const bool chat = body.indexOf("/chat\"") >= 0 && body.indexOf("/ai\"") >= 0;
   Serial.printf("[selftest] %s body %u bytes, setup=%d json=%d ok=%d nav=%d link=%d\n", tag,
                 static_cast<unsigned>(body.length()), setup ? 1 : 0, json ? 1 : 0, ok ? 1 : 0,
@@ -170,6 +171,17 @@ void testConfigApi(const IPAddress& ip) {
                  6000, head);
   Serial.printf("[selftest] config-page-host: %s\n", firstLine(head).c_str());
   reportBody("config-page-host", body);
+
+  // The proxy landing page is offline on purpose, so this check never depends
+  // on the uplink; a real fetch is one route away (/web/r?u=...) but costs a
+  // remote round trip the selftest leaves to the caller.
+  body = request(ip,
+                 "GET /web HTTP/1.1\r\nHost: www.iflytek.com\r\n"
+                 "User-Agent: selftest/1.0\r\nConnection: close\r\n\r\n",
+                 4000, head);
+  Serial.printf("[selftest] web-page: %s (%u bytes, form=%d)\n", firstLine(head).c_str(),
+                static_cast<unsigned>(body.length()),
+                body.indexOf("/web/r?u=") >= 0 ? 1 : 0);
 
   body = request(ip,
                  "POST /api/wifi HTTP/1.1\r\nHost: 192.168.4.1\r\n"
