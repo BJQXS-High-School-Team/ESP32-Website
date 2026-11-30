@@ -370,7 +370,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
   | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
 
-- **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 12 KB、总计 96 KB），`PortalRoutes`
+- **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 48 KB、总计 512 KB），`PortalRoutes`
   直接以 `text/html` 回吐，不落 flash、不动分区，重启即清空。适合让模型写「状态页 / 演示页」
   这类自包含小页面；要持久化再换成 LittleFS 分区（`partitions_napt.csv` 里 0x650000 之后还有
   9.7 MB 空闲，可直接加 `storage, data, spiffs, 0x650000, 0x400000`）。
@@ -385,18 +385,26 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   拒绝 `localhost` / `127.0.0.1` / 板子自己的两个 IP，免得被网页反向驱动去打自己的门户。
   只支持 `GET`、不跟随 301、不带 cookie，单次 12 s（`AI_AGENT_FETCH_MS`）。
   注意：agent 自己的出站流量走 NAPT，**不会**出现在抓包日志里——日志只记经过板子 AP 的请求。
-- 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步读 40 s、写 20 s、
-  整轮 240 s、工具结果截 1 KB、8 步封顶，剩余预算不足 9 s 就不再开新步；空闲堆低于
-  `AI_AGENT_MIN_FREE_HEAP`（64 KB）直接回 503。
+- 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步等 90 s（流式里是
+  「两段增量之间的空档」，不是整段超时）、写 20 s、整轮 300 s、工具结果截 16 KB、8 步封顶，
+  剩余预算不足 9 s 就不再开新步；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
+- **真流式**：每一步都用 `"stream":true` 发出去，`data:` 帧边到边转发——`delta.reasoning_content`
+  立刻变成 `{"t":"think"}`，`delta.content` 立刻变成 `{"t":"text"}`，浏览器不用等整段结束。
+  `tool_calls` 是按 `index` 分片的，循环里把 `id` / `function.name` / `function.arguments`
+  一片片接起来，接完再执行工具；`Transfer-Encoding: chunked` 由 `BodyReader` 在板子上解掉，
+  chunk 边界跨行也不会把一行 SSE 切坏。
+- **不发 `max_tokens`**：`AI_MAX_TOKENS` 默认 0，也就是请求里干脆没这个字段，上限交给上游
+  （deepseek-chat 默认 4096、reasoner 更高）。想限制就把它设成正数，代码会自动把
+  `"max_tokens":N` 加回去。之前写死 6000 的后果是：一步的推理把预算吃满，正文就是空的。
 - 回填细节（踩过的坑）：`tool_calls[].id` 必须原样回填到 `role:"tool"` 的 `tool_call_id`，
-  否则上游 400；assistant 消息整段原样拼回 `messages`（而不是自己重建），省掉一次转义；
-  解析用「字符串感知的花括号扫描」（`spanAfterKey()`），`arguments` 里的引号/尖括号不会
-  把 span 算错——这两个解析函数用 `g++` 在 PC 上对着真实上游响应跑过单测。
-- **模型会思考，而且能看见**：上游 `deepseek/deepseek-v4.1-flash` 在非流式响应里也带
-  `message.reasoning_content`（实测一句「17×23 等于多少」就用了 47 个 reasoning token），
-  早先的循环只取 `content`，这部分被丢掉了。现在每步先发一条 `{"t":"think"}`，页面渲成
-  「思考 N 字」的可折叠卡片（默认收着，点开就是模型原文）。注意它思考用的是英文——
-  那是模型自己的语言，回答才是中文。
+  否则上游 400；assistant 那一轮现在是用流式增量**重建**的（`role` + `content` +
+  `tool_calls[].function.arguments`），不再整段拼回原始响应——顺手把 `reasoning_content`
+  丢掉了，因为 `deepseek-reasoner` 不接受把思考过程放回输入。`arguments` 里的引号/尖括号
+  靠「字符串感知的花括号扫描」（`PsramJson::containerSpan` / `objectSpans`）切分，不会算错 span。
+- **模型会思考，而且能看见**：`delta.reasoning_content` 一到就发一条 `{"t":"think"}`，页面渲成
+  「思考 N 字」的可折叠卡片（默认展开，边想边长）。`deepseek-reasoner` 实测一句话就流出 28 段
+  思考 + 32 段正文；`deepseek/deepseek-v4.1-flash` 也会思考（9 段），`deepseek-chat` 不思考。
+  思考用英文是模型自己的语言，回答才是中文。
 - 页面：`/agent`（仅 HTTP），工具调用以可折叠卡片实时流出（卡片插在答案上方，保持时间顺序）；
   答案按 markdown-lite 渲染——`**粗体**`、`` `行内代码` ``、`[链接](url)`、`#` 标题、有序/无序列表、
   ``` 代码块——都是页面里 30 行的 `md()` / `mdInline()`，不引第三方库。`/p` 是已发布页面列表。
@@ -523,16 +531,17 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_CHAT_TOOLS` / `AI_CHAT_TOOL_STEPS` / `AI_CHAT_TOOL_TOTAL_MS` | 1 / 3 / 90000 | `/ai` 的「联网抓取」开关、最多几步工具调用、整轮预算 |
 | `AI_CHAT_TOOL_FETCH_MAX` | 6000 | 联网抓取时一次最多回填多少字符给模型 |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
+| `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
 | `AI_AGENT_MAX_STEPS` | 8 | 板内 agent 最多跑几轮工具调用（用完后会再要一次「纯文字总结」） |
-| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 20000 / 240000 | 单步 / 整轮硬上限（整轮比上限小 9 s 就不再开新步） |
-| `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 40000 / 20000 | 读一次响应 / 写完一整条请求体的上限 |
+| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 60000 / 300000 | 单步 / 整轮硬上限（整轮比上限小 9 s 就不再开新步） |
+| `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 90000 / 20000 | 两段流式增量之间允许的空档 / 写完一整条请求体的上限 |
 | `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
-| `AI_AGENT_FETCH_MAX` | 6000 | `fetch_url` 最多回多少字符正文 |
+| `AI_AGENT_FETCH_MAX` | 24000 | `fetch_url` 最多回多少字符正文 |
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
-| `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 1024 / 24 KB | 工具结果截断 / 单次响应体上限 |
-| `AI_AGENT_MIN_FREE_HEAP` | 64000 | agent 循环的内存门槛（比普通对话更高） |
-| `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 12 KB / 96 KB | agent 发布页面的槽位、单页上限、总池子 |
+| `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 16 KB / 96 KB | 工具结果截断 / 单条流式帧的行内缓冲上限的参考值 |
+| `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
+| `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
 | `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
 | `WEB_PROXY_MAX_TAIL` | 64 KB | 从 `<body>` 起取多少字节进改写；够数就提前收工 |

@@ -164,8 +164,11 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   payload.reserve(prompt.length() + 420);
   payload += F("{\"model\":\"");
   payload += useModel;
-  payload += F("\",\"stream\":true,\"max_tokens\":");
-  payload += String(AI_MAX_TOKENS);
+  payload += F("\",\"stream\":true");
+  if (AI_MAX_TOKENS > 0) {
+    payload += F(",\"max_tokens\":");
+    payload += String(AI_MAX_TOKENS);
+  }
   payload += F(",\"messages\":[{\"role\":\"system\",\"content\":\"");
   payload += PortalPages::jsonEscape(String(AI_SYSTEM_PROMPT));
   payload += F("\"},{\"role\":\"user\",\"content\":\"");

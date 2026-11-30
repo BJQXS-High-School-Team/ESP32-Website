@@ -1,4 +1,4 @@
-﻿#include "AgentLoop.h"
+#include "AgentLoop.h"
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -49,73 +49,6 @@ bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
   return false;
 }
 
-// Copies `count` bytes of chunk payload, then eats the trailing CRLF. The
-// payload goes straight into the PSRAM buffer the caller will parse.
-bool readExact(WiFiClientSecure& client, size_t count, PsramString& out, uint32_t idleMs) {
-  size_t got = 0;
-  uint32_t last = millis();
-  while (got < count) {
-    if (!client.available()) {
-      if (!client.connected()) return false;
-      if (millis() - last > idleMs) return false;
-      delay(2);
-      continue;
-    }
-    last = millis();
-    char buffer[512];
-    const size_t want = min(sizeof(buffer), count - got);
-    const int n = client.read(reinterpret_cast<uint8_t*>(buffer), want);
-    if (n <= 0) continue;
-    if (!out.append(buffer, static_cast<size_t>(n))) return false;
-    got += static_cast<size_t>(n);
-  }
-  return true;
-}
-
-// The provider answers application/json; some deployments still use chunked
-// framing, so both paths land in `body` as plain JSON - in PSRAM, so a 96 KB
-// answer costs the internal heap nothing.
-bool readBody(WiFiClientSecure& client, bool chunked, uint32_t idleMs, PsramString& body) {
-  body.clear();
-  if (!chunked) {
-    uint32_t last = millis();
-    while (body.length() < AI_AGENT_RESP_MAX) {
-      if (!client.available()) {
-        if (!client.connected()) break;
-        if (millis() - last > idleMs) break;
-        delay(2);
-        continue;
-      }
-      last = millis();
-      char buffer[512];
-      const size_t want = min(sizeof(buffer), static_cast<size_t>(AI_AGENT_RESP_MAX) - body.length());
-      const int n = client.read(reinterpret_cast<uint8_t*>(buffer), want);
-      if (n <= 0) continue;
-      if (!body.append(buffer, static_cast<size_t>(n))) break;
-    }
-    return body.length() > 0;
-  }
-
-  while (body.length() < AI_AGENT_RESP_MAX) {
-    String sizeLine;
-    if (!readLine(client, sizeLine, idleMs)) return body.length() > 0;
-    sizeLine.trim();
-    const int semi = sizeLine.indexOf(';');
-    if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
-    if (sizeLine.length() == 0) continue;
-    const long size = strtol(sizeLine.c_str(), nullptr, 16);
-    if (size <= 0) {
-      String tail;
-      readLine(client, tail, idleMs);  // closing CRLF after the last chunk
-      return true;
-    }
-    if (!readExact(client, static_cast<size_t>(size), body, idleMs)) return body.length() > 0;
-    String crlf;
-    readLine(client, crlf, idleMs);
-  }
-  return body.length() > 0;
-}
-
 // `print()` on WiFiClientSecure hands the whole string to mbedTLS in one call
 // and silently drops whatever the socket refused. Loop until every byte is
 // accepted, otherwise the server waits for the rest of the body and the
@@ -140,10 +73,113 @@ bool writeAll(WiFiClientSecure& client, const char* data, size_t total, uint32_t
   return true;
 }
 
-// One non-streaming completion. `status` is the HTTP code (0 = no answer).
-bool postOnce(const AiProvider::Info& provider, const PsramString& payload,
-               PsramString& body, int& status) {
+// Event-stream bodies arrive either chunk-framed or plain, and now they are
+// read line by line as the model talks instead of being buffered whole. This
+// unwraps chunked framing into bytes; PsramString keeps the line off the
+// internal heap, where a long reasoning paragraph used to hurt.
+class BodyReader {
+ public:
+  BodyReader(WiFiClientSecure& client, bool chunked, uint32_t idleMs)
+      : client_(client), chunked_(chunked), idleMs_(idleMs) {}
+
+  bool readLine(PsramString& line) {
+    line.clear();
+    while (true) {
+      const int c = nextByte();
+      if (c < 0) return line.length() > 0;
+      if (c == '\n') {
+        if (line.length() > 0 && line[line.length() - 1] == '\r') line.truncate(line.length() - 1);
+        return true;
+      }
+      if (line.length() >= kMaxLine) continue;  // never let one line eat the heap
+      line += static_cast<char>(c);
+    }
+  }
+
+ private:
+  static const size_t kMaxLine = 65536;
+
+  int rawByte() {
+    const uint32_t last = millis();
+    while (millis() - last < idleMs_) {
+      if (client_.available()) return client_.read();
+      if (!client_.connected()) return -1;
+      delay(2);
+    }
+    return -1;
+  }
+
+  int nextByte() {
+    if (!chunked_) return rawByte();
+    while (true) {
+      if (state_ == 0) {  // chunk size line
+        const int c = rawByte();
+        if (c < 0) return -1;
+        if (c == '\n') {
+          sizeBuf_[sizeLen_] = 0;
+          const char* p = sizeBuf_;
+          while (*p == ' ') ++p;
+          const size_t size = strtoul(p, nullptr, 16);
+          sizeLen_ = 0;
+          if (size == 0) return -1;  // last chunk
+          left_ = size;
+          state_ = 1;
+          continue;
+        }
+        if (c != '\r' && sizeLen_ + 1 < sizeof(sizeBuf_)) {
+          sizeBuf_[sizeLen_++] = static_cast<char>(c);
+        }
+        continue;
+      }
+      if (state_ == 1) {  // chunk payload
+        if (left_ == 0) {
+          state_ = 2;
+          continue;
+        }
+        const int c = rawByte();
+        if (c < 0) return -1;
+        --left_;
+        return c;
+      }
+      const int c = rawByte();  // state 2: CRLF that closes the chunk
+      if (c < 0) return -1;
+      if (c == '\n') state_ = 0;
+    }
+  }
+
+  WiFiClientSecure& client_;
+  bool chunked_;
+  uint32_t idleMs_;
+  uint8_t state_ = 0;
+  size_t left_ = 0;
+  char sizeBuf_[12] = {0};
+  size_t sizeLen_ = 0;
+};
+
+// One tool call, assembled from the `index`-tagged deltas the provider streams.
+struct ToolCall {
+  PsramString id;
+  PsramString name;
+  PsramString args;
+};
+
+// One streamed completion. Thinking and answer fragments go to `sink` the
+// moment they land; tool calls are accumulated so the loop can replay them.
+// Returns false when nothing usable arrived (caller retries or gives up).
+bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, StreamSink& sink,
+                PsramString& content, ToolCall* calls, size_t maxCalls, size_t& callCount,
+                size_t& thinkBytes, bool& cutByLength, int& status) {
   status = 0;
+  content.clear();
+  callCount = 0;
+  thinkBytes = 0;
+  cutByLength = false;
+  for (size_t i = 0; i < maxCalls; ++i) {
+    calls[i].id.clear();
+    calls[i].name.clear();
+    calls[i].args.clear();
+  }
+
   const String apiKey = AiProvider::key(provider);
   if (apiKey.length() < 16) return false;
 
@@ -158,13 +194,14 @@ bool postOnce(const AiProvider::Info& provider, const PsramString& payload,
   const uint32_t dialStart = millis();
   if (!client.connect(provider.host, provider.port)) {
     Serial.printf("[agent] connect %s:%u failed in %ums int=%u\
-", provider.host, provider.port,
-                  static_cast<unsigned>(millis() - dialStart),
+",
+                  provider.host, provider.port, static_cast<unsigned>(millis() - dialStart),
                   heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return false;
   }
   Serial.printf("[agent] tls up in %ums, sending %u B\n",
-                static_cast<unsigned>(millis() - dialStart), static_cast<unsigned>(payload.length()));
+                static_cast<unsigned>(millis() - dialStart),
+                static_cast<unsigned>(payload.length()));
 
   String head;
   head.reserve(320);
@@ -174,7 +211,7 @@ bool postOnce(const AiProvider::Info& provider, const PsramString& payload,
   head += provider.host;
   head += F("\r\nAuthorization: Bearer ");
   head += apiKey;
-  head += F("\r\nContent-Type: application/json\r\nAccept: application/json\r\n");
+  head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
   head += F("Content-Length: ");
   head += String(payload.length());
   head += F("\r\nConnection: close\r\n\r\n");
@@ -201,32 +238,130 @@ bool postOnce(const AiProvider::Info& provider, const PsramString& payload,
     if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) chunked = true;
   }
 
-  const bool ok = readBody(client, chunked, AI_AGENT_READ_TIMEOUT_MS, body);
+  if (status != 200) {
+    PsramString detail;
+    PsramString bodyLine;
+    BodyReader reader(client, chunked, 2500);
+    while (reader.readLine(bodyLine) && detail.length() < 600) {
+      detail += bodyLine;
+      detail += ' ';
+    }
+    client.stop();
+    if (detail.length() > 240) detail.truncate(240);
+    String text = detail.toString();
+    text.replace("\n", " ");
+    text.trim();
+    Serial.printf("[agent] provider %d: %s\n", status, text.c_str());
+    emit(sink, "err", "上游返回 HTTP " + String(status) + "：" + text);
+    return false;
+  }
+
+  BodyReader reader(client, chunked, AI_AGENT_READ_TIMEOUT_MS);
+  PsramString sse;
+  bool sawDone = false;
+  while (reader.readLine(sse)) {
+    if (sse.length() == 0) continue;
+    if (!sse.startsWith("data:")) continue;
+    const char* p = sse.c_str() + 5;
+    size_t len = sse.length() - 5;
+    while (len > 0 && *p == ' ') {
+      ++p;
+      --len;
+    }
+    if (len == 0) continue;
+    if (len >= 6 && memcmp(p, "[DONE]", 6) == 0) {
+      sawDone = true;
+      break;
+    }
+    if (PsramJson::hasKey(p, len, "\"error\"")) {
+      PsramString message;
+      if (!PsramJson::stringValue(p, len, "\"message\"", message) || message.empty()) {
+        message.assign(p, len > 200 ? 200 : len);
+      }
+      emit(sink, "err", message.toString());
+      continue;
+    }
+
+    PsramString piece;
+    if (PsramJson::stringValue(p, len, "\"reasoning_content\"", piece) && piece.length() > 0) {
+      thinkBytes += piece.length();
+      emit(sink, "think", piece.toString());
+    }
+    if (PsramJson::stringValue(p, len, "\"content\"", piece) && piece.length() > 0) {
+      content += piece;
+      emit(sink, "text", piece.toString());
+    }
+
+    PsramJson::Span span;
+    if (PsramJson::containerSpan(p, len, "\"tool_calls\"", span)) {
+      const char* arr = p + span.start;
+      PsramJson::Span objs[4];
+      const size_t count = PsramJson::objectSpans(arr, span.length, objs, 4);
+      for (size_t i = 0; i < count; ++i) {
+        const char* obj = arr + objs[i].start;
+        const size_t objLen = objs[i].length;
+        long index = -1;
+        PsramJson::numberValue(obj, objLen, "\"index\"", index);
+        const size_t slot =
+            (index >= 0 && index < static_cast<long>(maxCalls)) ? static_cast<size_t>(index) : callCount;
+        if (slot >= maxCalls) continue;
+        ToolCall& call = calls[slot];
+        PsramString value;
+        if (PsramJson::stringValue(obj, objLen, "\"id\"", value) && value.length() > 0) {
+          call.id.assign(value.c_str(), value.length());
+        }
+        if (PsramJson::stringValue(obj, objLen, "\"name\"", value) && value.length() > 0) {
+          call.name.assign(value.c_str(), value.length());
+        }
+        if (PsramJson::stringValue(obj, objLen, "\"arguments\"", value) && value.length() > 0) {
+          call.args += value;
+        }
+        if (slot + 1 > callCount) callCount = slot + 1;
+      }
+    }
+
+    PsramString reason;
+    if (PsramJson::stringValue(p, len, "\"finish_reason\"", reason) && reason.length() > 0) {
+      if (reason.startsWith("length")) cutByLength = true;
+    }
+  }
   client.stop();
-  return ok;
+  Serial.printf("[agent] stream %s text=%u think=%u calls=%u\n", sawDone ? "done" : "ended",
+                static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
+                static_cast<unsigned>(callCount));
+  return sawDone || content.length() > 0 || callCount > 0;
 }
 
 // Two attempts: a TLS handshake blip on this chip is common enough that a
-// silent retry is cheaper than making the user press the button again.
-bool postChat(const AiProvider::Info& provider, const PsramString& payload, PsramString& body,
-              int& status) {
+// silent retry is cheaper than making the user press the button again. Only
+// blips are retried - a long read means the upstream is thinking, not broken,
+// and the deltas already shown would be duplicated.
+bool streamChat(const AiProvider::Info& provider, const PsramString& payload, StreamSink& sink,
+                PsramString& content, ToolCall* calls, size_t maxCalls, size_t& callCount,
+                size_t& thinkBytes, bool& cutByLength, int& status) {
   const uint32_t t0 = millis();
-  if (postOnce(provider, payload, body, status)) return true;
-  Serial.printf("[agent] attempt 1 failed in %ums (status=%d body=%u heap=%u)\n",
+  if (streamOnce(provider, payload, sink, content, calls, maxCalls, callCount, thinkBytes,
+                 cutByLength, status)) {
+    return true;
+  }
+  Serial.printf("[agent] attempt 1 failed in %ums (status=%d text=%u heap=%u)\n",
                 static_cast<unsigned>(millis() - t0), status,
-                static_cast<unsigned>(body.length()), ESP.getFreeHeap());
-  delay(400);
-  body.clear();
-  // Only retry blips: a 30 s+ read means the upstream is thinking, not broken.
+                static_cast<unsigned>(content.length()), ESP.getFreeHeap());
+  if (content.length() > 0 || thinkBytes > 0) {
+    Serial.println("[agent] deltas already shown, not retrying");
+    return false;
+  }
   if (millis() - t0 > 8000) {
     Serial.println("[agent] slow read, not retrying");
     return false;
   }
+  delay(400);
   const uint32_t t1 = millis();
-  const bool ok = postOnce(provider, payload, body, status);
-  Serial.printf("[agent] attempt 2 %s in %ums (status=%d body=%u heap=%u)\n",
-                ok ? "ok" : "failed", static_cast<unsigned>(millis() - t1), status,
-                static_cast<unsigned>(body.length()), ESP.getFreeHeap());
+  const bool ok = streamOnce(provider, payload, sink, content, calls, maxCalls, callCount,
+                             thinkBytes, cutByLength, status);
+  Serial.printf("[agent] attempt 2 %s in %ums (status=%d text=%u heap=%u)\n", ok ? "ok" : "failed",
+                static_cast<unsigned>(millis() - t1), status,
+                static_cast<unsigned>(content.length()), ESP.getFreeHeap());
   return ok;
 }
 
@@ -296,6 +431,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 
   uint32_t lastSig = 0;
   bool haveSig = false;
+  // One extra slot keeps a provider that omits `index` from writing past the end.
+  ToolCall calls[4];
 
   for (int step = 1; step <= maxSteps; ++step) {
     const uint32_t spent = millis() - started;
@@ -321,8 +458,11 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     payload.reserve(messages.length() + 2600);
     payload += F("{\"model\":\"");
     payload += useModel;
-    payload += F("\",\"stream\":false,\"max_tokens\":");
-    payload += String(AI_MAX_TOKENS);
+    payload += F("\",\"stream\":true");
+    if (AI_MAX_TOKENS > 0) {
+      payload += F(",\"max_tokens\":");
+      payload += String(AI_MAX_TOKENS);
+    }
     payload += F(",\"tools\":");
     payload += fetchOnly ? AgentTools::catalogFetchOnly() : AgentTools::catalog();
     payload += F(",\"messages\":[");
@@ -332,88 +472,96 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     Serial.printf("[agent] step %d payload=%u heap=%u psram=%u\n", step,
                   static_cast<unsigned>(payload.length()), ESP.getFreeHeap(),
                   static_cast<unsigned>(Psram::freeBytes()));
-    PsramString body;
-    body.reserve(16384);
-    int status = 0;
-    if (!postChat(provider, payload, body, status)) {
-      Serial.printf("[agent] step %d gave up: status=%d body=%u heap=%u\n", step, status,
-                    static_cast<unsigned>(body.length()), ESP.getFreeHeap());
-      emit(sink, "err", "上游没有响应（连接或读取超时）");
-      break;
-    }
-    if (status != 200) {
-      String detail(body.c_str());
-      if (detail.length() > 180) detail = detail.substring(0, 180);
-      detail.replace("\n", " ");
-      emit(sink, "err", "上游返回 HTTP " + String(status) + "：" + detail);
-      break;
-    }
-
-    PsramJson::Span msg;
-    if (!PsramJson::containerSpan(body.c_str(), body.length(), "\"message\"", msg)) {
-      emit(sink, "err", "响应里没有 message");
-      break;
-    }
-    const char* rawMessage = body.c_str() + msg.start;
-
-    PsramString think;
-    if (PsramJson::stringValue(rawMessage, msg.length, "\"reasoning_content\"", think) &&
-        think.length() > 0) {
-      emit(sink, "think", think.toString());
-    }
     PsramString content;
-    if (PsramJson::stringValue(rawMessage, msg.length, "\"content\"", content) &&
-        content.length() > 0) {
-      emit(sink, "text", content.toString());
+    size_t callCount = 0;
+    size_t thinkBytes = 0;
+    bool cutByLength = false;
+    int status = 0;
+    const bool answered = streamChat(provider, payload, sink, content, calls, 4, callCount,
+                                     thinkBytes, cutByLength, status);
+    if (!answered) {
+      Serial.printf("[agent] step %d gave up: status=%d text=%u think=%u heap=%u\n", step, status,
+                    static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
+                    ESP.getFreeHeap());
+      if (status == 0 && content.length() == 0 && thinkBytes == 0) {
+        emit(sink, "err", "上游没有响应（连接或读取超时）");
+      }
+      break;
     }
-    messages += ',';
-    messages.append(rawMessage, msg.length);
 
-    PsramJson::Span calls;
-    if (!PsramJson::containerSpan(rawMessage, msg.length, "\"tool_calls\"", calls)) {
+    // Rebuild the assistant turn from the deltas we streamed, so the next
+    // request carries exactly what the model said (reasoning_content is
+    // deliberately dropped: deepseek-reasoner rejects it on input).
+    messages += F(",{\"role\":\"assistant\"");
+    if (content.length() > 0) {
+      messages += F(",\"content\":\"");
+      PsramJson::escapeAppend(messages, content.c_str(), content.length());
+      messages += F("\"");
+    } else if (callCount == 0) {
+      messages += F(",\"content\":\"\"");
+    }
+    if (callCount > 0) {
+      for (size_t i = 0; i < callCount; ++i) {
+        if (calls[i].id.empty()) {
+          calls[i].id += F("call_");
+          calls[i].id += String(step);
+          calls[i].id += F("_");
+          calls[i].id += String(static_cast<unsigned>(i));
+        }
+      }
+      messages += F(",\"tool_calls\":[");
+      bool first = true;
+      for (size_t i = 0; i < callCount; ++i) {
+        if (calls[i].name.empty()) continue;
+        if (!first) messages += F(",");
+        first = false;
+        messages += F("{\"id\":\"");
+        PsramJson::escapeAppend(messages, calls[i].id.c_str(), calls[i].id.length());
+        messages += F("\",\"type\":\"function\",\"function\":{\"name\":\"");
+        PsramJson::escapeAppend(messages, calls[i].name.c_str(), calls[i].name.length());
+        messages += F("\",\"arguments\":\"");
+        PsramJson::escapeAppend(messages, calls[i].args.c_str(), calls[i].args.length());
+        messages += F("\"}}");
+      }
+      messages += F("]");
+    }
+    messages += F("}");
+
+    if (callCount == 0) {
       // No tool call means the model thinks it is done. If it produced no text
-      // either, the token budget went into reasoning_content and the turn ends
-      // blank - say that out loud instead of closing with an empty bubble.
-      if (content.length() == 0 && think.length() > 0) {
+      // either, the whole reply went into reasoning and the bubble stays empty -
+      // say that out loud instead of closing with nothing.
+      if (content.length() == 0 && thinkBytes > 0) {
         Serial.printf("[agent] step %d returned reasoning only (%u B)\n", step,
-                      static_cast<unsigned>(think.length()));
+                      static_cast<unsigned>(thinkBytes));
         emit(sink, "err",
-             "上游只返回了思考过程，正文是空的：这一轮的 max_tokens 被推理用完了，"
-             "把要求拆小一点（或者让它先说结论）再试");
+             "上游只返回了思考过程，正文是空的：让它先给结论，或者把要求拆小一点再问");
+      } else if (content.length() == 0 && cutByLength) {
+        emit(sink, "err", "这一轮被上游的长度上限截断了，换个更短的说法再试");
       }
       break;  // plain answer, we are done
     }
-    const char* callsArray = rawMessage + calls.start;
-    PsramJson::Span callSpans[4];
-    const size_t callCount = PsramJson::objectSpans(callsArray, calls.length, callSpans, 4);
-    if (callCount == 0) break;
 
     for (size_t i = 0; i < callCount; ++i) {
-      const char* call = callsArray + callSpans[i].start;
-      const size_t callLen = callSpans[i].length;
-      PsramString name;
-      PsramString args;
-      PsramString id;
-      PsramJson::stringValue(call, callLen, "\"name\"", name);
-      PsramJson::stringValue(call, callLen, "\"arguments\"", args);
-      PsramJson::stringValue(call, callLen, "\"id\"", id);
-      if (name.empty() || id.empty()) continue;
-
-      const uint32_t sig = callSignature(name.c_str(), name.length(), args.c_str(), args.length());
+      if (calls[i].name.empty()) continue;
+      const uint32_t sig =
+          callSignature(calls[i].name.c_str(), calls[i].name.length(),
+                        calls[i].args.c_str(), calls[i].args.length());
       PsramString result;
       if (haveSig && sig == lastSig) {
         result += F("{\"ok\":false,\"error\":\"\u91cd\u590d\u8c03\u7528\u5df2\u8df3\u8fc7"
                     "\uff1a\u4e0a\u4e00\u6b65\u5df2\u7ecf\u7528\u76f8\u540c\u53c2\u6570"
                     "\u8c03\u7528\u8fc7\u8fd9\u4e2a\u5de5\u5177\uff0c\u8bf7\u6362\u53c2"
                     "\u6570\u6216\u76f4\u63a5\u7ed9\u7ed3\u8bba\u3002\"}");
-        Serial.printf("[agent] tool %s repeated, skipped\n", name.c_str());
+        Serial.printf("[agent] tool %s repeated, skipped\n", calls[i].name.c_str());
       } else {
         lastSig = sig;
         haveSig = true;
         const uint32_t toolStarted = millis();
-        AgentTools::run(name.c_str(), name.length(), args.c_str(), args.length(), result);
-        Serial.printf("[agent] tool %s(%s) -> %u B in %ums\n", name.c_str(), args.c_str(),
-                      static_cast<unsigned>(result.length()),
+        AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
+                        calls[i].args.length(), result);
+        Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums\n", calls[i].name.c_str(),
+                      calls[i].args.c_str(), static_cast<unsigned>(result.length()),
                       static_cast<unsigned>(millis() - toolStarted));
       }
 
@@ -421,16 +569,18 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       // handed back 16 KB or the model sent a whole page.
       String preview;
       preview.reserve(1000);
-      preview += name.toString();
+      preview += calls[i].name.toString();
       preview += '(';
-      preview.concat(args.c_str(), static_cast<unsigned>(args.length() < 200 ? args.length() : 200));
+      preview.concat(calls[i].args.c_str(),
+                     static_cast<unsigned>(calls[i].args.length() < 200 ? calls[i].args.length()
+                                                                       : 200));
       preview += ") -> ";
       preview.concat(result.c_str(),
                      static_cast<unsigned>(result.length() < 700 ? result.length() : 700));
       emit(sink, "tool", preview);
 
       messages += F(",{\"role\":\"tool\",\"tool_call_id\":\"");
-      PsramJson::escapeAppend(messages, id.c_str(), id.length());
+      PsramJson::escapeAppend(messages, calls[i].id.c_str(), calls[i].id.length());
       messages += F("\",\"content\":\"");
       PsramJson::escapeAppend(messages, result.c_str(), result.length());
       messages += F("\"}");
@@ -445,24 +595,21 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       wrap.reserve(messages.length() + 400);
       wrap += F("{\"model\":\"");
       wrap += useModel;
-      wrap += F("\",\"stream\":false,\"max_tokens\":");
-      wrap += String(AI_MAX_TOKENS);
+      wrap += F("\",\"stream\":true");
+      if (AI_MAX_TOKENS > 0) {
+        wrap += F(",\"max_tokens\":");
+        wrap += String(AI_MAX_TOKENS);
+      }
       wrap += F(",\"messages\":[");
       wrap += messages;
       wrap += F("]}");
       PsramString tail;
+      size_t tailCalls = 0;
+      size_t tailThink = 0;
+      bool tailCut = false;
       int tailStatus = 0;
-      if (postChat(provider, wrap, tail, tailStatus) && tailStatus == 200) {
-        PsramJson::Span finalMsg;
-        if (PsramJson::containerSpan(tail.c_str(), tail.length(), "\"message\"", finalMsg)) {
-          PsramString c;
-          if (PsramJson::stringValue(tail.c_str() + finalMsg.start, finalMsg.length, "\"content\"",
-                                     c) &&
-              c.length() > 0) {
-            emit(sink, "text", c.toString());
-          }
-        }
-      } else {
+      if (!streamChat(provider, wrap, sink, tail, calls, 0, tailCalls, tailThink, tailCut,
+                      tailStatus)) {
         emit(sink, "err", "到达步数上限，先给你已拿到的结果");
       }
     }

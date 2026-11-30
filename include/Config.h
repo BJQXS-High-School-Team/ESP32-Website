@@ -185,7 +185,13 @@
 #define AI_OFFICIAL_PATH "/chat/completions"
 #define AI_OFFICIAL_MODEL_DEFAULT "deepseek-chat"
 
-#define AI_MAX_TOKENS 6000
+// 0 = do not send the field at all and let the provider pick its own ceiling
+// (deepseek-chat: 4096 by default, deepseek-reasoner: much higher). Any value
+// above 0 is sent verbatim as "max_tokens". A per-request cap is not "one turn",
+// it is one reply: the agent loop spends one of these on every step, which is
+// exactly why a 6000-token cap used to leave the final answer empty whenever the
+// model spent the budget on reasoning.
+#define AI_MAX_TOKENS 0
 #define AI_SYSTEM_PROMPT                                                       \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
   "一块 320x240 的 SPI 屏和浏览器里。请用简体中文回答，简洁、具体，除非用户另有要求，"    \
@@ -223,7 +229,7 @@
 #define AI_AGENT_STEP_TIMEOUT_MS 60000    // one upstream request (a 4 K-token answer)
 #define AI_AGENT_TOTAL_TIMEOUT_MS 300000   // the whole loop, all steps
 #define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
-#define AI_AGENT_READ_TIMEOUT_MS 90000  // non-streaming: the answer arrives all at once
+#define AI_AGENT_READ_TIMEOUT_MS 90000  // idle gap between streamed deltas
 #define AI_AGENT_FETCH_MAX 24000   // chars returned by fetch_url
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
 #define AI_AGENT_STEP_FLOOR_MS 9000   // no new step if less budget than this is left
