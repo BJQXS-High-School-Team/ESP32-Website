@@ -262,6 +262,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - **AP 下的客户端能不能借板子上网，取决于编的是哪个 env**：
   - `esp32-s3-n16r8`（默认）：不能。Arduino-ESP32 官方预编译库没开 `CONFIG_LWIP_IP_FORWARD`（`liblwip.a` 里导不出 NAPT 符号），这种情况下放行走用户态中继；
   - `esp32-s3-napt`：能。lwIP 从源码编译，NAPT 打开后 `192.168.4.0/24` 直接被 NAT 到 STA 侧，客户端按真实 IP 上网，板子不再逐条搬字节；
+- **WPA1 也能连**：Arduino 核心把 STA 的最低安全等级写死成 `WIFI_AUTH_WPA2_PSK`（`WiFiSTA.cpp:118`，`begin()` 在 `:244` 直接把它塞进 `threshold`），只支持 WPA-PSK 的老路由器会被扫描阈值挡掉、`begin()` 只会超时；`NetManager::startSta()` 里改成 `WiFi.setMinSecurity(WIFI_AUTH_WPA_PSK)`，WPA1/WPA2/WPA3 都放行，纯开放网络仍被拒；
+- **老客户端也能接入热点**：核心的 `softAP()` 同样写死 `WIFI_AUTH_WPA2_PSK`（`WiFiAP.cpp:160`），WPA1-only 的手机在关联阶段就会被踢掉；`NetManager::begin()` 起来后把 AP 配置改成 `WIFI_AUTH_WPA_WPA2_PSK` + `WIFI_CIPHER_TYPE_TKIP_CCMP`，串口会打 `[ap] authmode=4 cipher=5 (3=WPA2, 4=WPA/WPA2 mixed)` 作为证据，WPA2 客户端不受影响；
 - 上游连接失败（密码错 / 5 GHz-only / 信号弱）不会影响热点与劫持演示，状态栏照常显示 `T+123s` 运行时长。
 
 ### 其它网站怎么办：默认全部放行

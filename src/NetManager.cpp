@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <time.h>
 
 #include "Config.h"
@@ -107,8 +108,28 @@ void NetManager::begin() {
   if (!WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, 0, AP_MAX_STA)) {
     Serial.println("[ap] softAP failed - check AP_PASSWORD length");
   }
-  Serial.printf("[ap] ssid=%s pass=%s ip=%s\n", AP_SSID, AP_PASSWORD,
-                WiFi.softAPIP().toString().c_str());
+  // The Arduino core hardcodes WPA2-PSK for the access point (WiFiAP.cpp:160),
+  // so a WPA1-only client is refused at association time no matter what it
+  // knows about the password. Mixed WPA/WPA2 with TKIP+CCMP is what the radio
+  // supports; WPA2 clients keep working, WPA1 gear can finally join.
+  {
+    wifi_config_t apCfg = {};
+    if (esp_wifi_get_config(WIFI_IF_AP, &apCfg) == ESP_OK) {
+      apCfg.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+      apCfg.ap.pairwise_cipher = WIFI_CIPHER_TYPE_TKIP_CCMP;
+      if (esp_wifi_set_config(WIFI_IF_AP, &apCfg) != ESP_OK) {
+        Serial.println("[ap] mixed WPA/WPA2 refused by the radio, staying WPA2");
+      } else {
+        wifi_config_t check = {};
+        esp_wifi_get_config(WIFI_IF_AP, &check);
+        Serial.printf("[ap] authmode=%d cipher=%d (3=WPA2, 4=WPA/WPA2 mixed)\n",
+                      static_cast<int>(check.ap.authmode),
+                      static_cast<int>(check.ap.pairwise_cipher));
+      }
+    }
+  }
+  Serial.printf("[ap] ssid=%s pass=%s ip=%s (auth WPA/WPA2 mixed, TKIP+CCMP)\n", AP_SSID,
+                AP_PASSWORD, WiFi.softAPIP().toString().c_str());
 
   if (hasCredentials()) {
     Serial.printf("[sta] saved network \"%s\" found\n", savedSsid_.c_str());
@@ -132,6 +153,11 @@ void NetManager::startSta() {
   ++attempts_;
   Serial.printf("[sta] connecting to \"%s\" (attempt %u)\n", savedSsid_.c_str(),
                 static_cast<unsigned>(attempts_));
+  // arduino-esp32 2.0.17 ships WIFI_AUTH_WPA2_PSK as the baseline for
+  // `sta.threshold.authmode`, and the scan filter is applied before we ever see
+  // the AP: a WPA1/TKIP network is dropped and begin() just times out. Drop the
+  // floor to WPA-PSK - WPA1, WPA2 and WPA3 still pass, open networks do not.
+  WiFi.setMinSecurity(WIFI_AUTH_WPA_PSK);
   WiFi.begin(savedSsid_.c_str(), savedPass_.length() > 0 ? savedPass_.c_str() : nullptr);
 }
 
