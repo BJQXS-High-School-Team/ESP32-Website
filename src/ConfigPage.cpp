@@ -63,9 +63,10 @@ padding:11px 18px;border-radius:10px;font-size:14px;cursor:pointer;white-space:n
 .btn:disabled{opacity:.5;cursor:default}
 .btn.sm{padding:8px 13px;font-size:12.5px}
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 4px;min-height:6px}
-.chip{border:1px solid var(--line2);border-radius:9px;padding:6px 10px;font-size:12.5px;
-cursor:pointer;background:#0d1526;display:inline-flex;gap:7px;align-items:center}
-.chip:hover{border-color:var(--acc)}
+.chip{appearance:none;border:1px solid var(--line2);border-radius:9px;padding:6px 10px;font-size:12.5px;
+cursor:pointer;background:#16233c;color:var(--txt);font-family:inherit;line-height:1.35;text-align:left;
+display:inline-flex;gap:7px;align-items:center}
+.chip:hover{border-color:var(--acc);background:#1c2b47}
 .chip s{text-decoration:none;color:var(--dim);font-size:11px}
 .chip.tight s{color:var(--warn)}
 .hint{font-size:12px;color:var(--dim);margin-top:10px}
