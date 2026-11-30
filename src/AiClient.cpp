@@ -131,6 +131,20 @@ bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
 
 namespace AiClient {
 
+namespace {
+volatile bool gRunBusy = false;
+}
+
+bool runBegin() {
+  if (gRunBusy) return false;
+  gRunBusy = true;
+  return true;
+}
+
+void runEnd() { gRunBusy = false; }
+
+bool runBusy() { return gRunBusy; }
+
 bool jsonString(const String& blob, const char* key, String& out) {
   return scanJsonString(blob, key, out);
 }
@@ -244,6 +258,10 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       break;
     }
     if (!readLine(client, line, AI_READ_TIMEOUT_MS)) break;
+    if (!sink.alive()) {
+      Serial.println("[ai] browser hung up, stopping");
+      break;
+    }
     if (line.length() == 0) continue;
     if (!line.startsWith("data:")) continue;
 

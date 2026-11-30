@@ -11,6 +11,11 @@ class StreamSink {
   virtual ~StreamSink() {}
   virtual size_t write(const uint8_t* data, size_t len) = 0;
 
+  // False once the browser has gone away. The agent loop asks between deltas so
+  // closing the tab (or the page's 停止 button) really ends the run instead of
+  // burning tokens into a dead socket.
+  virtual bool alive() const { return true; }
+
   size_t writeAll(const char* text, size_t len) {
     return write(reinterpret_cast<const uint8_t*>(text), len);
   }
@@ -24,6 +29,13 @@ namespace AiClient {
 
 bool modelAllowed(const String& model);
 String defaultModel();
+
+// One AI run at a time: two TLS clients plus one agent transcript is what makes
+// the board run out of internal heap. /api/ai and /api/agent both take this
+// ticket before spawning their task.
+bool runBegin();
+void runEnd();
+bool runBusy();
 
 // Pulls the JSON string following "key": out of `blob` (handles \uXXXX and the
 // usual escapes). Shared with the request parser so the board needs no JSON

@@ -1,5 +1,7 @@
 #include "AiServer.h"
 
+#include <WiFi.h>
+
 #include "AgentLoop.h"
 #include "AiKey.h"
 #include "AiProvider.h"
@@ -98,9 +100,57 @@ class ChunkSink : public StreamSink {
 
   void finish() { inner_.write(reinterpret_cast<const uint8_t*>("0\r\n\r\n"), 5); }
 
+  bool alive() const override { return inner_.alive(); }
+
  private:
   StreamSink& inner_;
 };
+
+// Same story as AgentServer: the answer streams from its own task so the portal
+// can still serve /api/agent/stop (the /ai page has a stop button too).
+struct Job {
+  WiFiClient* client;
+  String method;
+  String body;
+  NetManager* net;
+};
+
+class ClientSink : public StreamSink {
+ public:
+  explicit ClientSink(WiFiClient& client) : client_(client) {}
+
+  size_t write(const uint8_t* data, size_t len) override {
+    size_t sent = 0;
+    const uint32_t deadline = millis() + 8000;
+    while (sent < len) {
+      if (!client_.connected()) break;
+      const size_t n = client_.write(data + sent, len - sent);
+      if (n == 0) {
+        if (static_cast<int32_t>(millis() - deadline) > 0) break;
+        vTaskDelay(pdMS_TO_TICKS(2));
+        continue;
+      }
+      sent += n;
+    }
+    return sent;
+  }
+
+  bool alive() const override { return client_.connected(); }
+
+ private:
+  WiFiClient& client_;
+};
+
+void taskBody(void* arg) {
+  Job* job = static_cast<Job*>(arg);
+  ClientSink sink(*job->client);
+  AiServer::stream(sink, job->method, job->body, job->net);
+  job->client->stop();
+  delete job->client;
+  delete job;
+  AiClient::runEnd();
+  vTaskDelete(nullptr);
+}
 
 }  // namespace
 
@@ -174,6 +224,19 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     AiClient::stream(provider, prompt, model, chunks);
   }
   chunks.finish();
+}
+
+bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net) {
+  if (client == nullptr) return false;
+  if (AgentLoop::running() || !AiClient::runBegin()) return false;
+  Job* job = new Job{client, method, body, net};
+  if (xTaskCreatePinnedToCore(taskBody, "aichat", 12288, job, 1, nullptr, 1) != pdPASS) {
+    AiClient::runEnd();
+    delete job->client;
+    delete job;
+    return false;
+  }
+  return true;
 }
 
 }  // namespace AiServer

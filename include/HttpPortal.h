@@ -26,4 +26,7 @@ class HttpPortal {
   CaptureLog* log_ = nullptr;
   NetManager* net_ = nullptr;
   String ssid_;
+  // Set when a streaming handler (AI chat / agent) moved the socket into its own
+  // task: serve() must not close a connection it no longer owns.
+  bool detached_ = false;
 };

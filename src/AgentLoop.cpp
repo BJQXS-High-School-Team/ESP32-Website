@@ -16,6 +16,14 @@
 namespace AgentLoop {
 namespace {
 
+// Control flags. The run executes in its own FreeRTOS task (AgentServer), so the
+// portal keeps answering while it works: /api/agent/stop and /api/agent/pause
+// flip these and the loop notices at the next delta.
+volatile bool gStop = false;
+volatile bool gPause = false;
+volatile bool gRunning = false;
+volatile bool gClientGone = false;
+
 void emit(StreamSink& sink, const char* type, const String& data) {
   String frame;
   frame.reserve(data.length() + 40);
@@ -24,7 +32,7 @@ void emit(StreamSink& sink, const char* type, const String& data) {
   frame += F("\",\"d\":\"");
   frame += PortalPages::jsonEscape(data);
   frame += F("\"}\n\n");
-  sink.print(frame);
+  if (sink.print(frame) < frame.length()) gClientGone = true;
 }
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.
@@ -102,6 +110,9 @@ class BodyReader {
   int rawByte() {
     const uint32_t last = millis();
     while (millis() - last < idleMs_) {
+      // A stopped run must not sit in this wait until the provider finally says
+      // something: /api/agent/stop is exactly for the "it went quiet" case.
+      if (gStop || gClientGone) return -1;
       if (client_.available()) return client_.read();
       if (!client_.connected()) return -1;
       delay(2);
@@ -260,6 +271,8 @@ bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, St
   PsramString sse;
   bool sawDone = false;
   while (reader.readLine(sse)) {
+    // Stop as soon as asked: a stopped run must not keep paying for tokens.
+    if (gStop || gClientGone) break;
     if (sse.length() == 0) continue;
     if (!sse.startsWith("data:")) continue;
     const char* p = sse.c_str() + 5;
@@ -408,12 +421,17 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   const String useModel = AiProvider::modelAllowed(provider, model)
                               ? model
                               : AiProvider::defaultModel(provider);
-  // A chat turn only needs a couple of web fetches; the agent page gets the
-  // full budget. Same loop, two budgets.
+  // A chat turn only needs a couple of web fetches; the agent page runs until
+  // the model stops asking (0 = no cap in either dimension).
   const int maxSteps = fetchOnly ? AI_CHAT_TOOL_STEPS : AI_AGENT_MAX_STEPS;
   const uint32_t totalBudget = fetchOnly ? AI_CHAT_TOOL_TOTAL_MS : AI_AGENT_TOTAL_TIMEOUT_MS;
   const char* systemPrompt = fetchOnly ? AI_CHAT_SYSTEM_PROMPT : AI_AGENT_SYSTEM_PROMPT;
   const uint32_t started = millis();
+
+  gStop = false;
+  gPause = false;
+  gClientGone = false;
+  gRunning = true;
 
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
@@ -434,9 +452,21 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // One extra slot keeps a provider that omits `index` from writing past the end.
   ToolCall calls[4];
 
-  for (int step = 1; step <= maxSteps; ++step) {
+  for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
+    if (gStop || gClientGone || !sink.alive()) {
+      Serial.println("[agent] stopped by the browser");
+      break;
+    }
+    // Pause is a between-steps brake: holding it inside one upstream stream
+    // would make the provider time out and lose the tokens already produced.
+    if (gPause) {
+      Serial.println("[agent] paused, holding the next step");
+      emit(sink, "think", "\n（已暂停，按继续再往下跑）\n");
+      while (gPause && !gStop && !gClientGone) vTaskDelay(pdMS_TO_TICKS(100));
+      if (gStop || gClientGone) break;
+    }
     const uint32_t spent = millis() - started;
-    if (spent + AI_AGENT_STEP_FLOOR_MS > totalBudget) {
+    if (totalBudget > 0 && spent + AI_AGENT_STEP_FLOOR_MS > totalBudget) {
       emit(sink, "err", "整轮只剩 " + String((totalBudget - spent) / 1000) +
                             " s，先停在这里（可以问得更具体一点）");
       break;
@@ -445,7 +475,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       emit(sink, "err", "内存不足，提前结束");
       break;
     }
-    if (messages.length() > AI_AGENT_CONTEXT_BYTES) {
+    if (AI_AGENT_CONTEXT_BYTES > 0 && messages.length() > AI_AGENT_CONTEXT_BYTES) {
       emit(sink, "err", "这一轮的上下文已经到 " +
                             String(static_cast<unsigned>(messages.length() / 1024)) +
                             " KB，先停在这里（问得更具体一点，或换个任务）");
@@ -479,6 +509,13 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     int status = 0;
     const bool answered = streamChat(provider, payload, sink, content, calls, 4, callCount,
                                      thinkBytes, cutByLength, status);
+    if (gStop || gClientGone) {
+      // Whatever came back belongs to a run the user already cancelled: no tool
+      // calls, no extra turns, no tokens spent on tidying up.
+      Serial.println("[agent] cancelled after this step");
+      emit(sink, "step", "已停止");
+      break;
+    }
     if (!answered) {
       Serial.printf("[agent] step %d gave up: status=%d text=%u think=%u heap=%u\n", step, status,
                     static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
@@ -586,7 +623,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       messages += F("\"}");
     }
 
-    if (step == maxSteps) {
+    if (maxSteps > 0 && step == maxSteps) {
       messages += F(",{\"role\":\"user\",\"content\":\"\u6b65\u9aa4\u5df2\u7528\u5b8c"
                     "\uff0c\u8bf7\u76f4\u63a5\u6839\u636e\u4e0a\u9762\u7684\u5de5\u5177"
                     "\u7ed3\u679c\u7ed9\u51fa\u6700\u7ec8\u7ed3\u8bba\uff0c\u4e0d\u8981"
@@ -615,10 +652,17 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     }
   }
 
-  Serial.printf("[agent] done heap=%u psram=%u\n", ESP.getFreeHeap(),
-                static_cast<unsigned>(Psram::freeBytes()));
+  Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
+                static_cast<unsigned>(Psram::freeBytes()), maxSteps);
+  gRunning = false;
   emit(sink, "end", "");
   return true;
 }
+
+void requestStop() { gStop = true; }
+void requestPause(bool paused) { gPause = paused; }
+bool paused() { return gPause; }
+bool running() { return gRunning; }
+bool clientGone() { return gClientGone; }
 
 }  // namespace AgentLoop

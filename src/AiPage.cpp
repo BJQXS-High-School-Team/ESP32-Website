@@ -357,7 +357,14 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   }
 
   sendBtn.addEventListener('click',send);
-  stopBtn.addEventListener('click',function(){ if(ctrl) ctrl.abort(); });
+  stopBtn.addEventListener('click',function(){
+    if(ctrl) ctrl.abort();
+    // With tools on this is an agent run; the board needs the hint to stop
+    // paying for tokens instead of just losing the socket.
+    if(toolsChk.checked){
+      fetch('/api/agent/stop',{method:'POST',cache:'no-store'}).catch(function(){});
+    }
+  });
   field.addEventListener('keydown',function(e){
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}
   });

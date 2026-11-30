@@ -225,17 +225,21 @@
 // internal heap survive a second TLS session": a step may carry ~100 KB of
 // tool output and the board still has its handshake buffers.
 #define AI_AGENT_ENABLED 1
-#define AI_AGENT_MAX_STEPS 8
+// 0 = no cap. The loop then runs until the model stops asking for tools, the
+// heap guard trips, or the browser goes away. A cap only exists to protect the
+// wait, not to protect the board: every step's buffers live in PSRAM, and the
+// transcript grows by one assistant/tool pair per step.
+#define AI_AGENT_MAX_STEPS 0
 #define AI_AGENT_STEP_TIMEOUT_MS 60000    // one upstream request (a 4 K-token answer)
-#define AI_AGENT_TOTAL_TIMEOUT_MS 300000   // the whole loop, all steps
+#define AI_AGENT_TOTAL_TIMEOUT_MS 0       // 0 = no wall-clock cap on the whole loop
 #define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
 #define AI_AGENT_READ_TIMEOUT_MS 90000  // idle gap between streamed deltas
 #define AI_AGENT_FETCH_MAX 24000   // chars returned by fetch_url
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
-#define AI_AGENT_STEP_FLOOR_MS 9000   // no new step if less budget than this is left
+#define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
 #define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
-#define AI_AGENT_CONTEXT_BYTES (256 * 1024)  // transcript budget before the loop stops
+#define AI_AGENT_CONTEXT_BYTES 0  // 0 = no transcript cap (PSRAM is 8 MB)
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \

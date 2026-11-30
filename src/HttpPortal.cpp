@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "AgentLoop.h"
 #include "AgentServer.h"
 #include "AiServer.h"
 #include "PortalPages.h"
@@ -10,31 +11,6 @@
 #include "RelayGateway.h"
 
 namespace {
-
-// StreamSink over a plain socket, used by the /api/ai SSE proxy.
-class SocketSink : public StreamSink {
- public:
-  explicit SocketSink(WiFiClient& client) : client_(client) {}
-
-  size_t write(const uint8_t* data, size_t len) override {
-    size_t sent = 0;
-    const uint32_t deadline = millis() + 8000;
-    while (sent < len) {
-      if (!client_.connected()) break;
-      const size_t n = client_.write(data + sent, len - sent);
-      if (n == 0) {
-        if (static_cast<int32_t>(millis() - deadline) > 0) break;
-        vTaskDelay(pdMS_TO_TICKS(2));
-        continue;
-      }
-      sent += n;
-    }
-    return sent;
-  }
-
- private:
-  WiFiClient& client_;
-};
 
 const char* kProbePaths[] = {
     "/generate_204",
@@ -316,7 +292,12 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
                                   (aiCall || agentCall) ? 4096 : 512);
 
   route(client, String(method), path, query, host, agent, body);
-  client.stop();
+  if (!detached_) {
+    client.stop();
+  } else {
+    // The AI task owns the socket now; start the next request cleanly.
+    detached_ = false;
+  }
 }
 
 void HttpPortal::route(WiFiClient& client, const String& method, const String& path,
@@ -332,13 +313,34 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
     return;
   }
 
+  if (path == "/api/agent/stop") {
+    // The run lives in its own task, so this request is served while it talks.
+    AgentLoop::requestStop();
+    sendResponse(client, 200, "OK", "application/json", "{\"ok\":true}");
+    return;
+  }
+  if (path == "/api/agent/pause") {
+    const bool on = body.indexOf("true") >= 0 || query.indexOf("on=1") >= 0;
+    AgentLoop::requestPause(on);
+    sendResponse(client, 200, "OK", "application/json",
+                 on ? "{\"ok\":true,\"paused\":true}" : "{\"ok\":true,\"paused\":false}");
+    return;
+  }
+
   if (path == "/api/ai" || path == "/api/agent") {
-    SocketSink sink(client);
-    if (path == "/api/agent") {
-      AgentServer::stream(sink, method, body, net_);
-    } else {
-      AiServer::stream(sink, method, body, net_);
+    // Hand the socket to a task: a long answer must not freeze the portal, and
+    // the page's 停止 button needs /api/agent/stop to still be reachable.
+    WiFiClient* owned = new WiFiClient(client);
+    const bool started = (path == "/api/agent")
+                             ? AgentServer::streamAsync(owned, String(method), body, net_)
+                             : AiServer::streamAsync(owned, String(method), body, net_);
+    if (!started) {
+      delete owned;
+      sendResponse(client, 503, "Service Unavailable", "application/json",
+                   "{\"ok\":false,\"message\":\"已经有一个 AI 请求在跑，等它结束或先按停止\"}");
+      return;
     }
+    detached_ = true;
     return;
   }
 

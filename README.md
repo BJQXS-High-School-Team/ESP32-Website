@@ -221,7 +221,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/ai` | **AI 对话页**（仅 HTTP，DeepSeek 风格，SSE 流式），顶部可选 AI 通道与「联网抓取」，`/ai?ask=问题` 可直接提问 |
 | `/api/ai` | `POST` JSON `{"prompt":"…","model":"…","provider":"deepseek","tools":true}` → `text/event-stream` 流式应答（仅 HTTP）；`tools` 为真时模型可以自己调 `fetch_url` 抓网页 |
 | `/agent` | **板内 agent 控制台**（仅 HTTP）：一个输入框，䬋务调用卡片实时流出来 |
-| `/api/agent` | `POST` JSON `{"prompt":"…"}` → SSE：`step` / `tool` / `text` / `err` / `end`（仅 HTTP） |
+| `/api/agent` | `POST` JSON `{"prompt":"…","provider":"deepseek"}` → SSE：`step` / `tool` / `think` / `text` / `err` / `end`（仅 HTTP），跑在独立任务里，所以下面两个控制端点仍能进得来 |
+| `/api/agent/stop` | `POST`（空体即可）立刻停止正在跑的那一轮：置停止位，最迟 0.5 s 收尾 |
+| `/api/agent/pause` | `POST` JSON `{"on":true}` / `{"on":false}`：在下一步之前挂住 / 继续（正在生成的那段会先收完） |
 | `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
 | `/web` | **网页代理首页**：一个地址栏 + 几个快捷站点 + 这一版的限制说明（离线页面，不碰网络） |
 | `/<scheme>://<host>/<path>` | **路径式代理**（ghproxy 形状）：`/https://example.com/a`、`/http://host/a`；`/raw/…` 不瘦身、`/text/…` 只留文字、`/fresh/…` 跳过缓存。被代理页里的 `href`/`src`/`action`/`srcset` 与 CSS 的 `url()` 全部改成同一形状，所以点链接、开图片都还在代理里 |
@@ -354,9 +356,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 ### 板内 agent：`/agent`（工具调用循环）
 
 云端只负责「下一步做什么」，真正动手的是板子：`/api/agent` 把工具表 + 整段 transcript 发给
-`api.commandcode.ai`（`stream:false`），模型回 `tool_calls`，板子本地执行后再把结果喂回去，
-最多 8 步（`AI_AGENT_MAX_STEPS`）；最后一步后再补一次「不带工具」的请求，让模型把已有结果
-写成结论。
+所选通道（默认 `api.commandcode.ai`，也可以选 DeepSeek 官方），模型回 `tool_calls`，板子本地
+执行后再把结果喂回去。**步数和整轮时长都不设上限**（`AI_AGENT_MAX_STEPS` / `AI_AGENT_TOTAL_TIMEOUT_MS`
+都是 0）：它一直做，直到某一轮不再要工具、撞上内存门槛，或者你按页面上的「停止」。
 
 - 工具表（`src/AgentTools.cpp`，模型看到的就是能做的）：
 
@@ -386,8 +388,21 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   只支持 `GET`、不跟随 301、不带 cookie，单次 12 s（`AI_AGENT_FETCH_MS`）。
   注意：agent 自己的出站流量走 NAPT，**不会**出现在抓包日志里——日志只记经过板子 AP 的请求。
 - 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步等 90 s（流式里是
-  「两段增量之间的空档」，不是整段超时）、写 20 s、整轮 300 s、工具结果截 16 KB、8 步封顶，
-  剩余预算不足 9 s 就不再开新步；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
+  「两段增量之间的空档」，不是整段超时）、写 20 s、工具结果截 16 KB，**整轮不限时**（`AI_AGENT_TOTAL_TIMEOUT_MS`
+  为 0；设成正数时，剩余不足 9 s 就不再开新步）；transcript 也不截（`AI_AGENT_CONTEXT_BYTES` 为 0，
+  它在 PSRAM 里，8 MB 够用）；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
+- **能随时停、能中途挂住**：`/api/agent` 现在把 socket 交给一个独立任务（`AgentServer::streamAsync`，
+  12 KB 栈），门户立刻回去接下一个请求，所以运行时还能处理控制请求——`POST /api/agent/stop`
+  置停止位，`POST /api/agent/pause {"on":true|false}` 置暂停位。停止位在三个地方检查：步与步
+  之间、每一行 SSE 之后、以及 `BodyReader` 等上游字节的那 2 ms 轮询里（所以「上游一声不吭」
+  卡住时按停止也立刻生效）；实测按下停止后 0.34 s 收尾，只多发一条 `{"t":"step","d":"已停止"}`。
+  暂停只在**步与步之间**生效——正在生成的那一段会先收完，否则上游会因为长时间没有读取而超时。
+  页面关掉/切走也一样：`StreamSink::alive()` 变 false，下一行就收工，不会再往死 socket 里写。
+  同一时刻只允许一个 AI 请求（第二条会拿到 503 `已经有一个 AI 请求在跑`），因为两条 TLS 的
+  内部堆开销就会把板子打挂。
+- 页面上的按钮：`发送` 旁边多了 `暂停`（切「继续」）和 `停止`；`停止` 同时 abort 掉浏览器的
+  `fetch` 并给板子发 `/api/agent/stop`，两边都不再烧 token。`/ai` 的 `停止` 在勾着「联网抓取」
+  时同样会发这个请求；纯聊天那一支靠断开连接（`sink.alive()`）收工。
 - **真流式**：每一步都用 `"stream":true` 发出去，`data:` 帧边到边转发——`delta.reasoning_content`
   立刻变成 `{"t":"think"}`，`delta.content` 立刻变成 `{"t":"text"}`，浏览器不用等整段结束。
   `tool_calls` 是按 `index` 分片的，循环里把 `id` / `function.name` / `function.arguments`
@@ -533,14 +548,15 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
-| `AI_AGENT_MAX_STEPS` | 8 | 板内 agent 最多跑几轮工具调用（用完后会再要一次「纯文字总结」） |
-| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 60000 / 300000 | 单步 / 整轮硬上限（整轮比上限小 9 s 就不再开新步） |
+| `AI_AGENT_MAX_STEPS` | 0 | 板内 agent 最多跑几轮工具调用；**0 = 不限**，一直跑到模型不再要工具、内存不够或用户按停止 |
+| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 60000 / 0 | 单步上限 / 整轮硬上限；整轮 0 = 不限时（设成正数时，剩余不足 9 s 就不再开新步） |
 | `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 90000 / 20000 | 两段流式增量之间允许的空档 / 写完一整条请求体的上限 |
 | `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
 | `AI_AGENT_FETCH_MAX` | 24000 | `fetch_url` 最多回多少字符正文 |
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
 | `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 16 KB / 96 KB | 工具结果截断 / 单条流式帧的行内缓冲上限的参考值 |
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
+| `AI_AGENT_CONTEXT_BYTES` | 0 | transcript 上限；0 = 不限（它在 PSRAM 里，8 MB 够用） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
 | `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
