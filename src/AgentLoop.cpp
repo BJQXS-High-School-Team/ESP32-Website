@@ -580,6 +580,12 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     }
 
     for (size_t i = 0; i < callCount; ++i) {
+      // A stopped run also stops calling tools: each fetch_url can take 12 s and
+      // there is no point in spending them after the user pressed 停止.
+      if (gStop || gClientGone) {
+        Serial.println("[agent] stop noticed between tool calls");
+        break;
+      }
       if (calls[i].name.empty()) continue;
       const uint32_t sig =
           callSignature(calls[i].name.c_str(), calls[i].name.length(),
@@ -622,6 +628,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       PsramJson::escapeAppend(messages, result.c_str(), result.length());
       messages += F("\"}");
     }
+
+    if (gStop || gClientGone) break;
 
     if (maxSteps > 0 && step == maxSteps) {
       messages += F(",{\"role\":\"user\",\"content\":\"\u6b65\u9aa4\u5df2\u7528\u5b8c"
