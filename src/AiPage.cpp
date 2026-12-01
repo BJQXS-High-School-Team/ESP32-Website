@@ -358,12 +358,9 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
                   thinkBox.appendChild(s); thinkBox.appendChild(thinkInner);
                   out.insertBefore(thinkBox,caret);
                 }
-                // Same rule as the agent page: keep the tail only, so a chatty
-                // reasoner cannot push the answer off the screen.
-                think=(think+(evt.d||'')).slice(-600);
-                var tail=think.replace(/\s+/g,' ').trim();
-                if(tail.length>60){tail='…'+tail.slice(-60);var cut=tail.indexOf(' ');if(cut>0&&cut<14)tail='…'+tail.slice(cut+1)}
-                thinkInner.textContent=tail; thinkInner.title=think.slice(-400);
+                // /ai keeps the whole reasoning: it is a collapsible box and the
+                // page is used one-on-one, unlike the agent's running log.
+                think+=evt.d||''; thinkInner.textContent=think;
               }else if(evt.t==='text'){
                 buffer+=evt.d||'';
                 out.textContent=''; out.appendChild(render(buffer)); out.appendChild(caret);
