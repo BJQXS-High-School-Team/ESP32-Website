@@ -1517,6 +1517,12 @@ String WebProxy::canonical(const String& target, bool text, bool full) {
 }
 
 bool WebProxy::matches(const String& path) {
+#if !WEB_PROXY_ENABLED
+  // Parked: the whole /<scheme>://... shape belongs to nobody else, but with the
+  // switch off we must not eat it either - /setup's fallback should show.
+  (void)path;
+  return false;
+#else
   // "/https://host/x", "/raw/https://host/x", ... : one leading slash, then
   // optional view prefixes, then the scheme.
   if (!hasAt(path, 0, "/")) return false;
@@ -1537,9 +1543,14 @@ bool WebProxy::matches(const String& path) {
     break;
   }
   return hasAt(path, i, "http://") || hasAt(path, i, "https://");
+#endif  // WEB_PROXY_ENABLED
 }
 
-void WebProxy::begin() { Prefetch::begin(prefetchFetch); }
+void WebProxy::begin() {
+#if WEB_PROXY_ENABLED
+  Prefetch::begin(prefetchFetch);
+#endif
+}
 
 String WebProxy::page(bool secure) {
   gSecure = secure;

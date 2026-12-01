@@ -25,6 +25,9 @@ namespace {
 constexpr const char* kNamespace = "netcfg";
 constexpr const char* kKeySsid = "ssid";
 constexpr const char* kKeyPass = "pass";
+constexpr const char* kKeyApSsid = "apssid";
+constexpr const char* kKeyApPass = "appass";
+constexpr const char* kKeyApChan = "apchan";
 
 // A failed association is retried a few times before the board settles on
 // "no uplink" - otherwise a mistyped password keeps the radio busy forever.
@@ -95,18 +98,58 @@ void NetManager::storePrefs(const String& ssid, const String& pass) {
   prefs.end();
 }
 
-void NetManager::begin() {
-  loadPrefs();
+void NetManager::loadApPrefs() {
+  String ssid;
+  String pass;
+  uint8_t chan = AP_CHANNEL;
+  Preferences prefs;
+  if (prefs.begin(kNamespace, true)) {
+    ssid = prefs.getString(kKeyApSsid, "");
+    pass = prefs.getString(kKeyApPass, "");
+    chan = static_cast<uint8_t>(prefs.getUChar(kKeyApChan, AP_CHANNEL));
+    prefs.end();
+  }
+  ssid.trim();
+  if (ssid.length() > 32) ssid = ssid.substring(0, 32);
+  if (pass.length() > 64) pass = pass.substring(0, 64);
 
-  WiFi.persistent(false);
-  WiFi.setSleep(false);
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setAutoReconnect(true);
+  if (ssid.isEmpty()) {
+    // Factory name: prefix + the last two MAC bytes, so two boards in the same
+    // room show up as two networks instead of one confusing blob. The channel
+    // moves with it as well - 1/6/11 never overlap.
+    ssid = factoryApSsid();
+    uint8_t mac[6] = {0};
+    WiFi.macAddress(mac);
+    chan = (mac[5] % 3 == 0) ? 1 : ((mac[5] % 3 == 1) ? 6 : 11);
+    // Nothing in NVS yet: take the compile-time password too, otherwise the
+    // factory AP would come up open and the mixed WPA/WPA2 switch below would be
+    // refused (there is no WPA to mix into an open AP).
+    pass = AP_PASSWORD;
+    Serial.printf("[ap] factory name %s (mac %02X:%02X:%02X:%02X:%02X:%02X)\n", ssid.c_str(),
+                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  }
+  if (pass.length() > 0 && pass.length() < 8) pass = AP_PASSWORD;
+  if (chan != 1 && chan != 6 && chan != 11) chan = AP_CHANNEL;
 
+  apSsid_ = ssid;
+  apPass_ = pass;
+  apChannel_ = chan;
+}
+
+String NetManager::factoryApSsid() {
+  uint8_t mac[6] = {0};
+  WiFi.macAddress(mac);
+  char buf[48];
+  snprintf(buf, sizeof(buf), "%s%02X%02X", AP_SSID_PREFIX, mac[4], mac[5]);
+  return String(buf);
+}
+
+void NetManager::startAp() {
   const IPAddress ip(AP_IP_A, AP_IP_B, AP_IP_C, AP_IP_D);
   WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
-  if (!WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, 0, AP_MAX_STA)) {
-    Serial.println("[ap] softAP failed - check AP_PASSWORD length");
+  if (!WiFi.softAP(apSsid_.c_str(), apPass_.length() > 0 ? apPass_.c_str() : nullptr, apChannel_,
+                   0, AP_MAX_STA)) {
+    Serial.println("[ap] softAP failed - check the password length");
   }
   // The Arduino core hardcodes WPA2-PSK for the access point (WiFiAP.cpp:160),
   // so a WPA1-only client is refused at association time no matter what it
@@ -128,8 +171,62 @@ void NetManager::begin() {
       }
     }
   }
-  Serial.printf("[ap] ssid=%s pass=%s ip=%s (auth WPA/WPA2 mixed, TKIP+CCMP)\n", AP_SSID,
-                AP_PASSWORD, WiFi.softAPIP().toString().c_str());
+  Serial.printf("[ap] ssid=%s pass=%s ip=%s ch=%u (auth WPA/WPA2 mixed, TKIP+CCMP)\n",
+                apSsid_.c_str(), apPass_.c_str(), WiFi.softAPIP().toString().c_str(),
+                static_cast<unsigned>(apChannel_));
+}
+
+bool NetManager::saveAp(const String& ssid, const String& pass) {
+  String name = ssid;
+  name.trim();
+  if (name.length() == 0 || name.length() > 32) return false;
+  String secret = pass;
+  if (secret.length() > 64) secret = secret.substring(0, 64);
+  if (secret.length() > 0 && secret.length() < 8) return false;
+
+  apSsid_ = name;
+  apPass_ = secret;
+  {
+    Preferences prefs;
+    if (prefs.begin(kNamespace, false)) {
+      prefs.putString(kKeyApSsid, apSsid_);
+      prefs.putString(kKeyApPass, apPass_);
+      prefs.putUChar(kKeyApChan, apChannel_);
+      prefs.end();
+    }
+  }
+  WiFi.softAPdisconnect(true);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  startAp();
+  return true;
+}
+
+void NetManager::resetAp() {
+  {
+    Preferences prefs;
+    if (prefs.begin(kNamespace, false)) {
+      prefs.remove(kKeyApSsid);
+      prefs.remove(kKeyApPass);
+      prefs.remove(kKeyApChan);
+      prefs.end();
+    }
+  }
+  loadApPrefs();
+  WiFi.softAPdisconnect(true);
+  vTaskDelay(pdMS_TO_TICKS(120));
+  startAp();
+}
+
+void NetManager::begin() {
+  loadPrefs();
+
+  WiFi.persistent(false);
+  WiFi.setSleep(false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setAutoReconnect(true);
+
+  loadApPrefs();
+  startAp();
 
   if (hasCredentials()) {
     Serial.printf("[sta] saved network \"%s\" found\n", savedSsid_.c_str());

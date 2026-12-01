@@ -4,6 +4,7 @@
 #include <WiFiClientSecure.h>
 
 #include "AiClient.h"
+#include "AiProvider.h"
 #include "CaptureLog.h"
 #include "Config.h"
 #include "NetManager.h"
@@ -44,6 +45,11 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})"},
     {"log_clear", "Clear the capture log on the board (requires confirm=true)",
      R"({"type":"object","properties":{"confirm":{"type":"boolean"}},"required":["confirm"],"additionalProperties":false})"},
+    {"web_search",
+     "Search the live web through DeepSeek's search API and get titles, URLs and summaries. "
+     "Use it when you need to find pages (then fetch_url one of them for the full text); "
+     "fetch_url alone only works when you already know the URL.",
+     R"({"type":"object","properties":{"query":{"type":"string","description":"search words, max 128 chars; site:/quotes work too"},"count":{"type":"integer","description":"1-8, default 5"}},"required":["query"],"additionalProperties":false})"},
     {"fetch_url",
      "Fetch one absolute http(s) URL over the board's uplink and return the page text "
      "(tags stripped). Use it to read a site the user points at.",
@@ -449,6 +455,124 @@ void readHttpResponse(WiFiClient& client, int& status, PsramString& body, uint32
   }
 }
 
+// DeepSeek's own search endpoint. We hand it the query and read back a JSON
+// array of results, so there is no SERP to scrape and no HTML to strip - the
+// board just repacks the interesting fields for the model.
+void toolSearch(const char* args, size_t argsLen, PsramString& out) {
+  PsramString query;
+  argText(args, argsLen, "\"query\"", query);
+  if (query.length() == 0) {
+    out += F("{\"error\":\"query is required\"}");
+    return;
+  }
+  if (query.length() > 128) query.truncate(128);
+  int count = argInt(args, argsLen, "\"count\"", SEARCH_COUNT_DEFAULT);
+  if (count < 1) count = 1;
+  if (count > SEARCH_COUNT_MAX) count = SEARCH_COUNT_MAX;
+
+  const AiProvider::Info& official = AiProvider::find("deepseek");
+  const String key = AiProvider::key(official);
+  if (key.length() < 16) {
+    out += F("{\"error\":\"no DeepSeek key on the board, cannot search\"}");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    out += F("{\"error\":\"the board has no uplink right now\"}");
+    return;
+  }
+
+  PsramString payload;
+  payload.reserve(query.length() * 6 + 80);
+  payload += F("{\"query\":\"");
+  PsramJson::escapeAppend(payload, query.c_str(), query.length());
+  payload += F("\",\"count\":");
+  appendJsonNumber(payload, static_cast<size_t>(count));
+  payload += F(",\"need_content\":false}");
+
+  const uint32_t started = millis();
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(SEARCH_TIMEOUT_MS);
+  client.setHandshakeTimeout(15);
+  if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
+    out += F("{\"error\":\"connect to api.deepseek.com failed\"}");
+    return;
+  }
+  client.printf("POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
+                "Authorization: Bearer %s\r\nContent-Type: application/json\r\n"
+                "Accept: application/json\r\nContent-Length: %u\r\n"
+                "Connection: close\r\n\r\n",
+                SEARCH_PATH, SEARCH_HOST, key.c_str(),
+                static_cast<unsigned>(payload.length()));
+  client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+  client.flush();
+
+  int status = 0;
+  PsramString body;
+  body.reserve(SEARCH_BODY_MAX / 4);
+  readHttpResponse(client, status, body, SEARCH_TIMEOUT_MS, SEARCH_BODY_MAX);
+  client.stop();
+
+  if (status != 200) {
+    out += F("{\"error\":\"search returned HTTP ");
+    appendJsonNumber(out, static_cast<size_t>(status));
+    out += F("\",\"body\":\"");
+    PsramJson::escapeAppend(out, body.c_str(), body.length() < 300 ? body.length() : 300);
+    out += F("\"}");
+    return;
+  }
+
+  PsramJson::Span span{};
+  if (!PsramJson::containerSpan(body.c_str(), body.length(), "\"results\"", span)) {
+    out += F("{\"error\":\"no results array in the response\"}");
+    return;
+  }
+  PsramJson::Span items[SEARCH_COUNT_MAX];
+  const size_t found = PsramJson::objectSpans(body.c_str() + span.start, span.length, items,
+                                              SEARCH_COUNT_MAX);
+
+  out += F("{\"query\":\"");
+  PsramJson::escapeAppend(out, query.c_str(), query.length());
+  out += F("\",\"count\":");
+  appendJsonNumber(out, found);
+  out += F(",\"elapsed_ms\":");
+  appendJsonNumber(out, static_cast<size_t>(millis() - started));
+  out += F(",\"results\":[");
+  for (size_t i = 0; i < found; ++i) {
+    const char* item = body.c_str() + span.start + items[i].start;
+    const size_t itemLen = items[i].length;
+    if (i > 0) out += ',';
+    out += F("{\"title\":\"");
+    PsramString field;
+    PsramJson::stringValue(item, itemLen, "\"title\"", field);
+    PsramJson::escapeAppend(out, field.c_str(), field.length());
+    out += F("\",\"url\":\"");
+    field.clear();
+    PsramJson::stringValue(item, itemLen, "\"url\"", field);
+    PsramJson::escapeAppend(out, field.c_str(), field.length());
+    // The long summary is the useful field for a model; the snippet is only a
+    // teaser. Fall back to the snippet when the summary is missing.
+    field.clear();
+    PsramJson::stringValue(item, itemLen, "\"summary\"", field);
+    if (field.length() == 0) PsramJson::stringValue(item, itemLen, "\"snippet\"", field);
+    if (field.length() > 700) field.truncate(700);
+    out += F("\",\"summary\":\"");
+    PsramJson::escapeAppend(out, field.c_str(), field.length());
+    out += F("\",\"site\":\"");
+    field.clear();
+    PsramJson::stringValue(item, itemLen, "\"site_name\"", field);
+    PsramJson::escapeAppend(out, field.c_str(), field.length());
+    out += F("\",\"date\":\"");
+    field.clear();
+    PsramJson::stringValue(item, itemLen, "\"date\"", field);
+    PsramJson::escapeAppend(out, field.c_str(), field.length());
+    out += F("\"}");
+  }
+  out += F("]}");
+  Serial.printf("[agent] web_search \"%s\" -> %u results in %u ms\n", query.c_str(),
+                static_cast<unsigned>(found), static_cast<unsigned>(millis() - started));
+}
+
 // One GET, one host, one page. Anything that smells like the board itself is
 // refused so a page cannot make the agent talk to its own portal in a loop.
 void toolFetch(const char* args, size_t argsLen, PsramString& out) {
@@ -623,14 +747,20 @@ const char* catalog() {
 }
 
 const char* catalogFetchOnly() {
-  // One tool, one schema: the chat page must not be able to publish pages or
-  // wipe the log by asking nicely.
+  // Read-only tools only: the chat page must not publish pages, wipe the log or
+  // poke the screen by asking nicely. Searching and fetching are the exceptions
+  // because "让我查一下" is the whole point of /ai's 联网抓取 switch.
   static String built;
   if (built.length() > 0) return built.c_str();
-  built.reserve(700);
+  built.reserve(1500);
   built += '[';
+  bool first = true;
   for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); ++i) {
-    if (!nameIs(kTools[i].name, strlen(kTools[i].name), "fetch_url")) continue;
+    const bool wanted = nameIs(kTools[i].name, strlen(kTools[i].name), "web_search") ||
+                        nameIs(kTools[i].name, strlen(kTools[i].name), "fetch_url");
+    if (!wanted) continue;
+    if (!first) built += ',';
+    first = false;
     built += F("{\"type\":\"function\",\"function\":{\"name\":\"");
     built += kTools[i].name;
     built += F("\",\"description\":\"");
@@ -661,6 +791,8 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolPageList(out);
   } else if (nameIs(name, nameLen, "page_remove")) {
     toolPageRemove(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "web_search")) {
+    toolSearch(args, argsLen, out);
   } else if (nameIs(name, nameLen, "fetch_url")) {
     toolFetch(args, argsLen, out);
   } else if (nameIs(name, nameLen, "log_clear")) {

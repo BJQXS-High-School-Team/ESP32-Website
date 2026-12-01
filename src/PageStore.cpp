@@ -176,6 +176,57 @@ String listText() {
   return out;
 }
 
+String listHtml() {
+  String out;
+  out.reserve(900 + PAGE_SLOTS * 200);
+  out += F("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
+           "<meta name=viewport content='width=device-width,initial-scale=1'>"
+           "<title>板载网页</title><style>"
+           ":root{--bg:#0b1220;--card:#111a2c;--line:#1e2b45;--txt:#e6edf7;--dim:#8fa3c0;--acc:#4d8dff}"
+           "body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,"
+           "'Segoe UI',Roboto,'Noto Sans SC',sans-serif}"
+           "main{max-width:860px;margin:0 auto;padding:22px 16px 60px}"
+           "h1{font-size:19px;margin:0 0 4px}p.sub{margin:0 0 18px;color:var(--dim);font-size:13px}"
+           "ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}"
+           "li{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 15px;"
+           "display:flex;align-items:center;gap:12px;flex-wrap:wrap}"
+           "li b{font-size:15px}li em{color:var(--dim);font-style:normal;font-size:12.5px}"
+           "li a{margin-left:auto;color:var(--acc);text-decoration:none;font-size:13px}"
+           "li a:hover{text-decoration:underline}"
+           "code{background:#0d1526;border:1px solid var(--line);border-radius:6px;padding:1px 5px;"
+           "font-size:12.5px}"
+           ".empty{color:var(--dim);font-size:14px}"
+           "</style><main><h1>板载网页</h1>"
+           "<p class=sub>agent 用 <code>page_write</code> 发布到 PSRAM 的页面，重启即清空；"
+           "点开就是真页面，链接都是 www.iflytek.com 的形状。</p><ul>");
+  bool any = false;
+  for (const Slot& slot : gSlots) {
+    if (slot.html == nullptr) continue;
+    any = true;
+    out += F("<li><b>");
+    out += slot.name;
+    out += F("</b><em>");
+    if (slot.len >= 1024) {
+      out += String(slot.len / 1024.0f, 1);
+      out += F(" KB");
+    } else {
+      out += String(slot.len);
+      out += F(" B");
+    }
+    out += F("</em><a href=\"");
+    out += SITE_ORIGIN;
+    out += F("/p/");
+    out += slot.name;
+    out += F("\">打开 →</a></li>");
+  }
+  if (!any) {
+    out += F("<li class=empty>还没有页面。去 <a href=\"" SITE_ORIGIN "/agent\">/agent</a> "
+             "让它写一个，或者用 <code>page_write</code> 直接发。</li>");
+  }
+  out += F("</ul></main></html>");
+  return out;
+}
+
 size_t usedBytes() { return gUsed; }
 
 }  // namespace PageStore

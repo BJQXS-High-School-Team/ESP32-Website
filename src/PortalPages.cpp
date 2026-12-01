@@ -97,7 +97,11 @@ String navHtml(int active) {
   static const Item kItems[] = {
       {"/", "看板", "请求列表"},   {"/chat", "聊天室", "局域网互发"},
       {"/ai", "AI 对话", "Command Code"}, {"/agent", "Agent", "工具调用"},
-      {"/p", "网页", "agent 发布"}, {"/web", "代理", "抓外站"}, {"/setup", "配置", "WiFi"},
+      {"/p", "网页", "agent 发布"},
+#if WEB_PROXY_ENABLED
+      {"/web", "代理", "抓外站"},
+#endif
+      {"/setup", "配置", "WiFi"},
   };
   String out;
   out.reserve(480);
@@ -221,7 +225,9 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
       {"/ai", "AI 对话", "板载 TLS 转发 Command Code 的 SSE 流"},
       {"/agent", "Agent", "工具调用面板：状态、抓包、发布网页"},
       {"/p", "网页列表", "agent 用 page_write 发布过的页面"},
+#if WEB_PROXY_ENABLED
       {"/web", "网页代理", "板子替你去抓外站，图片进 PSRAM 缓存"},
+#endif
       {"/setup", "配置", "配网 / Wi-Fi 扫描 / 状态 / API key"},
   };
   html += F("<div class=\"sites\">");

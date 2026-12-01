@@ -37,6 +37,12 @@ const char* keySource(const Info& provider);
 bool modelAllowed(const Info& provider, const String& model);
 String defaultModel(const Info& provider);
 
+// false while AI_OFFICIAL_CHAT is 0: /ai hides the provider and /api/ai refuses
+// it. The key stays usable for web_search either way.
+bool chatEnabled(const Info& provider);
+
+// [{"id":…,"label":…,"model":…,"key":"secrets","ready":true,"chat":false}]
+
 // [{"id":"deepseek","label":"DeepSeek 官方","model":"deepseek-chat","ready":true}]
 String listJson();
 

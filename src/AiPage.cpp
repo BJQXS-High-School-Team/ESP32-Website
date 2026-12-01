@@ -116,12 +116,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     </div>
     <div class="spacer"></div>
     <select id="provider" title="AI 通道">
-      <option value="deepseek">DeepSeek 官方</option>
       <option value="commandcode">Command Code</option>
     </select>
     <select id="model" title="模型">
-      <option value="deepseek-chat">deepseek-chat</option>
-      <option value="deepseek-reasoner">deepseek-reasoner</option>
+      <option value="deepseek/deepseek-v4.1-flash">deepseek-v4.1-flash</option>
     </select>
     <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
       <input type="checkbox" id="tools" checked> 联网抓取
@@ -150,7 +148,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       <button class="primary" id="send">发送</button>
       <button class="stop" id="stop" hidden>停止</button>
     </div>
-    <div class="hint">回复由所选通道（DeepSeek 官方 / Command Code）生成；勾上「联网抓取」时，板子会先替你把网页抓下来再回答。控制器断开连接即中止。</div>
+    <div class="hint">回复由所选通道生成；勾上「联网抓取」时，板子会先用 DeepSeek 搜索接口找页面（web_search），需要正文再抓一页（fetch_url），然后才回答。控制器断开连接即中止。</div>
   </footer>
 </div>
 
@@ -165,8 +163,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 
   // Each provider serves its own model names; swapping the list keeps the
   // request valid instead of letting the board silently fall back to a default.
+  // DeepSeek 官方 is parked for now (AI_OFFICIAL_CHAT 0 in include/Config.h):
+  // the key is what /ai 的 web_search 在用，聊天通道先关着，省一次 TLS 也就省一次
+  // 内存峰值。要放开只要把那个宏改成 1，再把 'deepseek' 那行加回下拉框。
   var MODELS={
-    deepseek:[['deepseek-chat','deepseek-chat'],['deepseek-reasoner','deepseek-reasoner']],
     commandcode:[['deepseek/deepseek-v4.1-flash','deepseek-v4.1-flash'],
                  ['Qwen/Qwen3.8-Flash','Qwen3.8-Flash'],['z-ai/glm-5.3-flash','glm-5.3-flash'],
                  ['moonshotai/Kimi-K3','Kimi-K3'],['tencent/hy4-flash','hy4-flash'],
@@ -176,7 +176,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   };
 
   function fillModels(keep){
-    var list=MODELS[providerSel.value]||MODELS.deepseek, want=keep||modelSel.value;
+    var list=MODELS[providerSel.value]||MODELS.commandcode, want=keep||modelSel.value;
     while(modelSel.firstChild) modelSel.removeChild(modelSel.firstChild);
     var hit=false;
     list.forEach(function(pair){
@@ -405,6 +405,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
         if(providerSel.options[p].value===savedProvider){ providerSel.value=savedProvider; break; }
       }
     }
+    // A stored model from the parked DeepSeek provider would not exist in the
+    // Command Code list, so fillModels() falls back to the first entry itself.
     fillModels(localStorage.getItem('iflytek-ai-model')||'');
     if(localStorage.getItem('iflytek-ai-tools')==='0') toolsChk.checked=false;
   }catch(e){ fillModels(''); }

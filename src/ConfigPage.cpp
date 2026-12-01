@@ -115,7 +115,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <a href="@@SITE@@/ai"><b>AI 对话</b><span>板载 TLS 转发 Command Code 的 SSE 流</span><em>www.iflytek.com/ai</em></a>
   <a href="@@SITE@@/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>www.iflytek.com/agent</em></a>
   <a href="@@SITE@@/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
-  <a href="@@SITE@@/web"><b>网页代理</b><span>地址栏形状像 ghproxy，图片走 PSRAM 缓存</span><em>www.iflytek.com/web</em></a>
+  @@WEB_CARD@@
   <a href="@@SITE@@/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
   <a href="@@SITE@@/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>
   <a href="@@SITE@@/api/status"><b>status.json</b><span>设备状态原始数据</span><em>www.iflytek.com/api/status</em></a>
@@ -145,6 +145,27 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   </div>
   <div class="hint">凭据存在板载 NVS（命名空间 <span class="mono">netcfg</span>），重启后自动重连；
   热点 <b>@@SSID@@</b> 始终开启，配置过程中不会掉线。</div>
+</div>
+
+<h2>本机热点</h2>
+<div class="card">
+  <div class="row">
+    <div class="f1">
+      <label for="apSsid">热点名称</label>
+      <input id="apSsid" value="@@SSID@@" maxlength="32" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="f1">
+      <label for="apPass">热点密码</label>
+      <input id="apPass" type="password" placeholder="留空 = 不加密" autocomplete="off">
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="btn p" id="apSave">保存热点</button>
+    <button class="btn" id="apReset">恢复出厂名</button>
+  </div>
+  <div class="hint">出厂名带本机 MAC 后四位（<span class="mono">@@APNAME@@</span>），信道也在 1/6/11 之间按 MAC 错开——
+  这样两块板子放在同一间屋子里不会抢同一个 SSID 和同一条信道。改名/改密码会短暂断一下热点，
+  客户端需要重新加入；重启后仍然是这里保存的名字。</div>
 </div>
 
 <h2>AI 助手</h2>
@@ -226,7 +247,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     $('kStaSub').textContent = connected ? (sta.ip + ' · ' + sta.rssi + ' dBm')
       : (sta.saved ? ('已保存 ' + sta.saved) : '未配置');
     $('kAp').textContent = ap.ssid || '@@SSID@@';
-    $('kApSub').textContent = (ap.ip || '@@IP@@') + ' · ' + (ap.clients || 0) + ' 台';
+    $('kApSub').textContent = (ap.ip || '@@IP@@') + (ap.channel ? ' · ch' + ap.channel : '') + ' · ' + (ap.clients || 0) + ' 台';
     $('kUp').textContent = fmtUptime(status.uptime || 0);
     $('kUpSub').textContent = status.firmware || 'IFLYTEK TRACE';
     $('tClients').textContent = (ap.clients || 0) + ' 台';
@@ -347,6 +368,33 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     $('pass').type = this.checked ? 'text' : 'password';
   });
 
+  $('apSave').addEventListener('click', function () {
+    var body = new URLSearchParams();
+    body.set('ssid', $('apSsid').value.trim());
+    body.set('pass', $('apPass').value);
+    if (!body.get('ssid')) { toast('热点名称不能为空', true); return; }
+    var p = body.get('pass');
+    if (p && p.length < 8) { toast('热点密码至少 8 位，留空则不加密', true); return; }
+    api('/api/ap', { method: 'POST', body: body }).then(function (res) {
+      if (!res.ok) { toast(res.message || '保存失败', true); return; }
+      $('apPass').value = '';
+      toast('热点已改名，客户端需要重新加入');
+      $('kAp').textContent = body.get('ssid');
+    }).catch(function (e) {
+      toast('保存失败：' + e.message, true);
+    });
+  });
+
+  $('apReset').addEventListener('click', function () {
+    api('/api/ap', { method: 'POST', body: new URLSearchParams({ reset: '1' }) }).then(function (res) {
+      toast(res.ok ? '已恢复出厂名 @@APNAME@@' : (res.message || '操作失败'), !res.ok);
+      $('apPass').value = '';
+      refresh();
+    }).catch(function (e) {
+      toast('操作失败：' + e.message, true);
+    });
+  });
+
   refresh();
   setInterval(function () { if (!busy) refresh(); }, 5000);
 })();
@@ -365,11 +413,20 @@ const char kIcon[] = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 
 namespace ConfigPage {
 
-String html(const String& apIp, const String& apSsid) {
+String html(const String& apIp, const String& apSsid, const String& apFactoryName) {
   String page(kTemplate);
   page.replace("@@SSID@@", apSsid);
+  page.replace("@@APNAME@@", apFactoryName);
   page.replace("@@IP@@", apIp);
   page.replace("@@SITE@@", SITE_ORIGIN);
+#if WEB_PROXY_ENABLED
+  String webCard = F("<a href=\"" SITE_ORIGIN "/web\"><b>网页代理</b>"
+                     "<span>地址栏形状像 ghproxy，图片走 PSRAM 缓存</span>"
+                     "<em>www.iflytek.com/web</em></a>");
+  page.replace("@@WEB_CARD@@", webCard);
+#else
+  page.replace("@@WEB_CARD@@", "");
+#endif
   return page;
 }
 

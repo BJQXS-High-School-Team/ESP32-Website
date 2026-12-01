@@ -163,6 +163,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     return;
   }
   const AiProvider::Info& provider = AiProvider::find(providerId);
+  if (!AiProvider::chatEnabled(provider)) {
+    sendPlain(sink, 503, "Service Unavailable",
+              F("{\"ok\":false,\"message\":\"这个对话通道暂时关着（AI_OFFICIAL_CHAT 0），它只留给联网搜索用\"}"));
+    return;
+  }
   if (!AiProvider::ready(provider)) {
     sendPlain(sink, 503, "Service Unavailable",
               F("{\"ok\":false,\"message\":\"还没有 API key：打开 /setup 粘贴一个\"}"));

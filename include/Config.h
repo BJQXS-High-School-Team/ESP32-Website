@@ -65,8 +65,13 @@
 
 // ------------------------------ soft AP ------------------------------------
 #define AP_SSID "IFLYTEK-DEMO"
+// Factory access-point name: the board appends the last two MAC bytes, so two
+// boards in one room are two networks (IFLYTEK-DEMO-8470 / IFLYTEK-DEMO-01A8)
+// instead of two radios fighting over one SSID. /setup can rename it; the
+// override is kept in NVS and wins over this prefix from then on.
+#define AP_SSID_PREFIX "IFLYTEK-DEMO-"
 #define AP_PASSWORD "iflytek123"     // 8+ chars; set "" for an open AP
-#define AP_CHANNEL 6
+#define AP_CHANNEL 6                 // only the first boot: afterwards the MAC picks 1/6/11
 #define AP_MAX_STA 4
 #define AP_IP_A 192
 #define AP_IP_B 168
@@ -184,6 +189,21 @@
 #define AI_OFFICIAL_PORT 443
 #define AI_OFFICIAL_PATH "/chat/completions"
 #define AI_OFFICIAL_MODEL_DEFAULT "deepseek-chat"
+// 0 = the two DeepSeek chat models are hidden from /ai and refused by /api/ai
+// (the key is still used for web_search below). Flip to 1 to bring them back.
+#define AI_OFFICIAL_CHAT 0
+
+// Web search: DeepSeek's own search endpoint, same key as the chat models.
+// POST {"query":"…","count":N,"need_content":false} -> {"results":[{title,url,
+// snippet,summary,content,rerank_score,authority,date,site_name}]}. It answers
+// with real results instead of us scraping a SERP, and it needs no HTML parsing.
+#define SEARCH_HOST "api.deepseek.com"
+#define SEARCH_PORT 443
+#define SEARCH_PATH "/v1/tools/search"
+#define SEARCH_COUNT_DEFAULT 5
+#define SEARCH_COUNT_MAX 8
+#define SEARCH_TIMEOUT_MS 20000
+#define SEARCH_BODY_MAX (96 * 1024)
 
 // 0 = do not send the field at all and let the provider pick its own ceiling
 // (deepseek-chat: 4096 by default, deepseek-reasoner: much higher). Any value
@@ -257,6 +277,10 @@
 #define PAGE_POOL_BYTES (512 * 1024)
 
 // -------------------------------- web proxy ---------------------------------
+// 0 = the proxy is off: no nav entry, no card on /setup, and /web answers with a
+// short "it is parked" page. The code is still linked (so the switch is one line
+// away), which costs flash but no heap - nothing runs while it is off.
+#define WEB_PROXY_ENABLED 0
 // /web lets the board fetch a page for the client: the TLS handshake and the
 // download happen on our uplink, and the markup comes back rewritten so every
 // link, image and form still goes through /web/<scheme>://host/path. One page at

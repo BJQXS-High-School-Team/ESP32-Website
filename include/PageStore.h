@@ -20,6 +20,9 @@ bool validName(const String& name);
 
 // [{"name":"demo","bytes":812}, ...]
 String listJson();
+// The same list as a real page: /p is something a person can click through,
+// not raw JSON with one link per page.
+String listHtml();
 // "demo (812 B), about (1.2 KB)" - one line for the model / the screen.
 String listText();
 size_t usedBytes();

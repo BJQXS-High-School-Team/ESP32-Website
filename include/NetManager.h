@@ -35,13 +35,29 @@ class NetManager {
   // Blocking scan (~1-3 s) formatted as a JSON array for the config page.
   String scanJson();
 
+  // The access point the demo clients join. Two boards in one room would fight
+  // over the same SSID and the same channel, so the factory name carries the
+  // last two MAC bytes and the channel is derived from the MAC as well; /setup
+  // can override both, and the override wins from then on (NVS).
+  const String& apSsid() const { return apSsid_; }
+  const String& apPass() const { return apPass_; }
+  uint8_t apChannel() const { return apChannel_; }
+  String factoryApSsid();
+  bool saveAp(const String& ssid, const String& pass);
+  void resetAp();
+
  private:
   void startSta();
   void loadPrefs();
   void storePrefs(const String& ssid, const String& pass);
+  void startAp();
+  void loadApPrefs();
 
   String savedSsid_;
   String savedPass_;
+  String apSsid_;
+  String apPass_;
+  uint8_t apChannel_ = 0;  // filled by loadApPrefs() (MAC-derived, 1/6/11)
   StaState state_ = kIdle;
   uint32_t attemptAt_ = 0;
   uint8_t attempts_ = 0;

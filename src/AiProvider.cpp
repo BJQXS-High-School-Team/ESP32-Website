@@ -119,6 +119,11 @@ bool modelAllowed(const Info& provider, const String& model) {
 
 String defaultModel(const Info& provider) { return String(provider.model); }
 
+bool chatEnabled(const Info& provider) {
+  if (!provider.official) return true;
+  return AI_OFFICIAL_CHAT != 0;
+}
+
 String listJson() {
   String json;
   json.reserve(240);
@@ -135,6 +140,8 @@ String listJson() {
     json += jsonString(String(keySource(kProviders[i])));
     json += F(",\"ready\":");
     json += ready(kProviders[i]) ? F("true") : F("false");
+    json += F(",\"chat\":");
+    json += chatEnabled(kProviders[i]) ? F("true") : F("false");
     json += '}';
   }
   json += ']';

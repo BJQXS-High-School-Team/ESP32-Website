@@ -188,6 +188,13 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
               F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
     return;
   }
+  if (!AiProvider::chatEnabled(provider)) {
+    String message = F("{\"ok\":false,\"message\":\"");
+    message += provider.label;
+    message += F(" 的对话通道暂时关着（AI_OFFICIAL_CHAT 0），它只留给联网搜索用。换个通道，或者把 include/Config.h 里那个开关改成 1\"}");
+    sendPlain(sink, 503, "Service Unavailable", message);
+    return;
+  }
   if (!AiProvider::ready(provider)) {
     String message = F("{\"ok\":false,\"message\":\"还没有 ");
     message += provider.label;

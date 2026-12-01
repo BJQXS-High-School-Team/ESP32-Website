@@ -1,4 +1,4 @@
-﻿#include "PortalRoutes.h"
+#include "PortalRoutes.h"
 
 #include <WiFi.h>
 
@@ -48,10 +48,12 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
   json += F(",\"ap\":{\"ssid\":\"");
-  json += jsonString(apSsid);
+  json += jsonString(net != nullptr && net->apSsid().length() > 0 ? net->apSsid() : apSsid);
   json += F("\",\"ip\":\"");
   json += apIp;
-  json += F("\",\"clients\":");
+  json += F("\",\"channel\":");
+  json += String(static_cast<unsigned>(net != nullptr ? net->apChannel() : AP_CHANNEL));
+  json += F(",\"clients\":");
   json += String(static_cast<unsigned>(WiFi.softAPgetStationNum()));
   json += F("},\"sta\":{\"state\":\"");
   json += net != nullptr ? net->staStateText() : "idle";
@@ -191,7 +193,9 @@ void resolve(const String& method, const String& path, const String& query, cons
   }
   // Pages the in-board agent published live in PSRAM: /p/<name>.
   if (path == "/p") {
-    setJson(out, PageStore::listJson());
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = PageStore::listHtml();
     return;
   }
   if (path.startsWith("/p/")) {
@@ -223,6 +227,27 @@ void resolve(const String& method, const String& path, const String& query, cons
   // target URL in the path, ghproxy style: /https://host/x, /raw/https://host/x,
   // /text/..., /fresh/... . It lives on HTTP and TLS alike, and the links it
   // hands back are root-relative, so both schemes work.
+  if (path == "/web" || path == "/web/" || path == "/web/r") {
+#if !WEB_PROXY_ENABLED
+    // Parked on purpose (include/Config.h WEB_PROXY_ENABLED 0): the proxy costs a
+    // TLS handshake per asset and a prefetch worker, and the AI pages need that
+    // heap more. Say so instead of pretending it is a 404.
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = String(F("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
+                        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+                        "<title>网页代理已关闭</title>"
+                        "<body style='margin:0;background:#0b1220;color:#e6edf7;"
+                        "font:15px/1.7 system-ui,sans-serif;padding:32px'>"
+                        "<h1 style='font-size:19px'>网页代理暂时关着</h1>"
+                        "<p style='color:#8fa3c0'>这一版的堆要留给 AI 对话和 agent 的工具调用，"
+                        "所以 include/Config.h 里 <code>WEB_PROXY_ENABLED</code> 是 0："
+                        "板子不再替浏览器抓外站，<code>/web</code> 和 <code>/&lt;scheme&gt;://…</code> 都停用。</p>"
+                        "<p style='color:#8fa3c0'>要开回来把它改成 1 再编译一次，导航和 /setup 的卡片会一起回来。</p>"
+                        "<p><a style='color:#4d8dff' href=\"" SITE_ORIGIN "/\">回首页</a></p>"));
+    return;
+#endif
+  }
   if (path == "/web" || path == "/web/") {
     // The address bar submits here; a filled-in u means a redirect to the
     // canonical path form (never a fetch, so a form GET cannot lose the target).
@@ -310,6 +335,38 @@ void resolve(const String& method, const String& path, const String& query, cons
       return;
     }
     if (net != nullptr) net->forgetSta();
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/ap") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    if (net == nullptr) {
+      out.code = 503;
+      out.reason = "Service Unavailable";
+      setJson(out, F("{\"ok\":false,\"message\":\"网络还没起来\"}"));
+      return;
+    }
+    if (formValue(body, "reset") == "1") {
+      net->resetAp();
+      Serial.printf("[cfg] ap reset to factory name \"%s\"\n", net->apSsid().c_str());
+      setJson(out, F("{\"ok\":true}"));
+      return;
+    }
+    const String name = formValue(body, "ssid");
+    const String secret = formValue(body, "pass");
+    if (!net->saveAp(name, secret)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, F("{\"ok\":false,\"message\":\"名称 1-32 字符；密码留空或 8 位以上\"}"));
+      return;
+    }
+    Serial.printf("[cfg] ap renamed to \"%s\" pass=%s\n", net->apSsid().c_str(),
+                  secret.length() > 0 ? "(set)" : "(open)");
     setJson(out, F("{\"ok\":true}"));
     return;
   }
@@ -401,7 +458,9 @@ void resolve(const String& method, const String& path, const String& query, cons
   // The hijacked host is the setup UI now: www.iflytek.com lands on the config
   // page instead of a marketing mock.
   if (PortalPages::isIflytekHost(host) || path == "/setup" || path == "/config") {
-    out.body = ConfigPage::html(apIp, apSsid);
+    const String apName = (net != nullptr && net->apSsid().length() > 0) ? net->apSsid() : apSsid;
+    const String apFactory = (net != nullptr) ? net->factoryApSsid() : apName;
+    out.body = ConfigPage::html(apIp, apName, apFactory);
     return;
   }
   if (path == "/" || path.equalsIgnoreCase("/index.html") || path == "/dashboard") {
