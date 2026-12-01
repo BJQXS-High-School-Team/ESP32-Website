@@ -69,6 +69,53 @@ bool compiledUplink(String& ssid, String& pass) {
   return true;
 }
 
+// Two boards live in two different places, so there are two compiled uplinks: the
+// WPA1 hotspot it is meant for, and a spare for the bench. A NVS entry that points
+// at a network which is not in range would otherwise cost three 15 s timeouts on
+// every boot, so prefer whichever candidate is actually visible right now.
+bool chooseFallback(const String& current, String& ssid, String& pass) {
+  String names[2];
+  String passes[2];
+  size_t count = 0;
+  if (compiledUplink(names[count], passes[count])) ++count;
+#ifdef SECRET_WIFI_SSID_ALT
+  {
+    const String alt = SECRET_WIFI_SSID_ALT;
+    if (alt.length() > 0 && (count == 0 || alt != names[0])) {
+      names[count] = alt;
+      passes[count] = SECRET_WIFI_PASS_ALT;
+      ++count;
+    }
+  }
+#endif
+  if (count == 0) return false;
+
+  const int found = WiFi.scanNetworks();
+  int best = -1;
+  for (size_t i = 0; i < count; ++i) {
+    if (names[i] == current) continue;
+    if (best < 0) best = static_cast<int>(i);  // remember a candidate even if unseen
+    for (int n = 0; n < found; ++n) {
+      if (WiFi.SSID(n) == names[i]) {
+        best = static_cast<int>(i);
+        break;
+      }
+    }
+    if (best >= 0 && found > 0) {
+      bool seen = false;
+      for (int n = 0; n < found; ++n) {
+        if (WiFi.SSID(n) == names[best]) seen = true;
+      }
+      if (seen) break;
+    }
+  }
+  WiFi.scanDelete();
+  if (best < 0) best = 0;
+  ssid = names[best];
+  pass = passes[best];
+  return true;
+}
+
 }  // namespace
 
 void NetManager::loadPrefs() {
@@ -229,12 +276,38 @@ void NetManager::begin() {
   startAp();
 
   if (hasCredentials()) {
+    // A saved network can simply not be here: the WPA1 hotspot only exists at the
+    // venue. One scan at boot decides whether to spend 45 s timing out on it or
+    // switch to the compiled candidate that is actually visible.
+    bool seen = false;
+    const int found = WiFi.scanNetworks();
+    for (int n = 0; n < found; ++n) {
+      if (WiFi.SSID(n) == savedSsid_) seen = true;
+    }
+    WiFi.scanDelete();
+    String fallbackSsid;
+    String fallbackPass;
+    if (!seen && chooseFallback(savedSsid_, fallbackSsid, fallbackPass) &&
+        fallbackSsid != savedSsid_) {
+      bool fallbackSeen = false;
+      const int again = WiFi.scanNetworks();
+      for (int n = 0; n < again; ++n) {
+        if (WiFi.SSID(n) == fallbackSsid) fallbackSeen = true;
+      }
+      WiFi.scanDelete();
+      if (fallbackSeen) {
+        Serial.printf("[sta] saved \"%s\" is not in range, switching to \"%s\"\n", savedSsid_.c_str(),
+                      fallbackSsid.c_str());
+        saveSta(fallbackSsid, fallbackPass);
+        return;
+      }
+    }
     Serial.printf("[sta] saved network \"%s\" found\n", savedSsid_.c_str());
     startSta();
   } else {
     String fallbackSsid;
     String fallbackPass;
-    if (compiledUplink(fallbackSsid, fallbackPass)) {
+    if (chooseFallback(String(), fallbackSsid, fallbackPass)) {
       Serial.printf("[sta] nothing saved, using compiled uplink \"%s\"\n", fallbackSsid.c_str());
       saveSta(fallbackSsid, fallbackPass);
     } else {
@@ -314,7 +387,7 @@ void NetManager::poll() {
         // savedSsid_ equals the fallback and the next give-up sticks.
         String fallbackSsid;
         String fallbackPass;
-        if (compiledUplink(fallbackSsid, fallbackPass) && fallbackSsid != savedSsid_) {
+        if (chooseFallback(savedSsid_, fallbackSsid, fallbackPass) && fallbackSsid != savedSsid_) {
           Serial.printf("[sta] \"%s\" unreachable, switching to compiled uplink \"%s\"\n",
                         savedSsid_.c_str(), fallbackSsid.c_str());
           saveSta(fallbackSsid, fallbackPass);
