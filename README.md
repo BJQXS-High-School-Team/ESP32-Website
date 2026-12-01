@@ -225,6 +225,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/agent/stop` | `POST`（空体即可）立刻停止正在跑的那一轮：置停止位，最迟 0.5 s 收尾 |
 | `/api/agent/pause` | `POST` JSON `{"on":true}` / `{"on":false}`：在下一步之前挂住 / 继续（正在生成的那段会先收完） |
 | `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
+| `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
+| `/cloud/load?name=` | 从服务器拉到 PSRAM 并存成同名页面，302 到 `/p/<name>` |
+| `/cloud/edit?name=` | 打开编辑器（textarea 里是服务器上的原文），提交即覆盖 |
+| `/cloud/save` | `POST` 表单 `name` + `html`：同时 `PUT` 到服务器与写进 PSRAM，302 到 `/p/<name>` |
+| `/api/image` | `POST` 原始图片字节（不是表单！）：存进 PSRAM，返回 `{"ok":true,"id":"img1","bytes":N,"type":"image/jpeg"}`；下一次 `/api/ai`、`/api/agent` 带 `"image":true` 就把它当多模态图片发出去 |
 | `/web` | **网页代理首页**：一个地址栏 + 几个快捷站点 + 这一版的限制说明（离线页面，不碰网络） |
 | `/<scheme>://<host>/<path>` | **路径式代理**（ghproxy 形状）：`/https://example.com/a`、`/http://host/a`；`/raw/…` 不瘦身、`/text/…` 只留文字、`/fresh/…` 跳过缓存。被代理页里的 `href`/`src`/`action`/`srcset` 与 CSS 的 `url()` 全部改成同一形状，所以点链接、开图片都还在代理里 |
 | `/web/r?u=<urlencode>` | 老形状：解出 `u`、补 `&text=1`/`&full=1` 后 302 到上面的路径式地址（书签仍然能用） |
@@ -439,6 +444,30 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
      全没了。改成单独的 `<span class=ans>` 只更新它自己。
 - 截图：`docs/ai-page.png`（真机 `1100×1000`，问题与回答都是板子转发回来的真实内容）。
 
+### 网页仓库：`/cloud`（页面存在服务器上，断电不丢）
+
+板子的 PSRAM 一掉电就清空，所以页面还有一个家：中继主机 `esp32.zuoqirun.top`
+（家里那台机器只有 IPv6，用 EdgeOne 兜双栈、Cloudflare 灰云 CNAME 指过去）。
+
+- `/cloud` 列出服务器上的页面（名字、大小、是否已经载入 PSRAM）。「载入」把它拉到
+  PSRAM 并存成同名页面，之后 `/p/<名字>` 就提供它；「编辑」把原文塞进 textarea，
+  提交时同时 `PUT` 回服务器和写进 PSRAM。
+- 板子上的页面反方向也行：`/p` 列表顶部有「网页仓库」链接，agent 侧有
+  `page_upload`（把 `/p/<name>` 推到服务器）、`page_download`（从服务器拉回来）、
+  `page_cloud_list`（列出服务器上的名字）三个工具。
+- 接口就是普通的 REST：`GET /api/pages`、`GET|PUT|DELETE /api/pages/<name>`，
+  请求头 `X-Board-Key`（`include/Secrets.h` 的 `SECRET_BOARD_KEY`）。名字限
+  `a-z 0-9 . _ -`、最多 24 个字符，body 上限 512 KB。
+- 板子这边的上限是 `CLOUD_MAX_BYTES`（96 KB）：一次 TLS 抓取都在这块 SRAM 里跑，
+  再大就得先想清楚内存。
+
+### 多个人一起用：第二条请求排队
+
+一次只开一条上游 TLS 对话——两条并发（各约 40 KB）加上改写缓冲就是以前重启板子的
+那个坑。所以第二个访客不再收到 503，而是**排着**：`AI_QUEUE_WAIT_MS`（180 s）之内
+拿到空位就开始跑，超时才回「已经有一个 AI 请求在跑」。实测两条 `/api/ai` 同时发，
+第一条 3.7 s、第二条 8.5 s，都 200。
+
 ### 网页代理：`/web`（板子替浏览器抓外站）
 
 `/web` 是地址栏；真正的代理入口是**路径式**的，形状跟 ghproxy 一样：
@@ -544,6 +573,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | Command Code 通道的默认模型（白名单见 `src/AiProvider.cpp`） |
 | `AI_OFFICIAL_HOST` / `AI_OFFICIAL_PATH` / `AI_OFFICIAL_MODEL_DEFAULT` | `api.deepseek.com` / `/chat/completions` / `deepseek-chat` | DeepSeek 官方通道的主机、路径、默认模型 |
 | `AI_CHAT_TOOLS` / `AI_CHAT_TOOL_STEPS` / `AI_CHAT_TOOL_TOTAL_MS` | 1 / 3 / 90000 | `/ai` 的「联网抓取」开关、最多几步工具调用、整轮预算 |
+| `AI_OFFICIAL_CHAT` | 0 | 0 = 关掉 DeepSeek 官方的两个 chat 模型（key 仍给 `web_search` 用）；改成 1 再把它加回 `/ai` 的下拉框 |
+| `AI_QUEUE_WAIT_MS` | 180000 | 第二条 AI 请求排队的上限：一次只跑一条 TLS 对话（两条并发就是以前重启板子的那个坑），排队超时才回 503 |
+| `CLOUD_HOST` / `CLOUD_PAGES_PATH` | `esp32.zuoqirun.top` / `/api/pages` | 网页仓库所在的中继主机与路径，`X-Board-Key` 在 `include/Secrets.h` 的 `SECRET_BOARD_KEY` |
+| `CLOUD_MAX_BYTES` / `CLOUD_LIST_MAX` | 96 KB / 24 | 单个页面在板子这边的大小上限、`/cloud` 一次列多少个 |
+| `IMAGE_MAX_BYTES` / `IMAGE_TIMEOUT_MS` | 320 KB / 15000 | `/api/image` 收图上限与收图超时；浏览器那边会先缩到 768 像素再传，所以正常只有 60–120 KB |
 | `AI_CHAT_TOOL_FETCH_MAX` | 6000 | 联网抓取时一次最多回填多少字符给模型 |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
