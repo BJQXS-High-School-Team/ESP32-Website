@@ -197,6 +197,8 @@ String listHtml() {
            "font-size:12.5px}"
            ".empty{color:var(--dim);font-size:14px}"
            "</style><main><h1>板载网页</h1>"
+           "<p class=sub>要断电不丢，把它们提交到 "
+           "<a style='color:var(--acc)' href=\"" SITE_ORIGIN "/cloud\">网页仓库</a>。</p>"
            "<p class=sub>agent 用 <code>page_write</code> 发布到 PSRAM 的页面，重启即清空；"
            "点开就是真页面，链接都是 www.iflytek.com 的形状。</p><ul>");
   bool any = false;

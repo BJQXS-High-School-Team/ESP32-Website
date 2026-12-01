@@ -224,7 +224,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
 
 bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net) {
   if (client == nullptr) return false;
-  if (AgentLoop::running() || !AiClient::runBegin()) return false;
+  if (AgentLoop::running() || !AiClient::runBeginWait(AI_QUEUE_WAIT_MS)) return false;
   Job* job = new Job{client, method, body, net};
   if (xTaskCreatePinnedToCore(taskBody, "aiagent", 12288, job, 1, nullptr, 1) != pdPASS) {
     AiClient::runEnd();

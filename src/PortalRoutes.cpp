@@ -8,6 +8,8 @@
 #include "AiPage.h"
 #include "ChatPage.h"
 #include "ChatStore.h"
+#include "Cloud.h"
+#include "CloudPage.h"
 #include "ConfigPage.h"
 #include "NaptState.h"
 #include "PortalCerts.h"
@@ -159,6 +161,8 @@ void resolve(const String& method, const String& path, const String& query, cons
              const String& agent, const String& body, NetManager* net, CaptureLog* log,
              const String& apIp, const String& apSsid, bool secure, Response& out) {
   const bool post = method.equalsIgnoreCase("POST");
+  // ?name= is shared by /cloud/load, /cloud/edit; empty means "new page".
+  const String name = formValue(query, "name");
 
   // The chat room and the AI page are plain-HTTP only: over TLS we just point
   // the browser at the http:// address instead of paying for a second handshake.
@@ -215,12 +219,118 @@ void resolve(const String& method, const String& path, const String& query, cons
     }
     return;
   }
+  // The shelf: pages that live on the relay host, so a power cut does not lose
+  // them. Load = pull into PSRAM at the same name, so /p/<name> serves it.
+  if (path == "/cloud") {
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = CloudPage::page(secure, String());
+    return;
+  }
+  if (path == "/cloud/load" && !name.isEmpty()) {
+    PsramString html;
+    String err;
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    if (!Cloud::pull(name, html, err)) {
+      out.code = 502;
+      out.reason = "Bad Gateway";
+      out.body = CloudPage::page(secure, err);
+      return;
+    }
+    String putErr;
+    if (!PageStore::put(name, html.c_str(), html.length(), putErr)) {
+      out.code = 500;
+      out.reason = "Internal Server Error";
+      out.body = CloudPage::page(secure, putErr);
+      return;
+    }
+    out.code = 302;
+    out.reason = "Found";
+    out.contentType = "text/plain; charset=utf-8";
+    out.extraHeader = String(F("Location: " SITE_ORIGIN "/p/")) + name + F("\r\nCache-Control: no-store\r\n");
+    out.body = String(F("已经载入 ")) + name;
+    return;
+  }
+  if (path == "/cloud/edit") {
+    PsramString html;
+    Cloud::Item item;
+    item.name = name;
+    String err;
+    const bool fromServer = !name.isEmpty() && Cloud::pull(name, html, err);
+    if (!name.isEmpty() && !fromServer && err.indexOf(F("没有这个名字")) < 0 &&
+        err.indexOf(F("连不上")) < 0 && err.indexOf(F("没配")) < 0) {
+      out.code = 502;
+      out.reason = "Bad Gateway";
+      out.contentType = "text/html; charset=utf-8";
+      out.body = CloudPage::page(secure, err);
+      return;
+    }
+    if (!fromServer) {
+      // New page, or one that only exists on the board: start from what PSRAM has.
+      String local;
+      if (name.isEmpty()) {
+        out.code = 302;
+        out.reason = "Found";
+        out.contentType = "text/plain";
+        out.extraHeader = "Location: " SITE_ORIGIN "/cloud\r\n";
+        out.body = "";
+        return;
+      }
+      if (PageStore::get(name, local)) html.assign(local.c_str(), local.length());
+    }
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = CloudPage::editor(secure, name, item, html.c_str(), html.length(), fromServer);
+    return;
+  }
+  if (path == "/cloud/save" && !strcmp(method.c_str(), "POST")) {
+    const String pageName = formValue(body, "name");
+    String src = formValue(body, "html");
+    out.contentType = "text/html; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    if (!PageStore::validName(pageName) || pageName.isEmpty()) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = CloudPage::page(secure, String(F("名字只能用 a-z 0-9 . _ -，最多 24 个字符")));
+      return;
+    }
+    if (src.isEmpty()) {
+      src = F("<!doctype html><meta charset=utf-8><title>");
+      src += pageName;
+      src += F("</title><h1>");
+      src += pageName;
+      src += F("</h1><p>空页面，去 /cloud 编辑它。</p>");
+    }
+    String pushErr;
+    const bool pushed = Cloud::push(pageName, src.c_str(), src.length(), pushErr);
+    String putErr;
+    const bool kept = PageStore::put(pageName, src.c_str(), src.length(), putErr);
+    if (!pushed) {
+      out.code = 502;
+      out.reason = "Bad Gateway";
+      out.body = CloudPage::page(secure, pushErr);
+      return;
+    }
+    if (!kept) {
+      out.code = 500;
+      out.reason = "Internal Server Error";
+      out.body = CloudPage::page(secure, putErr);
+      return;
+    }
+    out.code = 302;
+    out.reason = "Found";
+    out.contentType = "text/plain; charset=utf-8";
+    out.extraHeader = String(F("Location: " SITE_ORIGIN "/p/")) + pageName + F("\r\nCache-Control: no-store\r\n");
+    out.body = String(F("已提交 ")) + pageName;
+    return;
+  }
+
   if (path == "/favicon.ico") {
     out.code = 404;
     out.reason = "Not Found";
     out.contentType = "text/plain";
-    out.body = "";
-    return;
+    out.body = "";    return;
   }
 
   // The page proxy. /web is the address bar; every other entry carries the

@@ -144,6 +144,20 @@ bool runBegin() {
   return true;
 }
 
+// One TLS conversation at a time is a hard memory limit, not a policy: two
+// concurrent mbedTLS sessions plus a 300 KB rewrite buffer is how the board used
+// to reboot. Rather than refuse the second visitor, hold their request open and
+// start it when the first one finishes - the browser just waits a little.
+bool runBeginWait(uint32_t ms) {
+  const uint32_t deadline = millis() + ms;
+  while (gRunBusy) {
+    if (static_cast<int32_t>(millis() - deadline) >= 0) return false;
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+  gRunBusy = true;
+  return true;
+}
+
 void runEnd() { gRunBusy = false; }
 
 bool runBusy() { return gRunBusy; }

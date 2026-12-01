@@ -34,6 +34,7 @@ String defaultModel();
 // the board run out of internal heap. /api/ai and /api/agent both take this
 // ticket before spawning their task.
 bool runBegin();
+bool runBeginWait(uint32_t ms);
 void runEnd();
 bool runBusy();
 

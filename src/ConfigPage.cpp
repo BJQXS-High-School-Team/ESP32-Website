@@ -115,6 +115,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <a href="@@SITE@@/ai"><b>AI 对话</b><span>板载 TLS 转发 Command Code 的 SSE 流</span><em>www.iflytek.com/ai</em></a>
   <a href="@@SITE@@/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>www.iflytek.com/agent</em></a>
   <a href="@@SITE@@/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
+<a href="@@SITE@@/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>www.iflytek.com/cloud</em></a>
   @@WEB_CARD@@
   <a href="@@SITE@@/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
   <a href="@@SITE@@/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>

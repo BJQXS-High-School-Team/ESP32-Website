@@ -6,6 +6,7 @@
 #include "AiClient.h"
 #include "AiProvider.h"
 #include "CaptureLog.h"
+#include "Cloud.h"
 #include "Config.h"
 #include "NetManager.h"
 #include "PageStore.h"
@@ -43,7 +44,13 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{},"additionalProperties":false})"},
     {"page_remove", "Delete a published page",
      R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})"},
-    {"log_clear", "Clear the capture log on the board (requires confirm=true)",
+    // The relay host keeps pages across reboots; these two tools move them.
+    {"page_upload", "Push a page that lives on the board (PSRAM, /p/<name>) to the relay host so it survives a power cut",
+     R"({"type":"object","properties":{"name":{"type":"string","description":"an existing /p/<name>"}},"required":["name"],"additionalProperties":false})"},
+    {"page_download", "Pull a page from the relay host into PSRAM and serve it at /p/<name>",
+     R"({"type":"object","properties":{"name":{"type":"string","description":"a page name from page_cloud_list"}},"required":["name"],"additionalProperties":false})"},
+    {"page_cloud_list", "List the pages stored on the relay host (name, bytes)",
+     R"({"type":"object","properties":{},"additionalProperties":false})"},    {"log_clear", "Clear the capture log on the board (requires confirm=true)",
      R"({"type":"object","properties":{"confirm":{"type":"boolean"}},"required":["confirm"],"additionalProperties":false})"},
     {"web_search",
      "Search the live web through DeepSeek's search API and get titles, URLs and summaries. "
@@ -789,6 +796,67 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolPageWrite(args, argsLen, out);
   } else if (nameIs(name, nameLen, "page_list")) {
     toolPageList(out);
+  } else if (nameIs(name, nameLen, "page_upload")) {
+    PsramString pageName;
+    argText(args, argsLen, "\"name\"", pageName);
+    String local;
+    String err;
+    if (pageName.empty() || !PageStore::get(String(pageName.c_str()), local)) {
+      out += F("{\"error\":\"板上没有这个页面\"}");
+    } else if (!Cloud::push(String(pageName.c_str()), local.c_str(), local.length(), err)) {
+      out += F("{\"error\":\"");
+      PsramJson::escapeAppend(out, err.c_str(), err.length());
+      out += F("\"}");
+    } else {
+      out += F("{\"ok\":true,\"name\":\"");
+      out += pageName;
+      out += F("\",\"bytes\":");
+      appendJsonNumber(out, local.length());
+      out += F(",\"host\":\"" CLOUD_HOST "\"}");
+    }
+  } else if (nameIs(name, nameLen, "page_download")) {
+    PsramString pageName;
+    argText(args, argsLen, "\"name\"", pageName);
+    PsramString html;
+    String err;
+    String putErr;
+    if (pageName.empty()) {
+      out += F("{\"error\":\"需要 name\"}");
+    } else if (!Cloud::pull(String(pageName.c_str()), html, err)) {
+      out += F("{\"error\":\"");
+      PsramJson::escapeAppend(out, err.c_str(), err.length());
+      out += F("\"}");
+    } else if (!PageStore::put(String(pageName.c_str()), html.c_str(), html.length(), putErr)) {
+      out += F("{\"error\":\"");
+      PsramJson::escapeAppend(out, putErr.c_str(), putErr.length());
+      out += F("\"}");
+    } else {
+      out += F("{\"ok\":true,\"url\":\"/p/");
+      out += pageName;
+      out += F("\",\"bytes\":");
+      appendJsonNumber(out, html.length());
+      out += F("}");
+    }
+  } else if (nameIs(name, nameLen, "page_cloud_list")) {
+    Cloud::Item items[CLOUD_LIST_MAX];
+    size_t count = 0;
+    String err;
+    if (!Cloud::list(items, CLOUD_LIST_MAX, count, err)) {
+      out += F("{\"error\":\"");
+      PsramJson::escapeAppend(out, err.c_str(), err.length());
+      out += F("\"}");
+    } else {
+      out += F("{\"host\":\"" CLOUD_HOST "\",\"pages\":[");
+      for (size_t i = 0; i < count; ++i) {
+        if (i > 0) out += ',';
+        out += F("{\"name\":\"");
+        PsramJson::escapeAppend(out, items[i].name.c_str(), items[i].name.length());
+        out += F("\",\"bytes\":");
+        appendJsonNumber(out, items[i].bytes);
+        out += F("}");
+      }
+      out += F("]}");
+    }
   } else if (nameIs(name, nameLen, "page_remove")) {
     toolPageRemove(args, argsLen, out);
   } else if (nameIs(name, nameLen, "web_search")) {

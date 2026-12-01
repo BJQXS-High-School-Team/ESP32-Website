@@ -221,6 +221,9 @@
 #define AI_TOTAL_TIMEOUT_MS 75000  // hard cap for the whole upstream call
 // A TLS client needs a large contiguous block; refuse instead of crashing when
 // the heap has been eaten by the portals.
+// A second visitor is queued instead of refused: one TLS conversation at a time is
+// what the 512 KB SRAM budget allows. Give up only after this long.
+#define AI_QUEUE_WAIT_MS 180000
 #define AI_MIN_FREE_HEAP 52000
 
 // --------------------- /ai with web access (tool calls) ---------------------
@@ -272,6 +275,17 @@
   "写操作只有在用户明确要求时才做；同一个工具不要用相同参数重复调用。"              \
   "用简体中文，结论控制在 120 字内。"
 
+// --- relay host -------------------------------------------------------------
+// Pages are mirrored on esp32.zuoqirun.top (EdgeOne + Cloudflare DNS, the box at
+// home is IPv6-only). The board is the editor: pull a page into PSRAM, serve it
+// from /p/<name>, push it back after a change.
+#define CLOUD_HOST "esp32.zuoqirun.top"
+#define CLOUD_PORT 443
+#define CLOUD_PAGES_PATH "/api/pages"
+#define CLOUD_TIMEOUT_MS 15000
+#define CLOUD_MAX_BYTES (96 * 1024)
+#define CLOUD_LIST_MAX 24
+#define CLOUD_NAME_MAX 24
 // ----------------------------- agent page store -----------------------------
 // Pages the agent publishes live in PSRAM and are served at /p/<name>. Each page
 // may now be a real document (48 KB); the pool cap keeps a misbehaving loop from
