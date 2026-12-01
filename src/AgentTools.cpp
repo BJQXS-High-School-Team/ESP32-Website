@@ -38,10 +38,12 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{"text":{"type":"string","description":"ASCII, max 40 chars"}},"required":["text"],"additionalProperties":false})"},
     // The page store is PSRAM now, so a page may be a real document: 48 KB of
     // markup, kept until the board reboots.
-    {"page_write", "Publish an HTML page that the board serves at /p/<name>. Use for self-contained pages (no external assets). Every link must use http://www.iflytek.com/<path>, never http://192.168.4.1",
+    {"page_write", "Create or edit a page: it is served at /p/<name> and mirrored to the relay host so it survives a reboot. Writing an existing name replaces it, so call page_read first when editing. Self-contained only (no external assets); every link must use http://www.iflytek.com/<path>, never http://192.168.4.1",
      R"({"type":"object","properties":{"name":{"type":"string","description":"[a-z0-9._-], max 23 chars"},"html":{"type":"string","description":"full document, max 48 KB; links must be absolute http://www.iflytek.com/<path>"}},"required":["name","html"],"additionalProperties":false})"},
     {"page_list", "List the pages currently published by the agent",
      R"({"type":"object","properties":{},"additionalProperties":false})"},
+    {"page_read", "Read the current HTML of a page (PSRAM first, then the relay host) so it can be edited instead of rewritten blind",
+     R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})"},
     {"page_remove", "Delete a published page",
      R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})"},
     // The relay host keeps pages across reboots; these two tools move them.
@@ -242,6 +244,17 @@ void toolPageWrite(const char* args, size_t argsLen, PsramString& out) {
   PsramJson::escapeAppend(out, name.c_str(), name.length());
   out += F("\",\"bytes\":");
   appendJsonNumber(out, html.length());
+
+  // Mirror to the relay host so a page made here survives the next power cut.
+  // Same name = same page, which is also how the agent edits an existing one.
+  String cloudErr;
+  if (Cloud::push(name.toString(), html.c_str(), html.length(), cloudErr)) {
+    out += F(",\"cloud\":\"saved\",\"host\":\"" CLOUD_HOST "\"");
+  } else {
+    out += F(",\"cloud_error\":\"");
+    PsramJson::escapeAppend(out, cloudErr.c_str(), cloudErr.length());
+    out += F("\"");
+  }
   out += '}';
 }
 
@@ -796,6 +809,36 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolPageWrite(args, argsLen, out);
   } else if (nameIs(name, nameLen, "page_list")) {
     toolPageList(out);
+  } else if (nameIs(name, nameLen, "page_read")) {
+    PsramString pageName;
+    argText(args, argsLen, "\"name\"", pageName);
+    String local;
+    PsramString html;
+    String err;
+    bool fromCloud = false;
+    if (pageName.empty()) {
+      out += F("{\"error\":\"需要 name\"}");
+    } else if (!PageStore::get(String(pageName.c_str()), local) &&
+               !(fromCloud = Cloud::pull(String(pageName.c_str()), html, err))) {
+      out += F("{\"error\":\"");
+      PsramJson::escapeAppend(out, err.c_str(), err.length());
+      out += F("\"}");
+    } else {
+      const char* src = fromCloud ? html.c_str() : local.c_str();
+      const size_t len = fromCloud ? html.length() : local.length();
+      const size_t cap = AI_AGENT_TOOL_MAX > 256 ? AI_AGENT_TOOL_MAX - 64 : len;
+      out += F("{\"name\":\"");
+      out += pageName;
+      out += F("\",\"from\":\"");
+      out += fromCloud ? F("cloud") : F("psram");
+      out += F("\",\"bytes\":");
+      appendJsonNumber(out, len);
+      out += F(",\"html\":\"");
+      const size_t take = len < cap ? len : cap;
+      PsramJson::escapeAppend(out, src, take);
+      if (take < len) out += F("...truncated");
+      out += F("\"}");
+    }
   } else if (nameIs(name, nameLen, "page_upload")) {
     PsramString pageName;
     argText(args, argsLen, "\"name\"", pageName);

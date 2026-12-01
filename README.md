@@ -372,15 +372,18 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   | `device_status` | 堆 / 最小堆 / 运行时长 / 上游 SSID·RSSI·状态 / 热点客户端 / 捕获计数 |
   | `capture_recent` | 最新 1–8 条被抓的 DNS·TLS·HTTP 事件（host、端口、次数） |
   | `screen_text` | 在 320×240 屏上弹一行 3 秒提示（ASCII，截 40 字符） |
-  | `page_write` | 发布一个 HTML 页面，立即在 `GET /p/<name>` 可访问 |
+  | `page_write` | 创建或修改一个页面：`GET /p/<name>` 立刻可访问，**同一次调用里自动同步到服务器**（`esp32.zuoqirun.top`）。同名即覆盖，所以改已有页面先 `page_read` |
+  | `page_read` | 读回一个页面的现有 HTML（先 PSRAM，没有再问服务器），用来在原文上改而不是盲写 |
   | `page_list` / `page_remove` | 列出 / 删除已发布页面 |
+  | `page_upload` / `page_download` / `page_cloud_list` | 手动双向同步：把 `/p/<name>` 推到服务器 / 从服务器拉回 PSRAM / 列出服务器上的名字 |
   | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
   | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
 
 - **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 48 KB、总计 512 KB），`PortalRoutes`
-  直接以 `text/html` 回吐，不落 flash、不动分区，重启即清空。适合让模型写「状态页 / 演示页」
-  这类自包含小页面；要持久化再换成 LittleFS 分区（`partitions_napt.csv` 里 0x650000 之后还有
-  9.7 MB 空闲，可直接加 `storage, data, spiffs, 0x650000, 0x400000`）。
+  直接以 `text/html` 回吐，不落 flash、不动分区；**同一次调用还会 `PUT` 到中继主机**，
+  所以断电重启后 `/cloud` 里「载入」一下就回来了。同名就是改页面，工具描述里让模型先
+  `page_read` 读回原文再整篇重写。实测一句「创建 agent-card 页面」→ 模型调 `page_list`
+  → `page_write` → 返回 `{"ok":true,"cloud":"saved"}`，服务器上立刻出现 2394 B 的 `agent-card`。
 - **刷 flash**：当前**不做**。`Update.h` / `esp_https_ota` 需要 `otadata` + 两个 app 分区，
   而现在 `partitions_napt.csv` 只有单个 `factory`；要开得重排分区（`nvs` → `otadata` →
   `ota_0` / `ota_1` 各 3 MB → `storage` → `coredump`），并打开

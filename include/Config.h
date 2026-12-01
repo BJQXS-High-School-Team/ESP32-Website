@@ -271,9 +271,11 @@
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
-  "在 320x240 屏上显示文字、发布网页到 /p/<名字>。先用工具看真实数据，再回答。"          \
-  "写操作只有在用户明确要求时才做；同一个工具不要用相同参数重复调用。"              \
-  "用简体中文，结论控制在 120 字内。"
+  "在 320x240 屏上显示文字、搜索和抓取网页、创建或修改网页（/p/<名字>，每次写入都会"     \
+  "自动同步到服务器，断电不丢）。先用工具看真实数据，再回答。"                          \
+  "用户让你做页面时：要改已有页面先用 page_read 读回来再整篇重写，新建直接用 page_write；" \
+  "写完把 /p/<名字> 告诉用户。写操作只有在用户明确要求时才做；同一个工具不要用相同参数"     \
+  "重复调用。用简体中文，结论控制在 120 字内。"
 
 // --- relay host -------------------------------------------------------------
 // Pages are mirrored on esp32.zuoqirun.top (EdgeOne + Cloudflare DNS, the box at

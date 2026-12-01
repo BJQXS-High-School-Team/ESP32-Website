@@ -79,6 +79,7 @@ const char kHead[] =
 const char kBody[] =
     "<main id=log><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
     "<br>不限步数：它一直做，直到不再要工具、撞上内存门槛，或者你按<b>停止</b>。"
+    "<br>做页面：写完的页面会<b>自动同步到服务器</b>（断电不丢），改已有的会先读回来再整篇重写。"
     "</div></main><footer><form id=f>"
     "<textarea id=q rows=1 placeholder='让板子做点事，例如：看下现在抓到什么，做个状态页发布出去'></textarea>"
     "<label id=picBtn class=pick title='发一张图给模型看，浏览器会先缩到 768 像素'>图片"
