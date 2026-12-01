@@ -86,6 +86,8 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
   border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:6px 9px;cursor:pointer;
   white-space:nowrap}
 .toggle input{accent-color:var(--cyan);margin:0}
+.btn.pic{position:relative;white-space:nowrap}
+#thumb{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
 header select{max-width:132px}
 footer{position:sticky;bottom:0;z-index:5;background:linear-gradient(to top,rgba(13,16,22,.98) 55%,rgba(13,16,22,.75));
   backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
@@ -124,6 +126,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
       <input type="checkbox" id="tools" checked> 联网抓取
     </label>
+    <label class="btn pic" id="picBtn" title="发一张图片给模型看，板子会先把它缩到 768 像素再传">图片
+      <input type="file" id="pic" accept="image/*" hidden>
+    </label>
+    <img id="thumb" alt="" hidden>
     <button class="btn" id="new" title="清空这轮对话">新对话</button>
     <a class="btn" href="@@SITE@@/chat">聊天室</a>
     <a class="btn" href="@@SITE@@/">看板</a>
@@ -160,6 +166,43 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'),
       newBtn=document.getElementById('new');
   var busy=false, ctrl=null, turns=[];   // turns: {role:'user'|'bot', text:'...'}
+  var picInput=document.getElementById('pic'), picBtn=document.getElementById('picBtn'),
+      thumb=document.getElementById('thumb'), hasImage=false;
+
+  // Downscale in the browser before uploading: a 12 MP phone shot is 4 MB and the
+  // board would spend a minute pushing it upstream. 768 px / q0.72 lands around
+  // 60-120 KB, which is a normal image for the model and a quick POST for us.
+  function shrink(file){
+    return new Promise(function(resolve,reject){
+      var img=new Image(), url=URL.createObjectURL(file);
+      img.onload=function(){
+        var max=768, w=img.naturalWidth||img.width, h=img.naturalHeight||img.height;
+        var s=Math.min(1,max/Math.max(w,h));
+        var c=document.createElement('canvas');
+        c.width=Math.max(1,Math.round(w*s)); c.height=Math.max(1,Math.round(h*s));
+        c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function(b){ b?resolve(b):reject(new Error('canvas 出不了图')) },'image/jpeg',0.72);
+      };
+      img.onerror=function(){ URL.revokeObjectURL(url); reject(new Error('读不出这张图')) };
+      img.src=url;
+    });
+  }
+  if(picInput){
+    picInput.addEventListener('change',function(){
+      var f=picInput.files&&picInput.files[0]; if(!f) return;
+      picBtn.textContent='上传中…';
+      shrink(f).then(function(blob){
+        return fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},
+          body:blob,cache:'no-store'}).then(function(r){return r.json()});
+      }).then(function(j){
+        if(!j.ok) throw new Error(j.message||'上传失败');
+        hasImage=true; thumb.hidden=false; thumb.src=URL.createObjectURL(picInput.files[0]);
+        picBtn.textContent='图片 '+Math.round(j.bytes/1024)+'K';
+      }).catch(function(e){ hasImage=false; alert(String(e.message||e)); picBtn.textContent='图片' })
+      .then(function(){ picInput.value='' });
+    });
+  }
 
   // Each provider serves its own model names; swapping the list keeps the
   // request valid instead of letting the board silently fall back to a default.
@@ -284,7 +327,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({prompt:prompt,model:modelSel.value,
-                           provider:providerSel.value,tools:toolsChk.checked}),
+                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){

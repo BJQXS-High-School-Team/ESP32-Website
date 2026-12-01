@@ -4,6 +4,7 @@
 #include <WiFiClientSecure.h>
 
 #include "AgentTools.h"
+#include "ImageStore.h"
 #include "AiClient.h"
 #include "AiKey.h"
 #include "AiProvider.h"
@@ -395,7 +396,7 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 }  // namespace
 
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
-         StreamSink& sink, bool fetchOnly) {
+         StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage) {
   if (prompt.length() == 0) {
     emit(sink, "err", "prompt 不能为空");
     emit(sink, "end", "");
@@ -443,9 +444,51 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   }
   messages += F("{\"role\":\"system\",\"content\":\"");
   PsramJson::escapeAppend(messages, systemPrompt, strlen(systemPrompt));
-  messages += F("\"},{\"role\":\"user\",\"content\":\"");
-  PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
   messages += F("\"}");
+  // Earlier turns the page handed back, verbatim and already in role/content
+  // shape: the model answers "那它呢" with the previous page in view instead of
+  // starting from zero. Bounded by AI_AGENT_HISTORY_BYTES so a long chat cannot
+  // push the payload past what the provider will accept.
+  size_t historyTurns = 0;
+  if (historyJson.length() > 2) {
+    PsramJson::Span items[AI_AGENT_HISTORY_TURNS];
+    const size_t found = PsramJson::objectSpans(historyJson.c_str(), historyJson.length(), items,
+                                                AI_AGENT_HISTORY_TURNS);
+    const size_t first = found > AI_AGENT_HISTORY_TURNS ? found - AI_AGENT_HISTORY_TURNS : 0;
+    size_t spent = 0;
+    for (size_t i = first; i < found; ++i) {
+      if (spent + items[i].length > AI_AGENT_HISTORY_BYTES) break;
+      messages += ',';
+      messages.append(historyJson.c_str() + items[i].start, items[i].length);
+      spent += items[i].length;
+      ++historyTurns;
+    }
+  }
+  // With a picture the user turn becomes the OpenAI multimodal shape: a text
+  // part plus an image_url part carrying a data: URL. Everything below treats
+  // messages as opaque JSON, so nothing else has to change.
+  if (useImage && ImageStore::present()) {
+    messages += F(",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"");
+    PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
+    messages += F("\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+    if (!ImageStore::appendDataUrl(messages)) {
+      emit(sink, "err", "图片太大，base64 塞不进内存");
+      emit(sink, "end", "");
+      return false;
+    }
+    messages += F("\"}}]}");
+    Serial.printf("[agent] image %u B attached (%u B base64)\n",
+                  static_cast<unsigned>(ImageStore::length()),
+                  static_cast<unsigned>(messages.length()));
+  } else {
+    messages += F(",{\"role\":\"user\",\"content\":\"");
+    PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
+    messages += F("\"}");
+  }
+  if (historyTurns > 0) {
+    Serial.printf("[agent] context: %u earlier turns (%u B)\n", static_cast<unsigned>(historyTurns),
+                  static_cast<unsigned>(messages.length()));
+  }
 
   uint32_t lastSig = 0;
   bool haveSig = false;

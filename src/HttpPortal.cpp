@@ -1,5 +1,8 @@
 #include "HttpPortal.h"
 
+#include "ImageStore.h"
+
+#include <esp_heap_caps.h>
 #include <string.h>
 
 #include "Config.h"
@@ -178,6 +181,60 @@ String collectBody(WiFiClient& client, const char* request, size_t got, uint32_t
   return body;
 }
 
+// A picture is not a form: /api/image posts the raw JPEG, so it is read straight
+// into a PSRAM buffer instead of the 4 KB String the other endpoints get.
+void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
+  const String declared = headerValue(request, "Content-Length");
+  const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
+  if (want == 0 || want > IMAGE_MAX_BYTES) {
+    sendResponse(client, 413, "Payload Too Large", "application/json",
+                 String(F("{\"ok\":false,\"message\":\"图片要在 1 B 到 ")) +
+                     String(IMAGE_MAX_BYTES / 1024) + F(" KB 之间\"}"));
+    client.stop();
+    return;
+  }
+  uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (buf == nullptr) buf = static_cast<uint8_t*>(heap_caps_malloc(want, MALLOC_CAP_8BIT));
+  if (buf == nullptr) {
+    sendResponse(client, 503, "Service Unavailable", "application/json",
+                 F("{\"ok\":false,\"message\":\"内存不够收这张图\"}"));
+    client.stop();
+    return;
+  }
+  size_t have = 0;
+  const char* sep = strstr(request, "\r\n\r\n");
+  if (sep != nullptr) {
+    const size_t start = static_cast<size_t>(sep - request) + 4;
+    for (size_t i = start; i < got && have < want; ++i) buf[have++] = static_cast<uint8_t>(request[i]);
+  }
+  const uint32_t deadline = millis() + IMAGE_TIMEOUT_MS;
+  while (have < want && static_cast<int32_t>(millis() - deadline) < 0) {
+    while (client.available() && have < want) {
+      const int n = client.read(buf + have, want - have);
+      if (n <= 0) break;
+      have += static_cast<size_t>(n);
+    }
+    if (!client.connected() && !client.available()) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  String id;
+  String err;
+  const String type = headerValue(request, "Content-Type");
+  const bool ok = have == want && ImageStore::put(buf, have, type.c_str(), id, err);
+  free(buf);
+  if (!ok) {
+    sendResponse(client, 400, "Bad Request", "application/json",
+                 String(F("{\"ok\":false,\"message\":\"")) + (err.isEmpty() ? F("没收全") : err) +
+                     F("\"}"));
+    client.stop();
+    return;
+  }
+  sendResponse(client, 200, "OK", "application/json",
+               String(F("{\"ok\":true,\"id\":\"")) + id + F("\",\"bytes\":") + String(have) +
+                   F(",\"type\":\"") + ImageStore::mime() + F("\"}"));
+  client.stop();
+}
+
 }  // namespace
 
 void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
@@ -246,6 +303,12 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
     path = path.substring(0, queryMark);
   }
   if (path.isEmpty()) path = "/";
+
+  // Raw-body upload: no form parsing, no String, straight into PSRAM.
+  if (path == "/api/image" && strcmp(method, "POST") == 0) {
+    handleImageUpload(client, request, static_cast<size_t>(length));
+    return;
+  }
 
   const String agent = headerValue(request, "User-Agent");
 

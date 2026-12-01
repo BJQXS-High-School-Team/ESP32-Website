@@ -47,6 +47,6 @@ bool jsonString(const String& blob, const char* key, String& out);
 //   data: {"t":"end"}
 // so the page can render thinking and answer tokens as they arrive.
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink);
+            StreamSink& sink, bool useImage = false);
 
 }  // namespace AiClient

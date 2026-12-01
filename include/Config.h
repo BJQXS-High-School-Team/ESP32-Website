@@ -259,7 +259,12 @@
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
 #define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
-#define AI_AGENT_CONTEXT_BYTES 0  // 0 = no transcript cap (PSRAM is 8 MB)
+#define AI_AGENT_CONTEXT_BYTES 0
+// Earlier turns the page may hand back (the /agent transcript). Kept small: the
+// model only needs enough to resolve "它 / 那个 / 继续", and every byte here is
+// re-sent on every step of the loop.
+#define AI_AGENT_HISTORY_TURNS 8
+#define AI_AGENT_HISTORY_BYTES (16 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
@@ -275,6 +280,13 @@
 #define PAGE_NAME_MAX 24
 #define PAGE_MAX_BYTES (48 * 1024)
 #define PAGE_POOL_BYTES (512 * 1024)
+
+// ---------------------------------- images ----------------------------------
+// One picture per AI turn: the page draws it into a canvas and posts a JPEG, so
+// what we store is already small. 320 KB is a comfortable ceiling for a 768px
+// JPEG; the PSRAM buffer itself is allocated to fit the upload.
+#define IMAGE_MAX_BYTES (320 * 1024)
+#define IMAGE_TIMEOUT_MS 15000
 
 // -------------------------------- web proxy ---------------------------------
 // 0 = the proxy is off: no nav entry, no card on /setup, and /web answers with a

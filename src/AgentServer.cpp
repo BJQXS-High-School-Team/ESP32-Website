@@ -8,6 +8,7 @@
 #include "Config.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
+#include "PsramJson.h"
 
 namespace {
 
@@ -47,6 +48,26 @@ String formValue(const String& body, const char* key) {
     pos = static_cast<size_t>(amp) + 1;
   }
   return String();
+}
+
+// JSON booleans arrive as `true`, `1`, `"true"` … and json.dumps may put a space
+// after the colon, so the literal string match used elsewhere is not enough.
+bool jsonFlag(const String& blob, const char* quotedKey) {
+  const int at = blob.indexOf(quotedKey);
+  if (at < 0) return false;
+  int i = at + strlen(quotedKey);
+  while (i < static_cast<int>(blob.length()) &&
+         (blob[i] == ' ' || blob[i] == '\t' || blob[i] == ':')) {
+    ++i;
+  }
+  if (i >= static_cast<int>(blob.length())) return false;
+  const char c = blob[i];
+  if (c == 't' || c == 'T' || c == '1') return true;
+  if (c == '"' && i + 1 < static_cast<int>(blob.length())) {
+    const char d = blob[i + 1];
+    return d == 't' || d == 'T' || d == '1' || d == 'o' || d == 'O';
+  }
+  return false;
 }
 
 void sendPlain(StreamSink& sink, int code, const char* reason, const String& body) {
@@ -145,10 +166,19 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   String prompt;
   String model;
   String providerId;
+  String history;
+  bool image = false;
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
     if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
+    image = jsonFlag(body, "\"image\"");
+    // The transcript travels as a JSON array; keep it as raw text (it is already
+    // in {role,content} shape) and let the loop splice the tail of it in.
+    PsramJson::Span span{};
+    if (PsramJson::containerSpan(body.c_str(), body.length(), "\"history\"", span)) {
+      history = body.substring(span.start, span.start + span.length);
+    }
   } else {
     prompt = formValue(body, "prompt");
     model = formValue(body, "model");
@@ -188,7 +218,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   sink.print(head);
 
   ChunkSink chunks(sink);
-  AgentLoop::run(provider, prompt, model, chunks);
+  AgentLoop::run(provider, prompt, model, chunks, false, history, image);
   chunks.finish();
 }
 

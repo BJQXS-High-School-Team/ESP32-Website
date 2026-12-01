@@ -166,11 +166,13 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   String model;
   String providerId;
   bool tools = false;
+  bool image = false;
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
     if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
     tools = jsonFlag(body, "\"tools\"");
+    image = jsonFlag(body, "\"image\"");
   } else {
     prompt = formValue(body, "prompt");
     model = formValue(body, "model");
@@ -225,10 +227,10 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
     // 所以页面不需要第二条代码路径。
     Serial.printf("[ai] provider=%s model=%s tools=1\n", provider.id, model.c_str());
-    AgentLoop::run(provider, prompt, model, chunks, true);
+    AgentLoop::run(provider, prompt, model, chunks, true, String(), image);
   } else {
     Serial.printf("[ai] provider=%s model=%s tools=0\n", provider.id, model.c_str());
-    AiClient::stream(provider, prompt, model, chunks);
+    AiClient::stream(provider, prompt, model, chunks, image);
   }
   chunks.finish();
 }

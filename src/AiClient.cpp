@@ -1,5 +1,8 @@
 #include "AiClient.h"
 
+#include "ImageStore.h"
+#include "PsramJson.h"
+
 #include <WiFiClientSecure.h>
 
 #include "Config.h"
@@ -156,7 +159,7 @@ bool modelAllowed(const String& model) {
 }
 
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink) {
+            StreamSink& sink, bool useImage) {
   const String useModel = AiProvider::modelAllowed(provider, model)
                               ? model
                               : AiProvider::defaultModel(provider);
@@ -185,9 +188,31 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   }
   payload += F(",\"messages\":[{\"role\":\"system\",\"content\":\"");
   payload += PortalPages::jsonEscape(String(AI_SYSTEM_PROMPT));
-  payload += F("\"},{\"role\":\"user\",\"content\":\"");
-  payload += PortalPages::jsonEscape(prompt);
-  payload += F("\"}]}");
+  payload += F("\"},{\"role\":\"user\",\"content\":");
+  if (useImage && ImageStore::present()) {
+    // Same multimodal shape the agent loop uses: text part + data: URL.
+    PsramString parts;
+    if (!parts.reserve(ImageStore::length() * 2 + 256)) {
+      emitEvent(sink, "err", "图片太大，内存不够");
+      emitEvent(sink, "end", "");
+      return false;
+    }
+    parts += F("[{\"type\":\"text\",\"text\":\"");
+    PsramJson::escapeAppend(parts, prompt.c_str(), prompt.length());
+    parts += F("\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+    if (!ImageStore::appendDataUrl(parts)) {
+      emitEvent(sink, "err", "图片太大，base64 塞不进内存");
+      emitEvent(sink, "end", "");
+      return false;
+    }
+    parts += F("\"}}]");
+    payload += parts.c_str();
+  } else {
+    payload += '"';
+    payload += PortalPages::jsonEscape(prompt);
+    payload += '"';
+  }
+  payload += F("}]}");
 
   WiFiClientSecure client;
   client.setInsecure();  // no RTC on the board, so no certificate validation

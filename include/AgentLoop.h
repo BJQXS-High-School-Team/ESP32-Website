@@ -23,7 +23,8 @@ namespace AgentLoop {
 // AI_CHAT_TOOL_STEPS: that is the "let the answer look things up" mode the /ai
 // page turns on with its 联网抓取 checkbox. The /agent page uses the full set.
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
-         StreamSink& sink, bool fetchOnly = false);
+         StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
+         bool useImage = false);
 
 // Control surface, reachable while a run is streaming because the run lives in
 // its own task and the portal stays free to serve /api/agent/stop.

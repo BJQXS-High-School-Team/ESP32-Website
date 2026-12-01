@@ -11,6 +11,7 @@
 #include "HttpPortal.h"
 #include "NetManager.h"
 #include "NaptState.h"
+#include "ImageStore.h"
 #include "PageStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
@@ -138,6 +139,7 @@ void setup() {
   gLog.begin();
   gChat.begin();
   PageStore::begin();
+  ImageStore::begin();
   // The proxy's prefetch worker lives in its own task so the portal never waits
   // for a background fetch.
   WebProxy::begin();
