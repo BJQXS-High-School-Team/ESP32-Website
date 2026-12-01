@@ -431,7 +431,8 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
                                   (aiCall || agentCall) ? 4096 : 512);
 
-  route(client, String(method), path, query, host, agent, body);
+  route(client, String(method), path, query, host, agent, body,
+        headerValue(request, "If-None-Match"));
   if (!detached_) {
     client.stop();
   } else {
@@ -442,7 +443,7 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
 
 void HttpPortal::route(WiFiClient& client, const String& method, const String& path,
                        const String& query, const String& host, const String& agent,
-                       const String& body) {
+                       const String& body, const String& ifNoneMatch) {
   const String apIp = WiFi.softAPIP().toString();
 
   if (isProbe(path)) {
@@ -487,13 +488,36 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
   PortalRoutes::Response out;
   PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_, apIp, ssid_, false,
                         out);
+
+  // Caching is decided per route in resolve(): a page with no live counters comes
+  // back with maxAge + ETag, everything else keeps the old no-store behaviour.
+  String headers = out.extraHeader;
+  if (out.maxAge > 0) {
+    headers += F("Cache-Control: public, max-age=");
+    headers += String(static_cast<unsigned long>(out.maxAge));
+    headers += F("\r\n");
+    if (out.etag.length() > 0) {
+      headers += F("ETag: ");
+      headers += out.etag;
+      headers += F("\r\n");
+    }
+  }
+  if (out.code == 200 && out.etag.length() > 0 && ifNoneMatch.length() > 0) {
+    // The browser came back with the tag we handed out last time and the page has
+    // not changed a byte: answer 304 with no body at all.
+    if (ifNoneMatch.indexOf(out.etag) >= 0) {
+      sendResponseData(client, 304, "Not Modified", out.contentType.c_str(), nullptr, 0,
+                       headers.c_str());
+      return;
+    }
+  }
   // A proxied image or font comes back as raw PSRAM bytes instead of a String,
   // so the copy into the response body never happens.
   if (out.rawLen > 0) {
     sendResponseData(client, out.code, out.reason, out.contentType.c_str(), out.raw, out.rawLen,
-                     out.extraHeader.c_str());
+                     headers.c_str());
     return;
   }
-  sendResponse(client, out.code, out.reason, out.contentType.c_str(), out.body,
-               out.extraHeader.c_str());
+  sendResponseData(client, out.code, out.reason, out.contentType.c_str(), out.body.c_str(),
+                   out.body.length(), headers.c_str());
 }

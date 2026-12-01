@@ -17,6 +17,12 @@ String dashboard(const CaptureLog& log, const String& apIp, const String& ssid);
 String logJson(const CaptureLog& log);
 String notFound();
 
+// Content hash of a rendered page, quoted and ready for an ETag header. It is a
+// 32-bit FNV-1a over the bytes we are about to send, so a page that changes at
+// all (different counters, a new firmware build, an edited /p page) gets a new
+// tag and the browser drops its cached copy on the next revalidation.
+String etagOf(const String& body);
+
 // Hosts that resolve to the ESP32 and get the device setup page instead of the
 // "request captured" notice. Only www.iflytek.com matches: other iflytek names
 // (mail./sso./the apex/…) keep their real address and are passed through.

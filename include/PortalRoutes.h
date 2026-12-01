@@ -24,6 +24,13 @@ struct Response {
   size_t rawLen = 0;
   // Extra response headers, each line terminated with \r\n.
   String extraHeader;
+  // Caching, decided per route. maxAge > 0 makes the portal send
+  // `Cache-Control: public, max-age=N` plus an ETag, and answer `304 Not
+  // Modified` when the browser revalidates with a matching If-None-Match.
+  // maxAge == 0 keeps the old `no-store` behaviour, which is what /api/* and
+  // the dashboard (it embeds live counters) need.
+  uint32_t maxAge = 0;
+  String etag;
 };
 
 // `query` is whatever followed the '?' in the request target (already split off

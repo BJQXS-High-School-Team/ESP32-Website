@@ -20,7 +20,8 @@ class HttpPortal {
 
  private:
   void route(WiFiClient& client, const String& method, const String& path, const String& query,
-             const String& host, const String& agent, const String& body);
+             const String& host, const String& agent, const String& body,
+             const String& ifNoneMatch);
 
   WiFiServer server_{HTTP_PORT};
   CaptureLog* log_ = nullptr;

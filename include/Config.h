@@ -126,6 +126,23 @@
 #define RELAY_MAX_MS 120000         // hard cap for one relayed connection
 #define RELAY_MIN_FREE_HEAP 16000   // refuse a new relay below this
 
+// --------------------------- browser caching -------------------------------
+// The board is slow on purpose: a page is a few KB of flash string, but every
+// request still costs a TCP handshake (and, on :443, a TLS one). Pages whose
+// HTML does not carry live counters are marked cacheable so a repeat visit is
+// answered from the browser's disk cache instead of the radio. Anything with
+// live state (/dashboard, /api/*) stays no-store; the page-level JS still
+// polls /api/status for fresh numbers.
+//
+// CACHE_PAGE_S is 30 days: the firmware only changes when you flash it, and the
+// ETag (a hash of the body) plus If-None-Match makes a hard reload pick the new
+// copy immediately after a flash.
+#define CACHE_PAGE_S 2592000
+// Agent-published pages are rewritten by the agent at any moment, so they get a
+// minute instead of a month - long enough to make a reload feel instant, short
+// enough that an edit shows up without a cache-busting URL.
+#define CACHE_EPHEMERAL_S 60
+
 // ------------------------------- NAPT mode ---------------------------------
 // Real routing (AP clients borrow the STA uplink) is only possible when lwIP
 // itself is compiled from source with CONFIG_LWIP_IP_FORWARD + IPV4_NAPT.

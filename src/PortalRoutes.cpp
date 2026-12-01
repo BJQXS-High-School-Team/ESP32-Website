@@ -21,6 +21,15 @@
 
 namespace {
 
+// Mark a fully rendered page as cacheable. Call it after out.body is final: the
+// ETag is a hash of the bytes we are about to send, so anything that changes the
+// page (a counter, a reflash, an agent edit) automatically changes the tag.
+void cacheFor(PortalRoutes::Response& out, uint32_t maxAge) {
+  if (out.code != 200 || out.rawLen > 0) return;
+  out.maxAge = maxAge;
+  out.etag = PortalPages::etagOf(out.body);
+}
+
 void setJson(PortalRoutes::Response& out, const String& json) {
   out.contentType = "application/json";
   out.body = json;
@@ -182,32 +191,37 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.contentType = "application/x-x509-ca-cert";
     out.extraHeader = "Content-Disposition: attachment; filename=\"iflytek-trace-ca.crt\"\r\n";
     out.body = PORTAL_CA_PEM;
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/favicon.svg") {
     out.contentType = "image/svg+xml";
     out.body = ConfigPage::icon();
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/agent" || path == "/agent/") {
     out.contentType = "text/html; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
     out.body = AgentPage::html(apIp, apSsid);
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   // Pages the in-board agent published live in PSRAM: /p/<name>.
   if (path == "/p") {
     out.contentType = "text/html; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
     out.body = PageStore::listHtml();
+    cacheFor(out, CACHE_EPHEMERAL_S);
     return;
   }
   if (path.startsWith("/p/")) {
     String html;
     if (PageStore::get(path.substring(3), html)) {
       out.contentType = "text/html; charset=utf-8";
-      out.extraHeader = "Cache-Control: no-store\r\nX-Agent-Page: 1\r\n";
+      out.extraHeader = "X-Agent-Page: 1\r\n";
       out.body = html;
+      // The agent can rewrite this page at any moment; a minute of caching still
+      // kills the repeat-visit latency without hiding an edit for long.
+      cacheFor(out, CACHE_EPHEMERAL_S);
     } else {
       out.code = 404;
       out.reason = "Not Found";
@@ -223,8 +237,8 @@ void resolve(const String& method, const String& path, const String& query, cons
   // them. Load = pull into PSRAM at the same name, so /p/<name> serves it.
   if (path == "/cloud") {
     out.contentType = "text/html; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
     out.body = CloudPage::page(secure, String());
+    cacheFor(out, CACHE_EPHEMERAL_S);
     return;
   }
   if (path == "/cloud/load" && !name.isEmpty()) {
@@ -558,10 +572,12 @@ void resolve(const String& method, const String& path, const String& query, cons
 
   if (path == "/chat" || path == "/chat/" || path == "/chat.html") {
     out.body = ChatPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/ai" || path == "/ai/") {
     out.body = AiPage::html(apIp, apSsid);
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
 
@@ -571,6 +587,10 @@ void resolve(const String& method, const String& path, const String& query, cons
     const String apName = (net != nullptr && net->apSsid().length() > 0) ? net->apSsid() : apSsid;
     const String apFactory = (net != nullptr) ? net->factoryApSsid() : apName;
     out.body = ConfigPage::html(apIp, apName, apFactory);
+    // The setup page is a static shell: the numbers on it come from /api/status,
+    // which stays no-store. 30 days here means a phone that joins the hotspot
+    // twice does not pay for the page again.
+    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/" || path.equalsIgnoreCase("/index.html") || path == "/dashboard") {
@@ -579,6 +599,7 @@ void resolve(const String& method, const String& path, const String& query, cons
     } else {
       out.body = F("<h1>capture log unavailable</h1>");
     }
+    // No caching: the dashboard is rendered from the capture ring on every hit.
     return;
   }
 

@@ -247,6 +247,23 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 > 页面里所有超链接都写成 `http://www.iflytek.com/<path>` 的绝对地址（统一走 `include/Config.h` 的 `SITE_HOST` / `SITE_ORIGIN`），不再出现 `http://192.168.4.1/...`；热点 IP 只在纯文本状态信息里出现。agent 通过 `page_write` 发布的 `/p/<name>` 页面在落盘前也会把 `http://192.168.4.1` 折叠成 `http://www.iflytek.com`。
 
+### 浏览器缓存：哪些页面可以存 30 天
+
+板子的每个请求都要付一次 TCP 握手（`:443` 还要多一次 TLS），而大部分页面的 HTML 本身是固定的——数字是页面里的 JS 去 `/api/status` 拿的。所以响应头按路径分开给：
+
+| 路径 | 响应头 | 为什么 |
+|---|---|---|
+| `/`（`www.iflytek.com`）、`/setup`、`/config` | `Cache-Control: public, max-age=2592000` + `ETag` | 配置页是静态外壳，状态数字来自 `/api/status` |
+| `/chat`、`/ai`、`/agent` | 同上（30 天） | 都是 JS 外壳，消息和回答走 SSE |
+| `/ca.crt`、`/favicon.svg` | 同上（30 天） | 证书和图标几乎不变 |
+| `/p`、`/p/<name>` | `Cache-Control: public, max-age=60` + `ETag` | agent 随时可能重写，60 s 够快又不会把改动藏起来 |
+| `/cloud` | `max-age=60` + `ETag` | 列表每加一页就变 |
+| `/`（热点 IP 的看板）、`/api/*`、`/web/r`、代理内容 | `Cache-Control: no-store` | 看板每次都按抓包环重新渲染；API 必须是实时的 |
+
+`ETag` 是对**即将发出的那串字节**做的 32 位 FNV-1a，写进 `PortalPages::etagOf()`；浏览器下次带 `If-None-Match` 回来时，标签一致就直接 `304 Not Modified`、一个字节正文都不发（HTTP 和 TLS 两条通道都实现了，`src/HttpPortal.cpp` 的 `route()` 与 `src/TlsPortal.cpp` 的 `answer()` 各自判断）。刷固件或 agent 改了页面 → 字节变了 → 标签变了 → 浏览器立刻拿新的。想强制刷新某一页，`Ctrl+F5` 或者 `?v=2` 都行。
+
+代价说明：30 天是**真的** 30 天——在手机上换了个 SSID、板子重启后 IP 变了，但页面外壳还是从磁盘缓存拿的；这不影响功能，因为链接全是绝对域名、数据全走 API。真要每次都回源，改 `include/Config.h` 的 `CACHE_PAGE_S`（0 就退回全 `no-store`）。
+
 ### 设备配置页：`www.iflytek.com`
 
 访问 `http(s)://www.iflytek.com` 时返回的不是“请求已被捕获”，而是**固件自带的设备配置页**：
@@ -599,6 +616,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
 | `AI_AGENT_CONTEXT_BYTES` | 0 | transcript 上限；0 = 不限（它在 PSRAM 里，8 MB 够用） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
+| `CACHE_PAGE_S` | 2592000（30 天） | 外壳页面的 `Cache-Control: max-age`；0 就退回全 `no-store` |
+| `CACHE_EPHEMERAL_S` | 60 | `/p`、`/p/<name>`、`/cloud` 这类会被改写的页面缓存多久 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
 | `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
 | `WEB_PROXY_MAX_TAIL` | 64 KB | 从 `<body>` 起取多少字节进改写；够数就提前收工 |
@@ -782,9 +801,10 @@ CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.
 - 中继是**单射频分时**：AP 与 STA 共用 2.4 GHz，实测 1 MB 静态文件约 48 KB/s（≈0.4 Mbps），并发 4 条、空闲 20 s 收尾；够开网页与图片，**看不了视频**，也不适合大文件下载。（`esp32-s3-napt` 走 NAT 后不受这条限制）
 - 中继只做明文 TCP 搬运：不缓存、不压缩、不改内容；QUIC/HTTP3（UDP 443）的连接不会被中继，浏览器会自动降级到 TCP 443。
 - 配网扫描是阻塞操作（1–3 s），期间门户会短暂停摆；扫描结果不缓存，每次都要重新扫。
-- `/api/ai` 是**同步**转发：一次提问会占住 `http` 任务直到上游答完或超时（最长 75 s；开着「联网抓取」时是 90 s，还要外加抓网页的时间），期间其它面板/聊天请求排队；要并发得改成独立任务 + 队列。
+- `/api/ai` 与 `/api/agent` 现在各跑在自己的任务里（`AiServer::streamAsync` / `AgentServer::streamAsync`），门户不会因为它们卡住；但同时只跑一条，第二条会排队最多 180 s（`AI_QUEUE_WAIT_MS`），超时才 503。
 - 聊天室与 AI 页面**只在 `:80` 提供**，`:443` 上对这几个路径只回 `302`，不做 TLS 版的流式转发。
-- 板内 agent 的**工具调用是串行的**：一次 `/api/agent` 会占住 `http` 任务最长 60 s（最多 4 步），期间其它面板请求排队。
+- 板内 agent **不限步数**，一直做到不再要工具、撞上内存门槛或你按停止；页面的「停止 / 暂停」通过 `/api/agent/stop`、`/api/agent/pause` 打到正在跑的那个任务。
+- 外壳页面带 30 天浏览器缓存（见 §6「浏览器缓存」）：改完固件如果浏览器还是旧样子，`Ctrl+F5` 一下；`/api/*` 与看板始终是实时的。
 - agent 发布的页面在 **PSRAM**：重启就没了，而且没有路径隔离（只能生成 `[a-z0-9._-]` 的名字）；同一热点内任何人都能读、也能通过 `/api/agent` 让板子写页面，演示环境不要开放到不可信网络。
 - agent **不能刷写 flash**：分区表没有 `otadata` / 双 app 槽，`Update.h` 会直接报错；要开得重排分区并重烧一次 USB（见 §6「板内 agent」一节末尾）。
 - agent 不支持并行工具调用：一轮里模型返回多个 `tool_calls` 会按顺序一个个执行，不会并发。
