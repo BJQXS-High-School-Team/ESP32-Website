@@ -11,6 +11,9 @@
 #include "AiServer.h"
 #include "PortalPages.h"
 #include "PortalRoutes.h"
+#include "Cloud.h"
+#include "PageStore.h"
+#include "PsramString.h"
 #include "RelayGateway.h"
 
 namespace {
@@ -237,6 +240,76 @@ void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
 
 }  // namespace
 
+// The cloud editor sends the document as the raw request body, the same way the
+// image endpoint does, so a 48 KB page does not get compressed through a form
+// String that is capped at 512 bytes.
+namespace {
+using PortalRoutes::formValue;
+bool readRawInto(WiFiClient& client, const char* request, size_t got, size_t want, uint32_t idleMs,
+                 PsramString& out) {
+  const char* sep = strstr(request, "\r\n\r\n");
+  size_t have = 0;
+  if (sep != nullptr) {
+    const size_t start = static_cast<size_t>(sep - request) + 4;
+    for (size_t i = start; i < got && have < want; ++i) {
+      out.append(request[i]);
+      ++have;
+    }
+  }
+  const uint32_t deadline = millis() + idleMs;
+  uint8_t chunk[512];
+  while (have < want && static_cast<int32_t>(millis() - deadline) < 0) {
+    const int n = client.read(chunk, sizeof(chunk));
+    if (n > 0) {
+      out.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(n));
+      have += static_cast<size_t>(n);
+      continue;
+    }
+    if (!client.connected() && !client.available()) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  return have == want;
+}
+
+void handleCloudSave(WiFiClient& client, const char* request, size_t got, const String& query) {
+  const String name = formValue(query, "name");
+  const String declared = headerValue(request, "Content-Length");
+  const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
+  if (name.isEmpty() || want == 0 || want > CLOUD_MAX_BYTES) {
+    sendResponse(client, 400, "Bad Request", "application/json",
+                 String(F("{\"ok\":false,\"message\":\"名字要有，正文要在 1 B 到 ")) +
+                     String(CLOUD_MAX_BYTES / 1024) + F(" KB 之间\"}"));
+    client.stop();
+    return;
+  }
+  PsramString html;
+  if (!html.reserve(want + 1) || !readRawInto(client, request, got, want, CLOUD_TIMEOUT_MS, html)) {
+    sendResponse(client, 503, "Service Unavailable", "application/json",
+                 F("{\"ok\":false,\"message\":\"没收全，或者内存不够\"}"));
+    client.stop();
+    return;
+  }
+
+  String cloudErr;
+  const bool pushed = Cloud::push(name, html.c_str(), html.length(), cloudErr);
+  String storeErr;
+  const bool kept = PageStore::put(name, html.c_str(), html.length(), storeErr);
+  if (!pushed) {
+    sendResponse(client, 502, "Bad Gateway", "application/json",
+                 String(F("{\"ok\":false,\"message\":\"")) +
+                     (cloudErr.isEmpty() ? F("上传失败") : cloudErr) + F("\"}"));
+    client.stop();
+    return;
+  }
+  sendResponse(client, 200, "OK", "application/json",
+               String(F("{\"ok\":true,\"name\":\"")) + name + F("\",\"bytes\":") +
+                   String(static_cast<unsigned>(html.length())) + F(",\"psram\":") +
+                   (kept ? F("true") : F("false")) + F("}"));
+  client.stop();
+}
+
+}  // namespace
+
 void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
   log_ = log;
   net_ = net;
@@ -307,6 +380,10 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   // Raw-body upload: no form parsing, no String, straight into PSRAM.
   if (path == "/api/image" && strcmp(method, "POST") == 0) {
     handleImageUpload(client, request, static_cast<size_t>(length));
+    return;
+  }
+  if (path == "/cloud/save" && strcmp(method, "POST") == 0) {
+    handleCloudSave(client, request, static_cast<size_t>(length), query);
     return;
   }
 

@@ -157,10 +157,7 @@ String editor(bool secure, const String& name, const Cloud::Item& item, const ch
   body += F(SITE_ORIGIN "/p/");
   body += PortalPages::escape(name);
   body += F("</code> 提供。</div>");
-  body += F("<form method=post action=\"" SITE_ORIGIN "/cloud/save\">"
-            "<input type=hidden name=name value=\"");
-  body += PortalPages::escape(name);
-  body += F("\"><textarea name=html spellcheck=false>");
+  body += F("<textarea id=src name=html spellcheck=false>");
   if (len > 0) {
     String escaped;
     escaped.reserve(len + 32);
@@ -173,12 +170,30 @@ String editor(bool secure, const String& name, const Cloud::Item& item, const ch
     }
     body += escaped;
   }
-  body += F("</textarea><div class=row style='margin-top:10px'>"
-            "<button type=submit>提交到服务器</button>"
+  body += F("</textarea>");
+  body += F("<div class=row style='margin-bottom:10px'><button id=save>提交到服务器</button>"
             "<a class=\"btn ghost\" href=\"" SITE_ORIGIN "/cloud\">返回仓库</a>"
             "<a class=\"btn ghost\" href=\"" SITE_ORIGIN "/p/");
   body += PortalPages::escape(name);
-  body += F("\" target=_blank>看当前效果</a></div></form>");
+  body += F("\" target=_blank>看当前效果</a><span id=msg class=dim></span></div>");
+  // The document is POSTed as the raw body, so the size limit is the relay's
+  // 512 KB rather than the form parser's few hundred bytes.
+  body += F("<script>\n"
+            "var btn=document.getElementById('save'),msg=document.getElementById('msg'),"
+            "src=document.getElementById('src');\n"
+            "btn.addEventListener('click',function(){\n"
+            "  btn.disabled=true;msg.textContent='上传中…';\n"
+            "  fetch('/cloud/save?name=");
+  body += PortalPages::escape(name);
+  body += F("',{method:'POST',headers:{'Content-Type':'text/html; charset=utf-8'},body:src.value})\n"
+            "   .then(function(r){return r.json();})\n"
+            "   .then(function(j){ if(j.ok){ msg.textContent='已保存 '+j.bytes+' 字节';\n"
+            "       setTimeout(function(){location.href='/p/");
+  body += PortalPages::escape(name);
+  body += F("';},500); } else { msg.textContent=j.message||'上传失败'; btn.disabled=false; } })\n"
+            "   .catch(function(){ msg.textContent='网络断了，再试一次'; btn.disabled=false; });\n"
+            "});\n"
+            "</script>");
   return shell(secure, "编辑页面", body.c_str(), body.length());
 }
 }  // namespace CloudPage

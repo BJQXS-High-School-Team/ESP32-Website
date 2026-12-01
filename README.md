@@ -228,7 +228,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
 | `/cloud/load?name=` | 从服务器拉到 PSRAM 并存成同名页面，302 到 `/p/<name>` |
 | `/cloud/edit?name=` | 打开编辑器（textarea 里是服务器上的原文），提交即覆盖 |
-| `/cloud/save` | `POST` 表单 `name` + `html`：同时 `PUT` 到服务器与写进 PSRAM，302 到 `/p/<name>` |
+| `/cloud/save` | `POST` 原始正文（`?name=` 给名字，编辑器用 `fetch` 直接发，绕过表单 512 B 上限）：同时 `PUT` 到服务器与写进 PSRAM，回 `{"ok":true,"bytes":N}` |
 | `/api/image` | `POST` 原始图片字节（不是表单！）：存进 PSRAM，返回 `{"ok":true,"id":"img1","bytes":N,"type":"image/jpeg"}`；下一次 `/api/ai`、`/api/agent` 带 `"image":true` 就把它当多模态图片发出去 |
 | `/web` | **网页代理首页**：一个地址栏 + 几个快捷站点 + 这一版的限制说明（离线页面，不碰网络） |
 | `/<scheme>://<host>/<path>` | **路径式代理**（ghproxy 形状）：`/https://example.com/a`、`/http://host/a`；`/raw/…` 不瘦身、`/text/…` 只留文字、`/fresh/…` 跳过缓存。被代理页里的 `href`/`src`/`action`/`srcset` 与 CSS 的 `url()` 全部改成同一形状，所以点链接、开图片都还在代理里 |
@@ -374,7 +374,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   | `screen_text` | 在 320×240 屏上弹一行 3 秒提示（ASCII，截 40 字符） |
   | `page_write` | 创建或修改一个页面：`GET /p/<name>` 立刻可访问，**同一次调用里自动同步到服务器**（`esp32.zuoqirun.top`）。同名即覆盖，所以改已有页面先 `page_read` |
   | `page_read` | 读回一个页面的现有 HTML（先 PSRAM，没有再问服务器），用来在原文上改而不是盲写 |
-  | `page_list` / `page_remove` | 列出 / 删除已发布页面 |
+  | `page_list` | 列 PSRAM 里的页面，**同时把服务器上的也列出来**（`in_psram` 标明本地有没有），所以上一次开机做的页面 agent 也看得见 |
+| `page_remove` | 删除页面：PSRAM 和服务器都删；只在服务器上的也能删 |
   | `page_upload` / `page_download` / `page_cloud_list` | 手动双向同步：把 `/p/<name>` 推到服务器 / 从服务器拉回 PSRAM / 列出服务器上的名字 |
   | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
   | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
@@ -382,8 +383,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 48 KB、总计 512 KB），`PortalRoutes`
   直接以 `text/html` 回吐，不落 flash、不动分区；**同一次调用还会 `PUT` 到中继主机**，
   所以断电重启后 `/cloud` 里「载入」一下就回来了。同名就是改页面，工具描述里让模型先
-  `page_read` 读回原文再整篇重写。实测一句「创建 agent-card 页面」→ 模型调 `page_list`
-  → `page_write` → 返回 `{"ok":true,"cloud":"saved"}`，服务器上立刻出现 2394 B 的 `agent-card`。
+  `page_read` 读回原文再整篇重写。实测三例：一句「创建 agent-card 页面」→ 模型调 `page_list`
+  → `page_write` → 返回 `{"ok":true,"cloud":"saved"}`，服务器上立刻出现 2394 B 的 `agent-card`；
+  一句「把 hello 页面改成深色卡片」→ `page_read`（从服务器拉回 20 B 的旧页）→ `page_write`
+  覆盖 → 服务器上变成 1036 B；`page_list` 现在还会带出 `cloud` 数组与 `cloud_only` 计数
+  （192.168.1.58 上实测 `cloud_only=4`），所以断电重启后 agent 自己就想得起来「上一轮做过哪些页面」。
 - **刷 flash**：当前**不做**。`Update.h` / `esp_https_ota` 需要 `otadata` + 两个 app 分区，
   而现在 `partitions_napt.csv` 只有单个 `factory`；要开得重排分区（`nvs` → `otadata` →
   `ota_0` / `ota_1` 各 3 MB → `storage` → `coredump`），并打开

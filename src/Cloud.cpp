@@ -50,10 +50,18 @@ bool request(const char* method, const String& path, const char* body, size_t le
     client.stop();
     return false;
   }
-  if (len > 0 && !client.write(reinterpret_cast<const uint8_t*>(body), len)) {
-    err = F("传页面失败");
-    client.stop();
-    return false;
+  // A single TLS write only takes as much as the record buffer allows and
+  // returns the short count, so a 48 KB page has to be fed in pieces or the
+  // server sits waiting for the rest of the body and never answers.
+  size_t sent = 0;
+  while (sent < len) {
+    const size_t n = client.write(reinterpret_cast<const uint8_t*>(body) + sent, len - sent);
+    if (n == 0) {
+      err = F("传页面失败");
+      client.stop();
+      return false;
+    }
+    sent += n;
   }
 
   // Status line, then headers (we only need Content-Length / chunked), then body.

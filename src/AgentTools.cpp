@@ -264,7 +264,40 @@ void toolPageList(PsramString& out) {
   out += json;
   out += F(",\"used_bytes\":");
   appendJsonNumber(out, PageStore::usedBytes());
+
+  // Pages from earlier sessions live on the relay host only, so the agent has to
+  // see them here or it will never offer to edit them.
+  out += F(",\"cloud\":[");
+  Cloud::Item items[CLOUD_LIST_MAX];
+  size_t count = 0;
+  String cloudErr;
+  if (Cloud::list(items, CLOUD_LIST_MAX, count, cloudErr)) {
+    bool first = true;
+    size_t cloudOnly = 0;
+    for (size_t i = 0; i < count; ++i) {
+      String scratch;
+      const bool here = PageStore::get(items[i].name, scratch);
+      if (!here) ++cloudOnly;
+      if (!first) out += ',';
+      first = false;
+      out += F("{\"name\":\"");
+      PsramJson::escapeAppend(out, items[i].name.c_str(), items[i].name.length());
+      out += F("\",\"bytes\":");
+      appendJsonNumber(out, items[i].bytes);
+      out += F(",\"in_psram\":");
+      out += here ? F("true") : F("false");
+      out += '}';
+    }
+    out += F("],\"cloud_only\":");
+    appendJsonNumber(out, cloudOnly);
+  } else {
+    out += F("],\"cloud_error\":\"");
+    PsramJson::escapeAppend(out, cloudErr.c_str(), cloudErr.length());
+    out += '"';
+  }
+
   out += F(",\"text\":\"");
+  out += F("To change a page that already exists, page_read it first (it comes from psram or the relay host), then page_write the whole document back under the same name. ");
   const String text = PageStore::listText();
   PsramJson::escapeAppend(out, text.c_str(), text.length());
   out += F("\"}");
@@ -273,13 +306,31 @@ void toolPageList(PsramString& out) {
 void toolPageRemove(const char* args, size_t argsLen, PsramString& out) {
   PsramString name;
   argText(args, argsLen, "\"name\"", name);
-  if (!PageStore::remove(name.toString())) {
+  if (name.empty()) {
     out += F("{\"error\":\"no such page\"}");
+    return;
+  }
+  // A page made in an earlier session may only exist on the relay host, so a
+  // miss in PSRAM is not the end of the story: ask the server to drop it too.
+  const bool local = PageStore::remove(name.toString());
+  String cloudErr;
+  const bool remote = Cloud::drop(name.toString(), cloudErr);
+  if (!local && !remote) {
+    out += F("{\"error\":\"no such page (psram and the relay host both said no)\"}");
     return;
   }
   out += F("{\"ok\":true,\"removed\":\"");
   PsramJson::escapeAppend(out, name.c_str(), name.length());
-  out += F("\"}");
+  out += F("\",\"psram\":");
+  out += local ? F("true") : F("false");
+  out += F(",\"cloud\":");
+  out += remote ? F("true") : F("false");
+  if (!remote && !cloudErr.isEmpty()) {
+    out += F(",\"cloud_error\":\"");
+    PsramJson::escapeAppend(out, cloudErr.c_str(), cloudErr.length());
+    out += '"';
+  }
+  out += '}';
 }
 
 // Text of the first `<openTag ...>text</...>` in the markup, bounded by `cap`.
