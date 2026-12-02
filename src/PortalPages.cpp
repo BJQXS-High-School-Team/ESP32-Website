@@ -100,6 +100,7 @@ String navHtml(int active) {
       {"/p", "网页", "agent 发布"},
   {"/cloud", "仓库", "断电不丢"},
   {"/ota", "固件", "在线升级"},
+  {"/play", "街机厅", "离线可玩"},
 #if WEB_PROXY_ENABLED
       {"/web", "代理", "抓外站"},
 #endif
@@ -356,11 +357,15 @@ String PortalPages::notFound() {
 }
 
 String PortalPages::etagOf(const String& body) {
+  return etagOf(body.c_str(), body.length());
+}
+
+String PortalPages::etagOf(const char* data, size_t length) {
   // FNV-1a, 32 bit: tiny, deterministic, and good enough to notice any byte that
   // changed in a rendered page.
   uint32_t hash = 2166136261u;
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(body.c_str());
-  for (size_t i = 0; i < body.length(); ++i) {
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < length; ++i) {
     hash ^= bytes[i];
     hash *= 16777619u;
   }

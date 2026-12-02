@@ -117,6 +117,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <a href="@@SITE@@/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
 <a href="@@SITE@@/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>www.iflytek.com/cloud</em></a>
   <a href="@@SITE@@/ota"><b>固件更新</b><span>传一个 .bin，或者让板子自己去仓库拉</span><em>www.iflytek.com/ota</em></a>
+  <a href="@@SITE@@/play"><b>街机厅</b><span>几个小游戏直接烧在固件里，断网也能玩</span><em>www.iflytek.com/play</em></a>
   @@WEB_CARD@@
   <a href="@@SITE@@/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
   <a href="@@SITE@@/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>

@@ -212,7 +212,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 | 路径 | 作用 |
 | --- | --- |
-| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/cloud`、`/ota`、`/setup`，下面还有一排子站点卡片 |
+| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/play`、`/p`、`/cloud`、`/ota`、`/setup`，下面还有一排子站点卡片 |
 | `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成十宫格卡片） |
 | Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |
@@ -229,6 +229,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/ota` | **固件更新页**：显示当前槽 / 版本 / 下一个槽，直接拖一个 `.bin` 传上去，或者让板子去仓库拉（`POST /api/ota/pull`） |
 | `/api/ota` | `GET` 返回 `{"running":"app0","version":…,"slot_bytes":3145728,"next_slot":"app1","next_bytes":…}`；`POST` 原始 `firmware.bin` 字节 → 写进另一个 OTA 槽并重启（`A/B`，失败还能回旧槽） |
 | `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
+| `/play` | **街机厅**：六个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`） |
+| `/play/<name>` | 固件里的游戏页：从 flash 内存映射直接发，`ETag` + 30 天缓存；名字不认识就回一页「固件里有哪些」 |
 | `/p/<name>` | agent 发布的页面（PSRAM，`page_write` 同一次调用里已经存到服务器，所以断电也回得来）；`/p` 返回已发布列表 JSON |
 | `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
 | `/cloud/load?name=` | 从服务器拉到 PSRAM 并存成同名页面，302 到 `/p/<name>` |
@@ -544,6 +546,24 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 拿到空位就开始跑，超时才回「已经有一个 AI 请求在跑」。实测两条 `/api/ai` 同时发，
 第一条 3.7 s、第二条 8.5 s，都 200。
 
+### 街机厅：`/play`（六个游戏烧在固件里，断网也能玩）
+
+| 路径 | 玩什么 |
+| --- | --- |
+| `/play/neon-drift` | 霓虹漂移：三车道赛车，躲车流、吃光球叠连击，速度一路往上加 |
+| `/play/stack-tower` | 叠塔：卡在恰到好处的一刻松手，塔越高越窄 |
+| `/play/block-fall` | 方块落：十列浮光，幽灵落点 + Hold + 三个 NEXT，每十行提速 |
+| `/play/lantern-run` | 提灯夜行：水墨山脊上跑，二段跳，灯笼光晕照出前路 |
+| `/play/orbital-siege` | 卫星防卫：行星被引力拽着，瞄准连射守住它 |
+| `/play/arcade` | 街机厅门面，五张卡片 |
+
+这些页不是从服务器拉的，也不在 PSRAM：`tools/gen_builtin_games.py` 在编译前把 `games/*.html` 烘成 PROGMEM 字面量（`include/BuiltinGamesData.h`，自动挑一个不会被正文干扰的原始字符串分隔符，跳过超过 48 KB 的页），路由把它们按 flash 内存映射直接写出去，所以：
+
+- **断网也能玩**：只连着 `IFLYTEK-DEMO-…` 热点、上行什么都没连，`/play/neon-drift` 照样 200；`/play` 里的链接在烘制时被改成了 `/play/...`，不会指回服务器。
+- **不占 RAM**：`Response.raw` 指向 flash，不复制成 `String`；`ETag` 按内容算，浏览器第二次来就是 `304`（`Cache-Control: public, max-age=2592000`）。
+- **和云端是同一份**：同一个 `games/*.html` 也能用 `tools/upload_games.py` 推到 `https://esp32.zuoqirun.top/p/<name>`，在浏览器里直接玩；两边内容一致，只是板载版是「万一没有网」的保险。
+- **加一个游戏**：把单文件 HTML 放进 `games/`（≤48 KB、无外链、移动优先），跑一次 `python tools/check_games.py --shot` 看字节数和截图，重新编译即可；固件里会有 `[games] N page(s), X KB of flash` 一行，`/api/status` 之外的 flash 占比也跟着涨。
+
 ### 网页代理：`/web`（板子替浏览器抓外站）
 
 `/web` 是地址栏；真正的代理入口是**路径式**的，形状跟 ghproxy 一样：
@@ -787,6 +807,11 @@ tools/gen_certs_pio.py  PlatformIO 预构建钩子：证书缺失时自动生成
 tools/preview_page.py   从 ConfigPage.cpp 抠出 HTML（带假数据）做离线预览
 tools/cdp_shot.py       用 Chrome DevTools 协议给真机页面截图（含 JS 执行）
 tools/serial_capture.py 抓串口日志（pyserial）
+tools/gen_builtin_games.py 编译前把 games/*.html 烘成 include/BuiltinGamesData.h（板载离线副本）
+tools/check_games.py    检查每个游戏的字节数/外链/自检项，--shot 顺手截图到 docs/games/
+tools/upload_games.py   把 games/*.html 逐页 PUT 到 esp32.zuoqirun.top（网页仓库）
+tools/publish_fw.py     编译并 POST 固件到 /api/fw/publish（--env napt|n16r8|both）
+games/*.html            六个单文件游戏（neon-drift / stack-tower / block-fall / lantern-run / orbital-siege / arcade）
 tools/hotspot.ps1       用 Windows PowerShell 5.1 + WinRT 开 2.4 GHz 移动热点（做真机联调时给板子当上游）
 docs/config-page.png    配置页效果图（1100×960）
 docs/web-proxy.png      `/web` 地址栏（真机页面）
@@ -797,7 +822,7 @@ docs/ui-preview.png     屏幕界面效果图（640×480，2 倍模拟）
 tests/host/             ClientHello 解析器的 PC 端单元测试（g++）
 ```
 
-任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0，UI 与触摸在 core 1 的 `loop()` 里跑，互不阻塞。`/api/ai` 在 http/tls 任务里同步转发（最长 75 s），这期间其它面板请求会排队，见 §12。
+任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0，UI 与触摸在 core 1 的 `loop()` 里跑，互不阻塞。`/api/ai` 与 `/api/agent` 各自在独立任务里跑（队列上限 180 s，见 §12），所以请求跑着的时候别的面板页面照样能开。
 
 ## 10. 重新生成证书
 

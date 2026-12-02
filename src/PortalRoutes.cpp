@@ -6,6 +6,7 @@
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "AiPage.h"
+#include "BuiltinGames.h"
 #include "ChatPage.h"
 #include "ChatStore.h"
 #include "Cloud.h"
@@ -29,9 +30,10 @@ namespace {
 // ETag is a hash of the bytes we are about to send, so anything that changes the
 // page (a counter, a reflash, an agent edit) automatically changes the tag.
 void cacheFor(PortalRoutes::Response& out, uint32_t maxAge) {
-  if (out.code != 200 || out.rawLen > 0) return;
+  if (out.code != 200) return;
   out.maxAge = maxAge;
-  out.etag = PortalPages::etagOf(out.body);
+  out.etag = out.rawLen > 0 ? PortalPages::etagOf(out.raw, out.rawLen)
+                            : PortalPages::etagOf(out.body);
 }
 
 void setJson(PortalRoutes::Response& out, const String& json) {
@@ -375,6 +377,53 @@ void resolve(const String& method, const String& path, const String& query, cons
                         "<p><a style='color:#4d8dff' href=\"" SITE_ORIGIN "/\">回首页</a></p>"));
     return;
 #endif
+  }
+  if (path == "/play" || path == "/play/") {
+    // The arcade hub baked into flash. Its links point at /play/<name>, which is
+    // why the generated copy has /p/ rewritten; the cloud copies keep /p/ and are
+    // served by the relay host instead.
+    const BuiltinGame* hub = BuiltinGames::find("arcade");
+    if (hub != nullptr) {
+      out.raw = hub->html;
+      out.rawLen = hub->length;
+      cacheFor(out, CACHE_PAGE_S);
+      return;
+    }
+  }
+  if (path.startsWith("/play/")) {
+    const String wanted = path.substring(6);
+    const BuiltinGame* game = BuiltinGames::find(wanted);
+    if (game != nullptr) {
+      out.raw = game->html;
+      out.rawLen = game->length;
+      cacheFor(out, CACHE_PAGE_S);
+      return;
+    }
+    out.code = 404;
+    out.reason = "Not Found";
+    String page;
+    page.reserve(700);
+    page += F("<!DOCTYPE html><html><head><meta charset=utf-8><title>板载游戏</title>"
+              "<meta name=viewport content='width=device-width,initial-scale=1'></head>"
+              "<body style=\"background:#05070d;color:#dbe4f3;font:15px/1.6 ui-sans-serif,system-ui;"
+              "padding:20px\"><h1 style='font-size:18px'>没有这个板载页面</h1><p style='color:#8b9bb5'>"
+              "<code>");
+    page += PortalPages::escape(wanted);
+    page += F("</code> 不在固件里。板载只有这些：</p><ul>");
+    for (size_t i = 0; i < BuiltinGames::count(); ++i) {
+      const BuiltinGame& item = BuiltinGames::at(i);
+      page += F("<li><a style='color:#63e6ff' href=\"" SITE_ORIGIN "/play/");
+      page += item.name;
+      page += F("\">");
+      page += item.name;
+      page += F("</a> · ");
+      page += String(static_cast<unsigned>(item.length / 1024));
+      page += F(" KB</li>");
+    }
+    page += F("</ul><p><a style='color:#63e6ff' href=\"" SITE_ORIGIN "/play\">回街机厅</a></p></body></html>");
+    out.body = page;
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
   }
   if (path == "/ota") {
     out.body = OtaPage::html();

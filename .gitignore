@@ -29,6 +29,7 @@ src/CMakeLists.txt
 # Personal / secret overrides: the AI key lives here, not in the repository.
 include/Secrets.h
 include/BuildStamp.h
+include/BuiltinGamesData.h
 
 __pycache__/
 *.pyc
