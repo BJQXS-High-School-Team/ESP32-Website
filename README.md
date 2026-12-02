@@ -229,6 +229,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/ota` | **固件更新页**：显示当前槽 / 版本 / 下一个槽，直接拖一个 `.bin` 传上去，或者让板子去仓库拉（`POST /api/ota/pull`） |
 | `/api/ota` | `GET` 返回 `{"running":"app0","version":…,"slot_bytes":3145728,"next_slot":"app1","next_bytes":…}`；`POST` 原始 `firmware.bin` 字节 → 写进另一个 OTA 槽并重启（`A/B`，失败还能回旧槽） |
 | `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
+| `/api/duel/join` | `POST`：`{"ok":true,"player":1|2|0,"players":N,"seq":N,"state":{...}}`。两台手机各调一次，先来的当 P1、第二台 P2、再多的当观众（0）；一分钟没动静的玩家自动让位 |
+| `/api/duel/state` | `POST` `{"p":1,"taps":37,"win":0}`（可带 `"reset":true` 清空整局）：**只合并发送方那一侧**，所以两台手机同时写也不会互相覆盖；`GET ?since=N` 拿全量，`N` 已经是最新就回 `{"same":true}` |
 | `/play` | **街机厅**：六个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`） |
 | `/play/<name>` | 固件里的游戏页：从 flash 内存映射直接发，`ETag` + 30 天缓存；名字不认识就回一页「固件里有哪些」 |
 | `/p/<name>` | agent 发布的页面（PSRAM，`page_write` 同一次调用里已经存到服务器，所以断电也回得来）；`/p` 返回已发布列表 JSON |
@@ -383,6 +385,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 上游要求先配好 WiFi（`/setup`），没连上游时 `/api/ai` 直接回 503 `上游 WiFi 未连接`；该通道没有 key 时回 503 `还没有 API key`；
 - 第一次调用约 3–5 s 出首字（板子要跑一次完整 TLS 握手），纯流式最长 75 s 强制收尾，联网抓取模式另算 90 s；空闲堆低于 `AI_MIN_FREE_HEAP`（52 KB）时直接回 503，不会因为内存不足把板子拖挂；
 - 截图（真机 `/ai`，通道下拉 + 模型下拉 + 联网开关）：`docs/ai-page.png`。
+多轮上下文：页面会把此前的对话（最多 40 轮、约 6000 字）作为 `history` 数组随每个问题发回来，板子把它切片成消息数组、在 **PSRAM** 里拼完整请求体，超过 `AI_CHAT_CONTEXT_BYTES`（64 KB）就从最旧的开始丢。所以刷新页面之前的对话会丢——它存在浏览器里，不在板子上（`/agent` 那侧不一样，它的 transcript 在板子的 PSRAM 里，刷新回来还在）。
+
 ### 板内 agent：`/agent`（工具调用循环）
 
 云端只负责「下一步做什么」，真正动手的是板子：`/api/agent` 把工具表 + 整段 transcript 发给
@@ -546,7 +550,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 拿到空位就开始跑，超时才回「已经有一个 AI 请求在跑」。实测两条 `/api/ai` 同时发，
 第一条 3.7 s、第二条 8.5 s，都 200。
 
-### 街机厅：`/play`（六个游戏烧在固件里，断网也能玩）
+### 街机厅：`/play`（十个游戏烧在固件里，其中四个两台设备联机）
 
 | 路径 | 玩什么 |
 | --- | --- |
@@ -555,13 +559,20 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/play/block-fall` | 方块落：十列浮光，幽灵落点 + Hold + 三个 NEXT，每十行提速 |
 | `/play/lantern-run` | 提灯夜行：水墨山脊上跑，二段跳，灯笼光晕照出前路 |
 | `/play/orbital-siege` | 卫星防卫：行星被引力拽着，瞄准连射守住它 |
-| `/play/arcade` | 街机厅门面，五张卡片 |
+| `/play/arcade` | 街机厅门面：上面五个自己玩，下面四个两台设备联机 |
+| `/play/duel-pool` | 星尘台球（联机）：轮流拖杆出杆，进球 +1 并继续，先到 4 分赢 |
+| `/play/duel-c4` | 四子连珠（联机）：7×6 玻璃棋孔，点列落子，连成四子胜 |
+| `/play/duel-memory` | 翻牌记忆（联机）：4×4，翻到一对继续翻，翻错换人 |
+| `/play/duel-tug` | 联机拔河：两台设备各点自己那侧，200 ms 内连点叠到 2 倍拉力 |
+
+**联机的那四个**：两台手机各自打开同一个页面（`/p/duel-pool` 或板子上的 `/play/duel-pool` 都行），都连在板子热点上。页面先 `POST /api/duel/join` 领编号（先来的 P1、第二个 P2、再多就是观众），之后 250 ms 轮询 `GET /api/duel/blob?since=N`，走一步就 `POST /api/duel/blob`（带上自己的 `rev`，撞车会回 409 让你回滚重画）。**板子只当房间**：它保存一个 ≤2 KB 的 JSON 世界和版本号，不跑任何游戏逻辑，所以换游戏不用改固件；拔河那种拼手速的走的是另一条按玩家分槽的计数器通道（`/api/duel/state`），两边同时点也不会互相覆盖。
 
 这些页不是从服务器拉的，也不在 PSRAM：`tools/gen_builtin_games.py` 在编译前把 `games/*.html` 烘成 PROGMEM 字面量（`include/BuiltinGamesData.h`，自动挑一个不会被正文干扰的原始字符串分隔符，跳过超过 48 KB 的页），路由把它们按 flash 内存映射直接写出去，所以：
 
 - **断网也能玩**：只连着 `IFLYTEK-DEMO-…` 热点、上行什么都没连，`/play/neon-drift` 照样 200；`/play` 里的链接在烘制时被改成了 `/play/...`，不会指回服务器。
 - **不占 RAM**：`Response.raw` 指向 flash，不复制成 `String`；`ETag` 按内容算，浏览器第二次来就是 `304`（`Cache-Control: public, max-age=2592000`）。
 - **和云端是同一份**：同一个 `games/*.html` 也能用 `tools/upload_games.py` 推到 `https://esp32.zuoqirun.top/p/<name>`，在浏览器里直接玩；两边内容一致，只是板载版是「万一没有网」的保险。
+- **联机对战**：`/api/duel/*` 是一个只有两个计数器的极简房间（见上面路由表），页面 250 ms 轮询一次，两台手机都连在同一个热点上就能玩；板子只做中继，游戏逻辑全在浏览器里，所以换游戏不用改固件。
 - **加一个游戏**：把单文件 HTML 放进 `games/`（≤48 KB、无外链、移动优先），跑一次 `python tools/check_games.py --shot` 看字节数和截图，重新编译即可；固件里会有 `[games] N page(s), X KB of flash` 一行，`/api/status` 之外的 flash 占比也跟着涨。
 
 ### 网页代理：`/web`（板子替浏览器抓外站）
@@ -675,6 +686,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `CLOUD_MAX_BYTES` / `CLOUD_LIST_MAX` | 96 KB / 24 | 单个页面在板子这边的大小上限、`/cloud` 一次列多少个 |
 | `IMAGE_MAX_BYTES` / `IMAGE_TIMEOUT_MS` | 320 KB / 15000 | `/api/image` 收图上限与收图超时；浏览器那边会先缩到 768 像素再传，所以正常只有 60–120 KB |
 | `AI_CHAT_TOOL_FETCH_MAX` | 6000 | 联网抓取时一次最多回填多少字符给模型 |
+| `AI_CHAT_CONTEXT_BYTES` | 64 KB | `/ai` 这一侧的历史预算：浏览器发回来的旧轮次按这个上限从**最旧的开始丢** |
+| `AI_CHAT_BODY_MAX` | 24 KB | 一次 `/api/ai`、`/api/agent` 请求体最多收多少字节（历史就装在这里面，旁边还要留位置给 mbedTLS） |
+| `AI_CHAT_HISTORY_TURNS` | 40 | 一次最多切出多少条历史消息 |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
@@ -686,7 +700,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
 | `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 16 KB / 96 KB | 工具结果截断 / 单条流式帧的行内缓冲上限的参考值 |
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
-| `AI_AGENT_CONTEXT_BYTES` | 0 | transcript 上限；0 = 不限（它在 PSRAM 里，8 MB 够用） |
+| `AI_AGENT_CONTEXT_BYTES` | 512 KB | 一轮 agent 的 transcript 上限，全在 PSRAM 里；到顶就自己收尾，不再接着烧 token |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
 | `OTA_TIMEOUT_MS` / `OTA_IDLE_MS` | 900000 / 25000 | 一次上传或一次仓库下载的总预算与「多久没新字节算断线」。经 EdgeOne 实测 1.2 MB 要 160 s（约 7.5 KB/s），旧的 120 s 总预算会把下载掐在一半 |
 | `OTA_FW_PATH` | `/api/fw/latest` | 仓库里「最新固件」的查询路径，`?env=` 由编译宏决定 |

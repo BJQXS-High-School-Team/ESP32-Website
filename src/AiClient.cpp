@@ -173,7 +173,7 @@ bool modelAllowed(const String& model) {
 }
 
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage) {
+            StreamSink& sink, bool useImage, const String& historyJson) {
   const String useModel = AiProvider::modelAllowed(provider, model)
                               ? model
                               : AiProvider::defaultModel(provider);
@@ -191,8 +191,15 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     return false;
   }
 
-  String payload;
-  payload.reserve(prompt.length() + 420);
+  // The whole request body lives in PSRAM: forty turns of chat plus a picture is
+  // far more than the internal heap would ever hold.
+  PsramString payload;
+  if (!payload.reserve(static_cast<size_t>(prompt.length()) +
+                       static_cast<size_t>(historyJson.length()) + 640)) {
+    emitEvent(sink, "err", "内存不够，拼不出这次请求");
+    emitEvent(sink, "end", "");
+    return false;
+  }
   payload += F("{\"model\":\"");
   payload += useModel;
   payload += F("\",\"stream\":true");
@@ -201,8 +208,30 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     payload += String(AI_MAX_TOKENS);
   }
   payload += F(",\"messages\":[{\"role\":\"system\",\"content\":\"");
-  payload += PortalPages::jsonEscape(String(AI_SYSTEM_PROMPT));
-  payload += F("\"},{\"role\":\"user\",\"content\":");
+  PsramJson::escapeAppend(payload, AI_SYSTEM_PROMPT, strlen(AI_SYSTEM_PROMPT));
+  payload += F("\"}");
+
+  // Earlier turns as the browser remembers them: keep the newest ones that still
+  // fit the budget, drop the oldest, so a long chat degrades instead of blowing up.
+  size_t historyTurns = 0;
+  if (historyJson.length() > 2) {
+    PsramJson::Span items[AI_CHAT_HISTORY_TURNS];
+    const size_t found = PsramJson::objectSpans(historyJson.c_str(), historyJson.length(), items,
+                                                AI_CHAT_HISTORY_TURNS);
+    size_t spent = 0;
+    size_t first = found;
+    while (first > 0 && spent + items[first - 1].length <= AI_CHAT_CONTEXT_BYTES) {
+      spent += items[first - 1].length;
+      --first;
+    }
+    for (size_t i = first; i < found; ++i) {
+      payload += ',';
+      payload.append(historyJson.c_str() + items[i].start, items[i].length);
+      ++historyTurns;
+    }
+  }
+
+  payload += F(",{\"role\":\"user\",\"content\":");
   if (useImage && ImageStore::present()) {
     // Same multimodal shape the agent loop uses: text part + data: URL.
     PsramString parts;
@@ -223,7 +252,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     payload += parts.c_str();
   } else {
     payload += '"';
-    payload += PortalPages::jsonEscape(prompt);
+    PsramJson::escapeAppend(payload, prompt.c_str(), prompt.length());
     payload += '"';
   }
   payload += F("}]}");
@@ -235,7 +264,8 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   const uint32_t started = millis();
   if (!client.connect(provider.host, provider.port)) {
-    Serial.printf("[ai] connect %s:%u failed\
+    Serial.printf("[ai] history=%u turns\n", static_cast<unsigned>(historyTurns));
+  Serial.printf("[ai] connect %s:%u failed\
 ", provider.host, provider.port);
     emitEvent(sink, "err", String("连不上 ") + provider.host + "（检查上游网络）");
     emitEvent(sink, "end", "");
@@ -255,7 +285,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   head += String(payload.length());
   head += F("\r\nConnection: close\r\n\r\n");
   client.print(head);
-  client.print(payload);
+  client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
   client.flush();
 
   String line;

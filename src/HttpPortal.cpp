@@ -512,7 +512,7 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   const bool aiCall = path == "/api/ai";
   const bool agentCall = path == "/api/agent";
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
-                                  (aiCall || agentCall) ? 4096 : 512);
+                                  (aiCall || agentCall) ? AI_CHAT_BODY_MAX : 512);
 
   route(client, String(method), path, query, host, agent, body,
         headerValue(request, "If-None-Match"));

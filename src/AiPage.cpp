@@ -289,15 +289,19 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     return txt;
   }
 
-  function historyPrompt(text){
-    if(turns.length===0) return text;
-    var budget=1000, lines=[];
+  // The board takes a real transcript now (it slices it into messages and keeps
+  // it in PSRAM), so hand over the last turns as JSON instead of stuffing them
+  // into the prompt. Budget is in characters; CJK costs ~3 bytes each, so 6000
+  // characters stays well inside the 24 KB request body the board accepts.
+  function historyPayload(){
+    var budget=6000, picked=[];
     for(var i=turns.length-1;i>=0;i--){
-      var line=(turns[i].role==='user'?'用户：':'助手：')+turns[i].text.replace(/\s+/g,' ');
-      if(line.length+2>budget) break;
-      lines.unshift(line); budget-=line.length+2;
+      var body=turns[i].text.replace(/\s+/g,' ').slice(0,900);
+      if(body.length+8>budget) break;
+      picked.unshift({role:turns[i].role==='user'?'user':'assistant',content:body});
+      budget-=body.length+8;
     }
-    return '这是此前的对话，仅用于理解上下文：\n'+lines.join('\n')+'\n\n现在用户说：'+text;
+    return picked;
   }
 
   function setBusy(on){
@@ -310,7 +314,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     if(busy) return;
     var text=field.value.trim();
     if(!text) return;
-    var prompt=historyPrompt(text);
+    var prompt=text;
+    var history=historyPayload();
     turns.push({role:'user',text:text});
     addTurn('user',text);
     field.value=''; field.style.height='46px';
@@ -327,7 +332,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({prompt:prompt,model:modelSel.value,
-                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage}),
+                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage,
+                           history:history}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){

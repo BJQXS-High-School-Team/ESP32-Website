@@ -252,6 +252,13 @@
 #define AI_CHAT_TOOL_STEPS 3          // fetch rounds per question
 #define AI_CHAT_TOOL_TOTAL_MS 90000   // whole question, all fetch rounds
 #define AI_CHAT_TOOL_FETCH_MAX 6000   // chars of one fetched page handed back
+// /ai keeps the whole conversation in PSRAM too: the browser sends its turns
+// back with every question, and the board trims from the front when the trail
+// gets longer than this.
+#define AI_CHAT_CONTEXT_BYTES (64 * 1024)
+#define AI_CHAT_HISTORY_TURNS 40     // turns the page may send back with one question
+#define AI_CHAT_BODY_MAX (24 * 1024)  // request body we accept for one /api/ai turn (the
+                                      // transcript still has to fit beside an mbedTLS session)
 #define AI_CHAT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3 上，答案会显示在浏览器的聊天页里。"    \
   "用户问的东西你拿不准、或者需要最新的网页内容时，调用 fetch_url 去抓一页（一个"        \
@@ -279,12 +286,14 @@
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
 #define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
-#define AI_AGENT_CONTEXT_BYTES 0
+// 0 would mean unlimited; with PSRAM behind every buffer we let one run carry
+// half a megabyte of transcript before the loop politely wraps up.
+#define AI_AGENT_CONTEXT_BYTES (512 * 1024)
 // Earlier turns the page may hand back (the /agent transcript). Kept small: the
 // model only needs enough to resolve "它 / 那个 / 继续", and every byte here is
 // re-sent on every step of the loop.
-#define AI_AGENT_HISTORY_TURNS 8
-#define AI_AGENT_HISTORY_BYTES (16 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
+#define AI_AGENT_HISTORY_TURNS 24
+#define AI_AGENT_HISTORY_BYTES (56 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \

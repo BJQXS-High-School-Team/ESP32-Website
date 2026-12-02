@@ -12,6 +12,7 @@
 #include "HttpPortal.h"
 #include "NetManager.h"
 #include "NaptState.h"
+#include "DuelRoom.h"
 #include "ImageStore.h"
 #include "Ota.h"
 #include "PageStore.h"
@@ -143,6 +144,7 @@ void setup() {
   PageStore::begin();
   ImageStore::begin();
   AgentSession::begin();
+  DuelRoom::begin();
   // The proxy's prefetch worker lives in its own task so the portal never waits
   // for a background fetch.
   WebProxy::begin();

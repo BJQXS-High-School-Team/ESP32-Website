@@ -5,6 +5,7 @@
 #include "AgentLoop.h"
 #include "AiKey.h"
 #include "AiProvider.h"
+#include "PsramJson.h"
 #include "Config.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
@@ -180,6 +181,18 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     const String flag = formValue(body, "tools");
     tools = flag == "1" || flag.equalsIgnoreCase("true") || flag.equalsIgnoreCase("on");
   }
+  // The page sends its transcript back so the model keeps the thread; the
+  // board copies it into PSRAM on the way out (see AiClient::stream).
+  String history;
+  {
+    PsramJson::Span span;
+    if (PsramJson::containerSpan(body.c_str(), body.length(), "\"history\"", span) &&
+        span.length > 2 && span.length <= AI_CHAT_CONTEXT_BYTES) {
+      history.reserve(span.length + 1);
+      for (size_t i = span.start; i < span.start + span.length; ++i) history += body[i];
+    }
+  }
+
   const AiProvider::Info& provider = AiProvider::find(providerId);
   if (prompt.length() == 0) {
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
@@ -227,10 +240,10 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
     // 所以页面不需要第二条代码路径。
     Serial.printf("[ai] provider=%s model=%s tools=1\n", provider.id, model.c_str());
-    AgentLoop::run(provider, prompt, model, chunks, true, String(), image);
+    AgentLoop::run(provider, prompt, model, chunks, true, history, image);
   } else {
     Serial.printf("[ai] provider=%s model=%s tools=0\n", provider.id, model.c_str());
-    AiClient::stream(provider, prompt, model, chunks, image);
+    AiClient::stream(provider, prompt, model, chunks, image, history);
   }
   chunks.finish();
 }

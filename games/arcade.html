@@ -32,6 +32,8 @@
   header .sp{flex:1}
   .nav{display:flex;gap:6px;flex-wrap:wrap}
   .nav a{color:var(--dim);border:1px solid var(--line);border-radius:9px;padding:5px 9px;font-size:12.5px}
+  .sec{display:flex;align-items:baseline;gap:10px;font-size:13px;letter-spacing:.18em;color:var(--dim);margin:26px 0 10px;font-weight:600;text-transform:uppercase}
+  .sec em{font-style:normal;letter-spacing:.04em;text-transform:none;color:#61728e;font-size:12px}
   main{max-width:1000px;margin:0 auto;padding:20px 16px 40px}
   h1{font-size:clamp(24px,7vw,42px);letter-spacing:.06em;margin:6px 0 4px;line-height:1.1}
   h1 span{
@@ -87,7 +89,7 @@
 
 <main>
   <h1><span>街机厅</span></h1>
-  <p class="lead">五个单文件小游戏，纯 canvas + WebAudio 合成音效，没有一张图片、没有一个外链。中继主机上直接玩；也可以在板子的 <code>/cloud</code> 里点「载入」，之后 <code>www.iflytek.com/p/名字</code> 就能开。</p>
+  <p class="lead">九个单文件小游戏，纯 canvas + WebAudio 合成音效，没有一张图片、没有一个外链。上面五个自己玩；下面四个是<b>两台设备联机</b>——两台手机各开同一个页面、都连在板子的热点上，板子当房间里继（<code>/api/duel/*</code>，250 ms 轮询，比分和棋面都放在板子 RAM 里）。</p>
 
   <div class="grid">
     <article class="card" style="--c:#63e6ff">
@@ -138,8 +140,48 @@
     </article>
   </div>
 
+  <h2 class="sec">联机对战 <em>两台设备 · 板子当房间</em></h2>
+  <div class="grid">
+    <article class="card" style="--c:#7fe9c0">
+      <div class="art"><i style="background:radial-gradient(circle at 50% 50%,#0d3a2b,#07231a 70%)"></i><i style="inset:auto auto auto auto;width:14px;height:14px;border-radius:50%;background:#f7fafc;box-shadow:0 0 0 2px rgba(0,0,0,.25);position:absolute;left:30%;top:38%"></i><i style="width:12px;height:12px;border-radius:50%;background:#ffd166;position:absolute;left:52%;top:30%"></i><i style="width:12px;height:12px;border-radius:50%;background:#63e6ff;position:absolute;left:63%;top:48%"></i><i style="width:12px;height:12px;border-radius:50%;background:#ff5cc8;position:absolute;left:42%;top:58%"></i></div>
+      <div class="name">DUEL POOL <em>BILLIARDS</em></div>
+      <p class="blurb">星尘台球：轮流按住母球往后拖，虚线瞄准 + 力度条松手出杆。进球 +1 并继续，白球落袋换人，先到 4 分赢。</p>
+      <div class="meta"><span class="tag">2 人联机</span><span class="tag">回合制</span><b>两台手机</b></div>
+      <a class="play" href="/p/duel-pool">开桌 →</a>
+    </article>
+
+    <article class="card" style="--c:#8fb4ff">
+      <div class="art"><i style="background:linear-gradient(180deg,#101a33,#0a1020)"></i><i style="inset:16px;background:
+        radial-gradient(circle at 50% 50%,rgba(143,180,255,.85) 0 4px,transparent 5px) 0 0/14.28% 16.6%,
+        radial-gradient(circle at 50% 50%,rgba(255,92,200,.8) 0 4px,transparent 5px) 7px 8px/14.28% 16.6%"></i></div>
+      <div class="name">FOUR IN A ROW <em>BOARD</em></div>
+      <p class="blurb">七列六行的玻璃棋孔：点一列落子，横竖斜连成四子。P1 先手，落子有下坠回弹，连成四子时整排脉冲。</p>
+      <div class="meta"><span class="tag">2 人联机</span><span class="tag">回合制</span><b>7 × 6</b></div>
+      <a class="play" href="/p/duel-c4">开局 →</a>
+    </article>
+
+    <article class="card" style="--c:#ffd166">
+      <div class="art"><i style="background:linear-gradient(180deg,#1b1533,#0c1024)"></i><i style="inset:18px;background:
+        linear-gradient(90deg,#63e6ff 0 22%,transparent 22% 26%,#ff5cc8 26% 48%,transparent 48% 52%,#63e6ff 52% 74%,transparent 74% 78%,#ffd166 78% 100%);
+        border-radius:5px;opacity:.55;clip-path:polygon(0 0,100% 0,100% 46%,0 46%,0 100%,100% 100%,100% 54%,0 54%)"></i></div>
+      <div class="name">MEMORY DUEL <em>MATCH</em></div>
+      <p class="blurb">翻牌记忆对战：4 × 4 张牌，翻到一对就继续翻、翻错换人。牌面是纯 CSS/Unicode 几何符号，翻转有 3D 光泽。</p>
+      <div class="meta"><span class="tag">2 人联机</span><span class="tag">4 × 4</span><b>对称公平</b></div>
+      <a class="play" href="/p/duel-memory">发牌 →</a>
+    </article>
+
+    <article class="card" style="--c:#ff7ab8">
+      <div class="art"><i style="background:linear-gradient(180deg,#1a0f24,#0b1220)"></i><i style="inset:auto 8% auto 8%;height:10px;background:linear-gradient(90deg,rgba(99,230,255,.9),rgba(255,92,200,.9));border-radius:6px;position:absolute;top:46%"></i><i style="width:10px;height:10px;background:#fff;border-radius:2px;position:absolute;left:49%;top:calc(46% - 4px);box-shadow:0 0 14px 4px rgba(255,255,255,.5)"></i></div>
+      <div class="name">TUG RELAY <em>TAP RACE</em></div>
+      <p class="blurb">联机拔河：两台设备各点自己这侧的大按钮，200 ms 内连点把拉力权重叠到 2 倍。绳子到 ±60 或 30 秒结束。</p>
+      <div class="meta"><span class="tag">2 人联机</span><span class="tag">拼手速</span><b>实时轮询</b></div>
+      <a class="play" href="/p/duel-tug">拉！ →</a>
+    </article>
+  </div>
+
   <p class="note">
-    <b>怎么玩到板子上：</b>这五个页面都存在中继主机 <code>esp32.zuoqirun.top</code> 上。打开板子的 <code>/cloud</code> 点「载入」，页面就进了板子的 PSRAM，之后 <code>www.iflytek.com/p/名字</code> 直接可玩（每个都压在 48 KB 的单页上限之下，没有外链、没有图片，断网也能跑）。<br>
+    <b>怎么玩到板子上：</b>这九个页面都存在中继主机 <code>esp32.zuoqirun.top</code> 上。打开板子的 <code>/cloud</code> 点「载入」，页面就进了板子的 PSRAM，之后 <code>www.iflytek.com/p/名字</code> 直接可玩（每个都压在 48 KB 的单页上限之下，没有外链、没有图片，断网也能跑）。<br>
+    <b>联机怎么走：</b>对战类的数据全部经过板子：先 <code>POST /api/duel/join</code> 拿编号，之后 <code>GET /api/duel/blob?since=</code> 轮询、<code>POST /api/duel/blob</code> 提交（带版本号，撞车就回滚）。板子只当房间，不跑游戏逻辑，所以断网时它们的按钮会显示「房间连不上」但画面不糊。<br>
     <b>为什么这么小：</b>画面全是 canvas 画的，音效全是 WebAudio 现算的——没有一张位图、没有一个字体文件。
   </p>
 </main>

@@ -47,7 +47,9 @@ bool jsonString(const String& blob, const char* key, String& out);
 //   data: {"t":"think|text","d":"..."}
 //   data: {"t":"end"}
 // so the page can render thinking and answer tokens as they arrive.
+// historyJson is the browser's own transcript: a JSON array of {role,content}
+// objects it sends back with every question so /ai can hold a real conversation.
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage = false);
+            StreamSink& sink, bool useImage = false, const String& historyJson = String());
 
 }  // namespace AiClient

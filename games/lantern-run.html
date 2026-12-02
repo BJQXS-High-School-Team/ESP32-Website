@@ -284,7 +284,7 @@ function buildMtn(){
     }
     function wrap3(fn){for(var j2=-1;j2<=1;j2++){q.save();q.translate(j2*W,0);fn();q.restore();}}
     q.beginPath();q.moveTo(0,H);
-    for(x=0;x<=W;x+=2)q.lineTo(x,ridge(x));
+    for(x=0;x<=W;x+=2)q.lineTo(x,ridge(x));q.lineTo(W,ridge(W));
     q.lineTo(W,H);q.closePath();
     q.save();q.clip();
     var g=q.createLinearGradient(0,base-amp,0,base+amp*1.9);
@@ -296,10 +296,10 @@ function buildMtn(){
     // 山脊积墨
     q.strokeStyle='rgba('+L.rgb+','+(L.a*.55).toFixed(3)+')';
     q.lineWidth=9;q.lineJoin='round';
-    q.beginPath();for(x=0;x<=W;x+=2){y=ridge(x);x?q.lineTo(x,y):q.moveTo(x,y);}q.stroke();
+    q.beginPath();for(x=0;x<=W;x+=2){y=ridge(x);x?q.lineTo(x,y):q.moveTo(x,y);}q.lineTo(W,ridge(W));q.stroke();
     // 墨晕团
     for(k=0;k<10;k++){
-      var bx=r()*W,by=base+amp*(.1+r()*.85),br=W*(.07+r()*.13),ba=.03+r()*.05,bt=(r()-.5)*.6;
+      var by=base+amp*(.1+r()*.85),br=W*(.07+r()*.13),bx=br+(W-2*br)*r(),ba=.03+r()*.05,bt=(r()-.5)*.6;
       wrap3(function(){
         var cg=q.createRadialGradient(bx,by,0,bx,by,br);
         cg.addColorStop(0,'rgba('+L.rgb+','+ba.toFixed(3)+')');
@@ -309,7 +309,7 @@ function buildMtn(){
     }
     // 皴笔
     for(k=0;k<Math.round(W/9);k++){
-      var xx=r()*W,ln=2+r()*9,al=.025+r()*.05,wd=.5+r()*1.1,dx=(r()-.5)*4,y0=ridge(xx)+1;
+      var xx=5+(W-10)*r(),ln=2+r()*9,al=.025+r()*.05,wd=.5+r()*1.1,dx=(r()-.5)*4,y0=ridge(xx)+1;
       wrap3(function(){
         q.strokeStyle='rgba(30,25,21,'+al.toFixed(3)+')';
         q.lineWidth=wd;q.lineCap='round';
@@ -324,7 +324,7 @@ function buildMtn(){
     mg.addColorStop(1,'rgba(0,0,0,.86)');
     q.fillStyle=mg;q.fillRect(0,my,W,H-my);
     for(k=0;k<7;k++){
-      var mx0=r()*W,my0=base+amp*(.4+r()*.75),mr0=W*(.13+r()*.17),ma=.26+r()*.3;
+      var my0=base+amp*(.4+r()*.75),mr0=W*(.13+r()*.17),mx0=mr0+(W-2*mr0)*r(),ma=.26+r()*.3;
       wrap3(function(){
         var eg=q.createRadialGradient(mx0,my0,0,mx0,my0,mr0);
         eg.addColorStop(0,'rgba(0,0,0,'+ma.toFixed(2)+')');eg.addColorStop(1,'rgba(0,0,0,0)');

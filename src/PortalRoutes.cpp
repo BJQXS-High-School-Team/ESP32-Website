@@ -16,6 +16,7 @@
 #include "PortalCerts.h"
 #include "AgentPage.h"
 #include "AgentSession.h"
+#include "DuelRoom.h"
 #include "OtaPage.h"
 #include "Ota.h"
 #include "Cloud.h"
@@ -434,6 +435,62 @@ void resolve(const String& method, const String& path, const String& query, cons
     // Served before routing on the HTTP portal; this copy keeps the TLS side
     // consistent, so a page opened over https can still read the transcript.
     out.body = AgentSession::stateJson();
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+  if (path == "/api/duel/join") {
+    // Two phones, one board: whoever asks first becomes player 1, the second one
+    // player 2, and anything after that is a spectator. Nothing here is stored
+    // in flash, so a reboot just resets the round.
+    if (method != "POST") {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      out.body = F("{\"ok\":false,\"message\":\"join 要 POST\"}");
+    } else {
+      out.body = DuelRoom::joinJson();
+    }
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+  if (path == "/api/duel/state") {
+    if (method == "POST") {
+      String err;
+      if (!DuelRoom::putState(body, err)) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(err) +
+                   F("\"}");
+      } else {
+        out.body = String(F("{\"ok\":true,\"seq\":")) + String(DuelRoom::seq()) + '}';
+      }
+    } else {
+      const String since = formValue(query, "since");
+      out.body = DuelRoom::stateJson(since.length() > 0 ? static_cast<uint32_t>(since.toInt()) : 0);
+    }
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+  if (path == "/api/duel/blob") {
+    // Turn based games (pool, boards) keep their whole world in this one blob.
+    // The revision check is what stops the losing phone from undoing a move it
+    // never saw.
+    if (method == "POST") {
+      String err;
+      int code = 200;
+      if (!DuelRoom::putBlob(body, err, code)) {
+        out.code = code;
+        out.reason = code == 409 ? "Conflict" : (code == 413 ? "Payload Too Large" : "Bad Request");
+        out.body = String(F("{\"ok\":false,\"seq\":")) + err + F("}");
+      } else {
+        out.body = String(F("{\"ok\":true,\"seq\":")) + String(DuelRoom::blobSeq()) + '}';
+      }
+    } else {
+      const String since = formValue(query, "since");
+      out.body = DuelRoom::blobJson(since.length() > 0 ? static_cast<uint32_t>(since.toInt()) : 0);
+    }
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
