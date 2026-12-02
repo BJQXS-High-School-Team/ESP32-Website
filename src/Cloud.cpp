@@ -1,8 +1,10 @@
 #include "Cloud.h"
 
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 
 #include "Config.h"
+#include "PortalPages.h"
 #include "PsramJson.h"
 
 #if __has_include("Secrets.h")
@@ -262,6 +264,76 @@ bool search(const String& query, int count, PsramString& out, String& err) {
   path += String(count);
   int status = 0;
   if (!request("GET", path, nullptr, 0, out, status, err)) return false;
+  if (status != 200) {
+    err = String(F("服务器回 ")) + String(status);
+    return false;
+  }
+  return true;
+}
+
+bool fwLatest(String& version, String& url, String& sha, size_t& bytes, String& err) {
+  if (!configured()) {
+    err = F("没配 X-Board-Key");
+    return false;
+  }
+  String path = F(OTA_FW_PATH "?env=" OTA_FW_ENV);
+  PsramString resp;
+  int status = 0;
+  if (!request("GET", path, nullptr, 0, resp, status, err)) return false;
+  if (status == 404) {
+    err = F("仓库里还没有这个环境的固件");
+    return false;
+  }
+  if (status != 200) {
+    err = String(F("服务器回 ")) + String(status);
+    return false;
+  }
+  PsramString value;
+  if (!PsramJson::stringValue(resp.c_str(), resp.length(), "\"version\"", value)) {
+    err = F("服务器没给版本号");
+    return false;
+  }
+  version = String(value.c_str(), value.length());
+  value.clear();
+  if (PsramJson::stringValue(resp.c_str(), resp.length(), "\"url\"", value)) {
+    url = String(value.c_str(), value.length());
+  } else {
+    url = "";
+  }
+  value.clear();
+  if (PsramJson::stringValue(resp.c_str(), resp.length(), "\"sha256\"", value)) {
+    sha = String(value.c_str(), value.length());
+  } else {
+    sha = "";
+  }
+  long size = 0;
+  bytes = PsramJson::numberValue(resp.c_str(), resp.length(), "\"bytes\"", size)
+              ? static_cast<size_t>(size)
+              : 0;
+  if (url.isEmpty()) {
+    err = F("服务器没给下载地址");
+    return false;
+  }
+  return true;
+}
+
+bool fwReport(const String& version, bool ok, const String& message, String& err) {
+  if (!configured()) {
+    err = F("没配 X-Board-Key");
+    return false;
+  }
+  String body = F("{\"device\":\"");
+  body += WiFi.macAddress();
+  body += F("\",\"env\":\"" OTA_FW_ENV "\",\"version\":\"");
+  body += version;
+  body += F("\",\"ok\":");
+  body += ok ? F("true") : F("false");
+  body += F(",\"message\":\"");
+  body += PortalPages::jsonEscape(message);
+  body += F("\"}");
+  PsramString resp;
+  int status = 0;
+  if (!request("POST", "/api/fw/result", body.c_str(), body.length(), resp, status, err)) return false;
   if (status != 200) {
     err = String(F("服务器回 ")) + String(status);
     return false;

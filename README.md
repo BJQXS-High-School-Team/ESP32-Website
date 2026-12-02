@@ -84,7 +84,8 @@ pio device monitor -b 115200
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
 - 想换 ILI9341 版本的 28005：把 `include/Config.h` 里的 `CAPTURE_PANEL` 改成 `PANEL_ILI9341` 重编。
-- 分区用 `huge_app.csv`（3 MB app），当前固件 Flash 34.9%（1098 KB）、RAM 47.5%。
+- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x10000/0x300000`、`app1 0x310000/0x300000`（A/B 两个 3 MB app 槽，`coredump` 挪到 `0x610000`）。当前固件 Flash 约 38%（1.2 MB / 3 MB 槽），RAM 47.5%。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
+- 两块板子的固件不是同一份：`esp32-s3-napt` 的固件只认 `env=napt` 的包，`esp32-s3-n16r8` 的只认 `env=n16r8`（`OTA_FW_ENV` 按编译宏自动选），仓库那边两个 env 各存一个 `.bin`。
 
 ### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
 
@@ -211,7 +212,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 | 路径 | 作用 |
 | --- | --- |
-| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/web`、`/setup`，下面还有一排子站点卡片 |
+| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/p`、`/cloud`、`/ota`、`/setup`，下面还有一排子站点卡片 |
 | `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成十宫格卡片） |
 | Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |
@@ -224,7 +225,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/agent` | `POST` JSON `{"prompt":"…","provider":"deepseek"}` → SSE：`step` / `tool` / `think` / `text` / `err` / `end`（仅 HTTP），跑在独立任务里，所以下面两个控制端点仍能进得来 |
 | `/api/agent/stop` | `POST`（空体即可）立刻停止正在跑的那一轮：置停止位，最迟 0.5 s 收尾 |
 | `/api/agent/pause` | `POST` JSON `{"on":true}` / `{"on":false}`：在下一步之前挂住 / 继续（正在生成的那段会先收完） |
-| `/p/<name>` | agent 发布的页面（PSRAM，重启即清）；`/p` 返回已发布列表 JSON |
+| `/api/agent/state` | 共享会话 JSON：`{"running","paused","step","prompt","live","messages":[{role,content}]}`。agent 页刷新后从这里把历史画回来，另一个客户端也能看到「板子正在跑什么、跑到第几步」 |
+| `/ota` | **固件更新页**：显示当前槽 / 版本 / 下一个槽，直接拖一个 `.bin` 传上去，或者让板子去仓库拉（`POST /api/ota/pull`） |
+| `/api/ota` | `GET` 返回 `{"running":"app0","version":…,"slot_bytes":3145728,"next_slot":"app1","next_bytes":…}`；`POST` 原始 `firmware.bin` 字节 → 写进另一个 OTA 槽并重启（`A/B`，失败还能回旧槽） |
+| `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
+| `/p/<name>` | agent 发布的页面（PSRAM，`page_write` 同一次调用里已经存到服务器，所以断电也回得来）；`/p` 返回已发布列表 JSON |
 | `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
 | `/cloud/load?name=` | 从服务器拉到 PSRAM 并存成同名页面，302 到 `/p/<name>` |
 | `/cloud/edit?name=` | 打开编辑器（textarea 里是服务器上的原文），提交即覆盖 |
@@ -258,6 +263,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/ca.crt`、`/favicon.svg` | 同上（30 天） | 证书和图标几乎不变 |
 | `/p`、`/p/<name>` | `Cache-Control: public, max-age=60` + `ETag` | agent 随时可能重写，60 s 够快又不会把改动藏起来 |
 | `/cloud` | `max-age=60` + `ETag` | 列表每加一页就变 |
+| `/ota` | `max-age=60` + `ETag` | 槽位和版本号只在刷完固件后才变 |
 | `/`（热点 IP 的看板）、`/api/*`、`/web/r`、代理内容 | `Cache-Control: no-store` | 看板每次都按抓包环重新渲染；API 必须是实时的 |
 
 `ETag` 是对**即将发出的那串字节**做的 32 位 FNV-1a，写进 `PortalPages::etagOf()`；浏览器下次带 `If-None-Match` 回来时，标签一致就直接 `304 Not Modified`、一个字节正文都不发（HTTP 和 TLS 两条通道都实现了，`src/HttpPortal.cpp` 的 `route()` 与 `src/TlsPortal.cpp` 的 `answer()` 各自判断）。刷固件或 agent 改了页面 → 字节变了 → 标签变了 → 浏览器立刻拿新的。想强制刷新某一页，`Ctrl+F5` 或者 `?v=2` 都行。
@@ -395,7 +401,10 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `page_remove` | 删除页面：PSRAM 和服务器都删；只在服务器上的也能删 |
   | `page_upload` / `page_download` / `page_cloud_list` | 手动双向同步：把 `/p/<name>` 推到服务器 / 从服务器拉回 PSRAM / 列出服务器上的名字 |
   | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
+  | `web_search` | 走 DeepSeek 的搜索接口（`api.deepseek.com/v1/tools/search`）找页面：回 `title`/`url`/`summary`/`site_name`/`date`，`count` 1–8 |
   | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
+  | `ota_status` | 报当前槽、版本、槽大小、下一个槽——升级前先看这个 |
+  | `ota_pull` | 让板子自己去仓库问最新固件、比对 sha256、下载写槽并重启（必须 `confirm=true`）；成功后 2.5 s 重启 |
 
 - **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 48 KB、总计 512 KB），`PortalRoutes`
   直接以 `text/html` 回吐，不落 flash、不动分区；**同一次调用还会 `PUT` 到中继主机**，
@@ -432,6 +441,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 页面上的按钮：`发送` 旁边多了 `暂停`（切「继续」）和 `停止`；`停止` 同时 abort 掉浏览器的
   `fetch` 并给板子发 `/api/agent/stop`，两边都不再烧 token。`/ai` 的 `停止` 在勾着「联网抓取」
   时同样会发这个请求；纯聊天那一支靠断开连接（`sink.alive()`）收工。
+- **刷新不丢历史，多个人看到同一件事**：对话记录由 `AgentSession` 存在板子的 PSRAM 里
+  （`startRun` / `noteStep` / `appendAnswer` / `endRun`，最多 32 KB，超了从最早的滚掉），
+  `/api/agent/state` 把它整份吐出来：`{"running","paused","step","prompt","live","messages"}`。
+  `/agent` 打开就先拉一次、之后每 2 s 刷新——刷新页面能接着看旧对话，另一台设备打开同一个
+  页面能看到顶上那条「板子正在跑：… · 第 3 步 · …」和已经生出来的文字。
 - **真流式**：每一步都用 `"stream":true` 发出去，`data:` 帧边到边转发——`delta.reasoning_content`
   立刻变成 `{"t":"think"}`，`delta.content` 立刻变成 `{"t":"text"}`，浏览器不用等整段结束。
   `tool_calls` 是按 `index` 分片的，循环里把 `id` / `function.name` / `function.arguments`
@@ -484,6 +498,26 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   `a-z 0-9 . _ -`、最多 24 个字符，body 上限 512 KB。
 - 板子这边的上限是 `CLOUD_MAX_BYTES`（96 KB）：一次 TLS 抓取都在这块 SRAM 里跑，
   再大就得先想清楚内存。
+
+### 在线升级：`/ota`（A/B 两个槽，升坏了还能回旧槽）
+
+板子的 app 分区被切成 `app0` 和 `app1` 两个 3 MB 槽（`partitions_ota.csv`）。`Update`
+永远写**当前没在跑的那个**槽，写完重启由 bootloader 切过去——所以升级过程中拔电，
+下次开机还是旧固件。
+
+| 做法 | 怎么用 | 前提 |
+| --- | --- | --- |
+| 直接传 `.bin` | 打开 `/ota` 拖一个 `firmware.bin`，或者 `curl --data-binary @firmware.bin http://192.168.4.1/api/ota` | 板子只要活着就行，不需要外网 |
+| 从仓库拉 | `/ota` 点「从仓库拉」→ `POST /api/ota/pull` | 板子连着上游；仓库那边有 `env` 对应的包 |
+| 让 agent 自己干 | 对 `/agent` 说「看看仓库里有没有新固件，有就升」→ 它调 `ota_status` / `ota_pull` | 同上，`ota_pull` 要求 `confirm: true` |
+
+- 传完写进槽、`Update.end(true)` 校验通过才重启；`pull` 那一路还会比对
+  `sha256`（服务器给的长度和哈希都对上才写）。
+- 板子这边一次只有 3 MB 槽、`firmware.bin` 现在约 1.2 MB，够用；`/api/ota` 会告诉你
+  `slot_bytes` 和 `next_slot`。
+- 从旧分区表（`huge_app.csv`）过来必须先用 USB 烧一次，把分区表写进去。
+- 云端那份还需要 `/api/fw/latest?env=napt`、`/api/fw/result` 两个端点（中继主机那边
+  的 `esp32-pages` 服务）；没有它们时 `/ota` 的「从仓库拉」会回「仓库里还没有这个环境的固件」。
 
 ### 多个人一起用：第二条请求排队
 
@@ -616,6 +650,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
 | `AI_AGENT_CONTEXT_BYTES` | 0 | transcript 上限；0 = 不限（它在 PSRAM 里，8 MB 够用） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
+| `OTA_TIMEOUT_MS` | 120000 | 一次上传 / 一次仓库下载的整段预算（1.2 MB 实测 3.9 s 传完） |
+| `OTA_FW_PATH` | `/api/fw/latest` | 仓库里「最新固件」的查询路径，`?env=` 由编译宏决定 |
+| `OTA_FW_ENV` | `napt` / `n16r8` | 自动按 `IFLYTEK_IDF_APP` 选：两个 env 的固件不能混装 |
 | `CACHE_PAGE_S` | 2592000（30 天） | 外壳页面的 `Cache-Control: max-age`；0 就退回全 `no-store` |
 | `CACHE_EPHEMERAL_S` | 60 | `/p`、`/p/<name>`、`/cloud` 这类会被改写的页面缓存多久 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |

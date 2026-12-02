@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "AgentSession.h"
 #include "AgentTools.h"
 #include "CaptureLog.h"
 #include "ChatStore.h"
@@ -12,6 +13,7 @@
 #include "NetManager.h"
 #include "NaptState.h"
 #include "ImageStore.h"
+#include "Ota.h"
 #include "PageStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
@@ -140,6 +142,7 @@ void setup() {
   gChat.begin();
   PageStore::begin();
   ImageStore::begin();
+  AgentSession::begin();
   // The proxy's prefetch worker lives in its own task so the portal never waits
   // for a background fetch.
   WebProxy::begin();
@@ -190,5 +193,11 @@ void loop() {
     gUi.onTouch(event);
   }
   gUi.tick();
+  // An OTA answer is already on the wire by the time this fires.
+  if (Ota::rebootDue()) {
+    Serial.println("[ota] rebooting into the freshly written slot");
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ESP.restart();
+  }
   vTaskDelay(pdMS_TO_TICKS(10));
 }

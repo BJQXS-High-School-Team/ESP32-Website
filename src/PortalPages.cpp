@@ -99,6 +99,7 @@ String navHtml(int active) {
       {"/ai", "AI 对话", "Command Code"}, {"/agent", "Agent", "工具调用"},
       {"/p", "网页", "agent 发布"},
   {"/cloud", "仓库", "断电不丢"},
+  {"/ota", "固件", "在线升级"},
 #if WEB_PROXY_ENABLED
       {"/web", "代理", "抓外站"},
 #endif

@@ -9,6 +9,7 @@
 #include "Cloud.h"
 #include "Config.h"
 #include "NetManager.h"
+#include "Ota.h"
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
@@ -889,6 +890,39 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
       PsramJson::escapeAppend(out, src, take);
       if (take < len) out += F("...truncated");
       out += F("\"}");
+    }
+  } else if (nameIs(name, nameLen, "ota_status")) {
+    out += F("{\"ok\":true,\"ota\":");
+    out += Ota::statusJson();
+    out += F("}");
+  } else if (nameIs(name, nameLen, "ota_pull")) {
+    if (!argBool(args, argsLen, "\"confirm\"")) {
+      out += F("{\"ok\":false,\"error\":\"set confirm=true; an update reboots the board\"}");
+    } else {
+      String version, url, sha, err;
+      size_t bytes = 0;
+      if (!Cloud::fwLatest(version, url, sha, bytes, err)) {
+        out += F("{\"ok\":false,\"error\":\"");
+        PsramJson::escapeAppend(out, err.c_str(), err.length());
+        out += F("\"}");
+      } else {
+        size_t written = 0;
+        const bool ok = Ota::pullUrl(url, sha, err, written);
+        String ignored;
+        const String note = ok ? String("installed, rebooting") : err;
+        Cloud::fwReport(version, ok, ok ? String("ok ") + String(static_cast<unsigned>(written)) + F(" B") : err,
+                        ignored);
+        out += F("{\"ok\":");
+        out += ok ? F("true") : F("false");
+        out += F(",\"version\":\"");
+        PsramJson::escapeAppend(out, version.c_str(), version.length());
+        out += F("\",\"bytes\":");
+        out += String(static_cast<unsigned>(written));
+        out += F(",\"message\":\"");
+        PsramJson::escapeAppend(out, note.c_str(), note.length());
+        out += F("\"}");
+        if (ok) Ota::scheduleReboot(2500);
+      }
     }
   } else if (nameIs(name, nameLen, "page_upload")) {
     PsramString pageName;

@@ -321,6 +321,20 @@
 #define IMAGE_MAX_BYTES (320 * 1024)
 #define IMAGE_TIMEOUT_MS 15000
 
+// ---------------------------------- ota -------------------------------------
+// Firmware updates travel either as a browser upload to POST /api/ota or as a
+// pull from the relay host (GET /api/fw/latest). The image is streamed into the
+// idle 3 MB slot, so nothing here scales with its size.
+#define OTA_TIMEOUT_MS 120000
+#define OTA_FW_PATH "/api/fw/latest"
+// The relay keeps one firmware per build flavour; the two envs must not
+// overwrite each other, so the name is derived from the build.
+#ifdef IFLYTEK_IDF_APP
+#define OTA_FW_ENV "napt"
+#else
+#define OTA_FW_ENV "n16r8"
+#endif
+
 // -------------------------------- web proxy ---------------------------------
 // 0 = the proxy is off: no nav entry, no card on /setup, and /web answers with a
 // short "it is parked" page. The code is still linked (so the switch is one line

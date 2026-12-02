@@ -30,6 +30,12 @@ bool push(const String& name, const char* html, size_t len, String& err);
 // DELETE /api/pages/<name>
 bool drop(const String& name, String& err);
 
+// GET /api/fw/latest  ->  the newest firmware the relay holds for this env.
+bool fwLatest(String& version, String& url, String& sha, size_t& bytes, String& err);
+
+// POST /api/fw/result  ->  tell the relay how an update went.
+bool fwReport(const String& version, bool ok, const String& message, String& err);
+
 // GET /api/search?q=…&n=…  →  the relay's JSON answer, untouched.
 bool search(const String& query, int count, PsramString& out, String& err);
 }  // namespace Cloud

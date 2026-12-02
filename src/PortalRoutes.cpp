@@ -14,6 +14,9 @@
 #include "NaptState.h"
 #include "PortalCerts.h"
 #include "AgentPage.h"
+#include "OtaPage.h"
+#include "Ota.h"
+#include "Cloud.h"
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
@@ -371,6 +374,47 @@ void resolve(const String& method, const String& path, const String& query, cons
                         "<p><a style='color:#4d8dff' href=\"" SITE_ORIGIN "/\">回首页</a></p>"));
     return;
 #endif
+  }
+  if (path == "/ota") {
+    out.body = OtaPage::html();
+    cacheFor(out, CACHE_EPHEMERAL_S);
+    return;
+  }
+  if (path == "/api/ota/pull") {
+    // The board fetches the relay's newest image and flashes it itself: this is
+    // the path an "OTA agent" ends up using, and it also works when nobody has a
+    // .bin handy on their phone.
+    if (strcmp(method.c_str(), "POST") != 0) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      out.contentType = "application/json";
+      out.body = F("{\"ok\":false,\"message\":\"POST /api/ota/pull\"}");
+      return;
+    }
+    String version;
+    String url;
+    String sha;
+    size_t bytes = 0;
+    String err;
+    if (!Cloud::fwLatest(version, url, sha, bytes, err)) {
+      out.code = 502;
+      out.reason = "Bad Gateway";
+      out.contentType = "application/json";
+      out.body = String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(err) + F("\"}");
+      return;
+    }
+    size_t written = 0;
+    const bool ok = Ota::pullUrl(url, sha, err, written);
+    String report;
+    String ignored;
+    Cloud::fwReport(version, ok, ok ? String("ok ") + String(static_cast<unsigned>(written)) + F(" B") : err, ignored);
+    out.contentType = "application/json";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    out.body = String(F("{\"ok\":")) + (ok ? F("true") : F("false")) + F(",\"version\":\"") +
+               PortalPages::jsonEscape(version) + F("\",\"bytes\":") + String(static_cast<unsigned>(written)) +
+               F(",\"message\":\"") + PortalPages::jsonEscape(ok ? String("写好了，板子马上重启") : err) + F("\"}");
+    if (ok) Ota::scheduleReboot(1800);
+    return;
   }
   if (path == "/web" || path == "/web/") {
     // The address bar submits here; a filled-in u means a redirect to the

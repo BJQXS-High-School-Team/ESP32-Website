@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
+#include "AgentSession.h"
 #include "AgentTools.h"
 #include "ImageStore.h"
 #include "AiClient.h"
@@ -24,6 +25,8 @@ volatile bool gStop = false;
 volatile bool gPause = false;
 volatile bool gRunning = false;
 volatile bool gClientGone = false;
+// Only the agent page shares its run; a /ai chat turn stays private to its tab.
+volatile bool gShareSession = false;
 
 void emit(StreamSink& sink, const char* type, const String& data) {
   String frame;
@@ -34,6 +37,10 @@ void emit(StreamSink& sink, const char* type, const String& data) {
   frame += PortalPages::jsonEscape(data);
   frame += F("\"}\n\n");
   if (sink.print(frame) < frame.length()) gClientGone = true;
+  // The transcript the other tabs poll needs the answer as it grows.
+  if (gShareSession && strcmp(type, "text") == 0) {
+    AgentSession::appendAnswer(data.c_str(), data.length());
+  }
 }
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.
@@ -433,6 +440,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   gPause = false;
   gClientGone = false;
   gRunning = true;
+  // Everyone on the hotspot sees the same run, and a reload of /agent comes back
+  // to the same transcript, because the board keeps it (see AgentSession).
+  gShareSession = !fetchOnly;
+  if (!fetchOnly) AgentSession::startRun(prompt);
 
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
@@ -496,6 +507,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   ToolCall calls[4];
 
   for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
+    if (!fetchOnly) AgentSession::noteStep(step);
     if (gStop || gClientGone || !sink.alive()) {
       Serial.println("[agent] stopped by the browser");
       break;
@@ -706,6 +718,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
                 static_cast<unsigned>(Psram::freeBytes()), maxSteps);
   gRunning = false;
+  if (!fetchOnly) AgentSession::endRun(true);
   emit(sink, "end", "");
   return true;
 }

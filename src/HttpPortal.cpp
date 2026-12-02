@@ -1,12 +1,14 @@
 #include "HttpPortal.h"
 
 #include "ImageStore.h"
+#include "Ota.h"
 
 #include <esp_heap_caps.h>
 #include <string.h>
 
 #include "Config.h"
 #include "AgentLoop.h"
+#include "AgentSession.h"
 #include "AgentServer.h"
 #include "AiServer.h"
 #include "PortalPages.h"
@@ -184,6 +186,77 @@ String collectBody(WiFiClient& client, const char* request, size_t got, uint32_t
   return body;
 }
 
+// Firmware is ~1.2 MB, so it is never buffered: the bytes go straight from the
+// socket into the idle OTA slot as they arrive.
+void handleOtaUpload(WiFiClient& client, const char* request, size_t got) {
+  const String declared = headerValue(request, "Content-Length");
+  const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
+  if (want == 0) {
+    sendResponse(client, 400, "Bad Request", "application/json",
+                 F("{\"ok\":false,\"message\":\"没有 Content-Length，不知道固件多大\"}"));
+    client.stop();
+    return;
+  }
+  if (!Ota::begin(want)) {
+    sendResponse(client, 400, "Bad Request", "application/json",
+                 F("{\"ok\":false,\"message\":\"这个固件写不进去（比空槽大，或者 OTA 分区没准备好）\"}"));
+    client.stop();
+    return;
+  }
+
+  uint8_t buf[2048];
+  size_t have = 0;
+  bool ok = true;
+  // Whatever of the body came in with the headers is already in `request`.
+  const char* sep = strstr(request, "\r\n\r\n");
+  if (sep != nullptr) {
+    const size_t start = static_cast<size_t>(sep - request) + 4;
+    size_t fill = 0;
+    for (size_t i = start; i < got && have < want; ++i) buf[fill++] = static_cast<uint8_t>(request[i]);
+    if (fill > 0) {
+      ok = Ota::writeChunk(buf, fill);
+      have += fill;
+    }
+  }
+  const uint32_t deadline = millis() + OTA_TIMEOUT_MS;
+  while (ok && have < want) {
+    if (static_cast<int32_t>(millis() - deadline) >= 0) {
+      ok = false;
+      break;
+    }
+    const int n = client.read(buf, sizeof(buf));
+    if (n <= 0) {
+      if (!client.connected() && !client.available()) break;
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+    if (!Ota::writeChunk(buf, static_cast<size_t>(n))) {
+      ok = false;
+      break;
+    }
+    have += static_cast<size_t>(n);
+  }
+
+  String err;
+  if (!ok || have != want || !Ota::finish(err)) {
+    Ota::abort();
+    sendResponse(client, 400, "Bad Request", "application/json",
+                 String(F("{\"ok\":false,\"message\":\"固件没写完：")) +
+                     (err.isEmpty() ? String(have) + F(" / ") + String(want) + F(" 字节") : err) +
+                     F("\"}"));
+    client.stop();
+    return;
+  }
+  Serial.printf("[ota] firmware accepted (%u B), rebooting\n", static_cast<unsigned>(have));
+  sendResponse(client, 200, "OK", "application/json",
+               String(F("{\"ok\":true,\"bytes\":")) + String(have) +
+                   F(",\"message\":\"写好了，板子重启进新固件\"}"));
+  client.flush();
+  client.stop();
+  delay(600);
+  ESP.restart();
+}
+
 // A picture is not a form: /api/image posts the raw JPEG, so it is read straight
 // into a PSRAM buffer instead of the 4 KB String the other endpoints get.
 void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
@@ -236,6 +309,7 @@ void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
                String(F("{\"ok\":true,\"id\":\"")) + id + F("\",\"bytes\":") + String(have) +
                    F(",\"type\":\"") + ImageStore::mime() + F("\"}"));
   client.stop();
+
 }
 
 }  // namespace
@@ -378,6 +452,15 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   if (path.isEmpty()) path = "/";
 
   // Raw-body upload: no form parsing, no String, straight into PSRAM.
+  if (path == "/api/ota") {
+    if (strcmp(method, "POST") == 0) {
+      handleOtaUpload(client, request, static_cast<size_t>(length));
+    } else {
+      sendResponse(client, 200, "OK", "application/json", Ota::statusJson(),
+                   "Cache-Control: no-store\r\n");
+    }
+    return;
+  }
   if (path == "/api/image" && strcmp(method, "POST") == 0) {
     handleImageUpload(client, request, static_cast<size_t>(length));
     return;
@@ -465,6 +548,13 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
     AgentLoop::requestPause(on);
     sendResponse(client, 200, "OK", "application/json",
                  on ? "{\"ok\":true,\"paused\":true}" : "{\"ok\":true,\"paused\":false}");
+    return;
+  }
+  if (path == "/api/agent/state") {
+    // One shared view of the run: any tab (or phone) can see what the board is
+    // doing right now and the transcript so far, so a reload loses nothing.
+    sendResponse(client, 200, "OK", "application/json", AgentSession::stateJson(),
+                 "Cache-Control: no-store\r\n");
     return;
   }
 

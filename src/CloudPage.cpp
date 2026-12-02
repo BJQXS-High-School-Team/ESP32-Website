@@ -102,7 +102,11 @@ String page(bool secure, const String& err) {
     body += String(static_cast<unsigned>(count));
     body += F(" 个）");
   }
-  body += F("</h2>");
+  // The list is cached for a minute (see CACHE_EPHEMERAL_S), so a plain reload
+  // could hand back the same bytes; the timestamp makes the browser treat this
+  // as a different URL and the board re-renders from the server's answer.
+  body += F("<button class=ghost style='margin-left:10px'"
+            " onclick=\"location.href='/cloud?r='+Date.now()\">刷新</button></h2>");
   if (listed && count == 0) {
     body += F("<div class=note>还没有页面。下面新建一个，或者从板上页面里提交一个上去。</div>");
   } else if (listed) {
