@@ -96,6 +96,7 @@ const char kBody[] =
     "<button id=send type=submit>发送</button>"
     "<button id=pause class='ghost' type=button disabled title='在下一步之前挂住；上游正在生成的那一段会先收完'>暂停</button>"
     "<button id=stop class='ghost danger' type=button disabled title='立刻停：断开这一轮的流，板子这一步结束就收工'>停止</button>"
+    "<button id=wipe class='ghost' type=button title='清掉板子上存的那轮对话，所有客户端一起清'>清空</button>"
     "</form>"
     "<div class=chips>"
     "<span class=chip>板上现在什么状态？</span>"
@@ -269,6 +270,9 @@ const char kScript[] =
     "meta.textContent='heap '+Math.round((s.heap&&s.heap.free||0)/1024)+' KB · 抓包 "
     "'+((p.dns||0)+(p.tls||0)+(p.http||0))+' 条 · 模型 '+(a.model||'-')"
     "+' · key '+(a.ready?'已装':'缺失')}).catch(function(){});"
+    "el('wipe').onclick=function(){if(!confirm('清掉板子上这轮对话？所有客户端都会清空'))return;"
+    "fetch('/api/agent/reset',{method:'POST'}).then(function(){log.querySelectorAll('.turn,.bubble,.say').forEach(function(n){n.remove()});"
+    "turns=[];refreshState(false)}).catch(function(){})};"
     "refreshState(true);setInterval(function(){refreshState(false)},2000);"
     "q.focus()})();</script></body></html>";
 

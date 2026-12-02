@@ -222,7 +222,7 @@ var G={mode:'intro',demo:DEMO,online:false,local:false,me:0,players:0,seq:0,join
 var CELL=0,FR=0,R=0,W=0,H=0,DPR=1;
 var bg=document.createElement('canvas'),bgx=bg.getContext('2d');
 var sprites={1:null,2:null};
-var anims=[],parts=[],hover=-1,shakeUntil=0,lastAt=0,toastTimer=0,layoutTimer=0;
+var anims=[],parts=[],hover=-1,shakeUntil=0,lastAt=0,toastTimer=0,layoutTimer=0,forceNext=false;
 var muted=false;
 try{muted=localStorage.getItem(MUTE_KEY)==='1'}catch(e){}
 
@@ -692,10 +692,12 @@ if(document.hidden||!G.online||G.local||G.demo)return;
 poll();
 },250);
 }
-function poll(){
+function poll(force){
+if(force)forceNext=true;
 if(G.pollBusy||!G.online||G.local)return;
 G.pollBusy=true;
-req('blob?since='+G.seq).then(function(res){
+var f=forceNext;forceNext=false;
+req('blob?since='+(f?0:G.seq)).then(function(res){
 if(!res.ok||!res.json)throw new Error('poll');
 var j=res.json;
 G.fails=0;setNet(false);
@@ -704,7 +706,7 @@ if(j.same){onPlayers();return}
 if(j.seq!=null)G.seq=+j.seq;
 if(j.state&&j.state.cells)applyState(j.state,false);
 onPlayers();
-}).catch(function(){noteFail()}).finally(function(){G.pollBusy=false});
+}).catch(function(){noteFail()}).finally(function(){G.pollBusy=false;if(forceNext)poll()});
 }
 function onPlayers(){
 if(G.mode==='wait'&&G.players>=2)beginPlay();
@@ -838,7 +840,7 @@ if(cur)G.seq=+cur;
 rollback(snap);
 toast('手慢了，已同步');
 sBad();
-poll();
+poll(true);
 return;
 }
 if(!res.ok)throw new Error('send');

@@ -19,7 +19,6 @@
 #include "DuelRoom.h"
 #include "OtaPage.h"
 #include "Ota.h"
-#include "Cloud.h"
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
@@ -130,6 +129,10 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += AiKey::source();
   json += F("\",\"providers\":");
   json += AiProvider::listJson();
+  json += F("},\"cloud\":{\"host\":\"");
+  json += jsonString(String(CLOUD_HOST));
+  json += F("\",\"ready\":");
+  json += Cloud::configured() ? F("true") : F("false");
   json += F("}}");
   return json;
 }
@@ -435,6 +438,15 @@ void resolve(const String& method, const String& path, const String& query, cons
     // Served before routing on the HTTP portal; this copy keeps the TLS side
     // consistent, so a page opened over https can still read the transcript.
     out.body = AgentSession::stateJson();
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+  if (path == "/api/agent/reset" && strcmp(method.c_str(), "POST") == 0) {
+    // 清空共享的那一轮会话：页面上的「清空」按钮走这里，别的客户端下次
+    // 轮询就会看到空 transcript。
+    AgentSession::clear();
+    out.body = String(F("{\"ok\":true}"));
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;

@@ -226,6 +226,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/agent/stop` | `POST`（空体即可）立刻停止正在跑的那一轮：置停止位，最迟 0.5 s 收尾 |
 | `/api/agent/pause` | `POST` JSON `{"on":true}` / `{"on":false}`：在下一步之前挂住 / 继续（正在生成的那段会先收完） |
 | `/api/agent/state` | 共享会话 JSON：`{"running","paused","step","prompt","live","messages":[{role,content}]}`。agent 页刷新后从这里把历史画回来，另一个客户端也能看到「板子正在跑什么、跑到第几步」 |
+| `/api/agent/reset` | `POST`：清空板子上那份共享会话（页面上「清空」按钮走这里），所有客户端下次轮询就空了 |
 | `/ota` | **固件更新页**：显示当前槽 / 版本 / 下一个槽，直接拖一个 `.bin` 传上去，或者让板子去仓库拉（`POST /api/ota/pull`） |
 | `/api/ota` | `GET` 返回 `{"running":"app0","version":…,"slot_bytes":3145728,"next_slot":"app1","next_bytes":…}`；`POST` 原始 `firmware.bin` 字节 → 写进另一个 OTA 槽并重启（`A/B`，失败还能回旧槽） |
 | `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
@@ -489,6 +490,9 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 截图：`docs/ai-page.png`（真机 `1100×1000`，问题与回答都是板子转发回来的真实内容）。
 
 ### 网页仓库：`/cloud`（页面存在服务器上，断电不丢）
+
+列表右上角有个**刷新**按钮：`/cloud` 自己带 60 秒缓存（`CACHE_EPHEMERAL_S`），按钮只是把地址改成 `/cloud?r=<时间戳>`，让浏览器当成新 URL 去跟板子要最新列表——在板子上 `page_write` 完不用手动 Ctrl+F5。
+
 
 板子的 PSRAM 一掉电就清空，所以页面还有一个家：中继主机 `esp32.zuoqirun.top`
 （家里那台机器只有 IPv6，用 EdgeOne 兜双栈、Cloudflare 灰云 CNAME 指过去）。
