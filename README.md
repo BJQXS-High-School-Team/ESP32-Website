@@ -516,8 +516,19 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 板子这边一次只有 3 MB 槽、`firmware.bin` 现在约 1.2 MB，够用；`/api/ota` 会告诉你
   `slot_bytes` 和 `next_slot`。
 - 从旧分区表（`huge_app.csv`）过来必须先用 USB 烧一次，把分区表写进去。
-- 云端那份还需要 `/api/fw/latest?env=napt`、`/api/fw/result` 两个端点（中继主机那边
-  的 `esp32-pages` 服务）；没有它们时 `/ota` 的「从仓库拉」会回「仓库里还没有这个环境的固件」。
+- 云端那份还需要 `/api/fw/latest?env=napt`、`/api/fw/publish`、`/api/fw/latest`（`POST` 提升
+  / 回退指针）、`/api/fw/list`、`/api/fw/result` 几个端点（中继主机那边的 `esp32-pages` 服务）；
+  没有它们时 `/ota` 的「从仓库拉」会回「仓库里还没有这个环境的固件」。
+- 发布新固件用 `tools/publish_fw.py`（编译留在本地，服务器只做版本库 + latest 指针）：
+  ```powershell
+  python tools\publish_fw.py                     # 两个 env 都编、都传
+  python tools\publish_fw.py --env napt          # 只编传 NAPT 那一个
+  python tools\publish_fw.py --no-build          # 只传现成的 image
+  python tools\publish_fw.py --env napt --promote-only 20261202-89be7f2-napt
+  ```
+  它传的是 `.pio/build/<env>/firmware.bin`（app 镜像，约 1.3 MB），不是 8 MB 的整片 dump；
+  超过 3 MB 槽会被脚本和 `Update.begin()` 双重拒绝。版本号默认 `<日期>-<git 短哈希>-<env>`，
+  key 从 `include/Secrets.h` 的 `SECRET_BOARD_KEY` 读（或 `ESP32_BOARD_KEY` 环境变量）。
 
 ### 多个人一起用：第二条请求排队
 
