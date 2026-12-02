@@ -515,7 +515,14 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   `sha256`（服务器给的长度和哈希都对上才写）。
 - 板子这边一次只有 3 MB 槽、`firmware.bin` 现在约 1.2 MB，够用；`/api/ota` 会告诉你
   `slot_bytes` 和 `next_slot`。
+- **怎么知道跑的是哪一版**：`/api/ota` 的 `version` 来自镜像头（`git describe`），`build` 来自
+  `include/BuildStamp.h`——那是个生成文件，`tools/gen_build_stamp.py` 在每次编译前把它写成
+  `2026-12-02 23:21:26` 这种真实时间（`esp_app_desc_t` 和 `__DATE__` 在增量编译下都会停在
+  第一次链接的时刻，别信它们）。所以两块板子 OTA 之后，`/api/ota` 里的 `running` 槽和
+  `build` 行一定跟着一起变。
 - 从旧分区表（`huge_app.csv`）过来必须先用 USB 烧一次，把分区表写进去。
+- 实测：`POST /api/ota/pull` 板子自己去仓库拉 1204672 B，**160 s** 下完、sha256 对上、
+  写槽、重启进 `app1`（`uptime` 归零即换槽成功）。
 - 云端那份还需要 `/api/fw/latest?env=napt`、`/api/fw/publish`、`/api/fw/latest`（`POST` 提升
   / 回退指针）、`/api/fw/list`、`/api/fw/result` 几个端点（中继主机那边的 `esp32-pages` 服务）；
   没有它们时 `/ota` 的「从仓库拉」会回「仓库里还没有这个环境的固件」。
@@ -661,7 +668,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
 | `AI_AGENT_CONTEXT_BYTES` | 0 | transcript 上限；0 = 不限（它在 PSRAM 里，8 MB 够用） |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
-| `OTA_TIMEOUT_MS` | 120000 | 一次上传 / 一次仓库下载的整段预算（1.2 MB 实测 3.9 s 传完） |
+| `OTA_TIMEOUT_MS` / `OTA_IDLE_MS` | 900000 / 25000 | 一次上传或一次仓库下载的总预算与「多久没新字节算断线」。经 EdgeOne 实测 1.2 MB 要 160 s（约 7.5 KB/s），旧的 120 s 总预算会把下载掐在一半 |
 | `OTA_FW_PATH` | `/api/fw/latest` | 仓库里「最新固件」的查询路径，`?env=` 由编译宏决定 |
 | `OTA_FW_ENV` | `napt` / `n16r8` | 自动按 `IFLYTEK_IDF_APP` 选：两个 env 的固件不能混装 |
 | `CACHE_PAGE_S` | 2592000（30 天） | 外壳页面的 `Cache-Control: max-age`；0 就退回全 `no-store` |

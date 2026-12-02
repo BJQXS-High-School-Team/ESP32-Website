@@ -14,6 +14,7 @@
 #include "NaptState.h"
 #include "PortalCerts.h"
 #include "AgentPage.h"
+#include "AgentSession.h"
 #include "OtaPage.h"
 #include "Ota.h"
 #include "Cloud.h"
@@ -378,6 +379,32 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/ota") {
     out.body = OtaPage::html();
     cacheFor(out, CACHE_EPHEMERAL_S);
+    return;
+  }
+  if (path == "/api/agent/state") {
+    // Served before routing on the HTTP portal; this copy keeps the TLS side
+    // consistent, so a page opened over https can still read the transcript.
+    out.body = AgentSession::stateJson();
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+  if (path == "/api/ota") {
+    // GET is harmless from either portal (the HTTP side serves it too, before
+    // routing, so this copy is what :443 answers). Uploads only work over the
+    // plain-HTTP portal because that handler streams the body straight into
+    // Update: the TLS side caps request bodies at a few hundred bytes.
+    if (strcmp(method.c_str(), "POST") != 0) {
+      out.body = Ota::statusJson();
+      out.contentType = "application/json; charset=utf-8";
+      out.extraHeader = "Cache-Control: no-store\r\n";
+      return;
+    }
+    out.code = 405;
+    out.reason = "Method Not Allowed";
+    out.contentType = "application/json";
+    out.body = F("{\"ok\":false,\"message\":\"固件上传请走 http://www.iflytek.com/api/ota（不加密那条）\"}");
+    out.extraHeader = "Cache-Control: no-store\r\n";
     return;
   }
   if (path == "/api/ota/pull") {

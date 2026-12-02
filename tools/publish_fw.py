@@ -38,6 +38,9 @@ SECRETS = ROOT / "include" / "Secrets.h"
 DEFAULT_HOST = "https://esp32.zuoqirun.top"
 SLOT_BYTES = 3 * 1024 * 1024  # app0/app1 in partitions_ota.csv
 
+# The relay speaks in short env names; PlatformIO needs the full ones.
+PIO_ENV = {"napt": "esp32-s3-napt", "n16r8": "esp32-s3-n16r8"}
+
 
 def relay_host() -> str:
     return os.environ.get("ESP32_RELAY_HOST", DEFAULT_HOST).rstrip("/")
@@ -74,14 +77,14 @@ def pio_exe() -> str:
 
 
 def build(env: str) -> pathlib.Path:
-    print(f"[build] {env} …")
+    print(f"[build] {env} ...")
     started = time.time()
-    proc = subprocess.run([pio_exe(), "run", "-e", env], cwd=ROOT, text=True,
+    proc = subprocess.run([pio_exe(), "run", "-e", PIO_ENV[env]], cwd=ROOT, text=True,
                           capture_output=True)
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout[-4000:] + proc.stderr[-2000:])
         sys.exit(f"[build] {env} failed")
-    image = ROOT / ".pio" / "build" / env / "firmware.bin"
+    image = ROOT / ".pio" / "build" / PIO_ENV[env] / "firmware.bin"
     if not image.exists():
         sys.exit(f"[build] {env}: no image at {image}")
     print(f"[build] {env}: {image.stat().st_size} B in {time.time() - started:.1f}s")
@@ -89,7 +92,7 @@ def build(env: str) -> pathlib.Path:
 
 
 def image_for(env: str, do_build: bool) -> pathlib.Path:
-    image = ROOT / ".pio" / "build" / env / "firmware.bin"
+    image = ROOT / ".pio" / "build" / PIO_ENV[env] / "firmware.bin"
     if do_build or not image.exists():
         return build(env)
     print(f"[publish] {env}: reusing {image} ({image.stat().st_size} B)")
@@ -103,7 +106,7 @@ def post(url: str, data: bytes, key: str, headers: dict[str, str]) -> tuple[int,
     for name, value in headers.items():
         req.add_header(name, value)
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=300) as resp:
             body = resp.read()
             return resp.status, json.loads(body.decode("utf-8") or "{}")
     except urllib.error.HTTPError as err:
@@ -168,7 +171,7 @@ def main() -> None:
     for env in envs:
         image = image_for(env, not args.no_build)
         publish(env, image, base, key)
-    print("\n板子上让它自己拉：POST /api/ota/pull（或者 /ota 页点「从仓库拉」）")
+    print("\nboard side: POST /api/ota/pull, or the /ota page button")
 
 
 if __name__ == "__main__":

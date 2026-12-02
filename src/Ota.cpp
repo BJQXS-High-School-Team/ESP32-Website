@@ -7,6 +7,7 @@
 #include <mbedtls/sha256.h>
 
 #include "Config.h"
+#include "BuildStamp.h"
 
 #if __has_include("Secrets.h")
 #include "Secrets.h"
@@ -64,18 +65,24 @@ bool readLine(WiFiClient* client, String& line, uint32_t deadline) {
   return false;
 }
 
-bool readFully(WiFiClient* client, uint8_t* buf, size_t want, uint32_t deadline) {
+bool readFully(WiFiClient* client, uint8_t* buf, size_t want, uint32_t deadline, uint32_t idleMs) {
   size_t got = 0;
-  while (got < want && millis() < deadline) {
-    const int n = client->read(buf + got, want - got);
-    if (n > 0) {
-      got += static_cast<size_t>(n);
-      continue;
+  uint32_t lastProgress = millis();
+  while (got < want) {
+    if (client->available()) {
+      const int n = client->read(buf + got, want - got);
+      if (n > 0) {
+        got += static_cast<size_t>(n);
+        lastProgress = millis();
+        continue;
+      }
     }
-    if (!client->connected()) return false;
-    delay(1);
+    if (millis() >= deadline) return false;
+    if (!client->connected() && client->available() == 0) return false;
+    if (millis() - lastProgress >= idleMs) return false;
+    delay(2);
   }
-  return got == want;
+  return true;
 }
 
 }  // namespace
@@ -110,7 +117,7 @@ String statusJson() {
   out += String(static_cast<unsigned>(next != nullptr ? next->size : 0));
   out += F(",\"free_heap\":");
   out += String(ESP.getFreeHeap());
-  out += F(",\"build\":\"" __DATE__ " " __TIME__ "\"}");
+  out += F(",\"build\":\"" BUILD_STAMP "\"}");
   return out;
 }
 
@@ -203,7 +210,7 @@ bool pullUrl(const String& url, const String& expectSha, String& err, size_t& wr
     err = String("cannot reach ") + authority;
     return false;
   }
-  client->setTimeout(5);
+  client->setTimeout(500);
 
   const uint32_t deadline = millis() + OTA_TIMEOUT_MS;
   String req;
@@ -286,7 +293,7 @@ bool pullUrl(const String& url, const String& expectSha, String& err, size_t& wr
   bool ok = true;
   while (written < declared) {
     const size_t want = declared - written < sizeof(buf) ? declared - written : sizeof(buf);
-    if (!readFully(client, buf, want, deadline)) {
+    if (!readFully(client, buf, want, deadline, OTA_IDLE_MS)) {
       err = "download stalled";
       ok = false;
       break;

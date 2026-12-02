@@ -325,7 +325,11 @@
 // Firmware updates travel either as a browser upload to POST /api/ota or as a
 // pull from the relay host (GET /api/fw/latest). The image is streamed into the
 // idle 3 MB slot, so nothing here scales with its size.
-#define OTA_TIMEOUT_MS 120000
+#define OTA_TIMEOUT_MS 900000
+// Reading the image happens at whatever the uplink gives us: through the relay
+// and EdgeOne a 1.2 MB pull measured 6-10 KB/s, so the old 120 s cap killed it
+// halfway. OTA_IDLE_MS is what actually catches a dead connection.
+#define OTA_IDLE_MS 25000
 #define OTA_FW_PATH "/api/fw/latest"
 // The relay keeps one firmware per build flavour; the two envs must not
 // overwrite each other, so the name is derived from the build.
