@@ -84,10 +84,12 @@ GOAL §23 的目标结构不要求在第一天全部落地。迁移节奏：
 ### L1 驱动
 
 - `WifiAp`（原 `NetManager`）：S3 原生 AP + STA。保留 `scanJson/sta*/ap*` 接口，去掉 TFT 相关耦合，把"上行选择"从它里面剥离给 L2 的 `UpstreamRouter`。
-- `C5Link`（新）：SDIO host 侧。基于 IDF `esp_serial_slave_link` 的 ESP32 目标实现 + 自有帧层。
-  - 状态机：`IDLE → PROBING → HANDSHAKING → READY → DEGRADED → DEAD`。
+- `C5Link`（**1.3 已实现链接层，数据面待 1.4**）：SDIO host 侧。基于 IDF `esp_serial_slave_link`（ESSL）的 SDIO 后端 + 自有帧层（`protocol/`）。
+  - 代码分两层，**策略与传输分离**，见 §3.6：`protocol/c5link_core.c` 是纯 C 的状态机（探测、握手、心跳、降级、退避、复位触发），`src/C5Link.cpp` 只搬字节和拉引脚。
+  - 状态机：`IDLE → PROBING → HANDSHAKING → READY → DEGRADED → DEAD`（时序契约见 §3.6）。
   - 对外只暴露**消息**：`send(msg_type, payload, len, seq)`、`onFrame(cb)`、`stats()`。**任何上层模块不得直接触碰 SDIO 寄存器**（GOAL §4.4）。
-  - 发送侧 16 个 slot + 接收侧 24 帧队列（C5 侧已按此实数写好），信用式流控：`CREDIT` 字段随 `ACK` 回传。
+  - 发送侧 16 个 slot + 接收侧 24 帧队列（C5 侧已按此实数写好，见 `firmware/c5/main/sdio_link.c` 的 `LINK_TX_SLOTS` / `LINK_RX_QUEUE_LEN`），信用式流控：`CREDIT` 字段随 `ACK` 回传。**`CREDIT` 属于协议 v2，尚未实现**；当前已实现的流控只有 `PROTO_CTRL_RESERVED_SLOTS`（见 `protocol/proto.h`）与 C5 侧的定长发送队列。
+  - 消费方目前是 `taskNet`（20 ms 轮询一次，见 §4），`C5Link` 不自建任务。
 - `IpNetifOverSdio`（新）：把一个 lwIP `netif`（`NETIF_FLAG_LINK_UP`、MTU 1500、output 回调把包切成 ≤1024 B 的 `PROTO_MSG_DATA` 分片）挂到 C5Link 上。C5 侧 lwIP 收到后按 dst 走 NAPT 出 WAN。
 
 ### L2 服务
@@ -175,6 +177,63 @@ data: {"t":"text","v":"…","run":"r-42"}
 | (spare) | — | 0xF80000 | 0x080000 (512 K) | 预留给第二个 coredump 或 A/B 配置备份 |
 
 对齐检查：app 分区均 64 KB 对齐；总量 `0x1000000` = 16 MB。**不照抄 GOAL §13.2 的"约 4+4+7+1"，而是给出可烧的具体值**——但要用实测固件尺寸再确认一次 4 MB 是否过宽（若 Phase 3 后固件仍 <2.4 MB，可考虑 3 MB 槽、给 LittleFS 9 MB）。
+
+### 3.6 SDIO 链路的实现（1.3 落地，这一节记录的是代码，不是计划）
+
+§3.4 定义线格式，这一节定义**谁负责哪一半、按什么时序动作**。链路本身已随 commit `2464bb3` 落地；数据面（`PROTO_MSG_DATA` 真正转发 IP）不在其中，仍是 Phase 1.4。
+
+**策略与传输分离。** 链路里真正难的不是读写 SDMMC 寄存器，而是状态机：什么时候探测、什么时候放弃、退避多久、"对方芯片死了"和"线束在抖"怎么区分。这些都是策略，策略可以在 PC 上用假时钟和假传输在毫秒内跑完三个月的病态场景，在两块板子加示波器上则几乎不可能复现。所以：
+
+| 文件 | 职责 | 依赖 | 规模 |
+|---|---|---|---|
+| `protocol/c5link_core.{h,c}` | 全部策略：探测、带版本校验的握手、心跳与 RTT、降级判定、指数退避、复位触发、计数器 | **无 Arduino、无 ESP-IDF**，只用 `stdint.h`/`string.h` 与 `proto_codec` | 152 + 343 行 |
+| `src/C5Link.cpp` | 只做传输：SDMMC host（4-bit，40 MHz）、ESSL 包边界、GPIO42 复位脉冲、把事件转给上层 | Arduino + IDF `sdmmc`/`gpio` + `vendor/essl` | 360 行 |
+
+接口是函数指针表 `c5link_ops_t`（`send` / `reset` / `on_state` / `on_event` + `ctx`），所以 PC 测试可以在不链接任何固件的情况下伪造整块 C5。`include/C5Link.h` 里两者都藏在一个 `void*` 后面，只问"上行通不通"的翻译单元不会被迫拖进 SDMMC 头文件。
+
+**时序契约**（`protocol/c5link_core.h` 是唯一定义处，适配层和测试都不许另写一份）：
+
+| 宏 | 值 | 含义 |
+|---|---|---|
+| `C5LINK_HEARTBEAT_MS` | 500 | READY 状态下的心跳周期 |
+| `C5LINK_HEARTBEAT_GAP_MS` | 1500 | 3 个心跳周期收不到任何东西 → 判降级 |
+| `C5LINK_PROBE_TIMEOUT_MS` | 2000 | HELLO 无人应答的上限；DEGRADED 停留同样时长后拉复位 |
+| `C5LINK_BACKOFF_MIN_MS` | 1000 | 退避起点 |
+| `C5LINK_BACKOFF_MAX_MS` | 60000 | 退避上限（1→2→4→…→60 s） |
+| `C5LINK_BAD_FRAME_LIMIT` | 32 | 连续 32 帧解不出来 → 判为半连接总线 → 复位 + 退避 |
+
+状态迁移按代码逐条：
+
+- `IDLE` → 到点即发 HELLO 进 `PROBING`。C5 回 `ACK` 后核对 `proto_ack_t.status`，通过则 `READY` 并把退避清零、`backoffs` 归零。
+- `PROBING` → 2 s 内无应答，**先拉一次复位线**再退避。顺序有讲究：芯片可能只是启动到了错误模式，复位比重新探测更可能救回来；而且"只探测不复位"会让一个死透的芯片被永远礼貌地轮询下去。
+- `READY` → 每 500 ms 在**本端没有更晚的发送**时发一个心跳（带 `proto_ack_t` 载荷、序号进 8 槽环形表用于算 RTT），1.5 s 内一帧都没收到转 `DEGRADED`。注意这里量的是 `last_tx_ms` 与 `last_rx_ms`，不是"心跳定时器"：任何出站/入站流量都会自然推迟心跳，链路闲下来时才靠心跳保活。降级不立即复位：先给一次机会，因为这个状态最常见的成因是 C5 自己重启了。
+- `DEGRADED` → 2 s 内仍未恢复才复位 + 退避。**版本不匹配也停在这里，但永不离开**（见下）。
+- `DEAD` → 退避到期回到 `IDLE` 重新探测。
+- `HANDSHAKING` → C5 主动发 `RESET_NOTICE`（它重启了）时进入，本端此前缓存的凭据/IP 全部作废，必须重新协商；1.5 s 内没走完就重新探测。
+
+**退避只在握手成功时归零，不在单次心跳成功时归零。** 这是整套状态机里最容易写错的一条：如果心跳一回来就清零退避，两块陷入"复位—启动—再复位"循环的板子会以完全相同的节奏互相等待、同时重试、再次相撞，永远撞在同一相位上。只有把"完整握手成功"作为清零条件，节奏才会散开。代码里这一条写在 `enter_backoff()` 与 `PROTO_MSG_ACK` 分支的两处注释上，测试 `test_probe_timeout_resets_and_backs_off` 覆盖。
+
+**版本协商与 DEGRADED 的语义。** HELLO 的应答里 `proto_ack_t.status` 若不是 `PROTO_OK`，链接直接进 `DEGRADED` 并**停在那里**。理由是不能靠重试解决：线格式不一致是两边的代码决定的，复位 C5 一万次也还是同一份固件、同一个 `PROTO_VERSION`。此时正确行为是**保持链路活着、把原因报出来**（`peerVersion()` / `versionOk()` 供状态面读取），而不是让协处理器无限重启。这一点与 §5 的"协议版本不匹配 → DEGRADED，拒绝数据面，不自动升级"是同一条规则的两个落点。§3.4 描述的 `min_ver/max_ver` 交集协商尚未实现，当前只有单字节 `detail & 0xFF` 携带对端版本。
+
+**为什么 ESSL 后端是 vendored 的。** 两块可用的成品在这块板子上都用不了：Arduino 包的 `libesp_serial_slave_link.a` 里 `essl_sdio.c.obj` 是**空**的（55 KB 调试信息、零字节 `.text`），`essl_sdio_init_dev/send_packet/get_packet` 三个符号根本不存在；ESP-IDF 4.4.7 则把整个 `essl_sdio.c` 包在 `#if SOC_SDIO_SLAVE_SUPPORTED` 里，而 S3 只有 `SOC_SDMMC_HOST_SUPPORTED`（它是 host，永远不会有 slave 宏）。所以 SDIO 后端只能从源码编。来源、唯一一处 `PRIx8 → x` 的可移植性补丁、以及两套 env 各自怎么找到这份副本（napt env **不能**把路径放进 `-I`，否则 PlatformIO 会把 build_flags 也套到 IDF 自带的 4.4.7 组件上并把它编崩）都记在 `vendor/README.md`，不在这里重复。
+
+**引脚。** C5 的 SDIO slave 焊盘是硅片固定的（`components/soc/esp32c5/include/soc/sdio_slave_pins.h`：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13），S3 侧只能迁就，这是链路里唯一不可协商的部分：
+
+| 信号 | S3 | 宏 | 说明 |
+|---|---|---|---|
+| CLK | GPIO14 | `PIN_SDIO_CLK` | |
+| CMD | GPIO15 | `PIN_SDIO_CMD` | |
+| D0 | GPIO2 | `PIN_SDIO_D0` | |
+| D1 | GPIO4 | `PIN_SDIO_D1` | |
+| D2 | GPIO12 | `PIN_SDIO_D2` | |
+| D3 | GPIO13 | `PIN_SDIO_D3` | |
+| C5 EN (RESET) | GPIO42 | `PIN_C5_RESET` | 高有效；负值表示未接复位线 |
+
+这七个脚正是 V2.0 去掉 TFT 与其触摸控制器后腾出来的，这也是 1.1 必须先做的原因（GOAL §3）。复位时序：拉低 20 ms（`kResetHoldMs`，够 C5 的复位监控看到）→ 释放 → 等 1200 ms（`kBootWaitMs`，bootloader 跑完）→ 再开始 SDIO 事务。上电时 S3 先把 C5 按在复位里，等 SDMMC host 建好才释放，否则 C5 会往一条没人采样的总线上自我介绍。GPIO42 未接（`PIN_C5_RESET < 0`）时状态机照常工作，只是死掉的协处理器只能靠断电恢复——这一点在代码里是显式分支，不是遗漏。
+
+**传输侧的三个常数。** 40 MHz（`kSdioFreqKhz`）是 SDIO high-speed 的天花板，也是 C5 侧声明的速度；再往上要按板子和线长逐条调，所以 Phase 1.8 的时钟扫描从这里开始而不是从更高的值假设。`kSendWaitMs` 100 ms 是有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
+
+**接收顺序不是随意的。** `poll()` 先把 C5 排队的包全部取空（最多 16 轮），再调一次 `c5link_tick()`。反过来的话，一个躺在队列里没读的心跳应答会白白把一条健康的链路推进 `DEGRADED`。
 
 ---
 

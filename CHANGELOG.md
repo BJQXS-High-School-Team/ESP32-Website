@@ -73,7 +73,34 @@
 
 ### 已知问题 / 阻塞（更新）
 - `coproc_main.c` 里 `PROTO_MSG_DATA` 仍回 `PROTO_ERR_UNSUPPORTED`，IP 转发未实现（Phase 1.4）。
-- S3 侧完全没有 SDIO host 代码（`C5Link` 尚未编写，Phase 1.3）。
-- C5 镜像尚未上板烧录验证；当前 `--flash_size` 按 2 MB 传，要和 S3 的 16 MB 方案一起定。
+- S3 侧链路层已落地（见下一节 1.3），但**至今没有任何硬件被接上**：C5 镜像尚未上板烧录验证，SDIO 总线一次都没有真实跑过。
+- C5 镜像的 `--flash_size` 目前按 2 MB 传，要和 S3 的 16 MB 方案一起定。
 - 目标设备（Blackmi PAD）不支持 IndexedDB / BroadcastChannel / OffscreenCanvas / 剪贴板 / 摄像头 / 麦克风，触摸仅 2 点 → GOAL §13.3 的浏览器 IndexedDB 层需按 `ARCHITECTURE.md` §7 改方案。
 - `README.md` 里"38% / 1.2 MB"一类过期的尺寸描述已在 1.1 一并改成实测值。
+
+## 未发布 — V2.0 Phase 1.3（S3 侧 C5 链路层）
+
+### 变更（1.3，commit `2464bb3`）
+- `protocol/c5link_core.{h,c}`（新增，152 + 343 行）：链路**全部策略**，纯 C，不依赖 Arduino、不依赖 ESP-IDF，PC 上可编可跑。探测、带版本校验的握手、500 ms 心跳与 RTT、1.5 s 静默判降级、1 s→60 s 指数退避、连续 32 帧解码失败判半连接总线、复位触发、以及按 wire 形状导出的计数器。
+- `src/C5Link.cpp` + `include/C5Link.h`（新增，360 + 161 行）：只有**传输**。SDMMC host 4-bit @ 40 MHz、ESSL SDIO 包边界、GPIO42 复位脉冲（拉低 20 ms、释放后等 1200 ms bootloader）、`poll()` 先排空接收队列再推进状态机。`begin()` 失败不是静默无操作：返回 `kHostInitFailed/kCardInitFailed/kEsslInitFailed` 之一并每 5 s 重试，所以没装 C5 的板子照样启动。
+- `vendor/essl/`（新增 8 个文件）：ESSL SDIO **host** 驱动，来自 IDF v5.5.5 测试应用目录。必须 vendored 的理由：Arduino 包里的 `libesp_serial_slave_link.a` 其 `essl_sdio.c.obj` 是空的（55 KB 调试信息、零字节 `.text`），而 IDF 4.4.7 把整个 `essl_sdio.c` 包在 `#if SOC_SDIO_SLAVE_SUPPORTED` 里，S3 只有 `SOC_SDMMC_HOST_SUPPORTED`。来源、唯一一处本地补丁（`PRIx8 → x`）与两套 env 的接入方式记在 `vendor/README.md`。
+- `platformio.ini` + `src/CMakeLists.txt`：`protocol/` 的两个 `.c` 与 `vendor/essl/` 的三个 `.c` 进入两套 env；napt env 由 `src/CMakeLists.txt` 承接（不能走 `-I`，PlatformIO 会把 build_flags 套到 IDF 自带组件上并编崩）。
+- `src/main.cpp`：`C5Link::instance().begin(&gLog)` 在 setup 里、开店面前调用（失败要落在浏览器能读到的抓包环里，而不是没人接的串口）；`taskNet` 改为 20 ms 轮询 `C5Link::poll()`，原 250 ms 的射频例程保留原节奏。
+- `include/Config.h`：`C5LINK_ENABLED` / `C5LINK_TASK_CORE` / `C5LINK_TASK_STACK` / `C5LINK_TASK_PRIO` / `C5LINK_POLL_MS`。开关与引脚表分开，是为了让没装协处理器的板子照常启动。
+- `tests/host/c5link_core_test.cpp`（新增，475 行，12 个用例）：假时钟 + 假传输。覆盖握手、版本不匹配停在 DEGRADED、探测超时拉复位并退避、心跳与降级、应答 C5 发起的心跳、坏帧触发退避、4 字节填充裁剪、数据与 ACK 事件透传、命令的 READY 门控、主动重启后重新协商、计数器、C5 重启通知后重协商。`tests/host/run_tests.bat` 增加 `link` 选择子。
+
+### 实测记录（1.3 之后）
+| env | flash | RAM |
+|---|---|---|
+| `esp32-s3-n16r8` | 1,819,781 B / 3,145,728 (57.8%) | 133,856 B / 327,680 (40.8%) |
+| `esp32-s3-napt` | 1,741,025 B / 3,145,728 (55.3%) | 123,052 B / 327,680 (37.6%) |
+
+相对 1.1：n16r8 **+23,384 B flash / +1,456 B RAM**，napt **+24,620 B / +1,440 B**（都在 3% 以内，但按本文件开头的规定照样记账）。
+主机侧 `cmd /c "tests\host\run_tests.bat"` → 4 套全 PASS（`proto_codec`、`proto_stream`、`c5link_core`、TLS ClientHello 解析）。
+
+### 未验证（1.3 只做到链路层，且没有实物）
+- **没有任何硬件被接上。** 上述 12 个用例证明的是状态机对"假 C5"的行为，不是 SDIO 电气层的行为；`sdmmc_card_init()` 与 `essl_sdio_init_dev()` 在真实总线上能否成功，一次都没跑过。
+- 真实 HELLO 交换、双向 1 Hz 心跳连续 30 min 无丢帧（1.3 自己的验收条件）→ 未通过，留给 1.4 与实物一起做。
+- 三射频 1 小时长跑（1.5）、C5 掉线回落（1.6）、GPIO42 连续 20 次复位（1.7）、SDIO 时钟档位扫描（1.8）→ 均未开始。
+- 40 MHz 是 SDIO high-speed 的天花板，也是 C5 侧声明的速度；它不是本板实测出来的最优值。
+- 协议 v2 的 `CREDIT` 流控与 `DATA_FRAG` 分片尚未实现；当前只有 `PROTO_CTRL_RESERVED_SLOTS` 与 C5 侧定长发送队列。

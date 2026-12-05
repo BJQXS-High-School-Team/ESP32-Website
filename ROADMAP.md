@@ -33,7 +33,7 @@
 
 ---
 
-## Phase 1 — 双 SoC 基础  `[~] 1.1 完成，1.2 编译通过`
+## Phase 1 — 双 SoC 基础  `[~] 1.1–1.3 完成（1.3 仅链路层，待实物）`
 
 目标：S3 与 C5 能各自独立编译、上电互通、C5 提供一条可用的 5 GHz 上行。
 
@@ -41,14 +41,26 @@
 |---|---|---|---|
 | 1.1 | 移除 TFT/触摸 | **完成**（commit `8533262`）：`lib_deps` 去 3 个显示库；`TftUi/TouchInput` 四个文件删除；`AgentTools::begin(log,net)` 无 TftUi 参数；两套 env 构建通过 —— n16r8 flash 1,796,397 B / RAM 132,400 B、napt 1,716,405 B / 121,612 B（对比 1,879,713/163,840 与 1,794,629/153,028：−83,316/−31,440 与 −78,224/−31,416）；`screen_text` 换成 `agent_note`（写进抓包环），工具目录仍能解析 | 无 |
 | 1.2 | C5 独立工程可编译 | **编译通过**：`cmake -S firmware/c5 -B firmware/c5/build -G Ninja -DIDF_TARGET=esp32c5` + `cmake --build` → `esp32c5_coproc.bin` 910,864 B（app 分区 41% 空闲）、bootloader 0x5670 B；`proto_codec.h` 的尺寸断言（ack 4 / state 44 / scan 42 / connect 104 / ipinfo 20 / stats 32）全部通过。**待办**：烧录验证，并把当前按 2 MB 假定的 `--flash_size` 并进 S3 的 16 MB 分区方案 | 0.5 |
-| 1.3 | SDIO 链路握手 | S3 侧 `C5Link` 与 C5 侧 `sdio_slave` 完成 HELLO 交换，双向 heartbeat 1 Hz 连续 30 min 无丢帧 | 1.2 |
-| 1.4 | 数据面（IP over SDIO） | 在 S3 上 `ping` 经 C5 出网成功；`iperf`/自建压测记录吞吐与延迟（**实测**，不用估算） | 1.3 |
+| 1.3 | SDIO 链路握手 | **链路层完成**（commit `2464bb3`），**实物握手未验证**。S3 侧 `protocol/c5link_core.c` 的状态机 + `src/C5Link.cpp` 的 SDMMC host 已就位，PC 侧 12 个用例覆盖握手/版本不匹配/探测超时/心跳降级/坏帧/填充裁剪/命令门控/重启重协商。两套 env 构建通过：n16r8 flash **1,819,781 B (57.8%)** / RAM **133,856 B (40.8%)**、napt flash **1,741,025 B (55.3%)** / RAM **123,052 B (37.6%)**。**尚未有实物接线**，因此"HELLO 交换 + 双向 heartbeat 1 Hz 连续 30 min 无丢帧"这条验收**没有**通过，随 1.4–1.8 一起等板子 | 1.2 |
+| 1.4 | 数据面（IP over SDIO） | 在 S3 上 `ping` 经 C5 出网成功；`iperf`/自建压测记录吞吐与延迟（**实测**，不用估算）；另需真实 HELLO 交换与 1 Hz 双向心跳 30 min 无丢帧（**1.3 留下的实物验收**） | 1.3 |
 | 1.5 | 双独立射频验证 | 同时：S3 AP 服务本机网页 + S3 STA 连 2.4 GHz + C5 STA 连 5 GHz，三条路径互不干扰；记录 RSSI/信道/丢包 | 1.4 |
 | 1.6 | 网络抽象 `UpstreamRouter` | 按域名/端口选择出口；C5 掉线自动回落 S3 STA 并在 60 s 内恢复 | 1.5 |
 | 1.7 | C5 复位与自愈 | GPIO42 硬件复位后链路在 5 s 内回到 READY；连续 20 次复位无卡死 | 1.3 |
 | 1.8 | 性能基准 | SDIO 4-bit 多个时钟档位下的吞吐/延迟表（真实数字） | 1.4 |
 
 **退出条件**：设备在"AP 服务 + 2.4 GHz STA + 5 GHz STA 经 C5"三路并发下稳定运行 1 小时，`/api/monitor` 能看到 C5 链路统计。
+
+**1.3 的边界（必须写清楚，否则下一个人会把"编译通过 + PC 单测通过"读成"链路通了"）**：
+
+已做的是**代码**。策略在 `protocol/c5link_core.c`（纯 C，152 + 343 行，无 Arduino、无 IDF），传输在 `src/C5Link.cpp`（360 行，SDMMC host 4-bit @ 40 MHz、ESSL SDIO、GPIO42 20 ms 复位脉冲、`poll()` 先排空接收队列再推进状态机）。时序契约（500 ms 心跳 / 1500 ms 判降级 / 2000 ms 探测与降级超时 / 1000 ms 起退避、翻倍至 60000 ms）定义在 `protocol/c5link_core.h`，没有第二份拷贝。PC 侧 `tests/host/c5link_core_test.cpp` 用假时钟与假传输跑 12 个用例，`tests\host\run_tests.bat` 四套全绿。
+
+**没有**做、也不能写进任何"已验证"栏的，全部需要实物：
+
+- 与一颗**真正运行**的 C5 完成 HELLO 交换——至今没有任何硬件被接上这块 S3。上面 12 个用例证明的是状态机对"假 C5"的行为，不是 SDIO 电气层的行为。
+- 1.5 的三射频 1 小时长跑；1.6 的 C5 掉线回落；1.7 的 GPIO42 连续 20 次复位；1.8 的时钟档位扫描。这四项都依赖 1.4 先有数据面。
+- 因此 1.4–1.8 一个都没开始，阶段退出条件也未评估。
+
+唯一可以当作"实测"读的数字是两套 env 的 flash/RAM 占用，以及主机侧测试的通过行数；其余一律是代码审阅结论。
 
 ---
 
@@ -114,4 +126,6 @@
 1. ~~提交 Phase 0 产出（0.8）~~ → `4418123`。
 2. ~~Phase 1.1 移除 TFT~~ → `8533262`。
 3. ~~Phase 1.2 让 C5 工程真正编译通过~~ → 910,864 B 的 bin，见 `firmware/c5/README.md`。
-4. **下一步**：Phase 1.3 的 S3 侧 `C5Link`（SDMMC host + 帧层，状态机先用 `tests/host` 里同一份 codec 在 PC 上跑通），以及 Phase 2.1 的分区表 + LittleFS（可先在 n16r8 上验证，不依赖 C5）。
+4. ~~Phase 1.3 S3 侧 `C5Link`（SDMMC host + 帧层，状态机用 `tests/host` 里同一份 codec 在 PC 上跑通）~~ → `2464bb3`；剩下的是需要实物的那半。
+5. **下一步（不需要实物）**：Phase 2.1 的分区表 + LittleFS，可先在 n16r8 上验证；1.4 的数据面同样可以先写 S3 侧的 lwIP `netif` 与分片逻辑，用 PC 测试喂假包，等 App 分区与总线都稳定再一起上板。
+6. **下一步（需要实物）**：把 SDIO 12 线与 3.3V 接起来，按 1.4 → 1.5 → 1.6 → 1.7 → 1.8 的顺序把 1.3 留下的 HELLO/心跳验收补上；0.7 的接线表确认是这一步的前置。
