@@ -1,15 +1,15 @@
 # IFLYTEK TRACE · ESP32-S3 版「DNS 劫持 + 请求抓包」控制台
 
-把一块 ESP32-S3 + 2.8 寸 SPI 触摸屏做成一台**便携式中间人演示终端**：它开一个热点，把连上来的设备的所有 DNS 请求指回自己，接管 `443/80` 端口，一边在屏上实时滚出请求列表，一边用自签 CA 让浏览器把 `https://www.iflytek.com` 的请求交出来。
+把一块 ESP32-S3 做成一台**便携式中间人演示终端**：它开一个热点，把连上来的设备的所有 DNS 请求指回自己，接管 `443/80` 端口，实时记录每一条请求，并用自签 CA 让浏览器把 `https://www.iflytek.com` 的请求交出来。板子没有屏幕——所有画面都在客户端浏览器里（`/` 看板、`/api/log` 与 `/api/status`、`/ai` 对话、`/agent` 工具控制台）。
 
-- 硬件：ESP32-S3 N16R8（16 MB Flash / 8 MB PSRAM）+ 鸿讯 28005 2.8" 240×320 SPI TFT（ST7789V 或 ILI9341V 控制器 + FT6336U 电容触摸）
-- 烧录：只用板载原生 USB（D+/D-，ESP32-S3 GPIO19/GPIO20），无需 USB-TTL
-- 工程：PlatformIO / Arduino framework，`env:esp32-s3-n16r8`
-- 教程级细节：屏上实时列表 + 详情页 + 手势，网页面板同源
-- 板载网页：捕获面板 `/`（顶部导航直达聊天室、AI、配置）、设备配置页（`www.iflytek.com` / `/setup`）、局域网聊天室 `/chat`、AI 对话 `/ai`（Command Code 代理，SSE 流式）
+- 硬件：ESP32-S3 N16R8（16 MB Flash / 8 MB PSRAM）**无显示**；V2.0 起再挂一颗 **ESP32-C5** 当 Wi-Fi 协处理器（SDIO 4-bit，见 §2、`GOAL.md` §3）
+- 烧录：S3 只用板载原生 USB（D+/D-，GPIO19/GPIO20），无需 USB-TTL；C5 走它自己的 USB-Serial-JTAG
+- 工程：S3 = PlatformIO / Arduino framework（`env:esp32-s3-n16r8`、`env:esp32-s3-napt`）；C5 = 独立 ESP-IDF 5.5 工程 `firmware/c5`（见 `firmware/c5/README.md`）
+- 架构：`ARCHITECTURE.md`（双 SoC 分层、SDIO 线协议、数据契约）；阶段计划与验收 `ROADMAP.md`；旧代码资产盘点 `LEGACY_INVENTORY.md`
+- 板载网页：捕获面板 `/`（顶部导航直达聊天室、AI、配置）、设备配置页（`www.iflytek.com` / `/setup`）、局域网聊天室 `/chat`、AI 对话 `/ai`（SSE 流式）、板内 agent `/agent`、网页仓库 `/cloud`、街机厅 `/play`、在线升级 `/ota`
 - 不含任何密钥：仓库里没有 API key、没有私钥、没有别人的 SSID；证书在首次编译时本地生成（`certs/` 与 `include/PortalCerts.h` 已 gitignore），key 用 `/setup` 页写进板子或放进 `include/Secrets.h`
 
-![屏幕示意](docs/ui-preview.png)
+![配置页](docs/config-page.png)
 
 ---
 
@@ -20,38 +20,38 @@
 | DNS 查询（UDP 53） | ✅ 完整域名 | 通配应答，任何域名都指回 `192.168.4.1`，只记录 A 类真实查询 |
 | TLS ClientHello（TCP 443） | ✅ SNI / 版本 / 密码套件 / ALPN / JA3 | 握手第一包本来就是明文 |
 | DoT（TCP 853） | ✅ SNI / JA3 | 同样被中继放行，查询内容仍是密文 |
-| HTTPS 请求行、Host、User-Agent | ⚠️ 需在客户端装 CA | 屏上该行带 `*` 标记，表示已解密 |
+| HTTPS 请求行、Host、User-Agent | ⚠️ 需在客户端装 CA | 该行在 `/monitor` 里带 `*` 标记，表示已解密 |
 | HTTP 请求（TCP 80） | ✅ 完整 | 含热点的连通性探测，会 302 到面板 |
 | HTTP/3（QUIC，UDP 443） | ❌ | 固件不处理 UDP 443，浏览器会回落到 TCP |
 | 证书固定（pinning）的 App | ❌ | 会直接握手失败，只能在日志里看到失败 |
 | 装 CA 后的正文/表单内容 | ❌ | 只读第一行请求头，不做完整代理与内容解密 |
-| 其它网站的访问（放行） | ⚠️ 只看到目的地 | 默认 env：其余域名（含 `mail.`、`sso.` 等 iflytek 同名域）走 TCP 中继原样透传，屏上记一条绿色 `PASS`；`esp32-s3-napt` env：NAPT 直接路由，屏上只显示 `NAT`，看不到逐条目的地。两者都不解密内容 |
+| 其它网站的访问（放行） | ⚠️ 只看到目的地 | 默认 env：其余域名（含 `mail.`、`sso.` 等 iflytek 同名域）走 TCP 中继原样透传，日志里记一条绿色 `PASS`；`esp32-s3-napt` env：NAPT 直接路由，只显示 `NAT`，看不到逐条目的地。两者都不解密内容 |
 
 设计目标是**演示 DNS 劫持 + 请求可视化**：只有 `www.iflytek.com`（HTTP 与 HTTPS 都算）落到板子上被记录并回设备配置页（见 §6），同域的 `mail.` / `sso.` / apex 等名字照旧走真实服务器；访问板子自己的地址得到面板/配置/聊天/AI；**其余网站全部放行**，由板子按 Host/SNI 中继到真实服务器，见 §6「其它网站怎么办」。
 
 ## 2. 接线
 
-28005 模块与 ESP32-S3 的默认接线（可在 `include/Config.h` 改）：
+V2.0 的板子是**两颗 SoC**：S3 做全部业务（DNS 劫持、门户、AI、Web），C5 只当 Wi-Fi 协处理器（扫描 / 连上游 / 第二套射频，把 IPv4 包经 SDIO 塞给 S3）。S3 的 2.8" 屏和触摸已经在 V2.0 移除，那些引脚现在归 SDIO 用。
 
-| 模块引脚 | 功能 | ESP32-S3 |
-| --- | --- | --- |
-| VCC | 3.3V | 3V3 |
-| GND | 地 | GND |
-| CS | 片选 | GPIO10 |
-| RESET | 复位 | GPIO15 |
-| DC | 数据/命令 | GPIO14 |
-| SDI | MOSI | GPIO11 |
-| SCK | 时钟 | GPIO12 |
-| LED | 背光 | GPIO16（PWM 调光） |
-| SDO | MISO | GPIO13 |
-| T_CLK | 触摸 I²C SCL | GPIO9 |
-| T_SDI | 触摸 I²C SDA | GPIO8 |
-| T_CS | 触摸复位 | GPIO17 |
-| T_IRQ | 触摸中断 | GPIO18（固件用轮询，可不接） |
-| T_SDO | 触摸 MISO | 不接 |
+**S3 ↔ C5：SDIO 4-bit**（引脚是芯片固定的，不能在 `Config.h` 里改；依据 `GOAL.md` §3、IDF `components/soc/esp32c5/include/soc/sdio_slave_pins.h`）
 
-触摸芯片 FT6336U，7 位地址 `0x38`；屏幕按横屏 320×240 使用（`SCREEN_ROTATION 1`）。
-屏幕与触摸共用 3V3，SPI 时钟默认 40 MHz；飞线较长时先把 `TFT_SPI_HZ` 降到 20–27 MHz 再排查花屏。
+| 信号 | C5 侧（SDIO slave，固定） | S3 侧（SDMMC host，默认） | 说明 |
+| --- | --- | --- | --- |
+| CLK | GPIO9 | GPIO14 | 时钟，先跑 20 MHz 再往 40 MHz 试 |
+| CMD | GPIO10 | GPIO15 | 命令线 |
+| D0 | GPIO8 | GPIO2 | 数据 0 |
+| D1 | GPIO7 | GPIO4 | 数据 1 |
+| D2 | GPIO14 | GPIO12 | 数据 2 |
+| D3 | GPIO13 | GPIO13 | 数据 3 |
+| GND | GND | GND | 必须共地，飞线尽量短 |
+| EN / RST | EN | GPIO42 | S3 拉低即可硬件复位 C5（C5 死机时的最后手段） |
+
+- C5 的 SDIO 引脚是**芯片内部固定**的（`sdio_slave_pins.h`），改不了；S3 侧可以换，改 `Config.h` 的 `PIN_SDIO_*` 即可，但四根数据线必须是同一组 IO_MUX 直连引脚。
+- 上电顺序无所谓：S3 先起，`C5Link` 会一直探测；C5 起来后主动发 `HELLO`。
+- 线协议（magic `0xE5D1`、8 字节头、CRC-16/CCITT、1024 字节负载上限）见 `protocol/proto_codec.h`，PC 端单测在 `tests/host/`。
+- C5 的 Wi-Fi 天线要离 S3 的天线远一点（≥3 cm），两颗 2.4 GHz 射频同板时这是最容易踩的坑。
+
+**S3 自己的接口**：只有原生 USB（D+/D-，GPIO19/GPIO20），烧录与串口共用这一条，不需要 USB-TTL。
 
 ## 3. 编译与烧录
 
@@ -83,16 +83,15 @@ pio device monitor -b 115200
 - 板子插上后会出现一个 **USB-Serial/JTAG** 设备（VID:PID `303A:1001`），串口与烧录共用这一条 D+/D-。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
-- 想换 ILI9341 版本的 28005：把 `include/Config.h` 里的 `CAPTURE_PANEL` 改成 `PANEL_ILI9341` 重编。
-- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x10000/0x300000`、`app1 0x310000/0x300000`（A/B 两个 3 MB app 槽，`coredump` 挪到 `0x610000`）。当前固件 Flash 约 38%（1.2 MB / 3 MB 槽），RAM 47.5%。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
+- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x10000/0x300000`、`app1 0x310000/0x300000`（A/B 两个 3 MB app 槽，`coredump` 挪到 `0x610000`）。当前固件 Flash 57.1%（1 796 397 B / 3 MB 槽）、RAM 40.4%（132 400 B）；NAPT 版 54.6%（1 716 405 B）、37.1%（121 612 B）。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
 - 两块板子的固件不是同一份：`esp32-s3-napt` 的固件只认 `env=napt` 的包，`esp32-s3-n16r8` 的只认 `env=n16r8`（`OTA_FW_ENV` 按编译宏自动选），仓库那边两个 env 各存一个 `.bin`。
 
 ### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
 
 | env | framework | AP 下的客户端能否借板上网 | 除 `www.iflytek.com` 外的流量 |
 | --- | --- | --- | --- |
-| `esp32-s3-n16r8` | `arduino`（PlatformIO 预编译 IDF 库） | 不能：`liblwip.a` 里没开 `CONFIG_LWIP_IP_FORWARD` | 用户态 **TCP 中继**（`RelayGateway`），屏上记 `PASS` |
-| `esp32-s3-napt` | `arduino, espidf`（IDF **4.4.7** 从源码编 lwIP） | **能**：`CONFIG_LWIP_IP_FORWARD=y` + `CONFIG_LWIP_IPV4_NAPT=y` | 客户端按真实 IP **直连**，板子只做 NAT，屏上显示 `NAT` |
+| `esp32-s3-n16r8` | `arduino`（PlatformIO 预编译 IDF 库） | 不能：`liblwip.a` 里没开 `CONFIG_LWIP_IP_FORWARD` | 用户态 **TCP 中继**（`RelayGateway`），日志里记 `PASS` |
+| `esp32-s3-napt` | `arduino, espidf`（IDF **4.4.7** 从源码编 lwIP） | **能**：`CONFIG_LWIP_IP_FORWARD=y` + `CONFIG_LWIP_IPV4_NAPT=y` | 客户端按真实 IP **直连**，板子只做 NAT，`/monitor` 显示 `NAT` |
 
 ```powershell
 pio run -e esp32-s3-n16r8                    # 默认（Arduino，最稳）
@@ -101,7 +100,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 两套环境共用同一份 `src/`，差别只有 `include/Config.h` 里由 `CONFIG_LWIP_*` 推出来的 `CAPTURE_NAPT`：
 
-- `CAPTURE_NAPT=1` 时：DNS 只劫持 `www.iflytek.com`，其余名字原包转发给上游解析器并原样回吐（`src/CaptureDns.cpp` 的 `forward()`）；`main.cpp` 在 AP netif 上 `ip_napt_enable()`，屏上状态栏出现绿色 `NAT`，`/api/status` 的 `pass.napt` 变成 `true`。
+- `CAPTURE_NAPT=1` 时：DNS 只劫持 `www.iflytek.com`，其余名字原包转发给上游解析器并原样回吐（`src/CaptureDns.cpp` 的 `forward()`）；`main.cpp` 在 AP netif 上 `ip_napt_enable()`，日志里出现绿色 `NAT`，`/api/status` 的 `pass.napt` 变成 `true`。
 - `CAPTURE_NAPT=0`（默认 env）时：DNS 通配劫持全部 A 记录，非 `www.iflytek.com` 的流量走 TCP 中继（对端看到的是真证书）。
 
 踩过的坑，改 `sdkconfig.defaults` 时注意：
@@ -116,11 +115,11 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ## 4. 三分钟演示流程
 
-1. **上电**，屏幕出现 `IFLYTEK TRACE` 顶栏与四个统计块（DNS / TLS / HTTP / DOT）。
+1. **上电**，浏览器打开 `http://www.iflytek.com/` 看板，四个统计块（DNS / TLS / HTTP / DOT）与最新事件列表就在页面上。
 2. **连热点**：`IFLYTEK-DEMO` / 密码 `iflytek123`（2.4 GHz，最多 4 台）。
    - 热点 DHCP 下发的 DNS 就是 `192.168.4.1`，连上即生效；个别设备不认，手工把 DNS 设成 `192.168.4.1`。
 3. **在被测设备上打开** `https://www.iflytek.com`：
-   - 屏上立刻出现 `DNS www.iflytek.com`（命中劫持名单，域名显示为琥珀色）；
+   - 看板立刻出现 `DNS www.iflytek.com`（命中劫持名单，域名显示为琥珀色）；
    - 紧跟着一条 `TLS` 行：`sni=www.iflytek.com TLS1.2 ECDHE-...-AES128-GCM alpn=http/1.1 ja3=...`；
    - 浏览器随后报证书错误，因为用的是自签 CA。**这一步已经证明劫持成功**。
 4. （可选）**装 CA 看明文**：在被测设备上访问 `http://www.iflytek.com/ca.crt` 下载根证书并装成受信任的 CA：
@@ -129,84 +128,27 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
    - Windows：`certutil -addstore -f "ROOT" ca.crt`；
    - macOS：钥匙串访问 → 系统 → 导入 → 始终信任。
 
-   装完再打开 `https://www.iflytek.com`，浏览器会直接渲染**板子自己的设备配置页**（见 §6「设备配置页」），屏上同时多出一行带 `*` 的 `HTTP` 记录：`GET / (decrypted)`。演示结束把这张 CA 删掉即可。
+   装完再打开 `https://www.iflytek.com`，浏览器会直接渲染**板子自己的设备配置页**（见 §6「设备配置页」），看板上同时多出一行带 `*` 的 `HTTP` 记录：`GET / (decrypted)`。演示结束把这张 CA 删掉即可。
 5. **配网（可选）**：在这个配置页里扫描并填上家里路由器的 SSID/密码 → 保存，板子就会自己连上游 WiFi（AP 热点不掉），之后可以做 NTP 对时、也能用 AI 对话。
 6. **打开面板** `http://www.iflytek.com/` 可以看到同一份日志的网页版（3 秒自动刷新）。
-7. **聊天室**：`http://www.iflytek.com/chat`（只走 HTTP），手机和电脑各自打开就能互发消息，屏上看不到但日志里会有 `HTTP /chat`。
+7. **聊天室**：`http://www.iflytek.com/chat`（只走 HTTP），手机和电脑各自打开就能互发消息，日志里会有 `HTTP /chat`。
 8. **AI 对话**：`http://www.iflytek.com/ai`，先在第 5 步配好上游网络，选个模型直接问；回答是板子用 `WiFiClientSecure` 转发 Command Code 的 SSE 流回来的，`/ai?ask=用一句话介绍 ESP32-S3` 可以直接带问题打开。
-9. **放行验证**：在被测设备上打开**任意别的网站**（`https://example.com`、百度、学校官网都行）——能正常打开，屏上多一行绿色 `PASS`，状态栏 `PASS n` +1。原理与限制见 §6「其它网站怎么办」。
+9. **放行验证**：在被测设备上打开**任意别的网站**（`https://example.com`、百度、学校官网都行）——能正常打开，看板上多一行绿色 `PASS`，`/api/status` 的 `pass.sessions` +1。原理与限制见 §6「其它网站怎么办」。
 
-## 5. 屏幕界面与手势
+## 5. 无屏之后：界面在哪
 
-```
-┌──────────────────────────────────────────────┐
-│ IFLYTEK TRACE           AP 192.168.4.1       │ 24px 顶栏
-│ ALL  13/13                        T+01:23    │ 18px 状态行（过滤 / 计数 / 时钟）
-├──────────┬──────────┬──────────┬─────────────┤
-│ DNS   8  │ TLS   4  │ HTTP  1  │ DOT   0     │ 4 个统计块（可点）
-├──────────┴──────────┴──────────┴─────────────┤
-│ ▌www.iflytek.com            TLS     x2       │ 9 行，每行 15px
-│ ▌www.iflytek.com            HTTP*   -        │ 左色条=类型，*=已解密
-│ ▌xktptapi.changyan.com      TLS     -        │
-│ ▌github.com                 PASS    -        │ 绿色=已放行（中继到真实站点）
-│ ...                                          │
-├──────────────────────────────────────────────┤
-│ hold head=CAL   swipe=scroll    S1 X1 Y0     │ 页脚
-└──────────────────────────────────────────────┘
-```
+V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来那块 TFT 上画的四件事，现在各有落点：
 
-状态行在有放行流量时会多出 `PASS n` 计数器（绿色）；编 `esp32-s3-napt` 时这个位置改成绿色的 **`NAT`**（表示 AP 已经在做真路由，不再逐条中继）。详情页 `kind/route` 一行会写 `hijack`（落到板子的 iflytek）、`relay`（放行）或 `local`（本机页面）。
-
-手势（FT6336U 轮询，阈值见 `Config.h`）：
-
-| 操作 | 效果 |
+| 原来在屏上 | 现在在哪 |
 | --- | --- |
-| 点列表行 | 打开详情页（域名、时间、端口、字节数、JA3、ALPN） |
-| 详情页 PREV / NEXT 按钮 | 上一条 / 下一条（也可直接上下滑动） |
-| 详情页 CLOSE 或点空白处 | 关闭详情 |
-| 列表上下滑动 | 翻 3 行 |
-| 长按列表空白处（>800 ms） | 清空日志 |
-| 长按**顶栏**（y < 24） | 进入 3 点触摸校准（跟着三个校准环各点一次） |
-| 长按**状态行**（24 ≤ y < 42） | 手动循环 8 种 `SWAP/FLIP` 组合，`MAP S1 X1 Y0 → … → S0 X0 Y0`；会清掉已存校准 |
-| 长按**页脚**（y ≥ 227） | 切换屏幕颜色反相（换屏批次时现场救急） |
-| 点任一统计块 | 切换「只看 `www.iflytek.com`」过滤 |
+| 顶栏 + 统计块（DNS / TLS / HTTP / DOT 计数） | `/` 看板头部，3 s 自动刷新；`/api/status` 里有同一份数字 |
+| 事件列表（类型色条、`*` 解密标记、`PASS`/`NAT`） | `/` 看板的表格（最近 64 条环形日志）；`/api/log` 是同一份 JSON，agent 的 `capture_recent` 也读它 |
+| 详情页（域名、时间、端口、字节数、JA3、ALPN） | 看板每行的「主机 / 请求」列：`info` 字段里就写着 SNI、JA3、ALPN 与端口 |
+| 状态行的时钟 / 过滤 / `PASS n` | 看板右上角：运行时长或 NTP 时间、过滤开关、`pass.{active,sessions,bytes,denied}` |
 
-### 触摸校准：3 点仿射（推荐）
-
-不同批次的 28005，触摸膜和面板的相对方向并不一致（有的转 180°，有的只镜像一个轴）。与其猜 `SWAP/FLIP`，固件直接解一个仿射矩阵：
-
-1. 长按顶栏 1 秒，屏幕进入 `TOUCH CALIBRATION`；
-2. 依次点三个校准环的圆心（左上 / 右上 / 左下），顺序屏上会提示 `1/3 → 2/3 → 3/3`；
-3. 第三个点落下后立即求解 `x = a·u + b·v + c`、`y = d·u + e·v + f`（`u,v` 是 FT6336U 原始坐标），写入 NVS 命名空间 `touchcal`，重启后仍然有效；
-4. 页脚右侧显示 `CAL`（绿色）表示正在用校准；显示 `S1 X1 Y0` 表示还在用默认 `SWAP/FLIP` 组合；
-5. 校准失败（三次点得太近，三角形退化）会提示 `CAL FAILED`，重来即可；校准途中长按任意位置可取消。
-
-默认组合（无校准时）与 Amap-for-ESP32 参考工程一致：`screen_x = 319 − raw_y`、`screen_y = raw_x`。
-
-### 触摸排错
-
-手指按下时不再往屏上画十字准星（那会把列表盖住）。排错看两处：
-
-- **串口**：每次手势打印 `[touch] x=.. y=.. raw=..,.. held=..ms d=(dx,dy)`，校准过程中还有 `[touch] cal point 1/3 raw=..,.. -> target ..,..` 与 `[touch] calibrated x=… y=…`；
-- **校准界面**：长按顶栏进入后，手指按在哪里就在哪里画一个蓝色小圈，页脚同步显示 `raw u,v`，可以直接对比“手指位置”和“原始坐标”。
-
-`raw` 是 FT6336U 寄存器原值（`u` = 0x03/0x04，`v` = 0x05/0x06），`x y` 是映射到 320×240 之后的坐标；页脚右侧显示当前映射来源（`CAL` 或 `S1 X1 Y0`）。
-
-左上角 `ALL / IFLYTEK` 表示当前过滤状态；时钟在没配上游网络时显示 `T+123s` 运行时长，在配置页存好路由器并连上后走 NTP 显示本地时间。
-
-### 刷新方式（为什么现在不闪）
-
-旧版每次重绘都先 `fillScreen()` 清空整屏、再逐块画回来，屏幕中间的 30 ms 空白就是肉眼看到的“一闪一闪”。现在改成**分区局部刷新**：
-
-| 区域 | 何时重画 |
-| --- | --- |
-| 顶栏 `0–24` | 只在首次上电（内容静态） |
-| 状态行 `24–44` | 每秒一次时钟，或过滤状态变化 |
-| 四宫格 `44–80` | 计数变化时才重画 |
-| 表头 + 9 行 `80–227` | 有新事件时逐行重画，无空白帧 |
-| 页脚 `227–240` | 映射标签变化时 |
-
-好处是永远不会有“整屏变黑再画回来”的中间帧；详情页打开后也停止跟随新流量重绘，读的时候画面不会抖。
+- **没有手势了**：原来的滑动 / 长按 / 三点校准都随触摸控制器一起删掉。浏览器里的等效操作就是点行、点过滤块、翻页。
+- **板子仍然可离线操作**：门户、聊天室、AI、`/play` 都在板子上；只有浏览器这个「显示器」需要另一台设备。
+- **想恢复一块屏**：不属于 V2.0 范围（`GOAL.md` 明确移除 TFT）。要做就得重新引入面板驱动、把 `TftUi` 的事件源换成 `EventBus` 订阅者，并在 `ARCHITECTURE.md` §2 的 L3 里加一层渲染。
 
 ## 6. Web 面板接口
 
@@ -250,10 +192,10 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/aikey` | `POST` 表单 `key`：把 API key 写进 NVS（空值即清除，上限 200 字节） |
 | `/api/log` | 捕获日志 JSON（`kind/host/peer/port/hits/info`） |
 | `/api/clear` | 清空日志 |
-| `/api/wipe` | `POST`：把板子上存着的东西一次清掉——PSRAM 里的网页、聊天记录、AI 看过的那张图、agent 的共享会话、抓包 ring；加 `?nvs=1` 连 NVS 里的三处（WiFi 凭据 `netcfg`、AI key `aikey`、触摸校准 `touchcal`）一起清，清完自动重启 |
+| `/api/wipe` | `POST`：把板子上存着的东西一次清掉——PSRAM 里的网页、聊天记录、AI 看过的那张图、agent 的共享会话、抓包 ring；加 `?nvs=1` 连 NVS 里的两处（WiFi 凭据 `netcfg`、AI key `aikey`）一起清，清完自动重启 |
 | `/ca.crt` | 下载根证书（`application/x-x509-ca-cert`） |
 | `/favicon.svg` | 内置站点图标（`image/svg+xml`） |
-| 其它任意路径 | **中继放行**：Host 不是本机时把连接拼到真实服务器（TLS 端到端），屏上记一条绿色 `PASS` |
+| 其它任意路径 | **中继放行**：Host 不是本机时把连接拼到真实服务器（TLS 端到端），日志里记一条绿色 `PASS` |
 | `/generate_204` 等探测路径 | 302 到 `http://www.iflytek.com/setup`，触发系统「登录网络」提示并直接落到配置页（探测路径永远不被放行，否则提示就弹不出来） |
 
 > 页面里所有超链接都写成 `http://www.iflytek.com/<path>` 的绝对地址（统一走 `include/Config.h` 的 `SITE_HOST` / `SITE_ORIGIN`），不再出现 `http://192.168.4.1/...`；热点 IP 只在纯文本状态信息里出现。agent 通过 `page_write` 发布的 `/p/<name>` 页面在落盘前也会把 `http://192.168.4.1` 折叠成 `http://www.iflytek.com`。
@@ -300,7 +242,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   - `esp32-s3-napt`：能。lwIP 从源码编译，NAPT 打开后 `192.168.4.0/24` 直接被 NAT 到 STA 侧，客户端按真实 IP 上网，板子不再逐条搬字节；
 - **WPA1 也能连**：Arduino 核心把 STA 的最低安全等级写死成 `WIFI_AUTH_WPA2_PSK`（`WiFiSTA.cpp:118`，`begin()` 在 `:244` 直接把它塞进 `threshold`），只支持 WPA-PSK 的老路由器会被扫描阈值挡掉、`begin()` 只会超时；`NetManager::startSta()` 里改成 `WiFi.setMinSecurity(WIFI_AUTH_WPA_PSK)`，WPA1/WPA2/WPA3 都放行，纯开放网络仍被拒；
 - **老客户端也能接入热点**：核心的 `softAP()` 同样写死 `WIFI_AUTH_WPA2_PSK`（`WiFiAP.cpp:160`），WPA1-only 的手机在关联阶段就会被踢掉；`NetManager::begin()` 起来后把 AP 配置改成 `WIFI_AUTH_WPA_WPA2_PSK` + `WIFI_CIPHER_TYPE_TKIP_CCMP`，串口会打 `[ap] authmode=4 cipher=5 (3=WPA2, 4=WPA/WPA2 mixed)` 作为证据，WPA2 客户端不受影响；
-- 上游连接失败（密码错 / 5 GHz-only / 信号弱）不会影响热点与劫持演示，状态栏照常显示 `T+123s` 运行时长。
+- 上游连接失败（密码错 / 5 GHz-only / 信号弱）不会影响热点与劫持演示，`/api/status` 的 `uptime` 照常往上走。
 
 ### 其它网站怎么办：默认全部放行
 
@@ -310,8 +252,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 - DNS 只把 `www.iflytek.com` 答成 `192.168.4.1`，其余查询原样转发给上游解析器（`WiFi.dnsIP(0)`，拿不到时回落 `223.5.5.5`），把上游应答一字不改回吐给客户端——所以客户端拿到的是**真实 IP**；
 - 板子在 AP netif 上 `ip_napt_enable()`，源地址改写后从 STA 侧发出，回包再改回来；客户端看到的是「连热点就能上网」；
-- 屏幕状态栏中间显示绿色 **`NAT`**，`/api/status` 里 `pass.napt=true`；
-- **代价：放行流量不再终结在板子上，屏上就看不到它们的 SNI / Host**。要同时保留可视性，只能对 `www.iflytek.com` 继续留门户（现在的做法），或者上 `esp_wifi_set_promiscuous` 抓帧自己解。
+- 看板上显示绿色 **`NAT`** 徽标，`/api/status` 里 `pass.napt=true`；
+- **代价：放行流量不再终结在板子上，日志里就看不到它们的 SNI / Host**。要同时保留可视性，只能对 `www.iflytek.com` 继续留门户（现在的做法），或者上 `esp_wifi_set_promiscuous` 抓帧自己解。
 
 **B. `esp32-s3-n16r8`：用户态中继（默认，能看能记）**
 
@@ -319,7 +261,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 - 板子看这次连接的 `Host`（HTTP）或 ClientHello 里的 **SNI**（TLS），自己用 STA 侧另开一条连接去连真实服务器，把已读到的请求原样回放，然后双向搬字节；
 - **TLS 端到端**：板子只搬密文，不终止、不重签，客户端看到的证书仍是真实站点的（真机自检里 `example.com` 拿到的是 `Cloudflare TLS Issuing ECC CA 3` 签发的证书）；
 - 只有 Host 是本机（热点 IP `192.168.4.1`、`192.168.4.*`、热点名、`www.iflytek.com`、以及板子的 STA IP）或者命中系统探测路径（`/generate_204` 等）才留在本地，所以「登录网络」提示照样弹、演示页照样进；
-- 屏幕与面板上这类连接标成绿色 **`PASS`**，状态栏多一个 `PASS n` 计数器，`/api/status` 里对应 `pass.{active,sessions,bytes,denied}`；
+- 看板上这类连接标成绿色 **`PASS`**，`/api/status` 里对应 `pass.{active,sessions,bytes,denied}`；
 - 并发 4 条连接（`RELAY_MAX_SESSIONS`）、空闲 20 s 或单条 120 s 强制收尾、空闲堆 < 16 KB 时拒绝新连接（回 503 `pass-through busy`），所以中继不会把演示拖垮；
 - 实测速度：单射频分时，1 MB 静态文件约 **48 KB/s（≈0.4 Mbps）**，普通网页、图片够用，**看视频不行**。
 
@@ -402,7 +344,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
   | --- | --- |
   | `device_status` | 堆 / 最小堆 / 运行时长 / 上游 SSID·RSSI·状态 / 热点客户端 / 捕获计数 |
   | `capture_recent` | 最新 1–8 条被抓的 DNS·TLS·HTTP 事件（host、端口、次数） |
-  | `screen_text` | 在 320×240 屏上弹一行 3 秒提示（ASCII，截 40 字符） |
+  | `agent_note` | 往板载事件日志里留一行 note（ASCII，截 120 字符），在 `/monitor` 与看板上能看到——模型用来「让用户看见一件事」 |
   | `page_write` | 创建或修改一个页面：`GET /p/<name>` 立刻可访问，**同一次调用里自动同步到服务器**（`esp32.zuoqirun.top`）。同名即覆盖，所以改已有页面先 `page_read` |
   | `page_read` | 读回一个页面的现有 HTML（先 PSRAM，没有再问服务器），用来在原文上改而不是盲写 |
   | `page_list` | 列 PSRAM 里的页面，**同时把服务器上的也列出来**（`in_psram` 标明本地有没有），所以上一次开机做的页面 agent 也看得见 |
@@ -663,12 +605,8 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 | 宏 | 默认 | 说明 |
 | --- | --- | --- |
-| `CAPTURE_PANEL` | `PANEL_ST7789` | 面板控制器；白屏/花屏时换 `PANEL_ILI9341` |
-| `TFT_SPI_HZ` | 40 MHz | 屏 SPI 时钟 |
-| `SCREEN_ROTATION` / `TFT_INVERT` | 1 / 1 | 横屏；这块 28005 出厂颜色是反的，所以默认置 1（可长按顶栏现场切换） |
 | `AP_SSID` / `AP_PASSWORD` | `IFLYTEK-DEMO` / `iflytek123` | 热点（密码至少 8 位） |
 | `AP_IP_*` | 192.168.4.1 | 热点网段地址，DNS 应答也用它 |
-| `TOUCH_SWAP_XY` / `TOUCH_INVERT_X` / `TOUCH_INVERT_Y` | 1 / 1 / 0 | 无校准时的默认映射（与 Amap-for-ESP32 一致：`x=319−raw_y`、`y=raw_x`）；长按状态行可现场循环，长按顶栏做 3 点校准 |
 | `CAPTURE_TLS_PORTAL` | 1 | 关掉就只嗅探 ClientHello，不做 TLS 服务端 |
 | `CAPTURE_DOT_SNIFF` | 1 | 是否监听 853 |
 | `CAPTURE_JA3` | 1 | 计算 JA3 MD5 |
@@ -796,7 +734,7 @@ include/Config.h        引脚、热点、端口、UI 几何、功能开关
 include/CaptureLog.h    环形日志（64 条，去重合并，互斥锁）
 include/DnsServer.h     UDP 53 通配应答 + 域名记录（文件已改名 CaptureDns.h，见下方说明）
 include/CaptureDns.h    DNS 服务：默认通配劫持；`CAPTURE_NAPT=1` 时只劫持 iflytek、其余转发上游
-include/NaptState.h     运行期 NAPT 标志（屏上 `NAT` 徽标与 `/api/status` 的 `pass.napt`）
+include/NaptState.h     运行期 NAPT 标志（看板 `NAT` 徽标与 `/api/status` 的 `pass.napt`）
 include/NetManager.h    AP + STA 射频管理，NVS 存上游凭据，扫描与重连
 include/TlsHello.h      ClientHello 解析（SNI / ALPN / 密码套件 / JA3）
 include/TlsSniffer.h    TCP 443 / 853 嗅探，分发到门户或只记录
@@ -819,8 +757,6 @@ include/PageStore.h     PSRAM 页面注册表，/p/<name> 直接服务
 include/AiKey.h         API key 来源：NVS → Secrets.h → Config.h → -D，并报告 source
 include/Secrets.example.h  Secrets.h 模板（真文件 gitignored）
 include/PortalPages.h   内嵌 HTML（捕获页 / 捕获面板 / 转义 / JSON 转义）
-include/TftUi.h         320×240 深色控制台 + 详情层 + 手势
-include/TouchInput.h    FT6336U 直读驱动 + 手势识别 + 3 点仿射校准（NVS）
 include/SelfTest.h      开机环路自检
 src/main.cpp            SoftAP、NAPT 装配、core 0 上的四个任务
 src/idf_app.cpp         仅 `esp32-s3-napt` 用：Arduino-as-component 的 `app_main()`
@@ -842,11 +778,10 @@ docs/web-proxy.png      `/web` 地址栏（真机页面）
 docs/web-proxy-page.png `/web/r` 抓到的一页（底部浮动条显示真实地址与「ESP32 转发」）
 docs/chat-page.png      聊天室效果图（真机 430×900）
 docs/ai-page.png        AI 对话效果图（真机 1100×1000，真实模型回答）
-docs/ui-preview.png     屏幕界面效果图（640×480，2 倍模拟）
 tests/host/             ClientHello 解析器的 PC 端单元测试（g++）
 ```
 
-任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0，UI 与触摸在 core 1 的 `loop()` 里跑，互不阻塞。`/api/ai` 与 `/api/agent` 各自在独立任务里跑（队列上限 180 s，见 §12），所以请求跑着的时候别的面板页面照样能开。
+任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0；core 1 上是 Arduino 的 `loop()`（只做 OTA 重启闸门与空闲 tick，V2.0 起没有 UI 与触摸了）。`/api/ai` 与 `/api/agent` 各自在独立任务里跑（队列上限 180 s，见 §12），所以请求跑着的时候别的面板页面照样能开。
 
 ## 10. 重新生成证书
 
@@ -865,12 +800,6 @@ CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.
 
 | 现象 | 原因与处理 |
 | --- | --- |
-| 屏幕全黑 / 白屏 | 控制器不对：`CAPTURE_PANEL` 换 `PANEL_ILI9341`；或背光没接（GPIO16） |
-| 颜色反相 | `TFT_INVERT` 置 1 |
-| 触摸无反应 | 检查 GPIO8/9/17 与 3.3V；串口应打印 `[touch] FT6336U ready, chip id 0x64 mapping=S1 X1 Y0`，并按一下屏幕看有没有 `[touch] x=.. y=.. raw=..,..` |
-| 刷新时一闪一闪 | 已改为分区局部刷新（见 §5「刷新方式」）。若仍有整块抖动或花屏，多半是杜邦线太长导致 40 MHz SPI 信号完整性变差：把 `TFT_SPI_HZ` 降到 `27000000UL` 再试 |
-| 触摸点与手指位置镜像/旋转错位 | 长按顶栏做 3 点校准（推荐）；或长按状态行循环 8 种 `SWAP/FLIP`，直到点左上角时校准环落在左上角 |
-| 校准后仍偏移 | 校准前先确认 `Wire.setTimeOut`/I2C 正常（串口有 `[touch] FT6336U ready, chip id 0x64`），三个校准点要尽量离得远；页脚显示 `CAL` 才说明校准生效 |
 | 连上热点但网页打不开 | 设备没用热点下发的 DNS，手工把 DNS 设为 `192.168.4.1` |
 | 配置页里扫描不到网络 | 扫描是单射频分时操作，连热点期间会短暂影响自身链路，属正常；路由器若是 5 GHz-only 则扫不到，换 2.4 GHz SSID |
 | 配好上游后手机还是上不了网 | 默认 env 没有 NAT（见 §6「板子自己能不能上网」），热点只用于看门户与劫持演示；要真上网请编 `esp32-s3-napt` |
@@ -889,7 +818,7 @@ CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.
 | 打开 `https://…/chat` 被跳到 `http://www.iflytek.com/chat` | 设计如此：聊天室与 AI 页只在 HTTP 提供，`302` 是正常的 |
 | 其它网站打不开、一直转圈 | 上游 WiFi 没连（`/setup` 配 2.4 GHz 路由）、或路由只有 5 GHz；空口分时下大页面本来就慢 |
 | 看视频卡成幻灯片 | 中继实测约 48 KB/s（单射频分时），只适合网页/图片；视频请用真路由器 |
-| 屏上 `PASS` 行很多、日志被刷满 | 放行请求也记一条（绿色 `PASS`），`CAPTURE_LOG_CAPACITY` 是 64 条环形；长按列表空白处清空 |
+| 看板上 `PASS` 行很多、日志被刷满 | 放行请求也记一条（绿色 `PASS`），`CAPTURE_LOG_CAPACITY` 是 64 条环形；`POST /api/clear` 或看板上的「清空」清掉 |
 
 错误码速查：`-0x7280`（`MBEDTLS_ERR_SSL_WANT_READ`，正常轮询）、`-0x2700`（`X509_CERT_VERIFY_FAILED`，客户端不信任证书）、`-0x7780`（`FATAL_ALERT_MESSAGE`，对端发了 alert）。
 
@@ -901,7 +830,7 @@ CA 换了之后，手机/电脑里要重新装一次 `http://www.iflytek.com/ca.
 - 不处理 UDP 443（QUIC）、不做 DoH 解密、不转发真实站点内容。
 - 只解析 HTTP/1.1 请求行；ALPN 被刻意限制在 `http/1.1`，避免 h2 帧解析。
 - **默认 env 不做 NAT**：AP 客户端不能借板子上网（Arduino 预编译 core 未开 `CONFIG_LWIP_IP_FORWARD`）；放行靠用户态 TCP 中继，见下一条。要真路由请编 §3 里的 `esp32-s3-napt`。
-- `esp32-s3-napt` 有 NAT，但**放行流量不再终结在板子上**：屏上只显示 `NAT` 徽标，看不到那些站点的 SNI / Host（只有 `iflytek` 走的门户还完整可见）。两者都要就别开 NAPT，或用 `esp_wifi_set_promiscuous` 自己抓帧。
+- `esp32-s3-napt` 有 NAT，但**放行流量不再终结在板子上**：看板只显示 `NAT` 徽标，看不到那些站点的 SNI / Host（只有 `iflytek` 走的门户还完整可见）。两者都要就别开 NAPT，或用 `esp_wifi_set_promiscuous` 自己抓帧。
 - 中继是**单射频分时**：AP 与 STA 共用 2.4 GHz，实测 1 MB 静态文件约 48 KB/s（≈0.4 Mbps），并发 4 条、空闲 20 s 收尾；够开网页与图片，**看不了视频**，也不适合大文件下载。（`esp32-s3-napt` 走 NAT 后不受这条限制）
 - 中继只做明文 TCP 搬运：不缓存、不压缩、不改内容；QUIC/HTTP3（UDP 443）的连接不会被中继，浏览器会自动降级到 TCP 443。
 - 配网扫描是阻塞操作（1–3 s），期间门户会短暂停摆；扫描结果不缓存，每次都要重新扫。

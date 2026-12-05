@@ -40,8 +40,8 @@ goto after_codec
 :codec
 set /a RAN+=1
 echo [codec] building
-g++ -std=c++17 -O2 -Wall -Wextra -I coprocessor/protocol -I tests/host ^
-    tests/host/proto_codec_test.cpp coprocessor/protocol/proto_codec.c ^
+g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
+    tests/host/proto_codec_test.cpp protocol/proto_codec.c ^
     -o tests/host/proto_codec_test.exe
 if errorlevel 1 (set FAILED=1& goto after_codec)
 "%SRC%%CODE%.exe"
@@ -54,8 +54,8 @@ goto after_stream
 :stream
 set /a RAN+=1
 echo [stream] building
-g++ -std=c++17 -O2 -Wall -Wextra -I coprocessor/protocol -I tests/host ^
-    tests/host/proto_stream_test.cpp coprocessor/protocol/proto_codec.c ^
+g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
+    tests/host/proto_stream_test.cpp protocol/proto_codec.c ^
     -o tests/host/proto_stream_test.exe
 if errorlevel 1 (set FAILED=1& goto after_stream)
 "%SRC%%STRM%.exe"

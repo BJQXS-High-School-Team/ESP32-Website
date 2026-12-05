@@ -13,14 +13,12 @@
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
-#include "TftUi.h"
 
 namespace AgentTools {
 namespace {
 
 CaptureLog* gLog = nullptr;
 NetManager* gNet = nullptr;
-TftUi* gUi = nullptr;
 
 // One entry per callable tool. The schema text is spliced into the catalog
 // verbatim, so the model sees exactly what the dispatcher enforces.
@@ -35,8 +33,8 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{},"additionalProperties":false})"},
     {"capture_recent", "List the newest captured DNS/TLS/HTTP events with their host and port",
      R"({"type":"object","properties":{"limit":{"type":"integer","description":"1-8, default 5"}},"additionalProperties":false})"},
-    {"screen_text", "Show one line of text on the 320x240 TFT (toast, 3 seconds)",
-     R"({"type":"object","properties":{"text":{"type":"string","description":"ASCII, max 40 chars"}},"required":["text"],"additionalProperties":false})"},
+    {"agent_note", "Leave a one-line note in the board's own event log (it shows up in /monitor and the capture feed)",
+     R"({"type":"object","properties":{"text":{"type":"string","description":"ASCII, max 120 chars"}},"required":["text"],"additionalProperties":false})"},
     // The page store is PSRAM now, so a page may be a real document: 48 KB of
     // markup, kept until the board reboots.
     {"page_write", "Create or edit a page: it is served at /p/<name> and mirrored to the relay host so it survives a reboot. Writing an existing name replaces it, so call page_read first when editing. Self-contained only (no external assets); every link must use http://www.iflytek.com/<path>, never http://192.168.4.1",
@@ -168,20 +166,22 @@ void toolCapture(const char* args, size_t argsLen, PsramString& out) {
   out += F("]}");
 }
 
-void toolScreenText(const char* args, size_t argsLen, PsramString& out) {
+void toolAgentNote(const char* args, size_t argsLen, PsramString& out) {
   PsramString text;
   argText(args, argsLen, "\"text\"", text);
   if (text.empty()) {
     out += F("{\"error\":\"text is required\"}");
     return;
   }
-  text.truncate(40);
-  if (gUi == nullptr) {
-    out += F("{\"error\":\"display not ready\"}");
+  text.truncate(120);
+  if (gLog == nullptr) {
+    out += F("{\"error\":\"log not ready\"}");
     return;
   }
-  gUi->notify(text.c_str(), 3000);
-  out += F("{\"ok\":true,\"shown\":\"");
+  // The board is headless: a note goes into the same ring the capture feed reads,
+  // so it shows up on /monitor instead of on a panel that no longer exists.
+  gLog->add(CAP_HTTP, String("agent"), String("local"), 0, String(text.c_str()), 0);
+  out += F("{\"ok\":true,\"logged\":\"");
   PsramJson::escapeAppend(out, text.c_str(), text.length());
   out += F("\"}");
 }
@@ -789,10 +789,9 @@ void clampToolResult(PsramString& out) {
 
 }  // namespace
 
-void begin(CaptureLog* log, NetManager* net, TftUi* ui) {
+void begin(CaptureLog* log, NetManager* net) {
   gLog = log;
   gNet = net;
-  gUi = ui;
   Serial.printf("[agent] %u tools: %s\n", static_cast<unsigned>(sizeof(kTools) / sizeof(kTools[0])),
                 names().c_str());
 }
@@ -855,8 +854,8 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolStatus(out);
   } else if (nameIs(name, nameLen, "capture_recent")) {
     toolCapture(args, argsLen, out);
-  } else if (nameIs(name, nameLen, "screen_text")) {
-    toolScreenText(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "agent_note")) {
+    toolAgentNote(args, argsLen, out);
   } else if (nameIs(name, nameLen, "page_write")) {
     toolPageWrite(args, argsLen, out);
   } else if (nameIs(name, nameLen, "page_list")) {

@@ -13,8 +13,12 @@
 // IFLYTEK TRACE - ESP32-S3 DNS hijack capture console
 //
 // Hardware: ESP32-S3 N16R8 (16 MB flash / 8 MB OPI PSRAM)
-//           Hongxun 28005 2.8" 240x320 SPI TFT, FT6336U capacitive touch
 //           Programmed through the native USB D+/D- pair (GPIO19/GPIO20)
+//
+// V2.0 removed the 2.8" SPI panel and its FT6336U touch controller: the board
+// is headless now and every pixel is drawn by the client that joins the AP.
+// The SDIO pins those parts had occupied are the ESP32-C5 link instead
+// (see GOAL.md §3 and README.md).
 //
 // The firmware runs a soft AP whose DHCP hands itself out as the DNS server.
 // Every DNS lookup is answered with 192.168.4.1, plain HTTP is parsed and
@@ -22,46 +26,6 @@
 // (SNI / ALPN / cipher list) before a local TLS portal (self-signed CA) takes
 // over and exposes the request line itself.
 // ===========================================================================
-
-// ------------------------------- TFT panel ---------------------------------
-#define PANEL_ST7789 1
-#define PANEL_ILI9341 2
-
-#ifndef CAPTURE_PANEL
-#define CAPTURE_PANEL PANEL_ST7789
-#endif
-
-#define SCREEN_W 320
-#define SCREEN_H 240
-#define SCREEN_ROTATION 1
-#define TFT_SPI_HZ 40000000UL  // 80 MHz works on short wiring; 40 MHz is stable
-#define TFT_INVERT 1  // this 28005 panel reports inverted colours out of reset
-#define TFT_BRIGHTNESS 255
-
-#define PIN_TFT_SCLK 12
-#define PIN_TFT_MOSI 11
-#define PIN_TFT_MISO 13
-#define PIN_TFT_CS 10
-#define PIN_TFT_DC 14
-#define PIN_TFT_RST 15
-#define PIN_TFT_BL 16
-
-// ---------------------------- FT6336U touch --------------------------------
-#define TOUCH_ENABLED 1
-#define PIN_TOUCH_SDA 8
-#define PIN_TOUCH_SCL 9
-#define PIN_TOUCH_RST 17
-#define PIN_TOUCH_INT 18
-#define TOUCH_I2C_ADDR 0x38
-#define TOUCH_I2C_HZ 400000UL
-// Default mapping, identical to the Amap-for-ESP32 reference on this panel:
-//   screen_x = 319 - raw_y      screen_y = raw_x     (landscape, rotation 1)
-// These flags are only the fallback: once a 3 point calibration is stored in
-// NVS it takes over and absorbs any rotation/mirror/offset error.
-#define TOUCH_SWAP_XY 1
-#define TOUCH_INVERT_X 1
-#define TOUCH_INVERT_Y 0
-#define TOUCH_THRESHOLD 40
 
 // ------------------------------ soft AP ------------------------------------
 #define AP_SSID "IFLYTEK-DEMO"
@@ -231,7 +195,7 @@
 #define AI_MAX_TOKENS 0
 #define AI_SYSTEM_PROMPT                                                       \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
-  "一块 320x240 的 SPI 屏和浏览器里。请用简体中文回答，简洁、具体，除非用户另有要求，"    \
+  "浏览器里（板子本身没有屏幕）。请用简体中文回答，简洁、具体，除非用户另有要求，"       \
   "不要超过 200 字。"
 
 #define AI_READ_TIMEOUT_MS 12000   // per read from the provider (idle gap)
@@ -309,7 +273,7 @@
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
-  "在 320x240 屏上显示文字、搜索和抓取网页、创建或修改网页（/p/<名字>，每次写入都会"     \
+  "往板载事件日志里留一行 note、搜索和抓取网页、创建或修改网页（/p/<名字>，每次写入都会" \
   "自动同步到服务器，断电不丢）。先用工具看真实数据，再回答。"                          \
   "用户让你做页面时：要改已有页面先用 page_read 读回来再整篇重写，新建直接用 page_write；" \
   "写完把 /p/<名字> 告诉用户。写操作只有在用户明确要求时才做；同一个工具不要用相同参数"     \
@@ -391,12 +355,3 @@
 #define WEB_PROXY_MAX_HEAD_KEEP 8192     // bigger <head> is replaced with a stub
 #define WEB_PROXY_MAX_TAIL 65536         // body slice we start the rewrite from
 
-// ------------------------------- UI geometry -------------------------------
-#define UI_HEADER_H 24
-#define UI_STATUS_H 18
-#define UI_STATS_Y 44
-#define UI_STATS_H 36
-#define UI_TABLE_Y 92
-#define UI_ROW_H 15
-#define UI_ROWS 9
-#define UI_FOOTER_Y 227

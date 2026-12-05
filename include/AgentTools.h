@@ -5,7 +5,6 @@
 #include "PsramString.h"
 
 class CaptureLog;
-class TftUi;
 class NetManager;
 
 // Tool table the in-board agent can call. One catalog (OpenAI function schemas)
@@ -13,7 +12,7 @@ class NetManager;
 // the http task and must never block for long.
 namespace AgentTools {
 
-void begin(CaptureLog* log, NetManager* net, TftUi* ui);
+void begin(CaptureLog* log, NetManager* net);
 
 // JSON array for the request's "tools" field (built once, kept in flash).
 const char* catalog();

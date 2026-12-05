@@ -15,9 +15,9 @@ void loop();
 
 extern "C" void app_main() {
   initArduino();          // Arduino core + NVS + the hardware timers
-  setup();                // net, DNS, portals, TFT, touch
+  setup();                // net, DNS, portals
   for (;;) {
-    loop();               // touch handling and the UI tick
+    loop();               // OTA reboot gate and the idle tick
   }
 }
 

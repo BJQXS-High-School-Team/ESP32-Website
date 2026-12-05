@@ -18,10 +18,8 @@
 #include "PageStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
-#include "TftUi.h"
 #include "TlsPortal.h"
 #include "TlsSniffer.h"
-#include "TouchInput.h"
 #include "WebProxy.h"
 
 #if CAPTURE_NAPT
@@ -33,12 +31,12 @@
 // IFLYTEK TRACE
 //
 // soft AP (192.168.4.1) -> wildcard DNS -> :443 ClientHello sniff -> self-signed
-// TLS portal -> capture log -> 320x240 TFT console.
+// TLS portal -> capture log -> browser console (there is no local display; the
+// board is headless since V2.0 moved the panel off the BOM).
 //
-// The three network services live on core 0, the display and touch handling on
-// core 1 (Arduino's loop task). NetManager owns the radio: the AP the clients
-// join, plus an optional STA uplink configured from www.iflytek.com (which this
-// device intercepts and serves as its own setup page).
+// The three network services live on core 0. NetManager owns the radio: the AP
+// the clients join, plus an optional STA uplink configured from www.iflytek.com
+// (which this device intercepts and serves as its own setup page).
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -48,8 +46,6 @@ DnsServer gDns;
 HttpPortal gHttp;
 TlsPortal gTls;
 TlsSniffer gSniffer;
-TouchInput gTouch;
-TftUi gUi;
 
 void taskDns(void*) {
   for (;;) {
@@ -148,10 +144,8 @@ void setup() {
   // The proxy's prefetch worker lives in its own task so the portal never waits
   // for a background fetch.
   WebProxy::begin();
-  gUi.begin(&gLog, &gTouch);
-  gTouch.begin();
-  // The agent tools read the same log/net/ui the portals use.
-  AgentTools::begin(&gLog, &gNet, &gUi);
+  // The agent tools read the same log/net the portals use.
+  AgentTools::begin(&gLog, &gNet);
 
   // ------------------------------- radio -----------------------------------
   gNet.begin();
@@ -190,11 +184,6 @@ void setup() {
 }
 
 void loop() {
-  TouchEvent event;
-  if (gTouch.poll(event)) {
-    gUi.onTouch(event);
-  }
-  gUi.tick();
   // An OTA answer is already on the wire by the time this fires.
   if (Ota::rebootDue()) {
     Serial.println("[ota] rebooting into the freshly written slot");
