@@ -95,7 +95,7 @@ a.inline:hover{text-decoration:underline}
     <div class="logo">TR</div>
     <div class="titles">
       <h1>LAN CHAT</h1>
-      <p class="sub">热点 @@SSID@@ · 板载内存聊天室 · 消息重启即清空</p>
+      <p class="sub">热点 @@SSID@@ · 板载聊天室 · @@KEEP@@</p>
     </div>
     <div class="tools">
       <button class="pill" id="whoami" title="点击改昵称">@@NICK@@</button>
@@ -107,7 +107,7 @@ a.inline:hover{text-decoration:underline}
     <div class="empty" id="empty">
       <b>这里还没有人说话</b>
       同一个热点下的设备都能看到这些消息。<br>
-      消息只存在板子的 RAM 里，重启就清空。
+      @@KEEP_NOTE@@
     </div>
     <button class="jump" id="jump">有新消息 ↓</button>
   </div>
@@ -133,11 +133,29 @@ a.inline:hover{text-decoration:underline}
   function atBottom(){return log.scrollHeight-log.scrollTop-log.clientHeight<64;}
   function scrollDown(){log.scrollTop=log.scrollHeight;}
 
+  // Two clocks, because a message has two possible origins. Live messages carry
+  // `ago` (millis since boot, only meaningful for this run). Restored messages
+  // come from flash, where millis() would be nonsense, so the board sends `ts`
+  // in epoch seconds instead and we show wall-clock time.
+  function stamp(m){
+    if(m.ts){
+      var d=new Date(m.ts*1000), now=new Date();
+      var hm=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+      // Older than today shows the date too, so a restored room does not look
+      // like it all happened this morning.
+      var same=d.toDateString()===now.toDateString();
+      return same?hm:(d.getMonth()+1)+'/'+d.getDate()+' '+hm;
+    }
+    if(typeof m.ago!=='number') return '';
+    return m.ago<60000?Math.max(1,Math.round(m.ago/1000))+'s':Math.round(m.ago/60000)+'m';
+  }
+
   function bubble(m){
     var wrap=document.createElement('div');
     wrap.className='msg'+(m.name===nick?' mine':'');
     var who=document.createElement('div'); who.className='who';
-    who.textContent=m.name+' · '+(m.ago<60000?Math.max(1,Math.round(m.ago/1000))+'s':Math.round(m.ago/60000)+'m');
+    who.textContent=m.name+' · '+stamp(m);
+    if(m.restored) who.title='重启前保存的消息';
     var body=document.createElement('div'); body.className='bubble';
     body.textContent=m.text;
     wrap.appendChild(who); wrap.appendChild(body);
@@ -232,6 +250,16 @@ String ChatPage::icon() {
 
 String ChatPage::html(const String& apIp, const String& apSsid, size_t clients) {
   String page(kChatTemplate);
+  // Whether the room survives a reboot is a property of the build and the flash
+  // at once, so the page must not hardcode either answer: "重启即清空" is wrong on
+  // a mounted 7 MB partition and "自动保存" is wrong when LittleFS failed to
+  // mount, and telling the user the wrong one is worse than saying nothing.
+  const bool keep = gChat.persistent();
+  page.replace("@@KEEP@@", keep ? String(F("最近 @@CAPACITY@@ 条会自动保存")) : String(F("只存在内存里，重启即清空")));
+  page.replace("@@KEEP_NOTE@@",
+               keep ? String(F("记完就写进板子的 flash，重启后还在。"))
+                    : String(F("这台板子当前没有可用的文件系统，消息只留在内存里。")));
+  page.replace("@@CAPACITY@@", String(CHAT_CAPACITY));
   page.replace("@@SSID@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));
   page.replace("@@TEXTMAX@@", String(CHAT_TEXT_MAX));
   page.replace("@@NAMEMAX@@", String(CHAT_NAME_MAX));

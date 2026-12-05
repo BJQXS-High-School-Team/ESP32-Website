@@ -153,11 +153,24 @@
 // #define SELFTEST_KEEP_UPLINK 0
 
 // ------------------------------ LAN chat room ------------------------------
-// Messages live in RAM (a fixed ring; reboot clears them). Clients poll
-// /api/chat?since=<id> every ~1.5 s, so a "chat room" needs no WebSocket.
+// Messages live in a RAM ring, and (Phase 2.1) are mirrored into LittleFS so a
+// reboot no longer wipes the room. Clients poll /api/chat?since=<id> every
+// ~1.5 s, so a "chat room" needs no WebSocket.
+//
+// The ring is what a reader sees; the file is only a replay source. That split
+// matters: the file grows by one record per message and is compacted by byte
+// budget, so it can throw away old turns, while the ring is a fixed window that
+// never needs maintenance. On boot the newest CHAT_CAPACITY records are replayed
+// back into the ring and the id counter resumes from the last one, which is what
+// keeps a browser that was mid-poll from seeing ids jump backwards.
 #define CHAT_CAPACITY 48
 #define CHAT_TEXT_MAX 240
 #define CHAT_NAME_MAX 16
+// Stream name inside the log partition (files land at /log/<name>.log).
+#define CHAT_LOG_STREAM "chat"
+// Off = RAM only, which is what every build before 2.1 did. Kept as a switch so
+// the persistence path can be bisected on hardware without rebuilding logic.
+#define CHAT_PERSIST 1
 
 // ------------------------------- AI assistant ------------------------------
 // /ai is proxied by the board: the browser never sees the key. Command Code's

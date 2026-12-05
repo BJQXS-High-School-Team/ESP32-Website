@@ -186,6 +186,11 @@ void setup() {
   if (!StorageService::instance().begin(&gLog)) {
     Serial.println("[storage] littlefs unavailable - running without persistence");
   }
+  // The chat room replays its persisted tail into the ring. It has to happen
+  // after the filesystem is up, which is why it is here and not next to
+  // gChat.begin() above: that call only allocates the ring's mutex.
+  // With no filesystem this is a no-op and the room is RAM-only, as it was.
+  gChat.restore();
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in
