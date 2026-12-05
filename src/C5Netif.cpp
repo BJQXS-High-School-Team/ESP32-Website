@@ -1,0 +1,369 @@
+// The S3 data plane netif. See include/C5Netif.h for the topology.
+//
+// One deviation from the textbook netif, and it is deliberate: the far side is
+// not ethernet, it is another SoC's station radio, so there is no ARP layer to
+// borrow and no neighbours to discover. That is why the interface is declared
+// as a "no ARP" netif (NETIF_FLAG_ETHARP is not set): an AP client's packet is
+// addressed to the C5's link-layer address over WiFi, and the C5 re-emits it
+// with its own station MAC. From lwIP's point of view this interface is a point
+// to point link with an MTU of 1500, which is exactly what it is.
+
+#include "C5Netif.h"
+
+#include <string.h>
+
+#include "CaptureLog.h"
+#include "C5Link.h"
+
+extern "C" {
+#include "lwip/def.h"
+#include "lwip/etharp.h"
+#include "lwip/ip.h"
+#include "lwip/netif.h"
+#include "lwip/pbuf.h"
+#include "lwip/tcpip.h"
+}
+
+namespace {
+
+// The queue between the SDIO poll task and lwIP. Frames go in whole, so a slot
+// costs the MTU plus its length - 6 slots is ~9 KB of PSRAM, and it exists so a
+// burst of downlink traffic does not have to be injected from inside the SDIO
+// pump (which would hold the link's own poll loop hostage).
+struct RxSlot {
+  uint16_t len;
+  uint8_t data[1518];
+};
+
+QueueHandle_t gRxQueue = nullptr;
+TaskHandle_t gInputTask = nullptr;
+
+// Counters live here rather than in the object so the static trampolines can
+// reach them without a lookup. The instance owns the snapshot for /api/status.
+uint32_t gTxFrames = 0;
+uint32_t gRxFrames = 0;
+uint32_t gTxBytes = 0;
+uint32_t gRxBytes = 0;
+uint32_t gTxDropped = 0;
+uint32_t gRxDropped = 0;
+
+// Set once lwIP is ready to have packets injected. Before that the queue is
+// dropped, because injecting into a netif that has not been brought up puts the
+// frame on a path that silently discards it anyway.
+volatile bool gCanInject = false;
+
+}  // namespace
+
+C5Netif& c5netifInstance() {
+  static C5Netif instance;
+  return instance;
+}
+
+// --- lwIP callbacks ---------------------------------------------------------
+
+err_t C5Netif::netifInit(struct netif* nif) {
+  nif->name[0] = 'c';
+  nif->name[1] = '5';
+  nif->output = netifOutput;
+  nif->linkoutput = linkOutput;
+  nif->mtu = kMtu;
+  // NETIF_FLAG_ETHERNET, not NETIF_FLAG_ETHARP. Both flags tell lwIP "there is a
+  // 14-byte ethernet header in front of the IP packet", which is true - the C5
+  // puts a real one on the wire and hands one back. Only ETHARP additionally
+  // makes lwIP install `etharp_output` as the output function and expect
+  // neighbours to resolve; there are none here, so `output` stays ours.
+  // NETIF_FLAG_UP is not set here: netif_set_up does that and keeps the flag and
+  // the internal state in step.
+  nif->flags = NETIF_FLAG_LINK_UP | NETIF_FLAG_ETHERNET;
+  nif->hwaddr_len = 6;
+  // A MAC that cannot collide with a real station: locally administered bit set,
+  // and the last bytes spell the uplink it belongs to. Nothing routes on this
+  // address - the C5 puts its own on the wire - it exists so lwIP has something
+  // to print and so a capture makes it obvious which hop a frame came from.
+  static const uint8_t kMac[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x01};
+  memcpy(nif->hwaddr, kMac, sizeof(kMac));
+  return ERR_OK;
+}
+
+// IP output. lwIP hands us a pbuf chain that still carries the whole IP packet;
+// the L2 header is what this function adds, and there is nobody to ARP for, so
+// it builds the ethernet header directly.
+err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* ipaddr) {
+  (void)ipaddr;
+  if (p == nullptr) return ERR_ARG;
+
+  // 14-byte ethernet header in front of the IP packet, in one contiguous buffer.
+  // pbuf chains cannot be modified in place cheaply, and the fragmenter wants a
+  // contiguous frame anyway, so this is the one copy the path makes.
+  static constexpr size_t kHdrLen = 14;
+  const size_t total = kHdrLen + p->tot_len;
+  if (total > 1518) {
+    ++gTxDropped;
+    return ERR_MEM;
+  }
+
+  // Stack buffer, not heap: the largest frame is 1518 bytes and lwIP's output
+  // path already runs on a task with room to spare. A heap allocation here
+  // would be a permanent source of fragmentation on a board that runs for weeks.
+  uint8_t frame[1518];
+  // The destination is the C5's station MAC as far as lwIP is concerned; the
+  // value is only meaningful to the C5, which replaces the header.
+  static const uint8_t kDst[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
+  memcpy(frame, kDst, 6);
+  memcpy(frame + 6, nif->hwaddr, 6);
+  // 0x0800: IPv4. IPv6 would be 0x86DD, but this interface only ever carries
+  // what the AP clients route, and the portal's whole job is IPv4.
+  frame[12] = 0x08;
+  frame[13] = 0x00;
+
+  const u16_t copied = pbuf_copy_partial(p, frame + kHdrLen, p->tot_len, 0);
+  if (copied != p->tot_len) {
+    ++gTxDropped;
+    return ERR_BUF;
+  }
+
+  C5Netif& self = c5netifInstance();
+  if (!self.output(frame, total)) {
+    ++gTxDropped;
+    return ERR_IF;
+  }
+  return ERR_OK;
+}
+
+// linkoutput is unused: this interface has no ARP, so lwIP always calls output.
+// It is still defined because netif requires a non-null pointer in some builds.
+err_t C5Netif::linkOutput(struct netif* nif, struct pbuf* p) {
+  (void)nif;
+  (void)p;
+  // netif requires a non-null linkoutput even though a no-ARP interface never
+  // calls it; reaching here means somebody added NETIF_FLAG_ETHARP and the
+  // output path is now wrong.
+  ++gTxDropped;
+  return ERR_IF;
+}
+
+// --- object ---------------------------------------------------------------
+
+bool C5Netif::begin(C5Link* link, CaptureLog* log) {
+  if (started_) return true;
+  if (link == nullptr) return false;
+  link_ = link;
+  log_ = log;
+  proto_data_reasm_init(&reasm_);
+
+  if (gRxQueue == nullptr) {
+    gRxQueue = xQueueCreate(kRxQueueDepth, sizeof(RxSlot));
+    if (gRxQueue == nullptr) return false;
+  }
+
+  // The netif itself has to live as long as lwIP's pointers do, so it is
+  // allocated once and never freed: end() only tears the link down.
+  auto* nif = static_cast<struct netif*>(calloc(1, sizeof(struct netif)));
+  if (nif == nullptr) return false;
+
+  ip4_addr_t ip = {};
+  ip4_addr_t mask = {};
+  ip4_addr_t gw = {};
+  // A link address is required for ip4_addr to be usable, but nothing may
+  // actually be routed to it: the uplink's real address lives on the C5. Using
+  // the documentation range keeps it from colliding with an AP client subnet.
+  IP4_ADDR(&ip, 192, 0, 2, 1);
+  IP4_ADDR(&mask, 255, 255, 255, 252);
+  IP4_ADDR(&gw, 192, 0, 2, 1);
+
+  struct netif* added = netif_add(nif, &ip, &mask, &gw, nullptr, netifInit, tcpip_input);
+  if (added == nullptr) {
+    free(nif);
+    return false;
+  }
+  netif_set_default(added);
+  netif_set_up(added);
+  netif_ = added;
+
+  if (gInputTask == nullptr) {
+    // The input task exists because injecting from the SDIO poll task would put
+    // lwIP's whole receive path (including any TCP wakeups) on the critical path
+    // of the link's own housekeeping.
+    if (xTaskCreate(inputTask, "c5netif", 4096, this, 4, &gInputTask) != pdPASS) {
+      gInputTask = nullptr;
+      netif_remove(added);
+      free(nif);
+      netif_ = nullptr;
+      return false;
+    }
+  }
+
+  gCanInject = true;
+  started_ = true;
+  if (log_ != nullptr) {
+    log_->add(CAP_HTTP, String("c5"), String("netif"), 0,
+              String("uplink netif up, mtu ") + String(kMtu), 0);
+  }
+  return true;
+}
+
+void C5Netif::end() {
+  if (!started_) return;
+  gCanInject = false;
+  if (netif_ != nullptr) {
+    netif_set_down(static_cast<struct netif*>(netif_));
+  }
+  started_ = false;
+}
+
+// Sender side. `frame` is a complete ethernet frame; split it across
+// PROTO_MSG_DATA fragments and hand each to the link.
+bool C5Netif::output(const uint8_t* frame, size_t len) {
+  struct Ctx {
+    C5Netif* self;
+    uint16_t packet_id;
+    uint32_t sent;
+    uint32_t dropped;
+  } ctx = {this, takePacketId(), 0, 0};
+
+  const size_t frags = proto_data_fragment(
+      ctx.packet_id, frame, len,
+      [](void* raw, const proto_data_hdr_t* hdr, const uint8_t* bytes, size_t n) -> bool {
+        auto* c = static_cast<Ctx*>(raw);
+        // Header and body go to the link as one payload, exactly the shape the
+        // C5's handle_data reads back.
+        uint8_t payload[PROTO_MAX_PAYLOAD];
+        const size_t total = PROTO_DATA_HDR_LEN + n;
+        if (total > sizeof(payload)) return false;
+        memcpy(payload, hdr, PROTO_DATA_HDR_LEN);
+        if (n > 0) memcpy(payload + PROTO_DATA_HDR_LEN, bytes, n);
+        if (!c->self->sendFragmentPayload(payload, total)) {
+          ++c->dropped;
+          return false;
+        }
+        ++c->sent;
+        return true;
+      },
+      &ctx);
+
+  if (frags == 0 || ctx.dropped > 0) {
+    ++gTxDropped;
+    return false;
+  }
+  ++gTxFrames;
+  gTxBytes += (uint32_t)len;
+  return true;
+}
+
+// Downlink entry point, called from C5Link::poll through the IpSink hook. The
+// payload is one fragment: header then bytes.
+bool C5Netif::onFragment(const uint8_t* payload, size_t len) {
+  C5Netif& self = c5netifInstance();
+  if (!self.started_) return false;
+  if (payload == nullptr || len < PROTO_DATA_HDR_LEN) {
+    ++gRxDropped;
+    return false;
+  }
+
+  proto_data_hdr_t hdr;
+  memcpy(&hdr, payload, PROTO_DATA_HDR_LEN);
+
+  const uint8_t* frame = nullptr;
+  size_t frameLen = 0;
+  const bool complete = proto_data_reasm_feed(&self.reasm_, &hdr, payload + PROTO_DATA_HDR_LEN,
+                                             len - PROTO_DATA_HDR_LEN,
+                                             (uint32_t)millis(), &frame, &frameLen);
+  if (!complete) {
+    // Not an error: most fragments are not the last one.
+    if (hdr.flags & PROTO_DATA_F_ABORT) ++gRxDropped;
+    return true;
+  }
+
+  if (!gCanInject || gRxQueue == nullptr) {
+    ++gRxDropped;
+    return false;
+  }
+
+  RxSlot slot;
+  if (frameLen > sizeof(slot.data)) {
+    ++gRxDropped;
+    return false;
+  }
+  slot.len = (uint16_t)frameLen;
+  memcpy(slot.data, frame, frameLen);
+
+  if (xQueueSend(gRxQueue, &slot, 0) != pdTRUE) {
+    // Consumer is behind. Dropping is correct here: TCP retransmits, and
+    // blocking the SDIO pump to avoid the drop would stall the whole link.
+    ++gRxDropped;
+    return false;
+  }
+  return true;
+}
+
+void C5Netif::poll() {
+  if (!started_) return;
+  // Half-assembled packets whose sender went silent hold slots forever
+  // otherwise; one sweep per poll is cheap (8 slot timestamps).
+  const size_t expired = proto_data_reasm_expire(&reasm_, (uint32_t)millis());
+  if (expired > 0) {
+    stats_.reassembly_timeout += (uint32_t)expired;
+  }
+}
+
+void C5Netif::inputTask(void* arg) {
+  (void)arg;
+  RxSlot slot;
+  for (;;) {
+    if (xQueueReceive(gRxQueue, &slot, portMAX_DELAY) != pdTRUE) continue;
+    if (!gCanInject) continue;
+
+    // lwIP input takes ownership of the pbuf, so this allocation has to succeed
+    // or the frame is gone. PBUF_RAW because there is no L2 layer to inspect -
+    // the frame already carries an ethernet header built by the C5.
+    struct pbuf* p = pbuf_alloc(PBUF_RAW, slot.len, PBUF_POOL);
+    if (p == nullptr) {
+      ++gRxDropped;
+      continue;
+    }
+    if (pbuf_take(p, slot.data, slot.len) != ERR_OK) {
+      pbuf_free(p);
+      ++gRxDropped;
+      continue;
+    }
+    C5Netif& self = c5netifInstance();
+    struct netif* nif = static_cast<struct netif*>(self.netif_);
+    // `input` is tcpip_input, not netif_input: it hands the frame to lwIP's
+    // tcpip thread instead of running the IP stack on this task. Calling
+    // netif_input here would mutate lwIP's state from a task the stack does not
+    // know about, and the corruption would surface later as a random crash.
+    if (nif == nullptr || nif->input == nullptr || nif->input(p, nif) != ERR_OK) {
+      pbuf_free(p);
+      ++gRxDropped;
+      continue;
+    }
+    ++gRxFrames;
+    gRxBytes += slot.len;
+  }
+}
+
+bool C5Netif::sendFragmentPayload(const uint8_t* payload, size_t len) {
+  return link_ != nullptr && link_->sendData(payload, len);
+}
+
+uint16_t C5Netif::takePacketId() {
+  const uint16_t id = next_packet_id_;
+  ++next_packet_id_;
+  if (next_packet_id_ == 0) next_packet_id_ = 1;
+  return id;
+}
+
+void C5Netif::stats(Stats* out) const {
+  if (out == nullptr) return;
+  // Folded at read time rather than updated live: the counters above are hit on
+  // several tasks and taking a lock on the packet path costs more than the
+  // slight skew in a status page nobody acts on within milliseconds.
+  out->tx_frames = gTxFrames;
+  out->rx_frames = gRxFrames;
+  out->tx_bytes = gTxBytes;
+  out->rx_bytes = gRxBytes;
+  out->tx_dropped = gTxDropped;
+  out->rx_dropped = gRxDropped;
+  out->reassembly_ok = reasm_.packets_ok;
+  out->reassembly_timeout = reasm_.dropped_timeout;
+}

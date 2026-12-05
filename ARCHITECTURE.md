@@ -54,7 +54,7 @@ GOAL §23 的目标结构不要求在第一天全部落地。迁移节奏：
 ```
 /platformio.ini            S3 固件（esp32-s3-n16r8 / esp32-s3-napt），保持现有路径不动
 /src  /include             S3 业务代码（逐步按 L0–L4 分包，见 §2）
-/protocol/                 ★新★ 线协议：proto.h（唯一定义）+ proto_codec.c，S3 与 C5 共同编译
+/protocol/                 ★新★ 线协议：proto_codec.h（唯一定义）+ proto_codec.c + proto_data.c，S3 与 C5 共同编译
 /shared/                   ★新★ 两端共用的小工具（CRC、ring buffer、IP 头解析、JSON 切片）
 /firmware/c5/              ★新★ 独立 ESP-IDF 工程（CMakeLists.txt, main/, components/, sdkconfig.defaults）
 /web/                      ★新★ 新 SPA 源码 + 构建脚本 → 生成 include/WebAssets.h（仿 gen_builtin_games.py）
@@ -88,9 +88,9 @@ GOAL §23 的目标结构不要求在第一天全部落地。迁移节奏：
   - 代码分两层，**策略与传输分离**，见 §3.6：`protocol/c5link_core.c` 是纯 C 的状态机（探测、握手、心跳、降级、退避、复位触发），`src/C5Link.cpp` 只搬字节和拉引脚。
   - 状态机：`IDLE → PROBING → HANDSHAKING → READY → DEGRADED → DEAD`（时序契约见 §3.6）。
   - 对外只暴露**消息**：`send(msg_type, payload, len, seq)`、`onFrame(cb)`、`stats()`。**任何上层模块不得直接触碰 SDIO 寄存器**（GOAL §4.4）。
-  - 发送侧 16 个 slot + 接收侧 24 帧队列（C5 侧已按此实数写好，见 `firmware/c5/main/sdio_link.c` 的 `LINK_TX_SLOTS` / `LINK_RX_QUEUE_LEN`），信用式流控：`CREDIT` 字段随 `ACK` 回传。**`CREDIT` 属于协议 v2，尚未实现**；当前已实现的流控只有 `PROTO_CTRL_RESERVED_SLOTS`（见 `protocol/proto.h`）与 C5 侧的定长发送队列。
+  - 发送侧 16 个 slot + 接收侧 24 帧队列（C5 侧已按此实数写好，见 `firmware/c5/main/sdio_link.c` 的 `LINK_TX_SLOTS` / `LINK_RX_QUEUE_LEN`），信用式流控：`CREDIT` 字段随 `ACK` 回传。**`CREDIT` 属于协议 v2，尚未实现**；当前已实现的流控只有 `PROTO_CTRL_RESERVED_SLOTS`（见 `protocol/proto_codec.h`）与 C5 侧的定长发送队列。
   - 消费方目前是 `taskNet`（20 ms 轮询一次，见 §4），`C5Link` 不自建任务。
-- `IpNetifOverSdio`（新）：把一个 lwIP `netif`（`NETIF_FLAG_LINK_UP`、MTU 1500、output 回调把包切成 ≤1024 B 的 `PROTO_MSG_DATA` 分片）挂到 C5Link 上。C5 侧 lwIP 收到后按 dst 走 NAPT 出 WAN。
+- `C5Netif`（**1.4 已实现**，`include/C5Netif.h` + `src/C5Netif.cpp`）：lwIP `netif`，另一侧是 C5 的 station 电台，见 §3.7。
 
 ### L2 服务
 
@@ -161,7 +161,8 @@ data: {"t":"text","v":"…","run":"r-42"}
 - 帧：`magic 0xE5D1 | ver 1 | type | seq u16 | payload_len u16 | payload | CRC16-CCITT-FALSE`，`PROTO_MAX_PAYLOAD 1024`，`PROTO_MAX_FRAME 1034`。
 - 结构体尺寸（**编译期断言，C 与 C++ 都检查**）：`proto_ack_t 4`、`proto_sta_state_t 44`、`proto_scan_entry_t 42`、`proto_connect_req_t 104`、`proto_ipinfo_t 20`、`proto_link_stats_t 32`。
 - 消息类型：`HELLO 0x01 / HEARTBEAT 0x02 / ACK 0x03 / RESET_NOTICE 0x04 / EVT_STATE 0x10 / EVT_SCAN 0x11 / EVT_LOG 0x12 / CMD_SCAN 0x20 / CMD_CONNECT 0x21 / CMD_DISCONNECT 0x22 / CMD_STATE 0x23 / CMD_IPINFO 0x24 / CMD_STATS 0x25 / DATA 0x30 / ACK 0x40`。
-- **v2 计划新增**：`CREDIT 0x05`（流控）、`DATA_FRAG 0x31`（带 `ip_id/offset/flags` 的 IP 分片封装）、`OTA_BEGIN/OTA_CHUNK/OTA_END 0x60-0x62`（C5 固件下发）。
+- **v2 计划新增**：`CREDIT 0x05`（流控）、`OTA_BEGIN/OTA_CHUNK/OTA_END 0x60-0x62`（C5 固件下发）。
+- `PROTO_MSG_DATA 0x30` 的载荷在 v1 里已定义为 `proto_data_hdr_t`（9 B）+ 分片字节，见 §3.7；§3.4 早期版本设想的 `DATA_FRAG 0x31` 已并入它，不再单独存在。
 - 版本不匹配时：HELLO 交换 `min_ver/max_ver`，取交集；交集为空则两端都进 `DEGRADED`（只保活，不做数据转发），**不自动升级**（GOAL §21：协议兼容路径确认前不得自动执行会让两端失联的更新）。
 
 ### 3.5 Flash 分区（提案，Phase 1 落实并实测）
@@ -234,6 +235,56 @@ data: {"t":"text","v":"…","run":"r-42"}
 **传输侧的三个常数。** 40 MHz（`kSdioFreqKhz`）是 SDIO high-speed 的天花板，也是 C5 侧声明的速度；再往上要按板子和线长逐条调，所以 Phase 1.8 的时钟扫描从这里开始而不是从更高的值假设。`kSendWaitMs` 100 ms 是有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
 
 **接收顺序不是随意的。** `poll()` 先把 C5 排队的包全部取空（最多 16 轮），再调一次 `c5link_tick()`。反过来的话，一个躺在队列里没读的心跳应答会白白把一条健康的链路推进 `DEGRADED`。
+
+### 3.7 数据面（1.4 落地）
+
+链路只搬字节，数据面才决定这些字节是 IP。拓扑是三条腿，容易记反，先写清楚：
+
+```
+AP 客户端 --(2.4 GHz softAP)--> S3 lwIP --(本 netif)--> SDIO --> C5 --> station --> 上游路由
+```
+
+S3 自己的 softAP 和 lwIP 照旧存在，中间没有以太网网卡，所以 `C5Netif` 自己挂一个 netif。lwIP 路由向上游的包落进 `output`，切片，搭 `PROTO_MSG_DATA` 到 C5；C5 从电台取到的帧切片送回来，重组后当作"从这个 netif 收到"注入。
+
+**分片格式**（`protocol/proto_data.h`，收发两侧唯一来源）：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `packet_id` | `u16` | 一次完整帧的编号，0 保留（与帧 seq 的约定一致），回绕后复用 |
+| `total_len` | `u16` | 完整以太帧长度，14 ≤ n ≤ 1518 |
+| `offset` | `u16` | 本片在帧内的字节偏移 |
+| `frag_len` | `u16` | 本片字节数；**不是 `u8`**——1015 字节放不下 |
+| `flags` | `u8` | bit0 `LAST`，bit1 `ABORT` |
+
+`PROTO_DATA_HDR_LEN` 是 9，`PROTO_DATA_MAX_FRAG = PROTO_MAX_PAYLOAD - 9 = 1015`，所以一个 1500 MTU 的帧是 2 片而不是 6 片。`frag_len` 若留在 `u8` 上会把每片压到 255 字节，同样一帧要 6 次 SDIO 事务——这正是把它加宽的原因，不是排版失误。
+
+**重组器**（`proto_data_reasm_*`，8 个槽，1.5 s 超时）。几个决定值得记：
+
+- 覆盖位图而不是逐字节 `bool` 数组：1518 个 `bool` × 8 槽会把 PSRAM 吃掉 12 KB，位图是 192 B × 8。
+- 只有"新置位的比特"才计入已收字节数，所以重复分片和重叠分片都不会把 `got` 抬到 `total_len` 之上——否则一个恶意或故障的发送端可以让重组器在缺口还在时就宣布完成。
+- 同一个 `packet_id` 撞上不同 `total_len` 视为 id 回绕：丢掉半成品重开，计 `dropped_bad`。不这样做的话，旧包的后半截会拼进新包的前半截，得到一个长度正确、内容错误的帧——这种错误最难查。
+- 槽位耗尽时丢**最老**的槽，计 `dropped_timeout`。丢新的会让一个持续的重载把已经在拼的包全部作废。
+- 发送端在 `emit` 失败时补发一个零长度 `ABORT` 片。只停手不通知的话，接收端那个槽会一直占到超时。
+
+**两侧各自的接法。**
+
+| | C5 (`firmware/c5/`) | S3 (`src/`) |
+|---|---|---|
+| 上行 | `esp_wifi_internal_reg_rxcb` → 4 槽暂存环 → `net_rx_fwd` 任务 → `proto_data_fragment` → `link_send_msg` | `netif->output` → `proto_data_fragment` → `C5Link::sendData` |
+| 下行 | `handle_data` → `proto_data_reasm_feed` → `net_sta_transmit_frame` | `C5Link::onIpPacket` → `C5Netif::onFragment` → 重组 → 队列 → `inputTask` → lwIP |
+
+C5 的 RX 回调运行在 Wi-Fi 任务上下文里，驱动给的缓冲区只在回调期间有效，所以在回调里只做一次 memcpy 进暂存环再通知转发任务。环满时**丢帧并计数**，不阻塞——阻塞会直接伤到 beacon 时序，而丢掉的帧有 TCP 重传兜底。
+
+`link_send_msg()` 会先把 `proto_encode` 的结果写进调用者提供的 scratch，所以两处调用不能共用一个 scratch。心跳循环用 `s_evt_scratch`/`s_tx_scratch`，Wi-Fi RX 任务用 `s_down_scratch`——这不是保守，是数据竞争。
+
+**S3 侧 netif 的两个非教科书决定**（都在 `src/C5Netif.cpp` 的注释里）：
+
+1. `NETIF_FLAG_ETHERNET` 而**不是** `NETIF_FLAG_ETHARP`。两个 flag 都告诉 lwIP "IP 包前面有 14 字节以太头"，这一点是真的；只有 `ETHARP` 还额外让 lwIP 把 `output` 换成 `etharp_output` 并要求解析邻居——这里没有邻居可解析。没有 `ETHERNET` 的话，`pbuf` 会被当成裸 IP 交给 IP 层，帧头变成 IP 头的一部分。
+2. 注入走 `netif->input`（即 `tcpip_input`）**而不是** `netif_input`。后者在本任务里直接跑整个 IP 栈，等于从一个 lwIP 不认识的 FreeRTOS 任务里改它的状态；这种破坏不会当场报错，只会在之后以随机崩溃的形式出现。
+
+输入路径上还有一条 6 槽队列和一个独立任务（`c5netif`，4 KB，优先级 4）。原因和链路本身无关：如果在 SDIO 泵里直接注入，lwIP 的整条接收路径（含 TCP 唤醒）就落在链路心跳的关键路径上。
+
+**地址是假的，且故意假得显眼。** netif 的 `ip/mask/gw` 是 `192.0.2.1/255.255.255.252/192.0.2.1`（RFC 5737 文档段，不可能和 AP 客户端网段撞），MAC 是 `02:C5:00:00:00:01`（本地管理位置位）。真正的地址在 C5 的 station 上。这些值只为了让 lwIP 有个可打印的东西、让抓包能一眼看出这一跳。
 
 ---
 

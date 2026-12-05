@@ -32,6 +32,7 @@ static int s_retry;
 static uint32_t s_connect_attempts;
 static uint32_t s_connect_failures;
 static net_counters_t s_counters;
+static net_sta_rx_cb_t s_rx_cb;
 
 // RSSI and channel of the association, cached because esp_wifi_sta_get_ap_info()
 // is not callable from every context and the S3 polls state regularly.
@@ -39,6 +40,8 @@ static int8_t s_rssi;
 static uint8_t s_channel;
 static uint8_t s_band;
 static uint8_t s_bssid[6];
+
+static esp_err_t rx_start(void);
 
 static void notify(void) {
     if (s_on_change) s_on_change();
@@ -157,6 +160,14 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     wifi_band_mode_t mode = WIFI_BAND_MODE_2G_ONLY;
     if (esp_wifi_get_band_mode(&mode) == ESP_OK) {
         ESP_LOGI(TAG, "band mode %d (3 = 2.4G+5G)", (int)mode);
+    }
+
+    // The receive direction has to be live before the first association,
+    // otherwise the first inbound packet of every boot is lost - which looks
+    // exactly like a broken data path during bring-up.
+    err = rx_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "rx path unavailable: %s", esp_err_to_name(err));
     }
     return ESP_OK;
 }
@@ -343,4 +354,96 @@ esp_err_t net_sta_transmit_frame(const uint8_t* frame, size_t len) {
         ++s_counters.tx_dropped;
     }
     return err;
+}
+
+// --- receive ---------------------------------------------------------------
+//
+// The callback below is the only way a frame reaches this firmware from the
+// network: the C5 is a station, so everything that arrives for the S3's
+// addresses is addressed to our own station MAC. esp_wifi_internal_reg_rxcb
+// hands us exactly those frames, before the (absent) IP stack would see them.
+//
+// This runs in the Wi-Fi RX task. Everything expensive - fragmentation, the
+// SDIO send - happens downstream on its own task; here we only memcpy into a
+// staging buffer and notify. Doing the SDIO send inline would stall the Wi-Fi
+// stack behind a 1 KiB DMA copy, which is how you turn a hiccup into a beacon
+// timeout.
+#define RX_STAGE_SIZE 1518
+#define RX_STAGE_SLOTS 4
+
+typedef struct {
+    uint16_t len;
+    uint8_t data[RX_STAGE_SIZE];
+} rx_stage_slot_t;
+
+static rx_stage_slot_t s_rx_stage[RX_STAGE_SLOTS];
+static volatile uint32_t s_rx_stage_head;  // written by the Wi-Fi task
+static volatile uint32_t s_rx_stage_tail;  // written by the forwarder
+static TaskHandle_t s_rx_forward_task;
+
+// The driver hands us a frame it owns; the contract (esp_private/wifi.h) is
+// that the callback must not free it and must consume it before returning.
+static esp_err_t net_rx_cb(void* buffer, uint16_t len, void* eb) {
+    (void)eb;
+    if (buffer == NULL || len < 14 || len > RX_STAGE_SIZE) {
+        ++s_counters.rx_dropped;
+        return ESP_OK;
+    }
+    const uint32_t head = s_rx_stage_head;
+    if (head - s_rx_stage_tail >= RX_STAGE_SLOTS) {
+        // The forwarder is behind. Dropping here is correct: TCP will
+        // retransmit, and blocking the Wi-Fi task to avoid this drop would cost
+        // beacon timing for a packet that will be resent anyway.
+        ++s_counters.rx_dropped;
+        return ESP_OK;
+    }
+    rx_stage_slot_t* slot = &s_rx_stage[head % RX_STAGE_SLOTS];
+    slot->len = len;
+    memcpy(slot->data, buffer, len);
+    __sync_synchronize();
+    s_rx_stage_head = head + 1;
+    if (s_rx_forward_task != NULL) xTaskNotifyGive(s_rx_forward_task);
+    return ESP_OK;
+}
+
+// Drains the staging ring into the frame callback. Runs at a lower priority than
+// the Wi-Fi task so a burst of RX interrupts always wins.
+static void rx_forward_task(void* arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        while (s_rx_stage_tail != s_rx_stage_head) {
+            const uint32_t tail = s_rx_stage_tail;
+            const rx_stage_slot_t* slot = &s_rx_stage[tail % RX_STAGE_SLOTS];
+            const net_sta_rx_cb_t cb = s_rx_cb;
+            if (cb != NULL) {
+                cb(slot->data, slot->len);
+                ++s_counters.rx_frames;
+                s_counters.rx_bytes += slot->len;
+            }
+            __sync_synchronize();
+            s_rx_stage_tail = tail + 1;
+        }
+    }
+}
+
+void net_sta_set_rx_cb(net_sta_rx_cb_t cb) { s_rx_cb = cb; }
+
+// Called from net_sta_init once the radio exists. Registering the RX callback
+// before the interface is up is fine and keeps the ordering obvious at boot.
+static esp_err_t rx_start(void) {
+    esp_err_t err = esp_wifi_internal_reg_rxcb(WIFI_IF_STA, net_rx_cb);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "reg rxcb: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (s_rx_forward_task == NULL) {
+        BaseType_t ok = xTaskCreate(rx_forward_task, "net_rx_fwd", 4096, NULL, 7,
+                                    &s_rx_forward_task);
+        if (ok != pdPASS) {
+            ESP_LOGE(TAG, "rx forward task");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    return ESP_OK;
 }

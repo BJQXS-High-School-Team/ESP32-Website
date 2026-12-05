@@ -107,6 +107,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <div class="kpi"><span>本机热点</span><b id="kAp">@@SSID@@</b><em id="kApSub">@@IP@@</em></div>
   <div class="kpi"><span>运行时长</span><b id="kUp">-</b><em id="kUpSub">固件 IFLYTEK TRACE</em></div>
 </div>
+@@C5_PANEL@@
 
 <h2>子站点</h2>
 <div class="sites">
@@ -196,6 +197,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>已保存网络</td><td id="tSaved">-</td></tr>
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
+@@C5_ROWS@@
   </table>
 </div>
 
@@ -242,6 +244,59 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     $('pillText').textContent = text;
   }
 
+  function fmtBytes(n) {
+    n = n || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(2) + ' MB';
+  }
+
+  // The C5 link panel. The ids it writes only exist when the firmware was built
+  // with C5LINK_ENABLED, so the caller checks for them; a board without the
+  // coprocessor keeps the same HTML and simply never fills these in.
+  var C5_STATE = { idle: '空闲', probing: '探测中', handshaking: '握手中',
+                   ready: '就绪', degraded: '降级', dead: '断开' };
+  var c5Prev = null;
+
+  function renderC5(c5) {
+    var state = C5_STATE[c5.state] || c5.state;
+    $('c5State').textContent = state;
+    if (!c5.started) {
+      $('c5StateSub').textContent = 'SDIO 主机未起来';
+    } else if (c5.degraded) {
+      $('c5StateSub').textContent = '线格式对不上，不再重试';
+    } else if (c5.peer_version) {
+      $('c5StateSub').textContent = 'v' + c5.peer_version + (c5.version_ok ? ' · 版本一致' : ' · 版本不一致');
+    } else {
+      $('c5StateSub').textContent = '还没收到 C5 的 HELLO';
+    }
+    $('c5Rtt').textContent = c5.rtt_us ? (c5.rtt_us / 1000).toFixed(1) + ' ms' : '-';
+    $('c5RttSub').textContent = (c5.tx_frames || 0) + ' 发 / ' + (c5.rx_frames || 0) + ' 收';
+    $('c5Resets').textContent = String(c5.resets || 0);
+    $('c5ResetsSub').textContent = '丢帧 ' + (c5.downlink_dropped || 0) +
+      ' · CRC ' + (c5.crc_errors || 0);
+    // Throughput is a delta over the poll interval: the raw counters are
+    // cumulative since boot, which reads as "never resets" on a long uptime.
+    var rate = '-';
+    if (c5Prev) {
+      var dt = (Date.now() - c5Prev.at) / 1000;
+      if (dt > 0.2) {
+        var moved = Math.max(0, (c5.rx_bytes || 0) - c5Prev.rx) +
+                    Math.max(0, (c5.tx_bytes || 0) - c5Prev.tx);
+        rate = fmtBytes(Math.round(moved / dt)) + '/s';
+      }
+    }
+    c5Prev = { at: Date.now(), rx: c5.rx_bytes || 0, tx: c5.tx_bytes || 0 };
+    $('c5Bw').textContent = rate;
+    $('c5BwSub').textContent = '累计 ' + fmtBytes(c5.rx_bytes) + ' 收 / ' + fmtBytes(c5.tx_bytes) + ' 发';
+    if ($('c5Peer')) {
+      $('c5Peer').textContent = (c5.peer_version ? 'v' + c5.peer_version : '未知') +
+        ' · ' + (c5.version_ok ? '一致' : '待确认');
+      $('c5Frames').textContent = (c5.tx_frames || 0) + ' / ' + (c5.rx_frames || 0) + ' 帧 · ' +
+        (c5.tx_dropped || 0) + ' / ' + (c5.rx_dropped || 0) + ' 丢';
+    }
+  }
+
   function render(status) {
     var sta = status.sta || {}, ap = status.ap || {}, cap = status.captures || {};
     var connected = !!sta.connected;
@@ -262,6 +317,9 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';
     if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;
+    // Absent on a build without C5LINK_ENABLED: the block itself is stripped from
+    // the page then, and so is the key in the JSON.
+    if (status.c5link && $('c5State')) renderC5(status.c5link);
   }
 
   function refresh() {
@@ -422,6 +480,32 @@ String html(const String& apIp, const String& apSsid, const String& apFactoryNam
   page.replace("@@APNAME@@", apFactoryName);
   page.replace("@@IP@@", apIp);
   page.replace("@@SITE@@", SITE_ORIGIN);
+#if C5LINK_ENABLED
+  // The C5 link, as one KPI strip in the same shape as 当前状态 plus two rows in
+  // 设备. Everything here is rendered by a single block in render(), which is the
+  // function the 5 s poll already calls - the panel adds no timer of its own.
+  //
+  // The throughput figure is a delta between two polls, so it is computed in the
+  // page from rx_bytes rather than sent as a rate: the board has no wall clock
+  // worth trusting for a window this short, and Date.now() in the browser is
+  // monotonic enough for a "last 5 s" number.
+  static const char kC5Panel[] = R"HTML(
+<h2>C5 链路</h2>
+<div class="kpis">
+  <div class="kpi"><span>协处理器链路</span><b id="c5State">-</b><em id="c5StateSub">未启动</em></div>
+  <div class="kpi"><span>心跳 RTT</span><b id="c5Rtt">-</b><em id="c5RttSub">上行 / 下行</em></div>
+  <div class="kpi"><span>链路复位</span><b id="c5Resets">-</b><em id="c5ResetsSub">丢帧 0</em></div>
+  <div class="kpi"><span>吞吐</span><b id="c5Bw">-</b><em id="c5BwSub">累计 -</em></div>
+</div>)HTML";
+  page.replace("@@C5_PANEL@@", kC5Panel);
+  static const char kC5Rows[] = R"HTML(
+    <tr><td>协处理器版本</td><td id="c5Peer">-</td></tr>
+    <tr><td>S3 ↔ C5 收发</td><td id="c5Frames">-</td></tr>)HTML";
+  page.replace("@@C5_ROWS@@", kC5Rows);
+#else
+  page.replace("@@C5_PANEL@@", "");
+  page.replace("@@C5_ROWS@@", "");
+#endif
 #if WEB_PROXY_ENABLED
   String webCard = F("<a href=\"" SITE_ORIGIN "/web\"><b>网页代理</b>"
                      "<span>地址栏形状像 ghproxy，图片走 PSRAM 缓存</span>"

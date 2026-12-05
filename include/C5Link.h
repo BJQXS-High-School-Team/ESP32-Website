@@ -96,10 +96,10 @@ class C5Link {
   bool requestIpInfo();
   bool requestStats();
 
-  // Raw uplink for the Phase 1.4 IP netif. Anything larger than one frame can
-  // carry is refused here; fragmentation belongs to the layer above, where the
-  // MTU is known.
-  bool sendIpPacket(const uint8_t* packet, size_t len);
+  // Raw uplink for the data plane. payload is one PROTO_MSG_DATA body - the
+  // fragment header plus its bytes - and must fit one frame; fragmenting a
+  // packet is C5Netif's job, because it is the layer that knows the MTU.
+  bool sendData(const uint8_t* payload, size_t len);
   // Downlink hook: the core emits C5LINK_EV_DATA and the packet is handed to
   // this callback. Return false to drop it (counted as a drop).
   using IpSink = bool (*)(const uint8_t* packet, size_t len);

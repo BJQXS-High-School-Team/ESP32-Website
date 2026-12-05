@@ -37,8 +37,11 @@ set(ESSL_BACKEND ${ESSL_DIR}/essl.c
 
 set(PROTOCOL_DIR ${CMAKE_SOURCE_DIR}/protocol)
 
-foreach(shared ${PROTOCOL_DIR}/proto_codec.c ${PROTOCOL_DIR}/c5link_core.c
-               ${ESSL_BACKEND})
+# A flat list, one entry per file. `${ESSL_BACKEND}` must stay expanded here:
+# passing the list variable unexpanded makes the loop check a single
+# semicolon-joined string, which EXISTS() always rejects.
+foreach(shared ${PROTOCOL_DIR}/proto_codec.c ${PROTOCOL_DIR}/proto_data.c
+               ${ESSL_DIR}/essl.c ${ESSL_DIR}/essl_sdio.c ${ESSL_DIR}/essl_sdio_defs.c)
   if(NOT EXISTS "${shared}")
     message(FATAL_ERROR "${shared} is missing; the S3 cannot talk to the C5 without it")
   endif()

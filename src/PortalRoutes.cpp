@@ -4,6 +4,9 @@
 #include <Preferences.h>
 
 #include "Config.h"
+#if C5LINK_ENABLED
+#include "C5Link.h"
+#endif
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "AiPage.h"
@@ -63,7 +66,9 @@ String jsonString(const String& text) {
 String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
   const CaptureStats stats = log != nullptr ? log->stats() : CaptureStats{};
   String json;
-  json.reserve(560);
+  // Big enough for the whole document including the c5link block: one allocation
+  // up front beats a dozen reallocs fragmenting the heap the portals share.
+  json.reserve(1200);
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
   json += F(",\"ap\":{\"ssid\":\"");
@@ -135,7 +140,82 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += jsonString(String(CLOUD_HOST));
   json += F("\",\"ready\":");
   json += Cloud::configured() ? F("true") : F("false");
-  json += F("}}");
+  json += '}';
+#if C5LINK_ENABLED
+  // The C5 half of the uplink. Two sources sit behind one shape: localStats()
+  // is what THIS side queued and counted, remoteStats() is the C5's own report
+  // (only present once a STATS event has arrived, which a link that never
+  // handshook will not have). The local half is the one that is always
+  // meaningful, so it is what the counters below are built from; the peer's
+  // report rides along separately instead of being merged into the same
+  // numbers, which would silently mix two counters that start at different
+  // reboots.
+  //
+  // crc_errors is proto_link_stats_t::link_errors: the struct is the wire
+  // layout, so the name there is the generic one and the local meaning is the
+  // CRC/bad-frame count the core keeps.
+  C5Link& c5 = C5Link::instance();
+  proto_link_stats_t local{};
+  c5.localStats(&local);
+  proto_link_stats_t peer{};
+  const bool peerSeen = c5.remoteStats(&peer);
+  json += F(",\"c5link\":{\"started\":");
+  json += c5.started() ? F("true") : F("false");
+  json += F(",\"state\":\"");
+  json += c5.stateName();
+  json += F("\",\"ready\":");
+  json += c5.ready() ? F("true") : F("false");
+  json += F(",\"degraded\":");
+  json += c5.degraded() ? F("true") : F("false");
+  json += F(",\"resets\":");
+  json += String(static_cast<unsigned long>(c5.resets()));
+  json += F(",\"rtt_us\":");
+  json += String(static_cast<unsigned>(c5.rttUs()));
+  json += F(",\"peer_version\":");
+  json += String(static_cast<unsigned>(c5.peerVersion()));
+  json += F(",\"version_ok\":");
+  json += c5.versionOk() ? F("true") : F("false");
+  json += F(",\"tx_frames\":");
+  json += String(static_cast<unsigned long>(local.tx_frames));
+  json += F(",\"rx_frames\":");
+  json += String(static_cast<unsigned long>(local.rx_frames));
+  json += F(",\"tx_bytes\":");
+  json += String(static_cast<unsigned long>(local.tx_bytes));
+  json += F(",\"rx_bytes\":");
+  json += String(static_cast<unsigned long>(local.rx_bytes));
+  json += F(",\"tx_dropped\":");
+  json += String(static_cast<unsigned long>(local.tx_dropped));
+  json += F(",\"rx_dropped\":");
+  json += String(static_cast<unsigned long>(local.rx_dropped));
+  json += F(",\"crc_errors\":");
+  json += String(static_cast<unsigned long>(local.link_errors));
+  json += F(",\"downlink_dropped\":");
+  json += String(static_cast<unsigned long>(c5.downlinkDropped()));
+  json += F(",\"peer_report\":");
+  if (!peerSeen) {
+    json += F("null");
+  } else {
+    json += F("{\"tx_frames\":");
+    json += String(static_cast<unsigned long>(peer.tx_frames));
+    json += F(",\"rx_frames\":");
+    json += String(static_cast<unsigned long>(peer.rx_frames));
+    json += F(",\"tx_bytes\":");
+    json += String(static_cast<unsigned long>(peer.tx_bytes));
+    json += F(",\"rx_bytes\":");
+    json += String(static_cast<unsigned long>(peer.rx_bytes));
+    json += F(",\"tx_dropped\":");
+    json += String(static_cast<unsigned long>(peer.tx_dropped));
+    json += F(",\"rx_dropped\":");
+    json += String(static_cast<unsigned long>(peer.rx_dropped));
+    json += F(",\"link_errors\":");
+    json += String(static_cast<unsigned long>(peer.link_errors));
+    json += F(",\"rtt_us\":");
+    json += String(static_cast<unsigned>(peer.rtt_us));
+    json += '}';
+  }
+  json += '}';
+#endif  // C5LINK_ENABLED
+  json += '}';
   return json;
 }
 

@@ -147,7 +147,7 @@
 5. **已发现的 C5 代码缺陷（本轮修复）**：
    - `coprocessor/protocol/proto_codec.h` 里 `proto_sta_state_t` 同时被用作状态枚举和元件结构体的 typedef 名，**这个头文件原先根本无法通过编译**（C 的 typedef 共用一个命名空间）。已把枚举改名为 `proto_sta_phase_t`，结构体保留原名，`net_sta.c/.h`、`coproc_main.c` 同步更新。
    - 结构体尺寸声明与实际不符：`proto_scan_entry_t` 实际 41 B（注释写 42），`proto_connect_req_t` 实际 102 B（注释写 100）。已按设计意图改为 `reserved[4]`→42 B、`pass[63]+reserved2[4]`→104 B（63 是 PSK 口令上限，64 十六进制 PSK 另论），并在 `proto_codec.c` 里用跨 C/C++ 的 `PROTO_STATIC_ASSERT` 把 6 个尺寸与 `PROTO_MAX_FRAME==1034` 钉死。
-   - `proto.h`（带 `[enum ...]`/`#` 注释的 spec 文本）与 `proto_codec.h`（真实头文件）是两份可能走偏的真相；`proto.h` 里的结构体仍是旧的 42/100 尺寸，需要在 Phase 1 把它们合并成唯一来源（建议：`proto.h` 只做文档，尺寸由 `PROTO_STATIC_ASSERT` 唯一裁定）。
+   - ~~`proto.h` 与 `proto_codec.h` 是两份可能走偏的真相~~ **已解决（1.4）**：`proto.h` 已删除，`proto_codec.h` 是唯一来源，尺寸由 `PROTO_STATIC_ASSERT` 裁定。删除理由记在 `CHANGELOG.md`。
 
 ---
 
@@ -186,7 +186,7 @@
 6. **NVS 承担过多职责**：provider、key、Wi-Fi、AP、触摸校准混在一个命名空间；V2.0 要引入配置版本与迁移。
 7. **文档与实测漂移**（README 87 行 38%/1.2 MB）。
 8. **C5 代码未编译验证**（§5.4）。
-9. **`proto.h` / `proto_codec.h` 双真相**（§5.5）。
+9. ~~**`proto.h` / `proto_codec.h` 双真相**（§5.5）~~ —— **已解决（1.4）**，`proto.h` 已删除。
 10. **无任何 S3 侧 SDIO 主端代码**：`esp_serial_slave_link`、C5 硬复位（GPIO42）、断链重连状态机全缺。
 
 ---

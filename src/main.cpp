@@ -5,6 +5,7 @@
 #include "AgentSession.h"
 #include "AgentTools.h"
 #include "C5Link.h"
+#include "C5Netif.h"
 #include "CaptureLog.h"
 #include "ChatStore.h"
 #include "Config.h"
@@ -124,6 +125,7 @@ void taskNet(void*) {
     // task already owns the "talk to the radio" role. A separate task would add
     // a scheduling dependency without buying anything.
     C5Link::instance().poll();
+    c5netifInstance().poll();
 #endif
     // The radio housekeeping runs at its original 250 ms cadence; the faster
     // loop here exists only for the link.
@@ -182,6 +184,15 @@ void setup() {
   // capture log the browser will read, instead of only on a serial console
   // nobody is attached to.
   C5Link::instance().begin(&gLog);
+  // The data plane registers its own netif and routes downlink fragments into
+  // lwIP. It starts even when the link has not handshaked yet: the netif's
+  // output path refuses packets until the link is READY, which turns a missing
+  // coprocessor into a degraded uplink instead of a boot failure.
+  if (c5netifInstance().begin(&C5Link::instance(), &gLog)) {
+    C5Link::instance().onIpPacket(&C5Netif::onFragment);
+  } else {
+    Serial.println("[c5] uplink netif unavailable - AP clients stay offline");
+  }
 #endif
 
   // ------------------------------ services ---------------------------------

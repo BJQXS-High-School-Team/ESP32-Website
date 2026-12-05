@@ -26,7 +26,12 @@ STATUS_FIXTURE = """{
           "ip": "192.168.1.42", "rssi": -57, "saved": "HOME-WIFI-2G"},
   "heap": {"free": 214328, "min": 198640},
   "captures": {"dns": 42, "tls": 18, "http": 9, "dot": 0, "bytes": 18422},
-  "ai": {"model": "deepseek/deepseek-v4.1-flash", "key": "****aB3d", "ready": true}
+  "ai": {"model": "deepseek/deepseek-v4.1-flash", "key": "****aB3d", "ready": true},
+  "c5link": {"started": true, "state": "ready", "ready": true, "degraded": false,
+             "resets": 1, "rtt_us": 4200, "peer_version": 1, "version_ok": true,
+             "tx_frames": 1841, "rx_frames": 2093, "tx_bytes": 264118,
+             "rx_bytes": 903842, "tx_dropped": 2, "rx_dropped": 0,
+             "crc_errors": 0, "downlink_dropped": 3}
 }"""
 
 SCAN_FIXTURE = """[
@@ -67,6 +72,11 @@ def main() -> None:
     page = page.replace("@@SSID@@", "IFLYTEK-DEMO")
     page = page.replace("@@IP@@", "192.168.4.1")
     page = page.replace("@@SITE@@", "http://www.iflytek.com")
+    # The C5 panel and its two 设备 rows are spliced in by ConfigPage::html()
+    # behind #if C5LINK_ENABLED; the preview mirrors the enabled build.
+    page = page.replace("@@C5_PANEL@@", extract_literal(SRC, "kC5Panel"))
+    page = page.replace("@@C5_ROWS@@", extract_literal(SRC, "kC5Rows"))
+    page = page.replace("@@WEB_CARD@@", "")
 
     marker = page.find("<script>")
     if marker < 0:

@@ -75,7 +75,7 @@ includes in `extern "C"` for that reason.
 
 ### Version note
 
-The ESSL file-format is versioned by the **slave** (`protocol/proto.h` owns the
+The ESSL file-format is versioned by the **slave** (`protocol/proto_codec.h` owns the
 framing here); ESSL only moves packets. This copy is pinned to IDF v5.5.5
 because that is the tree the C5 firmware is built from, so both ends are read
 from the same release. It does not need to match the S3's IDF version, and it

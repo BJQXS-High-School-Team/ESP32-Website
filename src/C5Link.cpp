@@ -328,10 +328,13 @@ bool C5Link::requestStats() {
     return started_ && c5link_send_cmd(&core_, PROTO_MSG_CMD_STATS, nowMs());
 }
 
-bool C5Link::sendIpPacket(const uint8_t* packet, size_t len) {
-    if (!started_ || !ready() || packet == nullptr || len == 0) return false;
-    if (len > PROTO_MAX_PAYLOAD) return false;  // fragmentation is Phase 1.4 work
-    return rawSendEncoded(PROTO_MSG_DATA, packet, len);
+bool C5Link::sendData(const uint8_t* payload, size_t len) {
+    if (!started_ || !ready() || payload == nullptr || len == 0) return false;
+    // One frame's worth, header included. The caller (C5Netif) owns the
+    // fragmenting, so a size mismatch here is a programming error rather than a
+    // reason to split: refuse it and let the counter show it.
+    if (len > PROTO_MAX_PAYLOAD) return false;
+    return rawSendEncoded(PROTO_MSG_DATA, payload, len);
 }
 
 bool C5Link::rawSendEncoded(uint8_t type, const void* payload, size_t payload_len) {

@@ -104,3 +104,34 @@
 - 三射频 1 小时长跑（1.5）、C5 掉线回落（1.6）、GPIO42 连续 20 次复位（1.7）、SDIO 时钟档位扫描（1.8）→ 均未开始。
 - 40 MHz 是 SDIO high-speed 的天花板，也是 C5 侧声明的速度；它不是本板实测出来的最优值。
 - 协议 v2 的 `CREDIT` 流控与 `DATA_FRAG` 分片尚未实现；当前只有 `PROTO_CTRL_RESERVED_SLOTS` 与 C5 侧定长发送队列。
+
+## 未发布 — V2.0 Phase 1.4（SDIO 数据面）
+
+### 变更（1.4）
+
+- `protocol/proto_data.{h,c}`（新增，`frag_len` 为 `u16` 而非 `u8`，`PROTO_DATA_HDR_LEN = 9`）：`PROTO_MSG_DATA` 的载荷格式与分片/重组器。8 槽、1.5 s 超时、覆盖位图（192 B/槽，不是 1518 个 `bool`）。只有新置位的比特才计入已收字节，所以重复片与重叠片不能把 `got` 抬到 `total_len` 之上；同 `packet_id` 撞上不同 `total_len` 判为回绕，丢半成品重开——否则旧包后半截会拼进新包前半截，得到一个长度对、内容错的帧。发送端 `emit` 失败时补发零长度 `ABORT` 片，不然接收端那个槽要占到超时。
+- `include/C5Netif.h` + `src/C5Netif.cpp`（新增，110 + 357 行）：lwIP netif，另一侧是 C5 的 station 电台。两个非教科书决定：用 `NETIF_FLAG_ETHERNET` 而不是 `NETIF_FLAG_ETHARP`（后者会让 lwIP 换成 `etharp_output` 并要求解析邻居，这里没有邻居；缺 `ETHERNET` 则帧头会被当成 IP 头）；注入走 `netif->input`（`tcpip_input`）而不是 `netif_input`（后者在本任务里直接跑 IP 栈，等于从 lwIP 不认识的任务里改它的状态，破坏会在之后以随机崩溃出现）。输入侧另有 6 槽队列 + 独立任务，避免 lwIP 接收路径落在链路心跳的关键路径上。
+- `C5Link::sendIpPacket` → `C5Link::sendData`：它现在搬的是一片 `PROTO_MSG_DATA`（分片头 + 字节），不是 IP 包；分片由知道 MTU 的那一层做。
+- C5 侧 `firmware/c5/main/net_sta.c`：新增 `esp_wifi_internal_reg_rxcb` 接收路径。回调在 Wi-Fi 任务上下文里跑，驱动缓冲区只在回调期间有效，所以只做一次 memcpy 进 4 槽暂存环再通知转发任务；环满时丢帧并计数，不阻塞（阻塞会伤 beacon 时序，丢掉的帧有 TCP 重传兜底）。
+- C5 侧 `firmware/c5/main/coproc_main.c`：`PROTO_MSG_DATA` 从 `PROTO_ERR_UNSUPPORTED` 占位改成真转发——上行 `proto_data_fragment` + `link_send_msg`，下行 `proto_data_reasm_feed` + `net_sta_transmit_frame`。`link_send_msg()` 会把 `proto_encode` 结果写进调用者提供的 scratch，所以心跳循环与 Wi-Fi RX 任务各用一份 `s_tx_scratch` / `s_down_scratch`——这不是保守，是数据竞争。数据面失败计入 `link_errors` 上报。
+- `src/main.cpp`：数据面在 `C5Link::begin()` 之后立即启动，即使尚未握手——netif 的 output 在链路 READY 前拒绝发包，于是“协处理器缺失”是上行降级而不是启动失败。`taskNet` 20 ms 循环里增加 `c5netifInstance().poll()`。
+- 删除 `protocol/proto.h`：只做文档的同一份 spec 副本，缺 `PROTO_ERR_VERSION`，且带着不存在的 `PROTO_STA_DISCONNECTED`。`proto_codec.h` 成为唯一来源。这一条关闭了 `LEGACY_INVENTORY.md` §5.5 的“双真相”。
+- `src/CMakeLists.txt`：`foreach` 里 `${ESSL_BACKEND}` 未展开，循环实际在检查一个分号拼接串（`EXISTS()` 恒假）；改为逐条列出，并加入 `proto_data.c`。
+- `tests/host/proto_data_test.cpp`（新增，15 个用例）+ `run_tests.bat` 的 `data` 选择子：单片、两片、恰好一片、越界拒绝、发送失败补 ABORT、乱序、重复、重叠、6 种畸形头、id 回绕、超时、槽耗尽、14→1518 全扫一遍逐字节比对。
+
+### 实测记录（1.4 之后）
+
+| env | flash | RAM |
+|---|---|---|
+| `esp32-s3-n16r8` | 1,843,121 B / 3,145,728 (58.6%) | 147,768 B / 327,680 (45.1%) |
+| `esp32-s3-napt` | 1,762,597 B / 3,145,728 (56.0%) | 136,964 B / 327,680 (41.8%) |
+
+相对 1.3：n16r8 **+23,340 B flash / +13,912 B RAM**，napt **+21,572 B / +13,912 B**。RAM 的 +13,912 B 主要是 netif 结构体 + 6 槽 × 1520 B 接收队列（约 9.1 KB）——这块按设计是必需的，已在 `ARCHITECTURE.md` §3.7 记账。
+
+主机侧 `cmd /c "tests\host\run_tests.bat"` → **5 套全 PASS**（`proto_codec`、`proto_stream`、`c5link_core`、`proto_data`、TLS ClientHello 解析）。
+
+### 未验证（1.4）
+
+- **仍然没有任何硬件被接上。** 分片/重组器有 PC 单测，但 `essl_sdio_init_dev()`、真实 SDIO 总线、C5 的 `esp_wifi_internal_reg_rxcb` 回调一次都没在实物上跑过。
+- 真正的端到端（AP 客户端 → S3 → SDIO → C5 → 上游）从未打通。
+- 吞吐量/延迟没有数值；1.8 的时钟扫描仍需硬件。

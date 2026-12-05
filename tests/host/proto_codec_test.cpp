@@ -48,7 +48,7 @@ static void test_encode_decode(void) {
       proto_encode(frame, sizeof(frame), PROTO_MSG_EVT_STATE, 42, payload, sizeof(payload));
   CHECK(n == PROTO_HEADER_LEN + sizeof(payload) + PROTO_CRC_LEN, "encode returns frame length");
 
-  // The layout is documented in proto.h and the S3 side mirrors it by hand.
+  // The layout is defined in proto_codec.h and both sides include it directly.
   CHECK(proto_read_u16(frame) == PROTO_MAGIC, "magic at offset 0");
   CHECK(frame[2] == PROTO_VERSION, "version at offset 2");
   CHECK(frame[3] == PROTO_MSG_EVT_STATE, "type at offset 3");

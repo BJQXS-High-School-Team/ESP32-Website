@@ -53,6 +53,15 @@ void net_sta_counters(net_counters_t* out);
 // Called by the data pump when the S3 hands us an ethernet frame.
 esp_err_t net_sta_transmit_frame(const uint8_t* frame, size_t len);
 
+// Registers the uplink sink. The callback runs in the Wi-Fi task context, so it
+// must not block: hand the frame off and return. `frame` is the driver's RX
+// buffer and is only valid for the duration of the call - copy what you keep.
+//
+// Passing NULL unregisters, which the shutdown path does before tearing the
+// radio down.
+typedef void (*net_sta_rx_cb_t)(const uint8_t* frame, size_t len);
+void net_sta_set_rx_cb(net_sta_rx_cb_t cb);
+
 #ifdef __cplusplus
 }
 #endif

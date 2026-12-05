@@ -16,6 +16,7 @@
 
 #include "net_sta.h"
 #include "proto_codec.h"
+#include "proto_data.h"
 #include "sdio_link.h"
 
 static const char* TAG = "coproc";
@@ -29,13 +30,24 @@ static const char* TAG = "coproc";
 static DMA_ATTR uint8_t s_tx_scratch[PROTO_MAX_FRAME + 4];
 static DMA_ATTR uint8_t s_evt_scratch[PROTO_MAX_FRAME + 4];
 
-static uint16_t s_seq;
+// Data-path scratch. Separate from s_tx_scratch/s_evt_scratch because the two
+// data directions run on different tasks and a shared buffer would be a race
+// that only shows up under load.
+#define PROTO_DATA_SCRATCH_SIZE (PROTO_DATA_HDR_LEN + PROTO_DATA_MAX_FRAG)
+static DMA_ATTR uint8_t s_data_scratch[PROTO_DATA_SCRATCH_SIZE + 4];
 
-static uint16_t next_seq(void) {
-    ++s_seq;
-    if (s_seq == 0) s_seq = 1;  // 0 is reserved for fire-and-forget events
-    return s_seq;
-}
+// Encoder scratch for the network->S3 direction. link_send_msg encodes into the
+// caller's buffer before copying into a DMA slot, so two tasks sharing one
+// scratch buffer is a real race: the heartbeat loop owns s_evt_scratch and
+// s_tx_scratch, and this one belongs to the Wi-Fi RX task.
+static DMA_ATTR uint8_t s_down_scratch[PROTO_MAX_FRAME + 4];
+static uint32_t s_data_bad;
+
+// Declared here rather than next to the data path because handle_stats above
+// reports its drop counters, and the data path itself sits below the command
+// handlers it serves.
+static proto_data_reasm_t s_uplink_reasm;
+
 
 static void send_event(uint8_t type, const void* payload, size_t len) {
     link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), type, 0, payload, len, 50);
@@ -146,9 +158,94 @@ static void handle_stats(uint16_t seq) {
     st.rx_bytes = lc.rx_bytes;
     st.tx_dropped = lc.tx_dropped + nc.tx_dropped;
     st.rx_dropped = lc.rx_dropped + nc.rx_dropped;
-    st.link_errors = lc.bad_frames;
+    // Data-path failures folded into link_errors: the S3 shows one number for
+    // "frames lost in transit", and the split is visible in the C5 log only,
+    // which is where somebody debugging would be looking anyway.
+    st.link_errors = lc.bad_frames + s_data_bad + (uint32_t)s_uplink_reasm.dropped_bad +
+                     (uint32_t)s_uplink_reasm.dropped_timeout;
     link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_CMD_STATS, seq, &st, sizeof(st),
                   100);
+}
+
+// --- data path ------------------------------------------------------------
+//
+// Two directions, two very different contexts:
+//
+//   S3 -> network   arrives as PROTO_MSG_DATA on the dispatch task, one
+//                   fragment at a time, and leaves through net_sta_transmit_frame.
+//   network -> S3   arrives on the Wi-Fi RX callback, gets fragmented here, and
+//                   leaves as PROTO_MSG_DATA frames.
+//
+// Both share the packet-id counter so a trace on either side can be followed
+// across the whole hop.
+
+static uint16_t s_data_packet_id;
+
+static uint16_t next_packet_id(void) {
+    ++s_data_packet_id;
+    if (s_data_packet_id == 0) s_data_packet_id = 1;  // 0 means "no packet"
+    return s_data_packet_id;
+}
+
+// Emits one fragment as a PROTO_MSG_DATA frame. Runs on the Wi-Fi RX task for
+// the network->S3 direction, so it must not block: a full send queue drops the
+// fragment and the abort below tells the S3 to bin the half packet rather than
+// wait out its timeout.
+static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const uint8_t* bytes,
+                                   size_t len) {
+    (void)ctx;
+    // Header and fragment body sit contiguous in s_data_scratch, which belongs
+    // to this direction alone; s_evt_scratch is only the encoder's staging area
+    // inside link_send_msg, and the heartbeat loop owns s_tx_scratch.
+    uint8_t* out = s_data_scratch;
+    if (PROTO_DATA_HDR_LEN + len > PROTO_DATA_SCRATCH_SIZE) return false;
+    memcpy(out, hdr, PROTO_DATA_HDR_LEN);
+    if (len > 0) memcpy(out + PROTO_DATA_HDR_LEN, bytes, len);
+    const esp_err_t err = link_send_msg(s_down_scratch, sizeof(s_down_scratch), PROTO_MSG_DATA, 0,
+                                        out, PROTO_DATA_HDR_LEN + len, 20);
+    return err == ESP_OK;
+}
+
+// Network -> S3. Called by net_sta's forwarder once the frame is out of the
+// driver's buffer, so the pointer is safe to copy from and the Wi-Fi stack is
+// already free.
+static void on_uplink_frame(const uint8_t* frame, size_t len) {
+    if (!link_host_ready()) return;  // nobody to send to; the S3 will re-handshake
+    proto_data_fragment(next_packet_id(), frame, len, emit_downlink_fragment, NULL);
+}
+
+// S3 -> network. `frame->data` holds the whole PROTO frame, so the payload has
+// to be decoded out of it before the fragment header can be read.
+static void handle_data(const link_frame_t* frame) {
+    const uint8_t* payload = NULL;
+    size_t plen = 0;
+    if (!proto_decode(frame->data, frame->len, NULL, NULL, &payload, &plen)) {
+        ++s_data_bad;
+        return;
+    }
+    if (plen < PROTO_DATA_HDR_LEN) {
+        ++s_data_bad;
+        return;
+    }
+    proto_data_hdr_t hdr;
+    memcpy(&hdr, payload, PROTO_DATA_HDR_LEN);
+
+    const uint8_t* out = NULL;
+    size_t out_len = 0;
+    if (!proto_data_reasm_feed(&s_uplink_reasm, &hdr, payload + PROTO_DATA_HDR_LEN,
+                               plen - PROTO_DATA_HDR_LEN, (uint32_t)(esp_log_timestamp()),
+                               &out, &out_len)) {
+        return;
+    }
+    // Complete frame: hand it to the radio. A transmit failure is counted by
+    // net_sta; the fragment is already gone from the S3's point of view.
+    (void)net_sta_transmit_frame(out, out_len);
+}
+
+// Half-assembled packets from a peer that went away are useless and, worse,
+// hold slots. Swept from the heartbeat loop.
+static void expire_uplink_reasm(void) {
+    proto_data_reasm_expire(&s_uplink_reasm, (uint32_t)esp_log_timestamp());
 }
 
 static void dispatch(const link_frame_t* frame) {
@@ -185,11 +282,7 @@ static void dispatch(const link_frame_t* frame) {
             handle_stats(frame->seq);
             break;
         case PROTO_MSG_DATA:
-            // The forwarding layer is built on top of this transport; until it
-            // lands, data frames are acknowledged as unsupported rather than
-            // silently dropped, so the host can tell the difference between a
-            // broken link and a missing feature.
-            send_ack(frame->seq, PROTO_ERR_UNSUPPORTED, 0);
+            handle_data(frame);
             break;
         default:
             send_ack(frame->seq, PROTO_ERR_UNSUPPORTED, 0);
@@ -229,6 +322,10 @@ void app_main(void) {
         ESP_LOGE(TAG, "Wi-Fi station init failed: %s", esp_err_to_name(err));
     }
 
+    // The reassembler has to be clean before the first fragment can arrive.
+    proto_data_reasm_init(&s_uplink_reasm);
+    net_sta_set_rx_cb(on_uplink_frame);
+
     xTaskCreate(dispatch_task, "dispatch", DISPATCH_TASK_STACK, NULL, DISPATCH_TASK_PRIO, NULL);
 
     // Heartbeats are driven from here rather than from a timer callback so the
@@ -239,6 +336,7 @@ void app_main(void) {
             link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
                           sizeof(ack), 20);
         }
+        expire_uplink_reasm();
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_MS));
     }
 }
