@@ -7,7 +7,7 @@
 
 ---
 
-## Phase 0 — 代码审计与兼容性基线  `[~] 主体完成`
+## Phase 0 — 代码审计与兼容性基线  `[x] 完成（0.7 待实物）`
 
 | # | 交付物 | 证据 | 状态 |
 |---|---|---|---|
@@ -15,10 +15,10 @@
 | 0.2 | 架构契约 `ARCHITECTURE.md` | 分层、数据契约、分区表、失败模式、文件所有权 | `[x]` |
 | 0.3 | 冻结可构建版本 | tag `pre-idf-migration` @ 2c9dbe2；两套 env 实测 1,879,713 B / 1,794,629 B | `[x]` |
 | 0.4 | 主机侧基准测试骨架 | `tests/host/run_tests.bat` 三套全绿（proto 编解码 / 帧解析 / TLS hello） | `[x]` |
-| 0.5 | 双 SoC 工具链可行性 | IDF v5.5.5 树已就位，`soc/esp32c5` 存在，`SOC_SDIO_SLAVE_SUPPORTED=1`，C5 SDIO 引脚宏与 GOAL §3 表一致 | `[x]`（编译验证见 1.2） |
+| 0.5 | 双 SoC 工具链可行性 | IDF v5.5.5 树已就位，`soc/esp32c5` 存在，`SOC_SDIO_SLAVE_SUPPORTED=1`，C5 SDIO 引脚宏与 GOAL §3 表一致 | `[x]` |
 | 0.6 | 迁移路线 | 本文件 | `[x]` |
 | 0.7 | 最终硬件连接确认 | SDIO 12 线 + 3.3V + C5 EN(GPIO42 复位) 的接线表与上电时序 | `[ ]` 需实物 |
-| 0.8 | 提交 Phase 0 产出 | 分支 + commit（GOAL §25） | `[ ]` |
+| 0.8 | 提交 Phase 0 产出 | 分支 `refactor/phase0-goal-migration`，commit `4418123`（21 文件：GOAL / LEGACY_INVENTORY / ARCHITECTURE / ROADMAP / CHANGELOG、`protocol/`、`firmware/c5/`、`tests/host/`、`.gitignore`） | `[x]` |
 
 **Phase 0 结论（重要）**：
 1. 现有两套固件都能构建，已有 tag 作为回退点，**不需要「先重写再迁移」**。
@@ -26,16 +26,21 @@
 3. 目标设备不支持 IndexedDB/BroadcastChannel/OffscreenCanvas，GOAL §13.3 需按 `ARCHITECTURE.md` §7 改方案。
 4. 固件里**没有任何文件系统**，`PageStore` 是 PSRAM 易失表；这是 V2.0 存储体系的第一块硬骨头。
 
+**工具链实测结论（Phase 1.2 之前踩完的坑，完整复现步骤见 `firmware/c5/README.md`）**：
+- PlatformIO 的 `espressif32` 平台（6.9.0 / 6.12.0 / 8.0.0 / 9.0.0）都建不出 C5：`builder/main.py:239,260` 与 `builder/frameworks/espidf.py:69-73` 把 riscv 三元组硬编码成 `esp32c3/esp32c6`。Registry 里也没有 `3.50505.0`，而且禁止直接下载 tarball（HTTP 403）。
+- 走通的路径：`git clone --depth 1 --branch v5.5.5 --recurse-submodules --shallow-submodules` 到 `.pio/idf55/esp-idf`（164 s，约 234 MB）；工具链用 `platformio/toolchain-riscv32-esp@14.2.0+20260121`（IDF 的 `tool_version_check.cmake` 只认 `esp-14.2.0_20260121`，旧的 8.4.0 与 14.2.0+20241119 都会被拒）。
+- 另外三处必须补：`pip install esp-idf-kconfig idf-component-manager esptool`；`ESP_ROM_ELF_DIR` 指向 `esp-rom-elfs-20241011`（否则 `components/esp_rom/gen_gdbinit.py:72` 报错且不生成 `build.ninja`）；CMake 要 ≥3.20（PlatformIO 自带的 `tool-cmake` 是 3.16.4，会在 `COPY_FILE` 子命令上失败）。
+
 ---
 
-## Phase 1 — 双 SoC 基础  `[ ]`
+## Phase 1 — 双 SoC 基础  `[~] 1.1 完成，1.2 编译通过`
 
 目标：S3 与 C5 能各自独立编译、上电互通、C5 提供一条可用的 5 GHz 上行。
 
 | # | 任务 | 验收标准 | 依赖 |
 |---|---|---|---|
-| 1.1 | 移除 TFT/触摸 | `lib_deps` 去 3 个显示库；`TftUi/TouchInput` 删除；`AgentTools::begin(log,net)` 无 TftUi 参数；两套 env 构建通过且 flash 明显下降；`screen_text` 工具移除后工具目录仍能解析 | 无 |
-| 1.2 | C5 独立工程可编译 | `firmware/c5` 用 IDF v5.5.5 + riscv32-esp 14.2.0 `idf.py -DIDF_TARGET=esp32c5 build` 通过，产出 bin；`_Static_assert` 尺寸断言全过 | 0.5 |
+| 1.1 | 移除 TFT/触摸 | **完成**（commit `8533262`）：`lib_deps` 去 3 个显示库；`TftUi/TouchInput` 四个文件删除；`AgentTools::begin(log,net)` 无 TftUi 参数；两套 env 构建通过 —— n16r8 flash 1,796,397 B / RAM 132,400 B、napt 1,716,405 B / 121,612 B（对比 1,879,713/163,840 与 1,794,629/153,028：−83,316/−31,440 与 −78,224/−31,416）；`screen_text` 换成 `agent_note`（写进抓包环），工具目录仍能解析 | 无 |
+| 1.2 | C5 独立工程可编译 | **编译通过**：`cmake -S firmware/c5 -B firmware/c5/build -G Ninja -DIDF_TARGET=esp32c5` + `cmake --build` → `esp32c5_coproc.bin` 910,864 B（app 分区 41% 空闲）、bootloader 0x5670 B；`proto_codec.h` 的尺寸断言（ack 4 / state 44 / scan 42 / connect 104 / ipinfo 20 / stats 32）全部通过。**待办**：烧录验证，并把当前按 2 MB 假定的 `--flash_size` 并进 S3 的 16 MB 分区方案 | 0.5 |
 | 1.3 | SDIO 链路握手 | S3 侧 `C5Link` 与 C5 侧 `sdio_slave` 完成 HELLO 交换，双向 heartbeat 1 Hz 连续 30 min 无丢帧 | 1.2 |
 | 1.4 | 数据面（IP over SDIO） | 在 S3 上 `ping` 经 C5 出网成功；`iperf`/自建压测记录吞吐与延迟（**实测**，不用估算） | 1.3 |
 | 1.5 | 双独立射频验证 | 同时：S3 AP 服务本机网页 + S3 STA 连 2.4 GHz + C5 STA 连 5 GHz，三条路径互不干扰；记录 RSSI/信道/丢包 | 1.4 |
@@ -106,7 +111,7 @@
 
 ## 立即可做的下一步（不依赖实物硬件）
 
-1. 提交 Phase 0 产出（0.8）。
-2. Phase 1.1 移除 TFT —— 纯代码改动，可立即验证构建与尺寸。
-3. Phase 1.2 让 C5 工程真正编译通过 —— 工具链已齐，这一步能在没有板子的情况下暴露所有 API 版本问题。
-4. Phase 2.1 的分区表与 LittleFS 挂载 —— 可先在 n16r8 上验证，不依赖 C5。
+1. ~~提交 Phase 0 产出（0.8）~~ → `4418123`。
+2. ~~Phase 1.1 移除 TFT~~ → `8533262`。
+3. ~~Phase 1.2 让 C5 工程真正编译通过~~ → 910,864 B 的 bin，见 `firmware/c5/README.md`。
+4. **下一步**：Phase 1.3 的 S3 侧 `C5Link`（SDMMC host + 帧层，状态机先用 `tests/host` 里同一份 codec 在 PC 上跑通），以及 Phase 2.1 的分区表 + LittleFS（可先在 n16r8 上验证，不依赖 C5）。
