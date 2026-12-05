@@ -171,9 +171,14 @@ Ticket takeTicket(StreamSink& sink) {
     if (!sink.alive()) return TICKET_GONE;
     waited += 1500;
     if (waited > AI_QUEUE_WAIT_MS) return TICKET_AGAIN;
+    // Position comes from the scheduler, so it counts down monotonically: a
+    // browser must never see its place in line get worse while it waits.
+    const int place = AiClient::runQueuePosition();
     sendEvent(sink, "queue",
-              String("前面还有 ") + String(AiClient::runCount()) + " 个对话在跑，排队中（已等 " +
-                  String(waited / 1000) + " s）");
+              place > 0 ? String("前面还有 ") + String(place - 1) + " 个对话在跑，排队中（已等 " +
+                              String(waited / 1000) + " s）"
+                        : String("排在队首，正在等一个空闲的模型连接（已等 ") +
+                              String(waited / 1000) + " s）");
   }
   return TICKET_OK;
 }
@@ -184,7 +189,8 @@ bool beginOrExplain(StreamSink& sink) {
   if (ticket == TICKET_OK) return true;
   if (ticket == TICKET_AGAIN) {
     sendEvent(sink, "err",
-              "排队太久（前面还有 " + String(AiClient::runCount()) + " 个对话在跑），等一会儿再发");
+              "排队太久（前面还有 " + String(AiClient::runQueueDepth()) +
+                  " 个对话在跑），等一会儿再发");
     sendEvent(sink, "end", "");
   }
   return false;

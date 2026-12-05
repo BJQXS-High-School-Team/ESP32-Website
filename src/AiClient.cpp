@@ -10,6 +10,8 @@
 #include "AiProvider.h"
 #include "PortalPages.h"
 
+#include "sched_core.h"
+
 namespace {
 
 void emitEvent(StreamSink& sink, const char* type, const String& data) {
@@ -135,42 +137,160 @@ bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
 namespace AiClient {
 
 namespace {
-// A counter rather than a lock: the hotspot is shared, so a phone and a laptop
-// may both be talking to the board. AI_MAX_RUNS is the memory ceiling (each run
-// owns a TLS client), and the heap floor stops one more handshake from pushing
-// the board into a reboot.
-volatile int gRuns = 0;
+// The scheduler owns the policy; this file only knows how to talk to it.
+//
+// Tickets are per TASK, not per call, because the admission call and the release
+// call happen in different functions on the same FreeRTOS task (takeTicket() in
+// the request task, runEnd() at the end of the stream). Keying on the task handle
+// keeps that pairing honest: a task that forgets to release blocks only itself,
+// and a ticket can never be released by a task that never took it.
+//
+// The admission hook is the memory floor. AI_RUN_MIN_HEAP is deliberately far
+// below one handshake's peak: the waiter already owns a ~12 KB task stack inside
+// that same largest block, so a higher floor deadlocks (the waiter's own stack
+// keeps the door shut).
+struct TaskTicket {
+  void* task;
+  uint16_t ticket;
+};
+constexpr size_t kTaskTickets = 4;
+TaskTicket gTaskTickets[kTaskTickets] = {};
+
+sched_t gSched;
+bool gSchedReady = false;
+
+bool heapAdmit(void*, size_t want) {
+  const uint32_t largest = ESP.getMaxAllocHeap();
+  return largest >= want;
 }
+
+void ensureSched() {
+  if (gSchedReady) return;
+  sched_init(&gSched, heapAdmit, nullptr, AI_RUN_MIN_HEAP);
+  gSchedReady = true;
+}
+
+void rememberTicket(uint16_t ticket) {
+  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
+  for (size_t i = 0; i < kTaskTickets; ++i) {
+    if (gTaskTickets[i].task == self) {
+      gTaskTickets[i].ticket = ticket;
+      return;
+    }
+  }
+  for (size_t i = 0; i < kTaskTickets; ++i) {
+    if (gTaskTickets[i].task == nullptr) {
+      gTaskTickets[i].task = self;
+      gTaskTickets[i].ticket = ticket;
+      return;
+    }
+  }
+  // More concurrent AI tasks than slots: the oldest entry is stale by definition,
+  // because a task that is still streaming cannot have been recycled this long.
+  for (size_t i = 0; i + 1 < kTaskTickets; ++i) gTaskTickets[i] = gTaskTickets[i + 1];
+  gTaskTickets[kTaskTickets - 1].task = self;
+  gTaskTickets[kTaskTickets - 1].ticket = ticket;
+}
+
+uint16_t takeTicketHandle() {
+  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
+  for (size_t i = 0; i < kTaskTickets; ++i) {
+    if (gTaskTickets[i].task == self && gTaskTickets[i].ticket != 0) {
+      return gTaskTickets[i].ticket;
+    }
+  }
+  return 0;
+}
+
+void forgetTicket() {
+  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
+  for (size_t i = 0; i < kTaskTickets; ++i) {
+    if (gTaskTickets[i].task == self) {
+      gTaskTickets[i].task = nullptr;
+      gTaskTickets[i].ticket = 0;
+      return;
+    }
+  }
+}
+}  // namespace
 
 bool runBegin() {
-  if (gRuns >= AI_MAX_RUNS) return false;
-  ++gRuns;
-  return true;
+  ensureSched();
+  uint16_t ticket = 0;
+  const sched_take_t got = sched_take(&gSched, "", millis(), &ticket);
+  if (got == SCHED_TAKE_OK) {
+    rememberTicket(ticket);
+    return true;
+  }
+  // Parked in line instead: the caller that cannot wait releases it immediately
+  // rather than leaving a phantom place in the queue.
+  if (got == SCHED_TAKE_WAITING && ticket != 0) {
+    sched_release(&gSched, ticket, SCHED_REASON_CANCELLED, millis());
+  }
+  return false;
 }
 
-// Visitors beyond AI_MAX_RUNS are queued instead of refused: their request stays
-// open and starts as soon as somebody finishes. The heap check means a genuinely
-// tight board waits too, rather than failing in the middle of a handshake.
+// Waits up to `ms` for the scheduler to admit this task. Returns true once the
+// ticket is RUNNING. While waiting it keeps ticking the scheduler, which is what
+// promotes other waiters and reaps runs that blew their budget.
 bool runBeginWait(uint32_t ms) {
-  const uint32_t deadline = millis() + ms;
-  // The real limit is one contiguous block big enough for an mbedTLS session,
-  // not the total: after one run the free heap still looks fine while the
-  // largest block is too small for a second handshake.
-  while (gRuns >= AI_MAX_RUNS || ESP.getMaxAllocHeap() < AI_RUN_MIN_HEAP) {
-    if (static_cast<int32_t>(millis() - deadline) >= 0) return false;
-    vTaskDelay(pdMS_TO_TICKS(250));
+  ensureSched();
+  if (takeTicketHandle() != 0) {
+    // Already holding a ticket on this task: report the current verdict instead
+    // of taking a second place in line.
+    return sched_running(&gSched, takeTicketHandle());
   }
-  ++gRuns;
-  return true;
+
+  const uint32_t deadline = millis() + ms;
+  uint16_t ticket = 0;
+  sched_take_t got = sched_take(&gSched, "", millis(), &ticket);
+  if (got == SCHED_TAKE_INVALID) return false;
+  if (got == SCHED_TAKE_FULL) return false;
+  if (ticket != 0) rememberTicket(ticket);
+  if (got == SCHED_TAKE_OK) return true;
+
+  for (;;) {
+    if (static_cast<int32_t>(millis() - deadline) >= 0) break;
+    vTaskDelay(pdMS_TO_TICKS(250));
+    sched_tick(&gSched, millis());
+    if (sched_running(&gSched, ticket)) return true;
+    if (sched_state(&gSched, ticket) == SCHED_UNUSED) break;
+  }
+
+  sched_release(&gSched, ticket, SCHED_REASON_CANCELLED, millis());
+  forgetTicket();
+  return false;
 }
 
 void runEnd() {
-  if (gRuns > 0) --gRuns;
+  if (!gSchedReady) return;
+  const uint16_t ticket = takeTicketHandle();
+  if (ticket == 0) return;
+  sched_release(&gSched, ticket, SCHED_REASON_DONE, millis());
+  forgetTicket();
 }
 
-bool runBusy() { return gRuns > 0; }
+bool runBusy() { return runCount() > 0; }
 
-int runCount() { return gRuns; }
+int runCount() {
+  if (!gSchedReady) return 0;
+  sched_tick(&gSched, millis());
+  return sched_running_count(&gSched);
+}
+
+int runQueuePosition() {
+  if (!gSchedReady) return 0;
+  sched_tick(&gSched, millis());
+  const uint16_t ticket = takeTicketHandle();
+  if (ticket == 0) return 0;
+  return sched_position(&gSched, ticket);
+}
+
+int runQueueDepth() {
+  if (!gSchedReady) return 0;
+  sched_tick(&gSched, millis());
+  return sched_waiting(&gSched);
+}
 
 bool jsonString(const String& blob, const char* key, String& out) {
   return scanJsonString(blob, key, out);

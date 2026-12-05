@@ -35,11 +35,26 @@ String defaultModel();
 // one getting a 503. Beyond that the request is parked in a queue (parked, not
 // refused) and the heap floor decides when it may start. /api/ai and /api/agent
 // both take a ticket before spawning their task.
+//
+// The policy behind these calls now lives in protocol/sched_core.{h,c} so it can
+// be tested on a PC: FIFO by queue time, a slot AND a memory floor are both
+// required for admission, runs have a wall-clock budget, and a session that
+// timed out serves a doubling retry delay before it may queue again.
+//
+// runBeginWait() keeps its old signature for the two call sites that already
+// speak the ticket protocol, but it now polls the scheduler instead of spinning
+// on a counter: it returns true once admitted, false on timeout or when this
+// session is serving a retry delay.
 bool runBegin();
 bool runBeginWait(uint32_t ms);
 void runEnd();
 bool runBusy();
 int runCount();
+
+// Position in line for a waiting session, 0 when it is running or unknown, plus
+// the queue depth. Used for the "前面还有 N 个对话" frame.
+int runQueuePosition();
+int runQueueDepth();
 
 // Pulls the JSON string following "key": out of `blob` (handles \uXXXX and the
 // usual escapes). Shared with the request parser so the board needs no JSON

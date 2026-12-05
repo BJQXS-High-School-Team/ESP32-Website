@@ -9,6 +9,7 @@
 #endif
 #include "AiKey.h"
 #include "AiProvider.h"
+#include "AiClient.h"
 #include "AiPage.h"
 #include "BuiltinGames.h"
 #include "ChatPage.h"
@@ -234,6 +235,16 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += String(static_cast<unsigned long>(store.usedBytes()));
     json += F(",\"free\":");
     json += String(static_cast<unsigned long>(store.freeBytes()));
+    json += '}';
+  }
+  // AI run admission, so the monitor page can show a queue building up before
+  // the browser does. running/waiting come from the scheduler's own counters and
+  // cannot disagree with what takeTicket() sees.
+  {
+    json += F(",\"sched\":{\"running\":");
+    json += String(AiClient::runCount());
+    json += F(",\"waiting\":");
+    json += String(AiClient::runQueueDepth());
     json += '}';
   }
   json += '}';
