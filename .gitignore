@@ -15,6 +15,11 @@ tests/host/c5link_core_test
 tests/host/c5link_core_test.exe
 tests/host/storage_core_test
 tests/host/storage_core_test.exe
+# Catch-all for the suites whose names do not start with proto_: every host test
+# binary is tests/host/<name>_test[.exe], and listing them one by one is how a
+# 94 KB .exe got committed once.
+tests/host/*_test
+tests/host/*_test.exe
 
 # Generated certificates. The demo CA + server key are produced on the first
 # build by tools/gen_certs_pio.py (or manually: python tools/gen_certs.py) and
