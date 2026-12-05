@@ -123,6 +123,23 @@
 #define CAPTURE_NAPT 0
 #endif
 
+// --------------------------- ESP32-C5 link (SDIO) ---------------------------
+// The Wi-Fi radio is a separate chip now: an ESP32-C5 on the other end of a
+// 4-bit SDIO bus. It owns its own station interface (it can see 5 GHz and 6 GHz
+// channels the S3's 2.4 GHz-only radio cannot) and hands the S3 IP packets; the
+// S3 keeps its own AP and its own portals exactly as before.
+//
+// This switch decides whether the link is brought up at all. It is separate from
+// the pin map (include/C5Link.h) on purpose: a board without the coprocessor
+// fitted still boots, logs why, and retries - it just never gets a C5 uplink.
+#define C5LINK_ENABLED 1
+// Where the SDIO host task runs. Core 1 because core 0 already carries the HTTP,
+// TLS and relay tasks, and the link must not be starved by a slow page build.
+#define C5LINK_TASK_CORE 1
+#define C5LINK_TASK_STACK 6144
+#define C5LINK_TASK_PRIO 5
+#define C5LINK_POLL_MS 20
+
 // Power-on loopback self check: the board talks to its own portals so the
 // parsers, TLS handshake and logging path can be verified without a client.
 // Set to 0 for normal use (boots ~40 s faster and never touches the saved WiFi).

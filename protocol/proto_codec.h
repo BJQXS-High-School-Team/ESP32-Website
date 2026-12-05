@@ -56,6 +56,10 @@ typedef enum {
     PROTO_ERR_NOTREADY = 5,
     PROTO_ERR_UNSUPPORTED = 6,
     PROTO_ERR_INTERNAL = 7,
+    // The one refusal that retrying cannot fix: the two ends do not share a
+    // protocol version. Only a HELLO ACK should ever carry it, and the link
+    // parks in DEGRADED instead of resetting the coprocessor forever.
+    PROTO_ERR_VERSION = 8,
 } proto_status_t;
 
 // Station phase. The enumerator names carry a `PHASE_` prefix on purpose: the

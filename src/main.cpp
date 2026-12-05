@@ -4,6 +4,7 @@
 
 #include "AgentSession.h"
 #include "AgentTools.h"
+#include "C5Link.h"
 #include "CaptureLog.h"
 #include "ChatStore.h"
 #include "Config.h"
@@ -114,16 +115,30 @@ void taskNet(void*) {
 #if CAPTURE_NAPT
   bool naptUp = false;
 #endif
+  uint32_t lastNetPoll = 0;
   for (;;) {
-    gNet.poll();
-#if CAPTURE_NAPT
-    // Enabling NAPT early is fine, but the uplink may only come up later (the
-    // user picks a network on /setup) — re-arm it once the STA is really up.
-    if (!naptUp && gNet.staConnected() && startNapt()) {
-      naptUp = true;
-    }
+    const uint32_t now = millis();
+#if C5LINK_ENABLED
+    // The C5 link is polled on this task rather than one of its own: it is a
+    // handful of register reads plus a state machine step every 20 ms, and this
+    // task already owns the "talk to the radio" role. A separate task would add
+    // a scheduling dependency without buying anything.
+    C5Link::instance().poll();
 #endif
-    vTaskDelay(pdMS_TO_TICKS(250));
+    // The radio housekeeping runs at its original 250 ms cadence; the faster
+    // loop here exists only for the link.
+    if (now - lastNetPoll >= 250) {
+      lastNetPoll = now;
+      gNet.poll();
+#if CAPTURE_NAPT
+      // Enabling NAPT early is fine, but the uplink may only come up later (the
+      // user picks a network on /setup) — re-arm it once the STA is really up.
+      if (!naptUp && gNet.staConnected() && startNapt()) {
+        naptUp = true;
+      }
+#endif
+    }
+    vTaskDelay(pdMS_TO_TICKS(C5LINK_POLL_MS));
   }
 }
 
@@ -160,6 +175,14 @@ void setup() {
 
   setenv("TZ", "CST-8", 1);
   tzset();
+
+#if C5LINK_ENABLED
+  // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in
+  // between. Bringing it up before the portals means a failure shows up in the
+  // capture log the browser will read, instead of only on a serial console
+  // nobody is attached to.
+  C5Link::instance().begin(&gLog);
+#endif
 
   // ------------------------------ services ---------------------------------
   gDns.begin(&gLog);

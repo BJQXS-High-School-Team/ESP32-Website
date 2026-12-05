@@ -5,6 +5,9 @@ rem regression should not need two boards to show up.
 rem
 rem   tests\host\run_tests.bat            build and run everything
 rem   tests\host\run_tests.bat parse      only the TlsHello parser test
+rem   tests\host\run_tests.bat codec      only the frame codec test
+rem   tests\host\run_tests.bat stream     only the byte-stream test
+rem   tests\host\run_tests.bat link       only the C5 link state machine test
 rem
 rem The build products land in tests\host\ and are gitignored.
 rem
@@ -25,14 +28,17 @@ set ONLY=%1
 set DO_CODEC=1
 set DO_STREAM=1
 set DO_PARSE=1
+set DO_LINK=1
 set CODE=proto_codec_test
 set STRM=proto_stream_test
 set PARS=test_parse
+set LNKD=c5link_core_test
 set SRC=%~dp0
 
-if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0
-if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0
-if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0
+if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0
+if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0
+if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0
+if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0
 
 if %DO_CODEC%==1 goto codec
 goto after_codec
@@ -62,6 +68,20 @@ if errorlevel 1 (set FAILED=1& goto after_stream)
 if errorlevel 1 set FAILED=1
 
 :after_stream
+if %DO_LINK%==1 goto link
+goto after_link
+
+:link
+set /a RAN+=1
+echo [link] building
+g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
+    tests/host/c5link_core_test.cpp protocol/c5link_core.c protocol/proto_codec.c ^
+    -o tests/host/c5link_core_test.exe
+if errorlevel 1 (set FAILED=1& goto after_link)
+"%SRC%%LNKD%.exe"
+if errorlevel 1 set FAILED=1
+
+:after_link
 if %DO_PARSE%==1 goto parse
 goto summary
 

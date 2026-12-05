@@ -1,0 +1,161 @@
+#pragma once
+
+// The S3 half of the SDIO link to the ESP32-C5.
+//
+// Two layers live behind this header so they can be read and tested separately:
+//
+//   C5Link     (src/C5Link.cpp)            - the wire: SDMMC host, the ESP
+//                                            serial slave link packet layer, the
+//                                            reset line. Moves opaque byte
+//                                            strings; does not know what a scan
+//                                            result is.
+//   c5link_core (protocol/c5link_core.c)   - the policy: handshake, heartbeat,
+//                                            degradation, backoff, reset. Pure
+//                                            C, no Arduino, unit tested on a PC
+//                                            with a fake clock.
+//
+// Callers (NetManager, the monitor page, the Phase 1.4 IP netif) see events and
+// send commands; they never touch an SDMMC register, which is what GOAL.md §4.4
+// requires.
+#include <Arduino.h>
+
+#include "c5link_core.h"
+#include "proto_codec.h"
+
+class CaptureLog;
+
+// Pins. The C5's SDIO slave pads are fixed in silicon
+// (components/soc/esp32c5/include/soc/sdio_slave_pins.h: CLK 9, CMD 10, D0 8,
+// D1 7, D2 14, D3 13), so the S3 side has to meet them; this is the one part of
+// the link that cannot be negotiated. They are also exactly the pins the V2.0
+// board frees by dropping the TFT and its touch controller.
+#ifndef PIN_SDIO_CLK
+#define PIN_SDIO_CLK 14
+#endif
+#ifndef PIN_SDIO_CMD
+#define PIN_SDIO_CMD 15
+#endif
+#ifndef PIN_SDIO_D0
+#define PIN_SDIO_D0 2
+#endif
+#ifndef PIN_SDIO_D1
+#define PIN_SDIO_D1 4
+#endif
+#ifndef PIN_SDIO_D2
+#define PIN_SDIO_D2 12
+#endif
+#ifndef PIN_SDIO_D3
+#define PIN_SDIO_D3 13
+#endif
+// Active-high reset of the C5. A negative value means "no reset line wired", in
+// which case a dead coprocessor can only be recovered by a power cycle - the
+// state machine still works, it just cannot fix it.
+#ifndef PIN_C5_RESET
+#define PIN_C5_RESET 42
+#endif
+// The slave's per-packet receive buffer (sdio_link.c LINK_RECV_BUF_SIZE). The
+// host needs it to split large sends into packets the slave can accept.
+#ifndef C5_SDIO_RECV_BUF
+#define C5_SDIO_RECV_BUF 128
+#endif
+
+class C5Link {
+ public:
+  // Why begin() failed, so a missing coprocessor is a diagnosable state instead
+  // of a silent no-op.
+  enum BeginResult : uint8_t {
+    kOk = 0,
+    kAlreadyStarted,
+    kHostInitFailed,
+    kCardInitFailed,
+    kEsslInitFailed,
+    kNoResetPin,
+  };
+
+  // Releases the C5 from reset and brings up the SDMMC host. Safe to call
+  // again after a failure: poll() retries every 5 s on its own.
+  void begin(CaptureLog* log);
+  // Drains the receive queue, then advances the state machine. Call it from one
+  // dedicated task; it is cheap but not reentrant.
+  void poll();
+  void end();
+
+  bool started() const { return started_; }
+  BeginResult lastResult() const { return last_result_; }
+  c5link_state_t state() const { return c5link_state(&core_); }
+  const char* stateName() const { return c5link_state_name(state()); }
+  bool ready() const { return c5link_is_ready(&core_); }
+  bool degraded() const { return state() == C5LINK_DEGRADED; }
+
+  // Commands. All return false when the link is not READY, so callers can fall
+  // back to the local radio instead of waiting on a dead bus.
+  bool scan();
+  bool connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len);
+  bool disconnect();
+  bool requestState();
+  bool requestIpInfo();
+  bool requestStats();
+
+  // Raw uplink for the Phase 1.4 IP netif. Anything larger than one frame can
+  // carry is refused here; fragmentation belongs to the layer above, where the
+  // MTU is known.
+  bool sendIpPacket(const uint8_t* packet, size_t len);
+  // Downlink hook: the core emits C5LINK_EV_DATA and the packet is handed to
+  // this callback. Return false to drop it (counted as a drop).
+  using IpSink = bool (*)(const uint8_t* packet, size_t len);
+  void onIpPacket(IpSink sink) { ip_sink_ = sink; }
+
+  // Latest snapshots. The C5 answers asynchronously, so these return whatever
+  // arrived last plus a flag saying whether anything ever did.
+  bool staState(proto_sta_state_t* out) const;
+  bool ipInfo(proto_ipinfo_t* out) const;
+  bool remoteStats(proto_link_stats_t* out) const;
+  void localStats(proto_link_stats_t* out) const { c5link_counters(&core_, out); }
+  uint8_t peerVersion() const { return core_.peer_version; }
+  bool versionOk() const { return core_.version_ok; }
+  uint32_t resets() const { return resets_; }
+  uint32_t downlinkDropped() const { return downlink_dropped_; }
+  uint16_t rttUs() const { return core_.rtt_us; }
+
+  // A deliberate reconnect (the user changed the uplink): renegotiate from
+  // scratch without counting it as a link failure.
+  void restart() { c5link_restart(&core_, nowMs()); }
+
+  // --- plumbing for the static callbacks -------------------------------------
+  static C5Link& instance();
+  int rawSend(const uint8_t* frame, size_t len);
+  void rawReset();
+  void handleEvent(const c5link_event_t* ev);
+
+ private:
+  friend void c5linkBridgeState(void*, c5link_state_t, c5link_state_t);
+  friend void c5linkBridgeEvent(void*, const c5link_event_t*);
+  friend int c5linkBridgeSend(void*, const uint8_t*, size_t);
+  friend void c5linkBridgeReset(void*);
+
+  static uint32_t nowMs();
+
+  bool started_ = false;
+  BeginResult last_result_ = kOk;
+  c5link_t core_{};
+  CaptureLog* log_ = nullptr;
+  IpSink ip_sink_ = nullptr;
+  // Held as void* so this header does not drag the SDMMC/ESSL headers into
+  // every translation unit that only wants to ask "is the uplink up?".
+  void* essl_ = nullptr;
+  void* card_ = nullptr;
+  uint32_t resets_ = 0;
+  uint32_t downlink_dropped_ = 0;
+  uint32_t next_retry_ms_ = 0;
+
+  bool sta_state_seen_ = false;
+  bool ipinfo_seen_ = false;
+  bool stats_seen_ = false;
+  proto_sta_state_t sta_state_{};
+  proto_ipinfo_t ipinfo_{};
+  proto_link_stats_t remote_stats_{};
+
+  void logLine(const char* fmt, ...);
+  BeginResult tryStart();
+  bool rawSendEncoded(uint8_t type, const void* payload, size_t payload_len);
+};
