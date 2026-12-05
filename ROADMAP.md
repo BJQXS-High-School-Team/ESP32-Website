@@ -1,0 +1,112 @@
+# ROADMAP — ESP32-Website V2.0
+
+对齐 `GOAL.md` §24 的七个阶段。本文件把每个阶段变成**可验收的交付物**：
+每条都有"怎么算完成"和"用什么命令/实测证明"。没有实测证据的条目不得标完成。
+
+图例：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 完成且有证据 · `[!]` 被阻塞（写明阻塞原因）
+
+---
+
+## Phase 0 — 代码审计与兼容性基线  `[~] 主体完成`
+
+| # | 交付物 | 证据 | 状态 |
+|---|---|---|---|
+| 0.1 | 全量模块审计 `LEGACY_INVENTORY.md` | 45 个头 + 43 个 cpp 逐条：职责/API/依赖/硬件/判定 | `[x]` |
+| 0.2 | 架构契约 `ARCHITECTURE.md` | 分层、数据契约、分区表、失败模式、文件所有权 | `[x]` |
+| 0.3 | 冻结可构建版本 | tag `pre-idf-migration` @ 2c9dbe2；两套 env 实测 1,879,713 B / 1,794,629 B | `[x]` |
+| 0.4 | 主机侧基准测试骨架 | `tests/host/run_tests.bat` 三套全绿（proto 编解码 / 帧解析 / TLS hello） | `[x]` |
+| 0.5 | 双 SoC 工具链可行性 | IDF v5.5.5 树已就位，`soc/esp32c5` 存在，`SOC_SDIO_SLAVE_SUPPORTED=1`，C5 SDIO 引脚宏与 GOAL §3 表一致 | `[x]`（编译验证见 1.2） |
+| 0.6 | 迁移路线 | 本文件 | `[x]` |
+| 0.7 | 最终硬件连接确认 | SDIO 12 线 + 3.3V + C5 EN(GPIO42 复位) 的接线表与上电时序 | `[ ]` 需实物 |
+| 0.8 | 提交 Phase 0 产出 | 分支 + commit（GOAL §25） | `[ ]` |
+
+**Phase 0 结论（重要）**：
+1. 现有两套固件都能构建，已有 tag 作为回退点，**不需要「先重写再迁移」**。
+2. C5 在当前 PlatformIO 平台里**建不出来**（builder 把 riscv 工具链硬编码为 c3/c6），必须走独立 IDF 工程。IDF v5.5.5 已在 `.pio/idf55/esp-idf`，`components/soc/esp32c5/` 完整，`sdio_slave_pins.h` 的值（CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13）与 GOAL §3 完全一致。
+3. 目标设备不支持 IndexedDB/BroadcastChannel/OffscreenCanvas，GOAL §13.3 需按 `ARCHITECTURE.md` §7 改方案。
+4. 固件里**没有任何文件系统**，`PageStore` 是 PSRAM 易失表；这是 V2.0 存储体系的第一块硬骨头。
+
+---
+
+## Phase 1 — 双 SoC 基础  `[ ]`
+
+目标：S3 与 C5 能各自独立编译、上电互通、C5 提供一条可用的 5 GHz 上行。
+
+| # | 任务 | 验收标准 | 依赖 |
+|---|---|---|---|
+| 1.1 | 移除 TFT/触摸 | `lib_deps` 去 3 个显示库；`TftUi/TouchInput` 删除；`AgentTools::begin(log,net)` 无 TftUi 参数；两套 env 构建通过且 flash 明显下降；`screen_text` 工具移除后工具目录仍能解析 | 无 |
+| 1.2 | C5 独立工程可编译 | `firmware/c5` 用 IDF v5.5.5 + riscv32-esp 14.2.0 `idf.py -DIDF_TARGET=esp32c5 build` 通过，产出 bin；`_Static_assert` 尺寸断言全过 | 0.5 |
+| 1.3 | SDIO 链路握手 | S3 侧 `C5Link` 与 C5 侧 `sdio_slave` 完成 HELLO 交换，双向 heartbeat 1 Hz 连续 30 min 无丢帧 | 1.2 |
+| 1.4 | 数据面（IP over SDIO） | 在 S3 上 `ping` 经 C5 出网成功；`iperf`/自建压测记录吞吐与延迟（**实测**，不用估算） | 1.3 |
+| 1.5 | 双独立射频验证 | 同时：S3 AP 服务本机网页 + S3 STA 连 2.4 GHz + C5 STA 连 5 GHz，三条路径互不干扰；记录 RSSI/信道/丢包 | 1.4 |
+| 1.6 | 网络抽象 `UpstreamRouter` | 按域名/端口选择出口；C5 掉线自动回落 S3 STA 并在 60 s 内恢复 | 1.5 |
+| 1.7 | C5 复位与自愈 | GPIO42 硬件复位后链路在 5 s 内回到 READY；连续 20 次复位无卡死 | 1.3 |
+| 1.8 | 性能基准 | SDIO 4-bit 多个时钟档位下的吞吐/延迟表（真实数字） | 1.4 |
+
+**退出条件**：设备在"AP 服务 + 2.4 GHz STA + 5 GHz STA 经 C5"三路并发下稳定运行 1 小时，`/api/monitor` 能看到 C5 链路统计。
+
+---
+
+## Phase 2 — 系统服务重构  `[ ]`
+
+| # | 任务 | 验收标准 |
+|---|---|---|
+| 2.1 | `StorageService`（LittleFS） | 新分区表可烧；原子写/配额/GC 通过断电注入测试；页面与工作区落盘，重启不丢 |
+| 2.2 | `HttpServer` 重写 | keep-alive；路由注册式；并发连接数可配；`/api/status` 延迟 P95 有数 |
+| 2.3 | `TaskScheduler` | 队列/优先级/配额/超时/退避；内存不足时拒绝而非堆积 |
+| 2.4 | `EventBus` | 定长订阅表；跨任务事件不丢且有界 |
+| 2.5 | `SystemMonitor` | 对齐 GOAL §20 的 27 项指标；1 Hz 采样 24 h 内存增长 < 4 KB |
+| 2.6 | 用户/权限/配额 | Token 鉴权；角色隔离；API Key 不出现在任何响应/日志（用 grep 证明） |
+
+---
+
+## Phase 3 — AI 与 Agent 升级  `[ ]`
+
+| # | 任务 | 验收标准 |
+|---|---|---|
+| 3.1 | `ProviderEngine` | OpenAI 兼容 + DeepSeek + 自定义 base URL；用途→模型映射；连通性测试；错误分类与退避有单测 |
+| 3.2 | 多会话 + 持久化 | 会话 CRUD/改名/归档/搜索/分支；重启后完整恢复（含分支树） |
+| 3.3 | SSE v2 | `Last-Event-ID` 断线续传实测：断网 5 s 后重连补齐，不重复不丢事件 |
+| 3.4 | `AgentHarness` | 会话级上下文/工具权限；检查点恢复；暂停/取消传播到子 Agent |
+| 3.5 | Context Engine | 预算+压缩+摘要+工具结果引用化；上下文超限时先压缩不报错 |
+| 3.6 | 调度器接入 | 并发由内存准入决定；单用户配额与费用预算生效 |
+| 3.7 | Skills | 静态编译 + 运行时配置；按任务加载；启用/禁用生效 |
+
+---
+
+## Phase 4 — Intelligent UI  `[ ]`
+
+| # | 任务 | 验收标准 |
+|---|---|---|
+| 4.1 | schema v1 + 校验器 | 服务端校验器有单测；超限降级为 Markdown |
+| 4.2 | 渲染器 | 白名单组件全部可渲染；深度/节点上限生效 |
+| 4.3 | 受限表达式 | 自有 AST，无 eval/Function；恶意样例被拒 |
+| 4.4 | 状态与事件 | 组件状态、绑定、事件回传 Agent；历史重开能恢复交互状态 |
+| 4.5 | 图表/数学 | Canvas 增量重绘；2000 点曲线在目标设备上 ≥30 FPS |
+
+---
+
+## Phase 5 — Artifacts 与 App Studio  `[ ]`
+
+`workspace_*` / `file_*` / snapshot / rollback / publish 工具族；iframe 沙箱（无同源、无 Key、无系统接口）；文件树 + 编辑器 + 实时预览 + 版本管理；配额与隔离测试。
+
+---
+
+## Phase 6 — 云端与应用生态  `[ ]`
+
+先**审计现有** `esp32.zuoqirun.top` 服务（GOAL §13.4 明令不得未经分析覆盖现有网页存储/固件/OTA 服务），再新增 SQLite 与同步：增量同步、冲突处理、离线队列、导出/删除、配额、备份。
+
+---
+
+## Phase 7 — 全面优化  `[ ]`
+
+内存优化、网络性能、并发、72 h 长跑、碎片与泄漏、断电恢复、安全复查、全套文档。所有数字必须实测。
+
+---
+
+## 立即可做的下一步（不依赖实物硬件）
+
+1. 提交 Phase 0 产出（0.8）。
+2. Phase 1.1 移除 TFT —— 纯代码改动，可立即验证构建与尺寸。
+3. Phase 1.2 让 C5 工程真正编译通过 —— 工具链已齐，这一步能在没有板子的情况下暴露所有 API 版本问题。
+4. Phase 2.1 的分区表与 LittleFS 挂载 —— 可先在 n16r8 上验证，不依赖 C5。

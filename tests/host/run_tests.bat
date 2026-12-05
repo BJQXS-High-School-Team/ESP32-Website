@@ -1,0 +1,89 @@
+@echo off
+rem Host-side tests. No board, no PlatformIO: these build with the system g++
+rem and run in a second, which is the point - a wire-format or TLS-parser
+rem regression should not need two boards to show up.
+rem
+rem   tests\host\run_tests.bat            build and run everything
+rem   tests\host\run_tests.bat parse      only the TlsHello parser test
+rem
+rem The build products land in tests\host\ and are gitignored.
+rem
+rem Written as one flat flow on purpose: `call :label` inside a .bat run under
+rem PowerShell's cmd /c re-resolves %0 against PATH and fails with "'tests' is not
+rem recognized", so there are no subroutines here.
+rem
+rem Every name below is chosen so it does not resolve to a real directory:
+rem cmd's default `NoDefaultCurrentDirectoryInExePath` handling happily runs
+rem `tests/host/proto_codec_test.exe`, which makes a missing line look like
+rem "nothing to do" instead of a failure.
+setlocal enabledelayedexpansion
+cd /d "%~dp0..\.."
+
+set FAILED=0
+set RAN=0
+set ONLY=%1
+set DO_CODEC=1
+set DO_STREAM=1
+set DO_PARSE=1
+set CODE=proto_codec_test
+set STRM=proto_stream_test
+set PARS=test_parse
+set SRC=%~dp0
+
+if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0
+if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0
+if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0
+
+if %DO_CODEC%==1 goto codec
+goto after_codec
+
+:codec
+set /a RAN+=1
+echo [codec] building
+g++ -std=c++17 -O2 -Wall -Wextra -I coprocessor/protocol -I tests/host ^
+    tests/host/proto_codec_test.cpp coprocessor/protocol/proto_codec.c ^
+    -o tests/host/proto_codec_test.exe
+if errorlevel 1 (set FAILED=1& goto after_codec)
+"%SRC%%CODE%.exe"
+if errorlevel 1 set FAILED=1
+
+:after_codec
+if %DO_STREAM%==1 goto stream
+goto after_stream
+
+:stream
+set /a RAN+=1
+echo [stream] building
+g++ -std=c++17 -O2 -Wall -Wextra -I coprocessor/protocol -I tests/host ^
+    tests/host/proto_stream_test.cpp coprocessor/protocol/proto_codec.c ^
+    -o tests/host/proto_stream_test.exe
+if errorlevel 1 (set FAILED=1& goto after_stream)
+"%SRC%%STRM%.exe"
+if errorlevel 1 set FAILED=1
+
+:after_stream
+if %DO_PARSE%==1 goto parse
+goto summary
+
+:parse
+set /a RAN+=1
+where python >nul 2>nul
+if errorlevel 1 (echo [parse] python not found, skipping& goto summary)
+echo [parse] generating the ClientHello sample
+python tests/host/hello_gen.py
+if errorlevel 1 (set FAILED=1& goto summary)
+echo [parse] building
+g++ -std=c++17 -O2 -I tests/host -I include tests/host/test_parse.cpp src/TlsHello.cpp ^
+    -o tests/host/test_parse.exe
+if errorlevel 1 (set FAILED=1& goto summary)
+"%SRC%%PARS%.exe"
+if errorlevel 1 set FAILED=1
+
+:summary
+echo.
+if %FAILED%==0 (
+  echo ALL HOST TESTS PASSED (%RAN% suite^(s^))
+  exit /b 0
+)
+echo HOST TESTS FAILED
+exit /b 1

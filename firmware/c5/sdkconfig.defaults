@@ -1,0 +1,42 @@
+# ESP32-C5 coprocessor defaults (ESP-IDF v5.5.x)
+#
+# Target is passed on the command line (-DIDF_TARGET=esp32c5) so this file stays
+# valid for a future C6 swap; nothing here may silently assume C5 pin numbers.
+
+# USB-Serial-JTAG console: the C5 devkit has no UART bridge on many boards and
+# the SDIO lines are shared with the boot strap pins, so keep the log port off
+# the SDIO pins entirely.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+
+# Log level: keep the link traceable but not chatty over a 115200-ish console.
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# FreeRTOS: 1 kHz tick matches the S3 firmware, keeps heartbeat maths identical.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# SDIO slave needs the peripheral clock gated on during light sleep, and we do
+# not use power management at all in Phase 1 (radio + link must stay hot).
+CONFIG_PM_ENABLE=n
+
+# Wi-Fi: the whole point of this chip here. 5 GHz + 2.4 GHz scan support, and a
+# larger RX buffer pool because every upstream byte crosses the SDIO link.
+CONFIG_ESP_WIFI_ENABLED=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=y
+
+# lwIP: NAPT is what turns this chip into a router for the S3's AP clients.
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+CONFIG_LWIP_MAX_SOCKETS=8
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11680
+CONFIG_LWIP_TCP_WND_DEFAULT=11680
+
+# Partition table: single-app image, no OTA on this chip yet. A/B for the C5 is
+# a Phase 6 item (GOAL 21); the 4 MB flash has room for two 1.5 MB slots then.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_PARTITION_TABLE_FILENAME="partitions_singleapp_large.csv"

@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "coproc_main.c"
+        "sdio_link.c"
+        "net_sta.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        esp_wifi
+        esp_netif
+        esp_event
+        nvs_flash
+        esp_driver_sdio
+)
+
+# Wire codec, compiled from the shared top-level protocol/ directory so that the
+# exact same source also goes into the S3 firmware and into the host tests.
+set(PROTO_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../protocol")
+target_sources(${COMPONENT_LIB} PRIVATE "${PROTO_DIR}/proto_codec.c")
+target_include_directories(${COMPONENT_LIB} PUBLIC "${PROTO_DIR}")
