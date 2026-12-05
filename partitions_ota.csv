@@ -1,11 +1,38 @@
 # Partition table for both envs (16 MB flash).
-# Two 3 MB app slots so OTA can write the idle one and reboot into it: a single
-# 6 MB factory slot could never be updated in place. nvs/phy_init keep their
-# usual offsets, so reflashing this table over USB does not wipe credentials.
-# Name,   Type, SubType,  Offset,   Size,     Flags
+#
+# Layout follows GOAL.md 13.2: two OTA app slots of 4 MiB each, a 7 MiB
+# LittleFS area, and ~1 MiB of system partitions.
+#
+# The 4 MiB app budget is not guesswork. Phases 1.1-1.4 measured 1,843,121 B
+# (esp32-s3-n16r8) and 1,762,597 B (esp32-s3-napt) with the SDIO data plane
+# in place, and Phases 2-7 still add a storage service, a task scheduler, an
+# event bus, an HTTP server rewrite, the agent harness and Intelligent UI.
+# 4 MiB leaves better than 2x headroom over today's image.
+#
+# nvs, phy_init and otadata keep their historical offsets exactly. That is
+# deliberate: this table gets flashed over a device that already holds Wi-Fi
+# credentials in NVS and a PHY calibration in phy_init, and moving either
+# would cost a recalibration and, worse, a lost AP password on a headless
+# board. Everything else is new space that was never labelled before.
+#
+# The 0x10000-0x20000 window between otadata and app0 is left unallocated,
+# matching ESP-IDF's own default 16 MB table. app0 therefore starts at
+# 0x20000, which also keeps app0 64 KiB-aligned for the MMU.
+#
+# The littlefs partition is named "littlefs" but carries subtype spiffs --
+# that is the only subtype the ESP-IDF table format has for a filesystem of
+# this kind. Arduino's LittleFS.begin() defaults to looking for a partition
+# labelled "spiffs", so StorageService passes the label explicitly. Nothing
+# else in this firmware mounts it.
+#
+# coredump sits at the end so a corrupt core never lands inside an app slot
+# or the filesystem, and 0x60000 covers a full PSRAM-inclusive core dump.
+#
+# Name,   Type, SubType,  Offset,    Size,      Flags
 nvs,        data, nvs,      0x9000,   0x4000,
 phy_init,   data, phy,      0xd000,   0x1000,
 otadata,    data, ota,      0xe000,   0x2000,
-app0,       app,  ota_0,    0x10000,  0x300000,
-app1,       app,  ota_1,    0x310000, 0x300000,
-coredump,   data, coredump, 0x610000, 0x40000,
+app0,       app,  ota_0,    0x20000,  0x400000,
+app1,       app,  ota_1,    0x420000, 0x400000,
+littlefs,   data, spiffs,   0x820000, 0x700000,
+coredump,   data, coredump, 0xf20000, 0x60000,

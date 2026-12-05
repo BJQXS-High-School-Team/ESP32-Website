@@ -1,0 +1,316 @@
+#include "StorageService.h"
+
+#include <stdarg.h>
+#include <string.h>
+
+#include "CaptureLog.h"
+#include "Config.h"
+
+#if STORAGE_FLASH_ENABLED
+
+#include <FS.h>
+#include <LittleFS.h>
+#include <dirent.h>
+
+#endif  // STORAGE_FLASH_ENABLED
+
+namespace {
+
+#if STORAGE_FLASH_ENABLED
+
+// The vtable implementations. Every one of them returns bytes or a negative
+// value and none of them is reentrant -- StorageService holds the mutex.
+//
+// fs::File is heap-allocated per handle because storage_core keeps the handle
+// alive across several reads and a File in a fixed array would be a resource
+// leak waiting to happen if a close were ever missed. The array plus the
+// per-entry in_use flag is what keeps that from happening.
+
+constexpr int kMaxHandles = 4;
+
+struct FsHandle {
+  File file;
+  bool in_use = false;
+};
+
+FsHandle g_handles[kMaxHandles];
+
+int fs_open_read(void*, const char* path) {
+  for (int i = 0; i < kMaxHandles; ++i) {
+    if (g_handles[i].in_use) continue;
+    g_handles[i].file = LittleFS.open(path, FILE_READ);
+    if (!g_handles[i].file) return -1;
+    g_handles[i].in_use = true;
+    return i;
+  }
+  return -1;
+}
+
+int fs_read(void*, int handle, void* buf, size_t len) {
+  if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return -1;
+  const int got = g_handles[handle].file.read((uint8_t*)buf, len);
+  if (got < 0) return -1;
+  return got;
+}
+
+void fs_close(void*, int handle) {
+  if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return;
+  g_handles[handle].file.close();
+  g_handles[handle].in_use = false;
+}
+
+int fs_write_all(void*, const char* path, const void* data, size_t len) {
+  File f = LittleFS.open(path, FILE_WRITE);
+  if (!f) return -1;
+  size_t written = 0;
+  if (len > 0 && data != nullptr) {
+    written = f.write((const uint8_t*)data, len);
+    if (written != len) {
+      f.close();
+      LittleFS.remove(path);
+      return -1;
+    }
+  }
+  f.close();
+  return (int)written;
+}
+
+int fs_append(void*, const char* path, const void* data, size_t len) {
+  File f = LittleFS.open(path, FILE_APPEND);
+  if (!f) return -1;
+  const size_t written = f.write((const uint8_t*)data, len);
+  f.close();
+  if (written != len) return -1;
+  return (int)written;
+}
+
+int fs_remove(void*, const char* path) { return LittleFS.remove(path) ? 0 : -1; }
+
+int fs_rename(void*, const char* src, const char* dst) {
+  return LittleFS.rename(src, dst) ? 0 : -1;
+}
+
+size_t fs_free_bytes(void*) {
+  // totalBytes() - usedBytes() is what LittleFS reports; the partition size is
+  // fixed by the partition table so total is cheap.
+  const size_t total = LittleFS.totalBytes();
+  const size_t used = LittleFS.usedBytes();
+  return total > used ? total - used : 0;
+}
+
+int fs_size(void*, const char* path, size_t* out) {
+  if (!LittleFS.exists(path)) return -1;
+  File f = LittleFS.open(path, FILE_READ);
+  if (!f) return -1;
+  *out = f.size();
+  f.close();
+  return 0;
+}
+
+int fs_list_names(void*, const char* dir, char* out, size_t cap, size_t* out_len) {
+  DIR* d = opendir(dir);
+  if (d == nullptr) return -1;
+  size_t written = 0;
+  int count = 0;
+  struct dirent* entry = nullptr;
+  while ((entry = readdir(d)) != nullptr) {
+    if (entry->d_name[0] == '.') continue;  // . and .. and dotfiles
+    const size_t name_len = strlen(entry->d_name);
+    if (written + name_len + 1 > cap) break;  // truncate the list, not the name
+    memcpy(out + written, entry->d_name, name_len);
+    written += name_len;
+    out[written++] = '\n';
+    ++count;
+  }
+  closedir(d);
+  if (out_len != nullptr) *out_len = written;
+  return count;
+}
+
+storage_transport_t make_transport() {
+  storage_transport_t t;
+  memset(&t, 0, sizeof(t));
+  t.open_read = fs_open_read;
+  t.read = fs_read;
+  t.close = fs_close;
+  t.write_all = fs_write_all;
+  t.append = fs_append;
+  t.remove = fs_remove;
+  t.rename = fs_rename;
+  t.free_bytes = fs_free_bytes;
+  t.size = fs_size;
+  t.list_names = fs_list_names;
+  t.ctx = NULL;
+  return t;
+}
+
+#endif  // STORAGE_FLASH_ENABLED
+
+}  // namespace
+
+StorageService& StorageService::instance() {
+  static StorageService svc;
+  return svc;
+}
+
+void StorageService::logLine(const char* fmt, ...) {
+  if (log_ == nullptr) return;
+  char buf[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  log_->add(CAP_HTTP, String("storage"), String("littlefs"), 0, String(buf), 0);
+}
+
+bool StorageService::ensureDirs() {
+#if !STORAGE_FLASH_ENABLED
+  return false;
+#else
+  if (!LittleFS.exists("/cfg") && !LittleFS.mkdir("/cfg")) return false;
+  if (!LittleFS.exists("/log") && !LittleFS.mkdir("/log")) return false;
+  return true;
+#endif
+}
+
+bool StorageService::begin(CaptureLog* log) {
+  if (log != nullptr) log_ = log;
+#if !STORAGE_FLASH_ENABLED
+  // No LittleFS in this build (see the STORAGE_FLASH_ENABLED comment in the
+  // header). Stay unmounted so every forwarder returns NOT_MOUNTED, which is
+  // the truth: nothing here can persist.
+  logLine("no filesystem in this build; storage unavailable");
+  return false;
+#else
+  if (core_ != nullptr) return mounted_;
+  if (mutex_ == nullptr) mutex_ = (void*)xSemaphoreCreateRecursiveMutex();
+  if (mutex_ == nullptr) {
+    logLine("no mutex; storage disabled");
+    return false;
+  }
+  // formatOnFail=true, label "littlefs": see partitions_ota.csv. False keeps
+  // the board bootable when the partition is missing entirely (an old table),
+  // which is a different failure from a corrupt filesystem.
+  if (!LittleFS.begin(true, "/littlefs", 10, "littlefs")) {
+    logLine("mount failed");
+    return false;
+  }
+  if (!ensureDirs()) {
+    logLine("cannot create /cfg or /log");
+    return false;
+  }
+  const storage_transport_t transport = make_transport();
+  core_ = storage_core_new(&transport);
+  if (core_ == nullptr) {
+    logLine("out of memory for the store");
+    return false;
+  }
+  total_ = LittleFS.totalBytes();
+  mounted_ = true;
+  storage_core_set_mounted(core_, true);
+  logLine("mounted %u KB total, %u KB free", (unsigned)(total_ / 1024),
+          (unsigned)(freeBytes() / 1024));
+  return true;
+#endif
+}
+
+void StorageService::end() {
+  if (core_ != nullptr) {
+    storage_core_set_mounted(core_, false);
+    storage_core_free(core_);
+    core_ = nullptr;
+  }
+#if STORAGE_FLASH_ENABLED
+  for (int i = 0; i < kMaxHandles; ++i) {
+    if (g_handles[i].in_use) {
+      g_handles[i].file.close();
+      g_handles[i].in_use = false;
+    }
+  }
+  if (mounted_) {
+    LittleFS.end();
+    mounted_ = false;
+  }
+#else
+  mounted_ = false;
+#endif
+}
+
+size_t StorageService::freeBytes() const {
+#if !STORAGE_FLASH_ENABLED
+  return 0;
+#else
+  if (!mounted_) return 0;
+  const size_t total = LittleFS.totalBytes();
+  const size_t used = LittleFS.usedBytes();
+  return total > used ? total - used : 0;
+#endif
+}
+
+size_t StorageService::totalBytes() const { return mounted_ ? total_ : 0; }
+
+size_t StorageService::usedBytes() const {
+#if !STORAGE_FLASH_ENABLED
+  return 0;
+#else
+  if (!mounted_) return 0;
+  const size_t total = LittleFS.totalBytes();
+  const size_t free = freeBytes();
+  return total > free ? total - free : 0;
+#endif
+}
+
+// One macro per forwarder rather than eight copies of lock/unlock: the locking
+// discipline is the thing that has to stay identical, so it lives in one place.
+#define STORAGE_LOCKED(call)                                                  \
+  do {                                                                        \
+    if (mutex_ == nullptr || !mounted_) return STORAGE_ERR_NOT_MOUNTED;       \
+    xSemaphoreTakeRecursive((SemaphoreHandle_t)mutex_, portMAX_DELAY);        \
+    const storage_status_t result = (call);                                   \
+    xSemaphoreGiveRecursive((SemaphoreHandle_t)mutex_);                       \
+    return result;                                                            \
+  } while (0)
+
+storage_status_t StorageService::put(const char* name, const void* data, size_t len) {
+  STORAGE_LOCKED(storage_put(core_, name, data, len));
+}
+
+storage_status_t StorageService::get(const char* name, void* out, size_t cap,
+                                     size_t* out_len) {
+  STORAGE_LOCKED(storage_get(core_, name, out, cap, out_len));
+}
+
+storage_status_t StorageService::erase(const char* name) {
+  STORAGE_LOCKED(storage_erase(core_, name));
+}
+
+storage_status_t StorageService::list(char* out, size_t cap, size_t* out_len) {
+  STORAGE_LOCKED(storage_list(core_, out, cap, out_len));
+}
+
+storage_status_t StorageService::logAppend(const char* stream, const void* data,
+                                           size_t len) {
+  STORAGE_LOCKED(storage_log_append(core_, stream, data, len));
+}
+
+storage_status_t StorageService::logRead(const char* stream, size_t from, void* out,
+                                         size_t max_bytes, size_t* out_len,
+                                         size_t* next_from) {
+  STORAGE_LOCKED(storage_log_read(core_, stream, from, out, max_bytes, out_len,
+                                  next_from));
+}
+
+storage_status_t StorageService::logTruncate(const char* stream) {
+  STORAGE_LOCKED(storage_log_truncate(core_, stream));
+}
+
+storage_status_t StorageService::logStats(const char* stream, size_t* records,
+                                          size_t* bytes) {
+  STORAGE_LOCKED(storage_log_stats(core_, stream, records, bytes));
+}
+
+storage_status_t StorageService::compact(const char* stream) {
+  STORAGE_LOCKED(storage_compact(core_, stream));
+}
+
+#undef STORAGE_LOCKED

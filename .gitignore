@@ -13,6 +13,8 @@ tests/host/*.o
 tests/host/hello.bin
 tests/host/c5link_core_test
 tests/host/c5link_core_test.exe
+tests/host/storage_core_test
+tests/host/storage_core_test.exe
 
 # Generated certificates. The demo CA + server key are produced on the first
 # build by tools/gen_certs_pio.py (or manually: python tools/gen_certs.py) and

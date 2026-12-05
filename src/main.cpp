@@ -20,6 +20,7 @@
 #include "PageStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
+#include "StorageService.h"
 #include "TlsPortal.h"
 #include "TlsSniffer.h"
 #include "WebProxy.h"
@@ -177,6 +178,14 @@ void setup() {
 
   setenv("TZ", "CST-8", 1);
   tzset();
+
+  // Storage comes up before anything that would want to persist something.
+  // A dead partition is not fatal: the board serves the portal and reports the
+  // filesystem as unavailable, which is recoverable by an OTA that reformats,
+  // whereas refusing to boot is not.
+  if (!StorageService::instance().begin(&gLog)) {
+    Serial.println("[storage] littlefs unavailable - running without persistence");
+  }
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in
