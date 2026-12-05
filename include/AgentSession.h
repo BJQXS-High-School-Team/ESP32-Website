@@ -2,34 +2,36 @@
 
 #include <Arduino.h>
 
-// A single shared conversation, owned by the board rather than by a browser tab.
+// Conversations owned by the board rather than by a browser tab, one slot per
+// client, so a phone and a laptop can each hold their own thread and both see
+// what the board is doing.
 //
-// Two things needed it:
+// Two things needed this:
 //   * reloading /agent used to wipe the history, because the transcript only
 //     lived in a JS array;
-//   * a second client (phone + laptop on the hotspot) could not see that a run
-//     was in progress, let alone what it was doing.
+//   * a second client could not see - or start - a run while the first one was
+//     streaming, and got a 503.
 //
-// The transcript and the live run state sit in PSRAM: it survives a reload, is
-// visible to every client through GET /api/agent/state, and disappears on a
-// power cut (which is fine - the pages themselves persist on the relay host).
+// The page invents a session id (sessionStorage) and sends it with every call.
+// An empty id means "main", which is what a client that knows nothing about
+// sessions gets. Slots sit in PSRAM, so a reload costs nothing and the internal
+// heap keeps the TLS buffers it needs.
 namespace AgentSession {
 
 void begin();
 
 // Lifecycle, called from AgentLoop::run().
-void startRun(const String& prompt);
-void noteStep(int step);
-void appendAnswer(const char* delta, size_t len);
-void endRun(bool ok);
+void startRun(const String& id, const String& prompt);
+void noteStep(const String& id, int step);
+void appendAnswer(const String& id, const char* delta, size_t len);
+void endRun(const String& id, bool ok);
 
-// Shared state for every client: running/paused/step/prompt plus the transcript
-// so far (JSON array of {role,content}).
-String stateJson();
+// State for one client: running/paused/step/prompt plus the transcript so far
+// (JSON array of {role,content}).
+String stateJson(const String& id = String());
 
-// Just the messages, for pages that already poll stateJson.
-const char* transcriptJson();
-size_t messageCount();
-void clear();
+size_t messageCount(const String& id = String());
+void clear(const String& id = String());  // empty id clears every slot
+int runningCount();
 
 }  // namespace AgentSession

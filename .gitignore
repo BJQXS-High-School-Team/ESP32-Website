@@ -34,3 +34,13 @@ include/BuiltinGamesData.h
 __pycache__/
 *.pyc
 .DS_Store
+
+# Browser-probe scratch: throwaway Chrome profiles and the DOM/log dumps the
+# CDP probes leave behind. The probe scripts themselves are tracked.
+tools/_chrome_probe*/
+tools/_no_ar/
+tools/_dom*.txt
+tools/_gw.js
+tools/_q1.py
+logs/
+docs/_serial_concurrency.log

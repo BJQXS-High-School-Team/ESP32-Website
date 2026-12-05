@@ -232,7 +232,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
 | `/api/duel/join` | `POST`：`{"ok":true,"player":1|2|0,"players":N,"seq":N,"state":{...}}`。两台手机各调一次，先来的当 P1、第二台 P2、再多的当观众（0）；一分钟没动静的玩家自动让位 |
 | `/api/duel/state` | `POST` `{"p":1,"taps":37,"win":0}`（可带 `"reset":true` 清空整局）：**只合并发送方那一侧**，所以两台手机同时写也不会互相覆盖；`GET ?since=N` 拿全量，`N` 已经是最新就回 `{"same":true}` |
-| `/play` | **街机厅**：六个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`） |
+| `/play` | **街机厅**：十四个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/pulse-grid`、`/play/gravity-well`、`/play/crypt-run`、`/play/neon-break`、`/play/pipe-works`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`，外加四个联机的） |
 | `/play/<name>` | 固件里的游戏页：从 flash 内存映射直接发，`ETag` + 30 天缓存；名字不认识就回一页「固件里有哪些」 |
 | `/p/<name>` | agent 发布的页面（PSRAM，`page_write` 同一次调用里已经存到服务器，所以断电也回得来）；`/p` 返回已发布列表 JSON |
 | `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
@@ -250,6 +250,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 | `/api/aikey` | `POST` 表单 `key`：把 API key 写进 NVS（空值即清除，上限 200 字节） |
 | `/api/log` | 捕获日志 JSON（`kind/host/peer/port/hits/info`） |
 | `/api/clear` | 清空日志 |
+| `/api/wipe` | `POST`：把板子上存着的东西一次清掉——PSRAM 里的网页、聊天记录、AI 看过的那张图、agent 的共享会话、抓包 ring；加 `?nvs=1` 连 NVS 里的三处（WiFi 凭据 `netcfg`、AI key `aikey`、触摸校准 `touchcal`）一起清，清完自动重启 |
 | `/ca.crt` | 下载根证书（`application/x-x509-ca-cert`） |
 | `/favicon.svg` | 内置站点图标（`image/svg+xml`） |
 | 其它任意路径 | **中继放行**：Host 不是本机时把连接拼到真实服务器（TLS 端到端），屏上记一条绿色 `PASS` |
@@ -554,16 +555,21 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 拿到空位就开始跑，超时才回「已经有一个 AI 请求在跑」。实测两条 `/api/ai` 同时发，
 第一条 3.7 s、第二条 8.5 s，都 200。
 
-### 街机厅：`/play`（十个游戏烧在固件里，其中四个两台设备联机）
+### 街机厅：`/play`（十四个游戏烧在固件里，其中四个两台设备联机）
 
 | 路径 | 玩什么 |
 | --- | --- |
 | `/play/neon-drift` | 霓虹漂移：三车道赛车，躲车流、吃光球叠连击，速度一路往上加 |
+| `/play/pulse-grid` | 节拍网格：四轨下落式音游，程序化谱面，压线点按判 perfect/good，连击把 BPM 往上顶，结算给 S/A/B/C |
+| `/play/gravity-well` | 重力翻转：一次点击翻转全场重力，把光球送进终点光环，十五关手调几何、带尖刺和活动门 |
+| `/play/crypt-run` | 地窖行者：7×7 回合制地牢，点邻格走一步、怪物同步走一步，捡钥匙下楼梯，永久死亡 |
+| `/play/neon-break` | 霓虹打砖：十二关手绘砖形、三层硬度，四种道具（多球 / 长板 / 慢球 / 穿透），三条命 |
+| `/play/pipe-works` | 接水管：点按旋转水管把水从塔口接到排水口，先造通路再打乱朝向所以一定有解，计时逐关收紧 |
 | `/play/stack-tower` | 叠塔：卡在恰到好处的一刻松手，塔越高越窄 |
 | `/play/block-fall` | 方块落：十列浮光，幽灵落点 + Hold + 三个 NEXT，每十行提速 |
 | `/play/lantern-run` | 提灯夜行：水墨山脊上跑，二段跳，灯笼光晕照出前路 |
 | `/play/orbital-siege` | 卫星防卫：行星被引力拽着，瞄准连射守住它 |
-| `/play/arcade` | 街机厅门面：上面五个自己玩，下面四个两台设备联机 |
+| `/play/arcade` | 街机厅门面：上面十个自己玩，下面四个两台设备联机 |
 | `/play/duel-pool` | 星尘台球（联机）：轮流拖杆出杆，进球 +1 并继续，先到 4 分赢 |
 | `/play/duel-c4` | 四子连珠（联机）：7×6 玻璃棋孔，点列落子，连成四子胜 |
 | `/play/duel-memory` | 翻牌记忆（联机）：4×4，翻到一对继续翻，翻错换人 |
@@ -829,7 +835,7 @@ tools/gen_builtin_games.py 编译前把 games/*.html 烘成 include/BuiltinGames
 tools/check_games.py    检查每个游戏的字节数/外链/自检项，--shot 顺手截图到 docs/games/
 tools/upload_games.py   把 games/*.html 逐页 PUT 到 esp32.zuoqirun.top（网页仓库）
 tools/publish_fw.py     编译并 POST 固件到 /api/fw/publish（--env napt|n16r8|both）
-games/*.html            六个单文件游戏（neon-drift / stack-tower / block-fall / lantern-run / orbital-siege / arcade）
+games/*.html            十四个单文件游戏（neon-drift / pulse-grid / gravity-well / crypt-run / neon-break / pipe-works / stack-tower / block-fall / lantern-run / orbital-siege / duel-pool / duel-c4 / duel-memory / duel-tug / arcade）
 tools/hotspot.ps1       用 Windows PowerShell 5.1 + WinRT 开 2.4 GHz 移动热点（做真机联调时给板子当上游）
 docs/config-page.png    配置页效果图（1100×960）
 docs/web-proxy.png      `/web` 地址栏（真机页面）

@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>/* pointer-events fallback */(function(){if(window.PointerEvent)return;function f(el,t,s){try{var e=document.createEvent('Event');e.initEvent(t,1,1);e.clientX=s.clientX||0;e.clientY=s.clientY||0;e.pageX=s.pageX||0;e.pageY=s.pageY||0;e.pointerId=1;e.pointerType='touch';e.isPrimary=1;e.button=0;e.buttons=1;el.dispatchEvent(e)}catch(x){}}var P=Element.prototype;if(!P.setPointerCapture)P.setPointerCapture=function(){};if(!P.releasePointerCapture)P.releasePointerCapture=function(){};function b(){function on(ev,tq,t){document.addEventListener(ev,function(e){var s=e.changedTouches?e.changedTouches[0]:e;if(s)f(e.target,tq,s)},!0)}on('touchstart','pointerdown');on('touchmove','pointermove');on('touchend','pointerup');on('touchcancel','pointercancel');var d=0;document.addEventListener('mousedown',function(e){d=1;f(e.target,'pointerdown',e)},!0);document.addEventListener('mousemove',function(e){if(d)f(e.target,'pointermove',e)},!0);document.addEventListener('mouseup',function(e){d=0;f(e.target,'pointerup',e)},!0)}document.readyState==='loading'?document.addEventListener('DOMContentLoaded',b):b()})();
+window.addEventListener('error',function(e){try{var d=document.getElementById('__err');if(!d){d=document.createElement('div');d.id='__err';d.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;padding:8px 10px;border-radius:8px;background:#3a0f18;color:#ffd9e0;font:12px/1.45 ui-sans-serif,system-ui,sans-serif;border:1px solid #ff5470;word-break:break-word';document.body.appendChild(d);}d.textContent='脚本报错：'+(e.message||e.type);}catch(x){}});</script>
+
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
@@ -89,7 +92,7 @@
 
 <main>
   <h1><span>街机厅</span></h1>
-  <p class="lead">九个单文件小游戏，纯 canvas + WebAudio 合成音效，没有一张图片、没有一个外链。上面五个自己玩；下面四个是<b>两台设备联机</b>——两台手机各开同一个页面、都连在板子的热点上，板子当房间里继（<code>/api/duel/*</code>，250 ms 轮询，比分和棋面都放在板子 RAM 里）。</p>
+  <p class="lead">十四个单文件小游戏，纯 canvas + WebAudio 合成音效，没有一张图片、没有一个外链。上面十个自己玩；下面四个是<b>两台设备联机</b>——两台手机各开同一个页面、都连在板子的热点上，板子当房间里继（<code>/api/duel/*</code>，250 ms 轮询，比分和棋面都放在板子 RAM 里）。</p>
 
   <div class="grid">
     <article class="card" style="--c:#63e6ff">
@@ -138,6 +141,62 @@
       <div class="meta"><span class="tag">一键跳跃</span><span class="tag">三层视差</span><b>离屏缓存</b></div>
       <a class="play" href="/p/lantern-run">开始 →</a>
     </article>
+
+    <article class="card" style="--c:#7ce7ff">
+      <div class="art"><i style="background:linear-gradient(180deg,#050a14,#0a1b2e)"></i><i style="inset:0;background:repeating-linear-gradient(90deg,transparent 0 24.6%,rgba(124,231,255,.16) 24.6% 25%);"></i><i style="inset:0 0 30% 0;background:
+        linear-gradient(180deg,rgba(255,92,200,.95) 0 12%,transparent 12%),
+        linear-gradient(180deg,transparent 30%,rgba(255,202,107,.95) 30% 42%,transparent 42%),
+        linear-gradient(180deg,transparent 62%,rgba(99,230,255,.95) 62% 74%,transparent 74%);
+        background-repeat:no-repeat;background-size:20% 100%,20% 100%,20% 100%;background-position:6% 0,40% 0,72% 0"></i><i style="inset:auto 0 30% 0;height:2px;background:linear-gradient(90deg,transparent,rgba(124,231,255,.9),transparent);box-shadow:0 0 10px rgba(124,231,255,.7)"></i></div>
+      <div class="name">PULSE GRID <em>RHYTHM</em></div>
+      <p class="blurb">四轨落点、程序化谱面的节拍游戏：音符压到判定线的那一刻点下对应轨道，连击把 BPM 和密度一起往上顶，结算给 S/A/B/C 评级。</p>
+      <div class="meta"><span class="tag">四轨点按</span><span class="tag">程序化谱面</span><b>WebAudio 节拍</b></div>
+      <a class="play" href="/p/pulse-grid">开节拍 →</a>
+    </article>
+
+    <article class="card" style="--c:#b28bff">
+      <div class="art"><i style="background:linear-gradient(180deg,#0a0714,#170b2c 68%,#0a0714)"></i><i style="inset:10px 18px;background:
+        linear-gradient(90deg,rgba(178,139,255,.8) 0 34%,transparent 34%),
+        linear-gradient(90deg,transparent 0 54%,rgba(99,230,255,.75) 54% 100%),
+        linear-gradient(90deg,transparent 0 22%,rgba(178,139,255,.55) 22% 62%,transparent 62%);
+        background-repeat:no-repeat;background-size:100% 4px;background-position:0 20%,0 78%,0 50%"></i><i style="inset:auto auto 44% 56%;width:12px;height:12px;border-radius:50%;background:#efe6ff;box-shadow:0 0 20px 7px rgba(178,139,255,.65)"></i></div>
+      <div class="name">GRAVITY WELL <em>PUZZLE</em></div>
+      <p class="blurb">一次点击翻转全场重力：小球在锯齿通道里往上往下，避开尖刺、穿过活动门，把光球送进终点光环。十五关手调几何，每关都有解。</p>
+      <div class="meta"><span class="tag">单键翻转</span><span class="tag">定步长物理</span><b>15 关</b></div>
+      <a class="play" href="/p/gravity-well">翻重力 →</a>
+    </article>
+
+    <article class="card" style="--c:#7dffc4">
+      <div class="art"><i style="background:linear-gradient(180deg,#06100c,#08161a)"></i><i style="inset:8px;background:
+        radial-gradient(circle at 50% 50%,rgba(125,255,196,.45) 0 2px,transparent 3px) 0 0/22px 22px,
+        linear-gradient(rgba(125,255,196,.06),rgba(125,255,196,.06))"></i><i style="inset:auto auto 20% 24%;width:11px;height:11px;border-radius:2px;background:#ffd166;box-shadow:0 0 12px rgba(255,209,102,.8)"></i><i style="inset:24% auto auto 66%;width:9px;height:9px;border-radius:50%;background:#ff5c7a;box-shadow:0 0 12px rgba(255,92,122,.8)"></i></div>
+      <div class="name">CRYPT RUN <em>ROGUELIKE</em></div>
+      <p class="blurb">七乘七的地窖：点相邻格走一步，怪物跟着走一步，撞上去就是互砍。捡到钥匙楼梯才亮，往下潜一层，血量不回满——死了从头来。</p>
+      <div class="meta"><span class="tag">回合制</span><span class="tag">程序化地牢</span><b>永久死亡</b></div>
+      <a class="play" href="/p/crypt-run">下地窖 →</a>
+    </article>
+
+    <article class="card" style="--c:#ff7ad9">
+      <div class="art"><i style="background:linear-gradient(180deg,#0a0616,#160b26)"></i><i style="inset:10px 12px auto 12px;height:46px;background:
+        repeating-linear-gradient(90deg,rgba(255,122,217,.85) 0 21px,rgba(0,0,0,0) 21px 25px),
+        repeating-linear-gradient(180deg,rgba(255,255,255,.12) 0 12px,rgba(0,0,0,0) 12px 15px)"></i><i style="inset:auto 26% 13px 26%;height:6px;border-radius:3px;background:#63e6ff;box-shadow:0 0 12px rgba(99,230,255,.8)"></i><i style="inset:auto auto 27px 49%;width:8px;height:8px;border-radius:50%;background:#fff;box-shadow:0 0 14px 5px rgba(255,122,217,.85)"></i></div>
+      <div class="name">NEON BREAK <em>BRICK</em></div>
+      <p class="blurb">十二关手绘砖形，砖块有 1–3 层硬度。打碎会掉道具：多球、长板、慢球、穿透，屏幕上方挂着剩余秒数；丢球扣一条命。</p>
+      <div class="meta"><span class="tag">拖动控板</span><span class="tag">四种道具</span><b>12 关</b></div>
+      <a class="play" href="/p/neon-break">开砖 →</a>
+    </article>
+
+    <article class="card" style="--c:#7ff0c8">
+      <div class="art"><i style="background:linear-gradient(180deg,#05100e,#08181c)"></i><i style="inset:12px 16px;background:
+        linear-gradient(90deg,rgba(127,240,200,.55) 0 40%,transparent 40%),
+        linear-gradient(0deg,rgba(127,240,200,.35) 0 44%,transparent 44%),
+        linear-gradient(90deg,transparent 0 56%,rgba(99,230,255,.5) 56% 100%);
+        background-repeat:no-repeat;background-size:100% 5px,5px 100%,100% 5px;background-position:0 26%,78% 0,0 74%;border-radius:6px"></i><i style="inset:auto auto 34% 60%;width:10px;height:10px;border-radius:50%;background:#7ff0c8;box-shadow:0 0 16px 6px rgba(127,240,200,.6)"></i></div>
+      <div class="name">PIPE WORKS <em>PUZZLE</em></div>
+      <p class="blurb">转动每一节水管，把水从塔口接到排水口。棋盘先沿一条真路径造好、再随机打乱朝向，所以一定有解；计时按关数一路收紧。</p>
+      <div class="meta"><span class="tag">点按旋转</span><span class="tag">保证有解</span><b>限时通水</b></div>
+      <a class="play" href="/p/pipe-works">通水 →</a>
+    </article>
   </div>
 
   <h2 class="sec">联机对战 <em>两台设备 · 板子当房间</em></h2>
@@ -180,7 +239,7 @@
   </div>
 
   <p class="note">
-    <b>怎么玩到板子上：</b>这九个页面都存在中继主机 <code>esp32.zuoqirun.top</code> 上。打开板子的 <code>/cloud</code> 点「载入」，页面就进了板子的 PSRAM，之后 <code>www.iflytek.com/p/名字</code> 直接可玩（每个都压在 48 KB 的单页上限之下，没有外链、没有图片，断网也能跑）。<br>
+    <b>怎么玩到板子上：</b>这十四个页面都存在中继主机 <code>esp32.zuoqirun.top</code> 上。打开板子的 <code>/cloud</code> 点「载入」，页面就进了板子的 PSRAM，之后 <code>www.iflytek.com/p/名字</code> 直接可玩（每个都压在 48 KB 的单页上限之下，没有外链、没有图片，断网也能跑）。其中这十四个也都烧在固件里，<code>/play/名字</code> 不用联网就能开。<br>
     <b>联机怎么走：</b>对战类的数据全部经过板子：先 <code>POST /api/duel/join</code> 拿编号，之后 <code>GET /api/duel/blob?since=</code> 轮询、<code>POST /api/duel/blob</code> 提交（带版本号，撞车就回滚）。板子只当房间，不跑游戏逻辑，所以断网时它们的按钮会显示「房间连不上」但画面不糊。<br>
     <b>为什么这么小：</b>画面全是 canvas 画的，音效全是 WebAudio 现算的——没有一张位图、没有一个字体文件。
   </p>

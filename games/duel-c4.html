@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>/* pointer-events fallback */(function(){if(window.PointerEvent)return;function f(el,t,s){try{var e=document.createEvent('Event');e.initEvent(t,1,1);e.clientX=s.clientX||0;e.clientY=s.clientY||0;e.pageX=s.pageX||0;e.pageY=s.pageY||0;e.pointerId=1;e.pointerType='touch';e.isPrimary=1;e.button=0;e.buttons=1;el.dispatchEvent(e)}catch(x){}}var P=Element.prototype;if(!P.setPointerCapture)P.setPointerCapture=function(){};if(!P.releasePointerCapture)P.releasePointerCapture=function(){};function b(){function on(ev,tq,t){document.addEventListener(ev,function(e){var s=e.changedTouches?e.changedTouches[0]:e;if(s)f(e.target,tq,s)},!0)}on('touchstart','pointerdown');on('touchmove','pointermove');on('touchend','pointerup');on('touchcancel','pointercancel');var d=0;document.addEventListener('mousedown',function(e){d=1;f(e.target,'pointerdown',e)},!0);document.addEventListener('mousemove',function(e){if(d)f(e.target,'pointermove',e)},!0);document.addEventListener('mouseup',function(e){d=0;f(e.target,'pointerup',e)},!0)}document.readyState==='loading'?document.addEventListener('DOMContentLoaded',b):b()})();
+window.addEventListener('error',function(e){try{var d=document.getElementById('__err');if(!d){d=document.createElement('div');d.id='__err';d.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;padding:8px 10px;border-radius:8px;background:#3a0f18;color:#ffd9e0;font:12px/1.45 ui-sans-serif,system-ui,sans-serif;border:1px solid #ff5470;word-break:break-word';document.body.appendChild(d);}d.textContent='脚本报错：'+(e.message||e.type);}catch(x){}});</script>
+
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">

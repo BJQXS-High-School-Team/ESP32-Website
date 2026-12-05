@@ -56,6 +56,17 @@ void begin() {
                 static_cast<unsigned>(PAGE_POOL_BYTES / 1024));
 }
 
+size_t clear() {
+  size_t gone = 0;
+  for (Slot& slot : gSlots) {
+    if (slot.html == nullptr) continue;
+    release(slot);
+    ++gone;
+  }
+  gUsed = 0;
+  return gone;
+}
+
 bool validName(const String& name) {
   if (name.length() == 0 || name.length() >= PAGE_NAME_MAX) return false;
   for (size_t i = 0; i < name.length(); ++i) {

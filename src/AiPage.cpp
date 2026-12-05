@@ -165,6 +165,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       stopBtn=document.getElementById('stop'), modelSel=document.getElementById('model'),
       providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'),
       newBtn=document.getElementById('new');
+  // One id per tab: pressing 停止 here must not cancel somebody else's run.
+  var sid=(function(){try{var v=sessionStorage.getItem('ai-sid');
+    if(!v){v='a'+Math.random().toString(36).slice(2,10);sessionStorage.setItem('ai-sid',v)}
+    return v}catch(e){return 'main'}})();
   var busy=false, ctrl=null, turns=[];   // turns: {role:'user'|'bot', text:'...'}
   var picInput=document.getElementById('pic'), picBtn=document.getElementById('picBtn'),
       thumb=document.getElementById('thumb'), hasImage=false;
@@ -323,7 +327,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     var out=addTurn('bot','');
     var caret=el('span','caret');
     out.appendChild(caret);
-    var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null;
+    var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
 
     ctrl=new AbortController();
     setBusy(true);
@@ -331,7 +335,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     fetch('/api/ai',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({prompt:prompt,model:modelSel.value,
+      body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sid,
                            provider:providerSel.value,tools:toolsChk.checked,image:hasImage,
                            history:history}),
       signal:ctrl.signal,
@@ -368,8 +372,13 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
                 // page is used one-on-one, unlike the agent's running log.
                 think+=evt.d||''; thinkInner.textContent=think;
               }else if(evt.t==='text'){
+                if(queueLine){ queueLine.remove(); queueLine=null; }
                 buffer+=evt.d||'';
                 out.textContent=''; out.appendChild(render(buffer)); out.appendChild(caret);
+              }else if(evt.t==='queue'){
+                // Another device is using the board: this turn waits in line.
+                if(!queueLine){ queueLine=el('div','tool'); out.insertBefore(queueLine,caret); }
+                queueLine.textContent=evt.d||'排队中';
               }else if(evt.t==='tool'){
                 // The board ran fetch_url: show what it looked up, keep it short.
                 if(!toolLine){
@@ -413,7 +422,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     // With tools on this is an agent run; the board needs the hint to stop
     // paying for tokens instead of just losing the socket.
     if(toolsChk.checked){
-      fetch('/api/agent/stop',{method:'POST',cache:'no-store'}).catch(function(){});
+      fetch('/api/agent/stop?s='+encodeURIComponent(sid),{method:'POST',cache:'no-store'}).catch(function(){});
     }
   });
   field.addEventListener('keydown',function(e){

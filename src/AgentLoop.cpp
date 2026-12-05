@@ -18,17 +18,44 @@
 namespace AgentLoop {
 namespace {
 
-// Control flags. The run executes in its own FreeRTOS task (AgentServer), so the
-// portal keeps answering while it works: /api/agent/stop and /api/agent/pause
-// flip these and the loop notices at the next delta.
-volatile bool gStop = false;
-volatile bool gPause = false;
-volatile bool gRunning = false;
-volatile bool gClientGone = false;
-// Only the agent page shares its run; a /ai chat turn stays private to its tab.
-volatile bool gShareSession = false;
+// Per-run control block. Each AI run owns one of these on its own task stack and
+// registers it here, so /api/agent/stop can reach exactly the run the browser is
+// looking at even when two clients are streaming at the same time.
+struct RunCtx {
+  String id;           // who ?s=<id> addresses; empty = anonymous run
+  bool share = false;  // record the transcript for /agent (never for /ai)
+  volatile bool stop = false;
+  volatile bool pause = false;
+  volatile bool clientGone = false;
+};
 
-void emit(StreamSink& sink, const char* type, const String& data) {
+RunCtx* gActive[AI_MAX_RUNS] = {nullptr};
+
+void registerRun(RunCtx* ctx) {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    if (gActive[i] == nullptr) {
+      gActive[i] = ctx;
+      return;
+    }
+  }
+}
+
+void unregisterRun(RunCtx* ctx) {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    if (gActive[i] == ctx) gActive[i] = nullptr;
+  }
+}
+
+RunCtx* findRun(const String& id) {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    RunCtx* ctx = gActive[i];
+    if (ctx == nullptr) continue;
+    if (id.length() == 0 || ctx->id == id) return ctx;
+  }
+  return nullptr;
+}
+
+void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
   String frame;
   frame.reserve(data.length() + 40);
   frame += F("data: {\"t\":\"");
@@ -36,10 +63,10 @@ void emit(StreamSink& sink, const char* type, const String& data) {
   frame += F("\",\"d\":\"");
   frame += PortalPages::jsonEscape(data);
   frame += F("\"}\n\n");
-  if (sink.print(frame) < frame.length()) gClientGone = true;
+  if (sink.print(frame) < frame.length()) ctx.clientGone = true;
   // The transcript the other tabs poll needs the answer as it grows.
-  if (gShareSession && strcmp(type, "text") == 0) {
-    AgentSession::appendAnswer(data.c_str(), data.length());
+  if (ctx.share && strcmp(type, "text") == 0) {
+    AgentSession::appendAnswer(ctx.id, data.c_str(), data.length());
   }
 }
 
@@ -95,8 +122,8 @@ bool writeAll(WiFiClientSecure& client, const char* data, size_t total, uint32_t
 // internal heap, where a long reasoning paragraph used to hurt.
 class BodyReader {
  public:
-  BodyReader(WiFiClientSecure& client, bool chunked, uint32_t idleMs)
-      : client_(client), chunked_(chunked), idleMs_(idleMs) {}
+  BodyReader(WiFiClientSecure& client, bool chunked, uint32_t idleMs, RunCtx* ctx = nullptr)
+      : client_(client), chunked_(chunked), idleMs_(idleMs), ctx_(ctx) {}
 
   bool readLine(PsramString& line) {
     line.clear();
@@ -120,7 +147,7 @@ class BodyReader {
     while (millis() - last < idleMs_) {
       // A stopped run must not sit in this wait until the provider finally says
       // something: /api/agent/stop is exactly for the "it went quiet" case.
-      if (gStop || gClientGone) return -1;
+      if (ctx_ != nullptr && (ctx_->stop || ctx_->clientGone)) return -1;
       if (client_.available()) return client_.read();
       if (!client_.connected()) return -1;
       delay(2);
@@ -169,6 +196,7 @@ class BodyReader {
   WiFiClientSecure& client_;
   bool chunked_;
   uint32_t idleMs_;
+  RunCtx* ctx_;
   uint8_t state_ = 0;
   size_t left_ = 0;
   char sizeBuf_[12] = {0};
@@ -185,9 +213,9 @@ struct ToolCall {
 // One streamed completion. Thinking and answer fragments go to `sink` the
 // moment they land; tool calls are accumulated so the loop can replay them.
 // Returns false when nothing usable arrived (caller retries or gives up).
-bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, StreamSink& sink,
-                PsramString& content, ToolCall* calls, size_t maxCalls, size_t& callCount,
-                size_t& thinkBytes, bool& cutByLength, int& status) {
+bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString& payload,
+                StreamSink& sink, PsramString& content, ToolCall* calls, size_t maxCalls,
+                size_t& callCount, size_t& thinkBytes, bool& cutByLength, int& status) {
   status = 0;
   content.clear();
   callCount = 0;
@@ -271,16 +299,16 @@ bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, St
     text.replace("\n", " ");
     text.trim();
     Serial.printf("[agent] provider %d: %s\n", status, text.c_str());
-    emit(sink, "err", "上游返回 HTTP " + String(status) + "：" + text);
+    emit(ctx, sink, "err", "上游返回 HTTP " + String(status) + "：" + text);
     return false;
   }
 
-  BodyReader reader(client, chunked, AI_AGENT_READ_TIMEOUT_MS);
+  BodyReader reader(client, chunked, AI_AGENT_READ_TIMEOUT_MS, &ctx);
   PsramString sse;
   bool sawDone = false;
   while (reader.readLine(sse)) {
     // Stop as soon as asked: a stopped run must not keep paying for tokens.
-    if (gStop || gClientGone) break;
+    if (ctx.stop || ctx.clientGone) break;
     if (sse.length() == 0) continue;
     if (!sse.startsWith("data:")) continue;
     const char* p = sse.c_str() + 5;
@@ -299,18 +327,18 @@ bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, St
       if (!PsramJson::stringValue(p, len, "\"message\"", message) || message.empty()) {
         message.assign(p, len > 200 ? 200 : len);
       }
-      emit(sink, "err", message.toString());
+      emit(ctx, sink, "err", message.toString());
       continue;
     }
 
     PsramString piece;
     if (PsramJson::stringValue(p, len, "\"reasoning_content\"", piece) && piece.length() > 0) {
       thinkBytes += piece.length();
-      emit(sink, "think", piece.toString());
+      emit(ctx, sink, "think", piece.toString());
     }
     if (PsramJson::stringValue(p, len, "\"content\"", piece) && piece.length() > 0) {
       content += piece;
-      emit(sink, "text", piece.toString());
+      emit(ctx, sink, "text", piece.toString());
     }
 
     PsramJson::Span span;
@@ -357,11 +385,11 @@ bool streamOnce(const AiProvider::Info& provider, const PsramString& payload, St
 // silent retry is cheaper than making the user press the button again. Only
 // blips are retried - a long read means the upstream is thinking, not broken,
 // and the deltas already shown would be duplicated.
-bool streamChat(const AiProvider::Info& provider, const PsramString& payload, StreamSink& sink,
-                PsramString& content, ToolCall* calls, size_t maxCalls, size_t& callCount,
-                size_t& thinkBytes, bool& cutByLength, int& status) {
+bool streamChat(RunCtx& ctx, const AiProvider::Info& provider, const PsramString& payload,
+                StreamSink& sink, PsramString& content, ToolCall* calls, size_t maxCalls,
+                size_t& callCount, size_t& thinkBytes, bool& cutByLength, int& status) {
   const uint32_t t0 = millis();
-  if (streamOnce(provider, payload, sink, content, calls, maxCalls, callCount, thinkBytes,
+  if (streamOnce(ctx, provider, payload, sink, content, calls, maxCalls, callCount, thinkBytes,
                  cutByLength, status)) {
     return true;
   }
@@ -378,7 +406,7 @@ bool streamChat(const AiProvider::Info& provider, const PsramString& payload, St
   }
   delay(400);
   const uint32_t t1 = millis();
-  const bool ok = streamOnce(provider, payload, sink, content, calls, maxCalls, callCount,
+  const bool ok = streamOnce(ctx, provider, payload, sink, content, calls, maxCalls, callCount,
                              thinkBytes, cutByLength, status);
   Serial.printf("[agent] attempt 2 %s in %ums (status=%d text=%u heap=%u)\n", ok ? "ok" : "failed",
                 static_cast<unsigned>(millis() - t1), status,
@@ -403,26 +431,31 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 }  // namespace
 
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
-         StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage) {
+         StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
+         const String& sessionId) {
+  // One control block per run, on this run's own stack: stopping or pausing a
+  // session must not touch the other client's stream.
+  RunCtx ctx;
+  ctx.id = sessionId.length() > 0 ? sessionId : String();
   if (prompt.length() == 0) {
-    emit(sink, "err", "prompt 不能为空");
-    emit(sink, "end", "");
+    emit(ctx, sink, "err", "prompt 不能为空");
+    emit(ctx, sink, "end", "");
     return false;
   }
   if (!AiProvider::ready(provider)) {
-    emit(sink, "err", String("还没有 ") + provider.label +
+    emit(ctx, sink, "err", String("还没有 ") + provider.label +
                           " 的 API key：打开 /setup 粘贴一个，或写进 include/Secrets.h");
-    emit(sink, "end", "");
+    emit(ctx, sink, "end", "");
     return false;
   }
   if (WiFi.status() != WL_CONNECTED) {
-    emit(sink, "err", "板子没有连上上游 WiFi，先去 /setup 配网");
-    emit(sink, "end", "");
+    emit(ctx, sink, "err", "板子没有连上上游 WiFi，先去 /setup 配网");
+    emit(ctx, sink, "end", "");
     return false;
   }
   if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
-    emit(sink, "err", "内存不足（" + String(ESP.getFreeHeap()) + " B），稍后再试");
-    emit(sink, "end", "");
+    emit(ctx, sink, "err", "内存不足（" + String(ESP.getFreeHeap()) + " B），稍后再试");
+    emit(ctx, sink, "end", "");
     return false;
   }
 
@@ -436,21 +469,18 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   const char* systemPrompt = fetchOnly ? AI_CHAT_SYSTEM_PROMPT : AI_AGENT_SYSTEM_PROMPT;
   const uint32_t started = millis();
 
-  gStop = false;
-  gPause = false;
-  gClientGone = false;
-  gRunning = true;
+  registerRun(&ctx);
   // Everyone on the hotspot sees the same run, and a reload of /agent comes back
   // to the same transcript, because the board keeps it (see AgentSession).
-  gShareSession = !fetchOnly;
-  if (!fetchOnly) AgentSession::startRun(prompt);
+  ctx.share = !fetchOnly && ctx.id.length() > 0;
+  if (ctx.share) AgentSession::startRun(ctx.id, prompt);
 
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
   PsramString messages;
   if (!messages.reserve(8192)) {
-    emit(sink, "err", "PSRAM 分配失败，没法开始这一轮");
-    emit(sink, "end", "");
+    emit(ctx, sink, "err", "PSRAM 分配失败，没法开始这一轮");
+    emit(ctx, sink, "end", "");
     return false;
   }
   messages += F("{\"role\":\"system\",\"content\":\"");
@@ -483,8 +513,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
     messages += F("\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
     if (!ImageStore::appendDataUrl(messages)) {
-      emit(sink, "err", "图片太大，base64 塞不进内存");
-      emit(sink, "end", "");
+      emit(ctx, sink, "err", "图片太大，base64 塞不进内存");
+      emit(ctx, sink, "end", "");
       return false;
     }
     messages += F("\"}}]}");
@@ -507,37 +537,37 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   ToolCall calls[4];
 
   for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
-    if (!fetchOnly) AgentSession::noteStep(step);
-    if (gStop || gClientGone || !sink.alive()) {
+    if (ctx.share) AgentSession::noteStep(ctx.id, step);
+    if (ctx.stop || ctx.clientGone || !sink.alive()) {
       Serial.println("[agent] stopped by the browser");
       break;
     }
     // Pause is a between-steps brake: holding it inside one upstream stream
     // would make the provider time out and lose the tokens already produced.
-    if (gPause) {
+    if (ctx.pause) {
       Serial.println("[agent] paused, holding the next step");
-      emit(sink, "think", "\n（已暂停，按继续再往下跑）\n");
-      while (gPause && !gStop && !gClientGone) vTaskDelay(pdMS_TO_TICKS(100));
-      if (gStop || gClientGone) break;
+      emit(ctx, sink, "think", "\n（已暂停，按继续再往下跑）\n");
+      while (ctx.pause && !ctx.stop && !ctx.clientGone) vTaskDelay(pdMS_TO_TICKS(100));
+      if (ctx.stop || ctx.clientGone) break;
     }
     const uint32_t spent = millis() - started;
     if (totalBudget > 0 && spent + AI_AGENT_STEP_FLOOR_MS > totalBudget) {
-      emit(sink, "err", "整轮只剩 " + String((totalBudget - spent) / 1000) +
+      emit(ctx, sink, "err", "整轮只剩 " + String((totalBudget - spent) / 1000) +
                             " s，先停在这里（可以问得更具体一点）");
       break;
     }
     if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
-      emit(sink, "err", "内存不足，提前结束");
+      emit(ctx, sink, "err", "内存不足，提前结束");
       break;
     }
     if (AI_AGENT_CONTEXT_BYTES > 0 && messages.length() > AI_AGENT_CONTEXT_BYTES) {
-      emit(sink, "err", "这一轮的上下文已经到 " +
+      emit(ctx, sink, "err", "这一轮的上下文已经到 " +
                             String(static_cast<unsigned>(messages.length() / 1024)) +
                             " KB，先停在这里（问得更具体一点，或换个任务）");
       break;
     }
 
-    emit(sink, "step", String(step));
+    emit(ctx, sink, "step", String(step));
 
     PsramString payload;
     payload.reserve(messages.length() + 2600);
@@ -562,13 +592,13 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     size_t thinkBytes = 0;
     bool cutByLength = false;
     int status = 0;
-    const bool answered = streamChat(provider, payload, sink, content, calls, 4, callCount,
+    const bool answered = streamChat(ctx, provider, payload, sink, content, calls, 4, callCount,
                                      thinkBytes, cutByLength, status);
-    if (gStop || gClientGone) {
+    if (ctx.stop || ctx.clientGone) {
       // Whatever came back belongs to a run the user already cancelled: no tool
       // calls, no extra turns, no tokens spent on tidying up.
       Serial.println("[agent] cancelled after this step");
-      emit(sink, "step", "已停止");
+      emit(ctx, sink, "step", "已停止");
       break;
     }
     if (!answered) {
@@ -576,7 +606,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                     static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
                     ESP.getFreeHeap());
       if (status == 0 && content.length() == 0 && thinkBytes == 0) {
-        emit(sink, "err", "上游没有响应（连接或读取超时）");
+        emit(ctx, sink, "err", "上游没有响应（连接或读取超时）");
       }
       break;
     }
@@ -626,10 +656,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       if (content.length() == 0 && thinkBytes > 0) {
         Serial.printf("[agent] step %d returned reasoning only (%u B)\n", step,
                       static_cast<unsigned>(thinkBytes));
-        emit(sink, "err",
+        emit(ctx, sink, "err",
              "上游只返回了思考过程，正文是空的：让它先给结论，或者把要求拆小一点再问");
       } else if (content.length() == 0 && cutByLength) {
-        emit(sink, "err", "这一轮被上游的长度上限截断了，换个更短的说法再试");
+        emit(ctx, sink, "err", "这一轮被上游的长度上限截断了，换个更短的说法再试");
       }
       break;  // plain answer, we are done
     }
@@ -637,7 +667,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     for (size_t i = 0; i < callCount; ++i) {
       // A stopped run also stops calling tools: each fetch_url can take 12 s and
       // there is no point in spending them after the user pressed 停止.
-      if (gStop || gClientGone) {
+      if (ctx.stop || ctx.clientGone) {
         Serial.println("[agent] stop noticed between tool calls");
         break;
       }
@@ -675,7 +705,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       preview += ") -> ";
       preview.concat(result.c_str(),
                      static_cast<unsigned>(result.length() < 700 ? result.length() : 700));
-      emit(sink, "tool", preview);
+      emit(ctx, sink, "tool", preview);
 
       messages += F(",{\"role\":\"tool\",\"tool_call_id\":\"");
       PsramJson::escapeAppend(messages, calls[i].id.c_str(), calls[i].id.length());
@@ -684,7 +714,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       messages += F("\"}");
     }
 
-    if (gStop || gClientGone) break;
+    if (ctx.stop || ctx.clientGone) break;
 
     if (maxSteps > 0 && step == maxSteps) {
       messages += F(",{\"role\":\"user\",\"content\":\"\u6b65\u9aa4\u5df2\u7528\u5b8c"
@@ -708,25 +738,57 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       size_t tailThink = 0;
       bool tailCut = false;
       int tailStatus = 0;
-      if (!streamChat(provider, wrap, sink, tail, calls, 0, tailCalls, tailThink, tailCut,
+      if (!streamChat(ctx, provider, wrap, sink, tail, calls, 0, tailCalls, tailThink, tailCut,
                       tailStatus)) {
-        emit(sink, "err", "到达步数上限，先给你已拿到的结果");
+        emit(ctx, sink, "err", "到达步数上限，先给你已拿到的结果");
       }
     }
   }
 
   Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
                 static_cast<unsigned>(Psram::freeBytes()), maxSteps);
-  gRunning = false;
-  if (!fetchOnly) AgentSession::endRun(true);
-  emit(sink, "end", "");
+  if (ctx.share) AgentSession::endRun(ctx.id, true);
+  unregisterRun(&ctx);
+  emit(ctx, sink, "end", "");
   return true;
 }
 
-void requestStop() { gStop = true; }
-void requestPause(bool paused) { gPause = paused; }
-bool paused() { return gPause; }
-bool running() { return gRunning; }
-bool clientGone() { return gClientGone; }
+void requestStop(const String& sessionId) {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    RunCtx* ctx = gActive[i];
+    if (ctx == nullptr) continue;
+    if (sessionId.length() > 0 && ctx->id != sessionId) continue;
+    ctx->stop = true;
+  }
+}
+void requestPause(const String& sessionId, bool paused) {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    RunCtx* ctx = gActive[i];
+    if (ctx == nullptr) continue;
+    if (sessionId.length() > 0 && ctx->id != sessionId) continue;
+    ctx->pause = paused;
+  }
+}
+
+void requestPause(bool paused) { requestPause(String(), paused); }
+bool paused(const String& sessionId) {
+  RunCtx* ctx = findRun(sessionId);
+  return ctx != nullptr && ctx->pause;
+}
+bool running() { return findRun(String()) != nullptr; }
+
+bool running(const String& sessionId) { return findRun(sessionId) != nullptr; }
+
+int runCount() {
+  int total = 0;
+  for (int i = 0; i < AI_MAX_RUNS; ++i) total += gActive[i] != nullptr ? 1 : 0;
+  return total;
+}
+bool clientGone() {
+  for (int i = 0; i < AI_MAX_RUNS; ++i) {
+    if (gActive[i] != nullptr && gActive[i]->clientGone) return true;
+  }
+  return false;
+}
 
 }  // namespace AgentLoop

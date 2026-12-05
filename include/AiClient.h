@@ -30,13 +30,16 @@ namespace AiClient {
 bool modelAllowed(const String& model);
 String defaultModel();
 
-// One AI run at a time: two TLS clients plus one agent transcript is what makes
-// the board run out of internal heap. /api/ai and /api/agent both take this
-// ticket before spawning their task.
+// Up to AI_MAX_RUNS AI runs at once, one ticket each: every run has its own TLS
+// client and its own session slot, so two browsers can talk to the board without
+// one getting a 503. Beyond that the request is parked in a queue (parked, not
+// refused) and the heap floor decides when it may start. /api/ai and /api/agent
+// both take a ticket before spawning their task.
 bool runBegin();
 bool runBeginWait(uint32_t ms);
 void runEnd();
 bool runBusy();
+int runCount();
 
 // Pulls the JSON string following "key": out of `blob` (handles \uXXXX and the
 // usual escapes). Shared with the request parser so the board needs no JSON

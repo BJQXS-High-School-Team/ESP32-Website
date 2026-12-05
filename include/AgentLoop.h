@@ -24,15 +24,20 @@ namespace AgentLoop {
 // page turns on with its 联网抓取 checkbox. The /agent page uses the full set.
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
-         bool useImage = false);
+         bool useImage = false, const String& sessionId = String());
 
 // Control surface, reachable while a run is streaming because the run lives in
-// its own task and the portal stays free to serve /api/agent/stop.
-void requestStop();
+// its own task and the portal stays free to serve /api/agent/stop. With several
+// clients each run has its own flags: pass the session id the page sent, or an
+// empty string to stop / pause whatever is running.
+void requestStop(const String& sessionId = String());
+void requestPause(const String& sessionId, bool paused);
 void requestPause(bool paused);
-bool paused();
+bool paused(const String& sessionId = String());
 bool running();
+bool running(const String& sessionId);
 // True when the last run ended because the browser hung up instead of finishing.
 bool clientGone();
+int runCount();
 
 }  // namespace AgentLoop

@@ -10,23 +10,73 @@
 
 namespace {
 
-// The transcript is a stream of JSON objects we append to as the run goes; the
-// array brackets are added when it is handed out. Keeping it as one PSRAM buffer
-// means a reload costs nothing and no String grows on the internal heap.
-PsramString gMessages;
-
-PsramString gAnswer;     // assistant text of the run in progress
-String gPrompt;          // what this run was asked
-uint32_t gStarted = 0;
-int gStep = 0;
-bool gRunning = false;
-bool gOk = true;
-
 // 32 KB of history is plenty for the page (it renders the last few turns) and
-// leaves the 8 MB PSRAM to the proxy cache and the page store.
+// two slots of it still leave the 8 MB PSRAM to the proxy cache and page store.
 constexpr size_t kTranscriptCap = 32 * 1024;
+constexpr size_t kAnswerCap = 24 * 1024;
+// The state response is polled every 2 s by every tab: hand out only the tail of
+// the transcript instead of all 32 KB, or the internal heap pays for it.
+constexpr size_t kStateMessagesMax = 12 * 1024;
 
-void appendMessage(const char* role, const char* text, size_t len) {
+struct Slot {
+  String id;
+  PsramString messages;
+  PsramString answer;
+  String prompt;
+  uint32_t started = 0;
+  int step = 0;
+  bool running = false;
+  bool ok = true;
+  bool used = false;
+};
+
+const int SESSION_SLOTS = AI_SESSION_SLOTS;
+Slot gSlots[SESSION_SLOTS];
+
+String keyOf(const String& id) { return id.length() > 0 ? id : String("main"); }
+
+Slot* findSlot(const String& id) {
+  const String key = keyOf(id);
+  for (int i = 0; i < SESSION_SLOTS; ++i) {
+    if (gSlots[i].used && gSlots[i].id == key) return &gSlots[i];
+  }
+  return nullptr;
+}
+
+// Buffers are reserved up front: an append that has to grow the PSRAM block can
+// move it while another task is reading, and reserved capacity never moves.
+void prepare(Slot& slot) {
+  if (slot.messages.capacity() < kTranscriptCap) slot.messages.reserve(kTranscriptCap);
+  if (slot.answer.capacity() < kAnswerCap) slot.answer.reserve(kAnswerCap);
+}
+
+Slot& slotFor(const String& id) {
+  if (Slot* found = findSlot(id)) return *found;
+  const String key = keyOf(id);
+  for (int i = 0; i < SESSION_SLOTS; ++i) {
+    if (gSlots[i].used) continue;
+    gSlots[i].used = true;
+    gSlots[i].id = key;
+    prepare(gSlots[i]);
+    return gSlots[i];
+  }
+  // Every slot is taken: reuse an idle one rather than refusing the client that
+  // just showed up. A running slot is never touched.
+  for (int i = 0; i < SESSION_SLOTS; ++i) {
+    if (gSlots[i].running) continue;
+    gSlots[i].id = key;
+    gSlots[i].messages.clear();
+    gSlots[i].answer.clear();
+    gSlots[i].prompt = "";
+    gSlots[i].step = 0;
+    gSlots[i].ok = true;
+    prepare(gSlots[i]);
+    return gSlots[i];
+  }
+  return gSlots[0];
+}
+
+void appendMessage(Slot& slot, const char* role, const char* text, size_t len) {
   PsramString item;
   item.reserve(len + 48);
   item += F("{\"role\":\"");
@@ -34,15 +84,24 @@ void appendMessage(const char* role, const char* text, size_t len) {
   item += F("\",\"content\":\"");
   PsramJson::escapeAppend(item, text, len);
   item += F("\"}");
-  if (gMessages.length() > 0) gMessages += ',';
-  if (gMessages.length() + item.length() > kTranscriptCap) {
-    // Oldest first: drop everything rather than try to splice a JSON array in
-    // place. Losing deep history is better than losing the current turn.
-    gMessages.clear();
-    gMessages += F("{\"role\":\"assistant\",\"content\":\"(更早的对话已经从板上滚掉了)\"}");
-    gMessages += ',';
+  if (slot.messages.length() > 0) slot.messages += ',';
+  if (slot.messages.length() + item.length() > kTranscriptCap) {
+    // Oldest first: drop everything rather than splice a JSON array in place.
+    // Losing deep history beats losing the turn that is running now.
+    slot.messages.clear();
+    slot.messages += F("{\"role\":\"assistant\",\"content\":\"(更早的对话已经从板上滚掉了)\"}");
+    slot.messages += ',';
   }
-  gMessages += item;
+  slot.messages += item;
+}
+
+void resetSlot(Slot& slot) {
+  slot.messages.clear();
+  slot.answer.clear();
+  slot.prompt = "";
+  slot.step = 0;
+  slot.running = false;
+  slot.ok = true;
 }
 
 }  // namespace
@@ -50,79 +109,117 @@ void appendMessage(const char* role, const char* text, size_t len) {
 namespace AgentSession {
 
 void begin() {
-  gMessages.clear();
-  gAnswer.clear();
-  gMessages.reserve(4096);
-  gAnswer.reserve(2048);
+  for (int i = 0; i < SESSION_SLOTS; ++i) {
+    gSlots[i].used = false;
+    gSlots[i].id = "";
+    resetSlot(gSlots[i]);
+  }
+  prepare(gSlots[0]);
 }
 
-void startRun(const String& prompt) {
-  gPrompt = prompt;
-  gStarted = millis();
-  gStep = 0;
-  gRunning = true;
-  gOk = true;
-  gAnswer.clear();
-  appendMessage("user", prompt.c_str(), prompt.length());
-  Serial.printf("[agent] session start (%u B prompt, %u B history)\n",
+void startRun(const String& id, const String& prompt) {
+  Slot& slot = slotFor(id);
+  slot.prompt = prompt;
+  slot.started = millis();
+  slot.step = 0;
+  slot.running = true;
+  slot.ok = true;
+  slot.answer.clear();
+  appendMessage(slot, "user", prompt.c_str(), prompt.length());
+  Serial.printf("[agent] session %s start (%u B prompt, %u B history)\n", slot.id.c_str(),
                 static_cast<unsigned>(prompt.length()),
-                static_cast<unsigned>(gMessages.length()));
+                static_cast<unsigned>(slot.messages.length()));
 }
 
-void noteStep(int step) { gStep = step; }
+void noteStep(const String& id, int step) {
+  if (Slot* slot = findSlot(id)) slot->step = step;
+}
 
-void appendAnswer(const char* delta, size_t len) {
+void appendAnswer(const String& id, const char* delta, size_t len) {
   if (len == 0) return;
-  if (gAnswer.length() + len > 24 * 1024) return;  // one turn, not the whole log
-  gAnswer.append(delta, len);
+  Slot* slot = findSlot(id);
+  if (slot == nullptr) return;
+  if (slot->answer.length() + len > kAnswerCap) return;  // one turn, not the log
+  slot->answer.append(delta, len);
 }
 
-void endRun(bool ok) {
-  gRunning = false;
-  gOk = ok;
-  if (gAnswer.length() > 0) appendMessage("assistant", gAnswer.c_str(), gAnswer.length());
-  gAnswer.clear();
+void endRun(const String& id, bool ok) {
+  Slot* slot = findSlot(id);
+  if (slot == nullptr) return;
+  slot->running = false;
+  slot->ok = ok;
+  if (slot->answer.length() > 0) {
+    appendMessage(*slot, "assistant", slot->answer.c_str(), slot->answer.length());
+  }
+  slot->answer.clear();
 }
 
-String stateJson() {
+String stateJson(const String& id) {
   String out;
-  out.reserve(320 + gMessages.length() + gAnswer.length());
-  out += F("{\"running\":");
-  out += gRunning ? '1' : '0';
+  Slot* slot = findSlot(id);
+  if (slot == nullptr) {
+    out.reserve(160);
+    out += F("{\"running\":0,\"paused\":0,\"ok\":1,\"step\":0,\"uptime_ms\":0,\"prompt\":\"\",");
+    out += F("\"live\":\"\",\"messages\":[]}");
+    return out;
+  }
+  out.reserve(360 + (slot->messages.length() < kStateMessagesMax ? slot->messages.length()
+                                                                : kStateMessagesMax) +
+              (slot->answer.length() < 1200 ? slot->answer.length() : 1200));
+  out += F("{\"session\":\"");
+  out += PortalPages::jsonEscape(slot->id);
+  out += F("\",\"running\":");
+  out += slot->running ? '1' : '0';
   out += F(",\"paused\":");
-  out += AgentLoop::paused() ? '1' : '0';
+  out += AgentLoop::paused(slot->id) ? '1' : '0';
   out += F(",\"ok\":");
-  out += gOk ? '1' : '0';
+  out += slot->ok ? '1' : '0';
   out += F(",\"step\":");
-  out += String(gStep);
+  out += String(slot->step);
   out += F(",\"uptime_ms\":");
-  out += String(static_cast<unsigned long>(gStarted));
+  out += String(static_cast<unsigned long>(slot->started));
   out += F(",\"prompt\":\"");
   // Only the tail: the page shows it in a one-line banner.
-  const int keep = gPrompt.length() > 160 ? gPrompt.length() - 160 : 0;
-  out += PortalPages::jsonEscape(gPrompt.substring(keep));
+  const int keep = slot->prompt.length() > 160 ? slot->prompt.length() - 160 : 0;
+  out += PortalPages::jsonEscape(slot->prompt.substring(keep));
   out += F("\",\"live\":\"");
-  // What the running turn has produced so far, so a second client sees progress
-  // instead of an empty bubble.
-  const size_t liveLen = gAnswer.length();
+  const size_t liveLen = slot->answer.length();
   const size_t liveStart = liveLen > 1200 ? liveLen - 1200 : 0;
-  out += PortalPages::jsonEscape(String(gAnswer.c_str() + liveStart, liveLen - liveStart));
+  out += PortalPages::jsonEscape(String(slot->answer.c_str() + liveStart, liveLen - liveStart));
   out += F("\",\"messages\":[");
-  if (gMessages.length() > 0) out += String(gMessages.c_str(), gMessages.length());
+  const size_t total = slot->messages.length();
+  if (total > 0) {
+    size_t start = total > kStateMessagesMax ? total - kStateMessagesMax : 0;
+    // Cut on an object boundary so the array stays valid JSON.
+    while (start < total && slot->messages[start] != '{') ++start;
+    out += String(slot->messages.c_str() + start, total - start);
+  }
   out += F("]}");
   return out;
 }
 
-const char* transcriptJson() { return gMessages.c_str(); }
+size_t messageCount(const String& id) {
+  Slot* slot = findSlot(id);
+  return slot == nullptr ? 0 : slot->messages.length();
+}
 
-size_t messageCount() { return gMessages.length(); }
+void clear(const String& id) {
+  if (id.length() == 0) {
+    for (int i = 0; i < SESSION_SLOTS; ++i) {
+      resetSlot(gSlots[i]);
+      gSlots[i].used = false;
+      gSlots[i].id = "";
+    }
+    return;
+  }
+  Slot* slot = findSlot(id);
+  if (slot != nullptr) resetSlot(*slot);
+}
 
-void clear() {
-  gMessages.clear();
-  gAnswer.clear();
-  gPrompt = "";
-  gStep = 0;
-  gRunning = false;
+int runningCount() {
+  int total = 0;
+  for (int i = 0; i < SESSION_SLOTS; ++i) total += gSlots[i].running ? 1 : 0;
+  return total;
 }
 
 }  // namespace AgentSession

@@ -1,6 +1,7 @@
 #include "PortalRoutes.h"
 
 #include <WiFi.h>
+#include <Preferences.h>
 
 #include "Config.h"
 #include "AiKey.h"
@@ -9,6 +10,7 @@
 #include "BuiltinGames.h"
 #include "ChatPage.h"
 #include "ChatStore.h"
+#include "ImageStore.h"
 #include "Cloud.h"
 #include "CloudPage.h"
 #include "ConfigPage.h"
@@ -437,7 +439,7 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/api/agent/state") {
     // Served before routing on the HTTP portal; this copy keeps the TLS side
     // consistent, so a page opened over https can still read the transcript.
-    out.body = AgentSession::stateJson();
+    out.body = AgentSession::stateJson(formValue(query, "s"));
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
@@ -445,7 +447,7 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/api/agent/reset" && strcmp(method.c_str(), "POST") == 0) {
     // 清空共享的那一轮会话：页面上的「清空」按钮走这里，别的客户端下次
     // 轮询就会看到空 transcript。
-    AgentSession::clear();
+    AgentSession::clear(formValue(query, "s"));
     out.body = String(F("{\"ok\":true}"));
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
@@ -709,6 +711,75 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/api/clear") {
     if (log != nullptr) log->clear();
     setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/wipe") {
+    // 板子上「存着的东西」一次清掉：PSRAM 里的网页、聊天记录、AI 看过的那张图、
+    // agent 那轮会话、抓包 ring。默认只清这些（断电就没了的那一类），
+    // 想连 NVS 一起清（WiFi 密码、AI key）就再加 &nvs=1 —— 那会让板子掉线，
+    // 所以不放进默认值。
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const bool rawNvs = query.indexOf("nvs=1") >= 0;
+    const size_t pages = PageStore::clear();
+    const size_t chat = gChat.count();
+    gChat.clear();
+    const size_t imageBytes = ImageStore::length();
+    ImageStore::clear();
+    AgentSession::clear(formValue(query, "s"));
+    if (log != nullptr) log->clear();
+    // NVS 里的三处：WiFi 凭据（netcfg）、AI key（aikey）、触摸校准（touchcal）。
+    // 清完重启一次，让 NetManager 用编译期默认值重新开始。
+    bool wifi = false;
+    bool aiKey = false;
+    bool touchcal = false;
+    if (rawNvs) {
+      Preferences prefsNet;
+      if (prefsNet.begin("netcfg", false)) {
+        prefsNet.clear();
+        prefsNet.end();
+        wifi = true;
+      }
+      Preferences prefsAi;
+      if (prefsAi.begin("aikey", false)) {
+        prefsAi.clear();
+        prefsAi.end();
+        aiKey = true;
+      }
+      Preferences prefsTouch;
+      if (prefsTouch.begin("touchcal", false)) {
+        prefsTouch.clear();
+        prefsTouch.end();
+        touchcal = true;
+      }
+    }
+    Serial.printf("[wipe] pages=%u chat=%u image=%u nvs=%d\n",
+                  static_cast<unsigned>(pages), static_cast<unsigned>(chat),
+                  static_cast<unsigned>(imageBytes), rawNvs ? 1 : 0);
+    String json = F("{\"ok\":true,\"pages\":");
+    json += String(static_cast<unsigned>(pages));
+    json += F(",\"chat\":");
+    json += String(static_cast<unsigned>(chat));
+    json += F(",\"image_bytes\":");
+    json += String(static_cast<unsigned>(imageBytes));
+    json += F(",\"agent\":true,\"log\":true,\"nvs\":");
+    json += rawNvs ? F("true") : F("false");
+    json += F(",\"nvs_parts\":{\"wifi\":");
+    json += wifi ? F("true") : F("false");
+    json += F(",\"ai_key\":");
+    json += aiKey ? F("true") : F("false");
+    json += F(",\"touch\":");
+    json += touchcal ? F("true") : F("false");
+    json += '}';
+    json += F(",\"heap\":");
+    json += String(static_cast<unsigned>(ESP.getFreeHeap()));
+    json += '}';
+    setJson(out, json);
+    if (rawNvs) Ota::scheduleReboot(900);
     return;
   }
   if (path.startsWith("/api/chat")) {

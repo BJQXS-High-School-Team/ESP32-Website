@@ -3,6 +3,7 @@
 #include <WiFi.h>
 
 #include "AgentLoop.h"
+#include "PortalPages.h"
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "PsramJson.h"
@@ -142,6 +143,52 @@ class ClientSink : public StreamSink {
   WiFiClient& client_;
 };
 
+
+// The board can only hold one TLS conversation worth of heap, so a second client
+// waits its turn instead of getting a 503. While it waits it still sees the
+// stream: this frame tells the page that it is in line, and the browser keeps
+// the connection open because bytes are flowing.
+void sendEvent(StreamSink& sink, const char* type, const String& data) {
+  String frame;
+  frame.reserve(data.length() + 40);
+  frame += F("data: {\"t\":\"");
+  frame += type;
+  frame += F("\",\"d\":\"");
+  frame += PortalPages::jsonEscape(data);
+  frame += F("\"}\n\n");
+  sink.print(frame);
+}
+
+// Takes a run ticket, telling the browser how long the line is while it waits.
+// WAIT_AGAIN means the queue wait ran out, WAIT_GONE that the browser left while
+// standing in line (nothing left to answer).
+enum Ticket { TICKET_OK, TICKET_AGAIN, TICKET_GONE };
+
+Ticket takeTicket(StreamSink& sink) {
+  uint32_t waited = 0;
+  while (!AiClient::runBeginWait(1500)) {
+    if (!sink.alive()) return TICKET_GONE;
+    waited += 1500;
+    if (waited > AI_QUEUE_WAIT_MS) return TICKET_AGAIN;
+    sendEvent(sink, "queue",
+              String("前面还有 ") + String(AiClient::runCount()) + " 个对话在跑，排队中（已等 " +
+                  String(waited / 1000) + " s）");
+  }
+  return TICKET_OK;
+}
+
+// Queue bookkeeping shared by both endpoints.
+bool beginOrExplain(StreamSink& sink) {
+  const Ticket ticket = takeTicket(sink);
+  if (ticket == TICKET_OK) return true;
+  if (ticket == TICKET_AGAIN) {
+    sendEvent(sink, "err",
+              "排队太久（前面还有 " + String(AiClient::runCount()) + " 个对话在跑），等一会儿再发");
+    sendEvent(sink, "end", "");
+  }
+  return false;
+}
+
 void taskBody(void* arg) {
   Job* job = static_cast<Job*>(arg);
   ClientSink sink(*job->client);
@@ -149,7 +196,6 @@ void taskBody(void* arg) {
   job->client->stop();
   delete job->client;
   delete job;
-  AiClient::runEnd();
   vTaskDelete(nullptr);
 }
 
@@ -168,6 +214,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   String providerId;
   bool tools = false;
   bool image = false;
+  // A chat turn also names itself, so pressing stop on one /ai tab does not
+  // kill somebody else's run. It never shares a transcript (see
+  // AgentLoop::run); the id is only used to address the stop request.
+  String session;
+  AiClient::jsonString(body, "\"session\"", session);
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
@@ -240,20 +291,31 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
     // 所以页面不需要第二条代码路径。
     Serial.printf("[ai] provider=%s model=%s tools=1\n", provider.id, model.c_str());
-    AgentLoop::run(provider, prompt, model, chunks, true, history, image);
+    if (!beginOrExplain(chunks)) {
+    chunks.finish();
+    return;
+  }
+  AgentLoop::run(provider, prompt, model, chunks, true, history, image, session);
+  AiClient::runEnd();
   } else {
     Serial.printf("[ai] provider=%s model=%s tools=0\n", provider.id, model.c_str());
+    if (!beginOrExplain(chunks)) {
+      chunks.finish();
+      return;
+    }
     AiClient::stream(provider, prompt, model, chunks, image, history);
+    AiClient::runEnd();
   }
   chunks.finish();
 }
 
 bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net) {
   if (client == nullptr) return false;
-  if (AgentLoop::running() || !AiClient::runBeginWait(AI_QUEUE_WAIT_MS)) return false;
+  // Same as the agent: the ticket is taken after the headers, inside the task,
+  // so the waiting browser gets queue frames instead of a bare 503.
+
   Job* job = new Job{client, method, body, net};
   if (xTaskCreatePinnedToCore(taskBody, "aichat", 12288, job, 1, nullptr, 1) != pdPASS) {
-    AiClient::runEnd();
     delete job->client;
     delete job;
     return false;

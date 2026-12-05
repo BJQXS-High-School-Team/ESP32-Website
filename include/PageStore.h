@@ -16,6 +16,8 @@ bool put(const String& name, const String& html, String& err);
 bool put(const String& name, const char* html, size_t len, String& err);
 bool get(const String& name, String& html);
 bool remove(const String& name);
+// 把 PSRAM 里所有页面都扔掉，返回扔掉的数量（"清空板子上的东西"用它）。
+size_t clear();
 bool validName(const String& name);
 
 // [{"name":"demo","bytes":812}, ...]

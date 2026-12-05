@@ -238,9 +238,21 @@
 #define AI_TOTAL_TIMEOUT_MS 75000  // hard cap for the whole upstream call
 // A TLS client needs a large contiguous block; refuse instead of crashing when
 // the heap has been eaten by the portals.
-// A second visitor is queued instead of refused: one TLS conversation at a time is
-// what the 512 KB SRAM budget allows. Give up only after this long.
+// Several people can talk to the board: every run gets its own task, its own TLS
+// client and its own session slot, and a visitor beyond AI_MAX_RUNS waits in the
+// queue instead of being refused with a 503. Only one TLS conversation fits in
+// the internal heap at a time (a handshake wants a ~38 KB block, and after a run
+// the largest free block is about 45 KB), so the runs are serialized on purpose.
+#define AI_MAX_RUNS 1
 #define AI_QUEUE_WAIT_MS 180000
+// One TLS conversation at a time, but every browser still keeps its own
+// transcript slot, so switching devices keeps the thread of the conversation.
+#define AI_SESSION_SLOTS 4
+// Admit another run only when the internal heap can still feed a TLS handshake.
+// Keep this well below one handshake's need: the queued request itself already
+// owns a 12 KB task stack inside that same largest block, so a 40 KB floor would
+// deadlock (the waiter's own stack keeps the door shut).
+#define AI_RUN_MIN_HEAP 24576
 #define AI_MIN_FREE_HEAP 52000
 
 // --------------------- /ai with web access (tool calls) ---------------------

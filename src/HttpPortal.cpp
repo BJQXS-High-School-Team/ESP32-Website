@@ -539,21 +539,28 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
 
   if (path == "/api/agent/stop") {
     // The run lives in its own task, so this request is served while it talks.
-    AgentLoop::requestStop();
+    // ?s=<id> stops only that client's run; without it everything stops.
+    AgentLoop::requestStop(formValue(query, "s"));
     sendResponse(client, 200, "OK", "application/json", "{\"ok\":true}");
     return;
   }
   if (path == "/api/agent/pause") {
     const bool on = body.indexOf("true") >= 0 || query.indexOf("on=1") >= 0;
-    AgentLoop::requestPause(on);
+    AgentLoop::requestPause(formValue(query, "s"), on);
     sendResponse(client, 200, "OK", "application/json",
                  on ? "{\"ok\":true,\"paused\":true}" : "{\"ok\":true,\"paused\":false}");
     return;
   }
   if (path == "/api/agent/state") {
-    // One shared view of the run: any tab (or phone) can see what the board is
-    // doing right now and the transcript so far, so a reload loses nothing.
-    sendResponse(client, 200, "OK", "application/json", AgentSession::stateJson(),
+    // One view per client: the transcript and the live state of the session the
+    // page names, so two people can hold two threads and both survive a reload.
+    sendResponse(client, 200, "OK", "application/json",
+                 AgentSession::stateJson(formValue(query, "s")), "Cache-Control: no-store\r\n");
+    return;
+  }
+  if (path == "/api/agent/reset") {
+    AgentSession::clear(formValue(query, "s"));
+    sendResponse(client, 200, "OK", "application/json", "{\"ok\":true}",
                  "Cache-Control: no-store\r\n");
     return;
   }
@@ -568,7 +575,7 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
     if (!started) {
       delete owned;
       sendResponse(client, 503, "Service Unavailable", "application/json",
-                   "{\"ok\":false,\"message\":\"已经有一个 AI 请求在跑，等它结束或先按停止\"}");
+                   "{\"ok\":false,\"message\":\"同时在跑的对话已经到上限（AI_MAX_RUNS），排队也超时了：等一会儿再发\"}");
       return;
     }
     detached_ = true;

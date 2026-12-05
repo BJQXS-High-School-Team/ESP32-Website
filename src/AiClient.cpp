@@ -135,32 +135,42 @@ bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
 namespace AiClient {
 
 namespace {
-volatile bool gRunBusy = false;
+// A counter rather than a lock: the hotspot is shared, so a phone and a laptop
+// may both be talking to the board. AI_MAX_RUNS is the memory ceiling (each run
+// owns a TLS client), and the heap floor stops one more handshake from pushing
+// the board into a reboot.
+volatile int gRuns = 0;
 }
 
 bool runBegin() {
-  if (gRunBusy) return false;
-  gRunBusy = true;
+  if (gRuns >= AI_MAX_RUNS) return false;
+  ++gRuns;
   return true;
 }
 
-// One TLS conversation at a time is a hard memory limit, not a policy: two
-// concurrent mbedTLS sessions plus a 300 KB rewrite buffer is how the board used
-// to reboot. Rather than refuse the second visitor, hold their request open and
-// start it when the first one finishes - the browser just waits a little.
+// Visitors beyond AI_MAX_RUNS are queued instead of refused: their request stays
+// open and starts as soon as somebody finishes. The heap check means a genuinely
+// tight board waits too, rather than failing in the middle of a handshake.
 bool runBeginWait(uint32_t ms) {
   const uint32_t deadline = millis() + ms;
-  while (gRunBusy) {
+  // The real limit is one contiguous block big enough for an mbedTLS session,
+  // not the total: after one run the free heap still looks fine while the
+  // largest block is too small for a second handshake.
+  while (gRuns >= AI_MAX_RUNS || ESP.getMaxAllocHeap() < AI_RUN_MIN_HEAP) {
     if (static_cast<int32_t>(millis() - deadline) >= 0) return false;
     vTaskDelay(pdMS_TO_TICKS(250));
   }
-  gRunBusy = true;
+  ++gRuns;
   return true;
 }
 
-void runEnd() { gRunBusy = false; }
+void runEnd() {
+  if (gRuns > 0) --gRuns;
+}
 
-bool runBusy() { return gRunBusy; }
+bool runBusy() { return gRuns > 0; }
+
+int runCount() { return gRuns; }
 
 bool jsonString(const String& blob, const char* key, String& out) {
   return scanJsonString(blob, key, out);
