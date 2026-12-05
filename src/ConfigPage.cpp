@@ -197,6 +197,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>已保存网络</td><td id="tSaved">-</td></tr>
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
+    <tr><td>文件系统</td><td id="tFs">-</td></tr>
 @@C5_ROWS@@
   </table>
 </div>
@@ -314,6 +315,18 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     $('tHeap').textContent = Math.round((status.heap.free || 0) / 1024) + ' KB / ' +
       Math.round((status.heap.min || 0) / 1024) + ' KB';
     $('tCap').textContent = (cap.dns || 0) + ' / ' + (cap.tls || 0) + ' / ' + (cap.http || 0);
+    // Three states, not two: a build without a filesystem at all (the napt env),
+    // a build with one that failed to mount (bad partition), and a working one.
+    // Collapsing the first two into "-" is what makes a flash problem look like
+    // a firmware problem.
+    var fs = status.storage || {};
+    if (!fs.available) {
+      $('tFs').textContent = '本版无文件系统';
+    } else if (!fs.mounted) {
+      $('tFs').textContent = '挂载失败';
+    } else {
+      $('tFs').textContent = fmtBytes(fs.free) + ' 可用 / ' + fmtBytes(fs.total);
+    }
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';
     if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;

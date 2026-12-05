@@ -27,6 +27,7 @@
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
+#include "StorageService.h"
 #include "WebProxy.h"
 
 namespace {
@@ -66,9 +67,10 @@ String jsonString(const String& text) {
 String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
   const CaptureStats stats = log != nullptr ? log->stats() : CaptureStats{};
   String json;
-  // Big enough for the whole document including the c5link block: one allocation
-  // up front beats a dozen reallocs fragmenting the heap the portals share.
-  json.reserve(1200);
+  // Big enough for the whole document including the c5link and storage blocks:
+  // one allocation up front beats a dozen reallocs fragmenting the heap the
+  // portals share.
+  json.reserve(1400);
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
   json += F(",\"ap\":{\"ssid\":\"");
@@ -215,6 +217,25 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   }
   json += '}';
 #endif  // C5LINK_ENABLED
+  // The filesystem, as the board sees it. available/mounted are two different
+  // questions: available is "this build has storage at all" (false in the napt
+  // env, see StorageService.h), mounted is "it came up on this boot". A board
+  // with a bad partition reports available=true mounted=false, which is the
+  // difference between a broken image and a broken flash.
+  {
+    StorageService& store = StorageService::instance();
+    json += F(",\"storage\":{\"available\":");
+    json += store.available() ? F("true") : F("false");
+    json += F(",\"mounted\":");
+    json += store.mounted() ? F("true") : F("false");
+    json += F(",\"total\":");
+    json += String(static_cast<unsigned long>(store.totalBytes()));
+    json += F(",\"used\":");
+    json += String(static_cast<unsigned long>(store.usedBytes()));
+    json += F(",\"free\":");
+    json += String(static_cast<unsigned long>(store.freeBytes()));
+    json += '}';
+  }
   json += '}';
   return json;
 }

@@ -92,6 +92,14 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <div class="kpi"><span>运行时长</span><b id="kUp">-</b><em id="kUpSub">固件 IFLYTEK TRACE</em></div>
 </div>
 
+<h2>C5 链路</h2>
+<div class="kpis">
+  <div class="kpi"><span>协处理器链路</span><b id="c5State">-</b><em id="c5StateSub">未启动</em></div>
+  <div class="kpi"><span>心跳 RTT</span><b id="c5Rtt">-</b><em id="c5RttSub">上行 / 下行</em></div>
+  <div class="kpi"><span>链路复位</span><b id="c5Resets">-</b><em id="c5ResetsSub">丢帧 0</em></div>
+  <div class="kpi"><span>吞吐</span><b id="c5Bw">-</b><em id="c5BwSub">累计 -</em></div>
+</div>
+
 <h2>子站点</h2>
 <div class="sites">
   <a href="http://www.iflytek.com/"><b>捕获面板</b><span>请求列表，3 秒自动刷新</span><em>www.iflytek.com/</em></a>
@@ -101,7 +109,8 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
   <a href="http://www.iflytek.com/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
 <a href="http://www.iflytek.com/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>www.iflytek.com/cloud</em></a>
   <a href="http://www.iflytek.com/ota"><b>固件更新</b><span>传一个 .bin，或者让板子自己去仓库拉</span><em>www.iflytek.com/ota</em></a>
-  @@WEB_CARD@@
+  <a href="http://www.iflytek.com/play"><b>街机厅</b><span>几个小游戏直接烧在固件里，断网也能玩</span><em>www.iflytek.com/play</em></a>
+  
   <a href="http://www.iflytek.com/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
   <a href="http://www.iflytek.com/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>
   <a href="http://www.iflytek.com/api/status"><b>status.json</b><span>设备状态原始数据</span><em>www.iflytek.com/api/status</em></a>
@@ -179,6 +188,10 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>已保存网络</td><td id="tSaved">-</td></tr>
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
+    <tr><td>文件系统</td><td id="tFs">-</td></tr>
+
+    <tr><td>协处理器版本</td><td id="c5Peer">-</td></tr>
+    <tr><td>S3 ↔ C5 收发</td><td id="c5Frames">-</td></tr>
   </table>
 </div>
 
@@ -191,7 +204,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
 <div id="toast"></div>
 
 <script>
-var FIXTURE_STATUS = "{\n  \"firmware\": \"IFLYTEK TRACE 1.0\",\n  \"uptime\": 754,\n  \"ap\": {\"ssid\": \"IFLYTEK-DEMO\", \"ip\": \"192.168.4.1\", \"clients\": 2},\n  \"sta\": {\"state\": \"connected\", \"connected\": true, \"ssid\": \"HOME-WIFI-2G\",\n          \"ip\": \"192.168.1.42\", \"rssi\": -57, \"saved\": \"HOME-WIFI-2G\"},\n  \"heap\": {\"free\": 214328, \"min\": 198640},\n  \"captures\": {\"dns\": 42, \"tls\": 18, \"http\": 9, \"dot\": 0, \"bytes\": 18422},\n  \"ai\": {\"model\": \"deepseek/deepseek-v4.1-flash\", \"key\": \"****aB3d\", \"ready\": true}\n}";
+var FIXTURE_STATUS = "{\n  \"firmware\": \"IFLYTEK TRACE 1.0\",\n  \"uptime\": 754,\n  \"ap\": {\"ssid\": \"IFLYTEK-DEMO\", \"ip\": \"192.168.4.1\", \"clients\": 2},\n  \"sta\": {\"state\": \"connected\", \"connected\": true, \"ssid\": \"HOME-WIFI-2G\",\n          \"ip\": \"192.168.1.42\", \"rssi\": -57, \"saved\": \"HOME-WIFI-2G\"},\n  \"heap\": {\"free\": 214328, \"min\": 198640},\n  \"captures\": {\"dns\": 42, \"tls\": 18, \"http\": 9, \"dot\": 0, \"bytes\": 18422},\n  \"ai\": {\"model\": \"deepseek/deepseek-v4.1-flash\", \"key\": \"****aB3d\", \"ready\": true},\n  \"c5link\": {\"started\": true, \"state\": \"ready\", \"ready\": true, \"degraded\": false,\n             \"resets\": 1, \"rtt_us\": 4200, \"peer_version\": 1, \"version_ok\": true,\n             \"tx_frames\": 1841, \"rx_frames\": 2093, \"tx_bytes\": 264118,\n             \"rx_bytes\": 903842, \"tx_dropped\": 2, \"rx_dropped\": 0,\n             \"crc_errors\": 0, \"downlink_dropped\": 3},\n  \"storage\": {\"available\": true, \"mounted\": true,\n              \"total\": 7340032, \"used\": 118784, \"free\": 7221248}\n}";
 var FIXTURE_SCAN = "[\n  {\"ssid\": \"HOME-WIFI-2G\", \"rssi\": -57, \"secure\": true},\n  {\"ssid\": \"ChinaNet-Home\", \"rssi\": -68, \"secure\": true},\n  {\"ssid\": \"IFLYTEK-DEMO-lab\", \"rssi\": -74, \"secure\": true},\n  {\"ssid\": \"Free-Guest\", \"rssi\": -83, \"secure\": false}\n]";
 window.fetch = function (url) {
   var body = String(url).indexOf('/api/scan') >= 0 ? FIXTURE_SCAN : FIXTURE_STATUS;
@@ -237,6 +250,59 @@ window.fetch = function (url) {
     $('pillText').textContent = text;
   }
 
+  function fmtBytes(n) {
+    n = n || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(2) + ' MB';
+  }
+
+  // The C5 link panel. The ids it writes only exist when the firmware was built
+  // with C5LINK_ENABLED, so the caller checks for them; a board without the
+  // coprocessor keeps the same HTML and simply never fills these in.
+  var C5_STATE = { idle: '空闲', probing: '探测中', handshaking: '握手中',
+                   ready: '就绪', degraded: '降级', dead: '断开' };
+  var c5Prev = null;
+
+  function renderC5(c5) {
+    var state = C5_STATE[c5.state] || c5.state;
+    $('c5State').textContent = state;
+    if (!c5.started) {
+      $('c5StateSub').textContent = 'SDIO 主机未起来';
+    } else if (c5.degraded) {
+      $('c5StateSub').textContent = '线格式对不上，不再重试';
+    } else if (c5.peer_version) {
+      $('c5StateSub').textContent = 'v' + c5.peer_version + (c5.version_ok ? ' · 版本一致' : ' · 版本不一致');
+    } else {
+      $('c5StateSub').textContent = '还没收到 C5 的 HELLO';
+    }
+    $('c5Rtt').textContent = c5.rtt_us ? (c5.rtt_us / 1000).toFixed(1) + ' ms' : '-';
+    $('c5RttSub').textContent = (c5.tx_frames || 0) + ' 发 / ' + (c5.rx_frames || 0) + ' 收';
+    $('c5Resets').textContent = String(c5.resets || 0);
+    $('c5ResetsSub').textContent = '丢帧 ' + (c5.downlink_dropped || 0) +
+      ' · CRC ' + (c5.crc_errors || 0);
+    // Throughput is a delta over the poll interval: the raw counters are
+    // cumulative since boot, which reads as "never resets" on a long uptime.
+    var rate = '-';
+    if (c5Prev) {
+      var dt = (Date.now() - c5Prev.at) / 1000;
+      if (dt > 0.2) {
+        var moved = Math.max(0, (c5.rx_bytes || 0) - c5Prev.rx) +
+                    Math.max(0, (c5.tx_bytes || 0) - c5Prev.tx);
+        rate = fmtBytes(Math.round(moved / dt)) + '/s';
+      }
+    }
+    c5Prev = { at: Date.now(), rx: c5.rx_bytes || 0, tx: c5.tx_bytes || 0 };
+    $('c5Bw').textContent = rate;
+    $('c5BwSub').textContent = '累计 ' + fmtBytes(c5.rx_bytes) + ' 收 / ' + fmtBytes(c5.tx_bytes) + ' 发';
+    if ($('c5Peer')) {
+      $('c5Peer').textContent = (c5.peer_version ? 'v' + c5.peer_version : '未知') +
+        ' · ' + (c5.version_ok ? '一致' : '待确认');
+      $('c5Frames').textContent = (c5.tx_frames || 0) + ' / ' + (c5.rx_frames || 0) + ' 帧 · ' +
+        (c5.tx_dropped || 0) + ' / ' + (c5.rx_dropped || 0) + ' 丢';
+    }
+  }
+
   function render(status) {
     var sta = status.sta || {}, ap = status.ap || {}, cap = status.captures || {};
     var connected = !!sta.connected;
@@ -254,9 +320,24 @@ window.fetch = function (url) {
     $('tHeap').textContent = Math.round((status.heap.free || 0) / 1024) + ' KB / ' +
       Math.round((status.heap.min || 0) / 1024) + ' KB';
     $('tCap').textContent = (cap.dns || 0) + ' / ' + (cap.tls || 0) + ' / ' + (cap.http || 0);
+    // Three states, not two: a build without a filesystem at all (the napt env),
+    // a build with one that failed to mount (bad partition), and a working one.
+    // Collapsing the first two into "-" is what makes a flash problem look like
+    // a firmware problem.
+    var fs = status.storage || {};
+    if (!fs.available) {
+      $('tFs').textContent = '本版无文件系统';
+    } else if (!fs.mounted) {
+      $('tFs').textContent = '挂载失败';
+    } else {
+      $('tFs').textContent = fmtBytes(fs.free) + ' 可用 / ' + fmtBytes(fs.total);
+    }
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';
     if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;
+    // Absent on a build without C5LINK_ENABLED: the block itself is stripped from
+    // the page then, and so is the key in the JSON.
+    if (status.c5link && $('c5State')) renderC5(status.c5link);
   }
 
   function refresh() {

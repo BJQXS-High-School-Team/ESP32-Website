@@ -31,7 +31,9 @@ STATUS_FIXTURE = """{
              "resets": 1, "rtt_us": 4200, "peer_version": 1, "version_ok": true,
              "tx_frames": 1841, "rx_frames": 2093, "tx_bytes": 264118,
              "rx_bytes": 903842, "tx_dropped": 2, "rx_dropped": 0,
-             "crc_errors": 0, "downlink_dropped": 3}
+             "crc_errors": 0, "downlink_dropped": 3},
+  "storage": {"available": true, "mounted": true,
+              "total": 7340032, "used": 118784, "free": 7221248}
 }"""
 
 SCAN_FIXTURE = """[
