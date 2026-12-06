@@ -35,6 +35,13 @@ class ChunkedWriter {
  public:
   explicit ChunkedWriter(WiFiClient& client) : client_(client) {}
 
+  // The status line and headers are NOT chunked - only the body is. Writing the
+  // head through write() put a chunk-size line in front of "HTTP/1.1 200 OK",
+  // which no client can parse: the bench showed the stream starting with
+  // "b7\r\nHTTP/1.1 200 OK", so EventSource never opened and the whole endpoint
+  // was dead on the wire while the page looked fine in a fake DOM.
+  bool raw(const uint8_t* data, size_t len) { return send(data, len); }
+
   bool write(const uint8_t* data, size_t len) {
     if (len == 0) return true;
     if (!client_.connected()) return false;
@@ -123,6 +130,9 @@ struct Job {
   // fills has to outlive the loop iteration: it lives here, and every pass
   // clears it before pumping.
   Batch batch;
+  // Milliseconds since the last frame went out, so the keep-alive ping keeps its
+  // 15 s rhythm even though the wait itself is now sliced into one-second polls.
+  uint32_t idleMs;
 };
 
 void taskBody(void* arg) {
@@ -137,7 +147,7 @@ void taskBody(void* arg) {
   head += F("Transfer-Encoding: chunked\r\n\r\n");
 
   ChunkedWriter out(client);
-  bool alive = out.write(reinterpret_cast<const uint8_t*>(head.c_str()), head.length());
+  bool alive = out.raw(reinterpret_cast<const uint8_t*>(head.c_str()), head.length());
 
   const uint8_t sub =
       alive ? EventBus::subscribe(EVENT_TOPIC_ALL, job->fromSeq, collect, &job->batch) : 0;
@@ -180,11 +190,28 @@ void taskBody(void* arg) {
       continue;
     }
 
-    if (!EventBus::waitForWork(kKeepAliveMs)) {
-      // An SSE comment: legal, ignored by the client, and it makes a dead peer
-      // visible to the TCP stack instead of leaving a write-only zombie.
-      const char* ping = ": ping\n\n";
-      alive = out.write(reinterpret_cast<const uint8_t*>(ping), strlen(ping));
+    // Wait in short slices rather than one long one: a tab that goes away leaves
+    // a socket occupied until something writes to it, and lwIP has 16 of them for
+    // the whole device. Checking every second reaps a dead peer in about a second
+    // instead of fifteen, and the keep-alive frame still goes out only on its own
+    // schedule.
+    const uint32_t slice = 1000;
+    const bool woke = EventBus::waitForWork(slice);
+    if (!woke) {
+      if (!out.alive()) {
+        alive = false;
+        break;
+      }
+      job->idleMs += slice;
+      if (job->idleMs >= kKeepAliveMs) {
+        job->idleMs = 0;
+        // An SSE comment: legal, ignored by the client, and it makes a dead peer
+        // visible to the TCP stack instead of leaving a write-only zombie.
+        const char* ping = ": ping\n\n";
+        alive = out.write(reinterpret_cast<const uint8_t*>(ping), strlen(ping));
+      }
+    } else {
+      job->idleMs = 0;
     }
     if (!out.alive()) alive = false;
   }
@@ -208,7 +235,7 @@ bool streamAsync(WiFiClient* client, const String& lastEventId) {
   uint32_t from = 0;
   if (lastEventId.length() > 0) from = static_cast<uint32_t>(strtoul(lastEventId.c_str(), nullptr, 10));
 
-  Job* job = new Job{client, from, from > 0 && !EventBus::canResume(from)};
+  Job* job = new Job{client, from, from > 0 && !EventBus::canResume(from), {}, 0};
   if (job == nullptr) return false;
   ++gActive;
   if (xTaskCreatePinnedToCore(taskBody, "events", kStackBytes, job, 1, nullptr, 0) != pdPASS) {
