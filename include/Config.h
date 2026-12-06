@@ -133,6 +133,12 @@
 // the pin map (include/C5Link.h) on purpose: a board without the coprocessor
 // fitted still boots, logs why, and retries - it just never gets a C5 uplink.
 #define C5LINK_ENABLED 1
+// Autostart off: bring-up at boot leaves the board with a link that comes up
+// but cannot be read (CMD53 times out), and the drain loop then costs ~120 ms
+// per poll on the task that also feeds HTTP. The link is brought up on demand
+// by GET /api/c5/probe instead, so the board stays a usable website while the
+// data plane is still being debugged.
+#define C5LINK_AUTOSTART 0
 // Where the SDIO host task runs. Core 1 because core 0 already carries the HTTP,
 // TLS and relay tasks, and the link must not be starved by a slow page build.
 #define C5LINK_TASK_CORE 1

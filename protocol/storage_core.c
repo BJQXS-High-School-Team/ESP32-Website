@@ -72,6 +72,12 @@ const char* storage_status_name(storage_status_t status) {
   return "unknown";
 }
 
+bool storage_temp_name(const char* name, size_t len) {
+  if (name == NULL || len < 4) return false;
+  const char* tail = name + len - 4;
+  return tail[0] == '.' && tail[1] == 't' && tail[2] == 'm' && tail[3] == 'p';
+}
+
 bool storage_name_valid(const char* name) {
   if (name == NULL) return false;
   const size_t len = strlen(name);

@@ -179,6 +179,36 @@ void StorageService::logLine(const char* fmt, ...) {
   log_->add(CAP_HTTP, String("storage"), String("littlefs"), 0, String(buf), 0);
 }
 
+void StorageService::sweepTemps() {
+  constexpr size_t kListingCap = 6 * 1024;
+  char* listing = static_cast<char*>(malloc(kListingCap));
+  if (listing == nullptr) {
+    logLine("no room to sweep temp files");
+    return;
+  }
+  size_t listed = 0;
+  size_t swept = 0;
+  if (storage_list(core_, listing, kListingCap, &listed) == STORAGE_OK) {
+    size_t pos = 0;
+    while (pos < listed) {
+      const char* line = listing + pos;
+      const char* nl = static_cast<const char*>(memchr(line, '\n', listed - pos));
+      if (nl == nullptr) break;
+      const size_t len = static_cast<size_t>(nl - line);
+      pos += len + 1;
+      if (len == 0 || len >= STORAGE_NAME_MAX) continue;
+      char name[STORAGE_NAME_MAX];
+      memcpy(name, line, len);
+      name[len] = '\0';
+      if (!storage_temp_name(name, len)) continue;
+      if (storage_erase(core_, name) == STORAGE_OK) ++swept;
+    }
+  }
+  free(listing);
+  // Silent when there is nothing to clean: this runs at every boot.
+  if (swept > 0) logLine("swept %u temp file(s) left by an interrupted write", (unsigned)swept);
+}
+
 void StorageService::publishState(bool mounted) {
   char payload[96];
   snprintf(payload, sizeof(payload), "{\"mounted\":%s,\"total\":%lu,\"free\":%lu}",
@@ -233,6 +263,7 @@ bool StorageService::begin(CaptureLog* log) {
   mounted_ = true;
   invalidateUsage();
   storage_core_set_mounted(core_, true);
+  sweepTemps();
   logLine("mounted %u KB total, %u KB free", (unsigned)(total_ / 1024),
           (unsigned)(freeBytes() / 1024));
   // The setup page shows free space. Without this it learned the number only when

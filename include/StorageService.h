@@ -98,6 +98,12 @@ class StorageService {
   // showing a stale free-space figure.
   void publishState(bool mounted);
 
+  // Erases "<name>.tmp" leftovers: a write that lost power between writing the
+  // bytes and the rename. Nothing in this codebase ends a name in ".tmp", so every
+  // match is an interrupted write -- and leaving them means the stray half-file gets
+  // listed, backed up and synced as if it were data.
+  void sweepTemps();
+
   // Refresh the cached usage when it is missing or older than the TTL.
   void refreshUsage() const;
 

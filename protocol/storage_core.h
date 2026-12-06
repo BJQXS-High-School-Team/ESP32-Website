@@ -133,6 +133,13 @@ bool storage_core_mounted(const storage_core_t* core);
 // rather than a 500.
 bool storage_name_valid(const char* name);
 
+// True for the temporary name a write leaves behind when it loses power between
+// writing the bytes and renaming them into place: "<name>.tmp". Nothing else in this
+// codebase ends a name in ".tmp", so at mount a sweep of these names can only be
+// cleaning up an interrupted write -- and if it does not, that stray half-file gets
+// listed, backed up and synced as though it were data.
+bool storage_temp_name(const char* name, size_t len);
+
 storage_status_t storage_put(storage_core_t* core, const char* name,
                              const void* data, size_t len);
 // Reads into out, which must have room for at least STORAGE_VALUE_MAX bytes.

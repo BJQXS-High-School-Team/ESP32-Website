@@ -29,7 +29,12 @@ namespace SyncStore {
 
 // 一次导出最多带多少正文（字节）。不是配额，是"这一份包能不能放进一个响应"：
 // 响应体是 String，堆上一次只肯给这么一块连续内存；搬不完的条数如实报出来。
-constexpr size_t kBundleBodyMax = 16 * 1024;
+// 256 KB, not 16 KB. The budget is the SUM of every body in one bundle, so at
+// 16 KB a single 30 KB workspace file could never be exported at all - it was
+// dropped without a word, and the sync table counted it as "not sent" forever.
+// The bundle lives in PSRAM (8 MB) and leaves through the raw response path, so
+// a bigger budget costs memory nobody else is using.
+constexpr size_t kBundleBodyMax = 256 * 1024;
 
 bool begin(CaptureLog* log);
 bool ready();

@@ -37,12 +37,12 @@ V2.0 的板子是**两颗 SoC**：S3 做全部业务（DNS 劫持、门户、AI�
 
 | 信号 | C5 侧（SDIO slave，固定） | S3 侧（SDMMC host，默认） | 说明 |
 | --- | --- | --- | --- |
-| CLK | GPIO9 | GPIO14 | 时钟，先跑 20 MHz 再往 40 MHz 试 |
-| CMD | GPIO10 | GPIO15 | 命令线 |
-| D0 | GPIO8 | GPIO2 | 数据 0 |
-| D1 | GPIO7 | GPIO4 | 数据 1 |
-| D2 | GPIO14 | GPIO12 | 数据 2 |
-| D3 | GPIO13 | GPIO13 | 数据 3 |
+| CLK | GPIO9 | GPIO11 | 时钟，先跑 20 MHz 再往 40 MHz 试 |
+| CMD | GPIO10 | GPIO12 | 命令线 |
+| D0 | GPIO8 | GPIO10 | 数据 0 |
+| D1 | GPIO7 | GPIO9 | 数据 1 |
+| D2 | GPIO14 | GPIO13 | 数据 2 |
+| D3 | GPIO13 | GPIO14 | 数据 3 |
 | GND | GND | GND | 必须共地，飞线尽量短 |
 | EN / RST | EN | GPIO42 | S3 拉低即可硬件复位 C5（C5 死机时的最后手段） |
 

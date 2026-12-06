@@ -308,6 +308,24 @@ void test_status_names() {
 
 // -------------------------------------------------------------------- config
 
+// A write that loses power between writing "<name>.tmp" and renaming it leaves that
+// temp file behind. The boot sweep finds them with this predicate, so the predicate
+// has to be exact: a false positive deletes real data, a false negative leaks a
+// half-file into listings, backups and cloud sync.
+void test_temp_name() {
+  CHECK(storage_temp_name("wsp.tmp", 7));  // wsp.tmp is a temp
+  CHECK(storage_temp_name("a.tmp", 5));  // a.tmp is a temp
+  CHECK(storage_temp_name(".tmp", 4));  // bare .tmp is a temp
+  CHECK(!storage_temp_name("wsp", 3));  // wsp is not a temp
+  CHECK(!storage_temp_name("tmp", 3));  // tmp alone is not a temp
+  CHECK(!storage_temp_name("x.tmpx", 6));  // x.tmpx is not a temp
+  CHECK(!storage_temp_name("page.tmp2", 9));  // page.tmp2 is not a temp
+  CHECK(!storage_temp_name("TMP", 3));  // TMP is not a temp
+  CHECK(!storage_temp_name("tmp.", 4));  // tmp. is not a temp
+  CHECK(!storage_temp_name(NULL, 4));  // null is not a temp
+  CHECK(!storage_temp_name("wsp.tmp", 3));  // length decides, not the tail
+}
+
 void test_put_get_roundtrip() {
   Fixture f;
   const char* value = "{\"ssid\":\"lab\"}";
@@ -669,6 +687,7 @@ void test_null_arguments() {
 int main() {
   test_name_validation();
   test_status_names();
+  test_temp_name();
   test_put_get_roundtrip();
   test_put_overwrites_atomically();
   test_put_atomic_survives_crash_before_rename();

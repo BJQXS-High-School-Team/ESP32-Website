@@ -3,6 +3,38 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 7.5（断电恢复：`.tmp` 是真的会漏，SDIO 引脚是真的错了）
+
+**一、断电留下的 `.tmp` 会被当成数据。** `storage_put()` 先写 `<name>.tmp` 再 rename，
+中断就留残留；而同步按名字前缀挑对象、备份按名单导出，于是 `wsp.tmp` / `kbi0.tmp` / `wfb<name>.tmp`
+会出现在备份包里、甚至被同步到云端。新增 `storage_temp_name()`（`protocol/storage_core.{h,c}`）与
+`StorageService::sweepTemps()`——挂载后立刻扫一遍并擦掉，命中就记一行
+`swept N temp file(s) left by an interrupted write`；宿主新增 `test_temp_name()`（11 条断言：
+`.tmp` 结尾才算，`x.tmpx` / `TMP` / `tmp.` / `page.tmp2` 都不算）。
+
+**二、SDIO 引脚与 GOAL §3 不一致（用户指出）。** 固件用的是 S3 slot-1 的 IOMUX 默认脚
+（14/15/2/4/12/13），GOAL 的接线表是 **11/12/10/9/13/14**，两份文档又照抄了固件，所以只有 GOAL 和实板是对的。
+改完立刻见效：改前六级时钟全部 `ESP_ERR_TIMEOUT`，改后 `sdio link up: 1000 kHz 4-bit`。
+阶梯同时改成「时钟 + 位宽」成对（`{1000,1},{1000,4},…`，按用户“从 1M 起步逐级上调”的指示），
+C5 复位后等待 1200 → 2200 ms。
+
+**三、链路起来了但读不出东西。** `essl_sdio_init_dev` 的 CMD53 一直 `0x107` 超时；每次失败在驱动里
+约 120 ms，drain 循环会把 HTTP 一起拖慢（表现是登录有时 200、有时 15 s 超时、有时直接断连）。
+处理：新增 `C5LINK_AUTOSTART 0`（开机不自动建链，改由 `/api/c5/probe` 显式触发）+ 连续 32 次读失败
+自动降级（`kRecvFailLimit`）。同时把 drain 的 2 KB 接收缓冲从栈搬到静态（它跑在 6 KB 的 `net` 任务上），
+`net` 任务 6144 → 8192 B。
+
+**四、同步包里悄悄少一条。** 单个工作区正文 29,996 B，而同步包正文预算只有 16 KB（是**总和**），
+于是它永远推不上去、也不报错（`X-Sync-Left-Out: 1`）。预算抬到 **256 KB**（PSRAM 8 MB，走 raw 响应），
+并且装不下时记一行带名字和用量的 `left out`——“73 of 74”读起来像完整。
+
+**实测**：宿主 `ALL HOST TESTS PASSED (24 suite(s)`；`tools/regress.py` → `REGRESS OK 87 checks`
+（此前 1 项 `nothing was left out of the sync bundle` 失败，就是第四条）；`esp32-s3-n16r8` Flash 2,328,656 B
+（55.5%）；`esp32-s3-napt` SUCCESS。
+
+**❌ 未完成**：断电实验本身还没跑成（第一次六轮全是探针自己的登录失败，板子账号表完好）；
+SDIO 数据面（CMD53）仍未通，需 C5 侧确认从机在服务函数 1 的读写。
+
 ## 未发布 — V2.0 Phase 6.8（板子侧云客户端：本地优先的东西，现在真能出去）
 
 云后端 6.7 上线之后，板子这一侧一直是空的——同步表算得出"谁该动"，但没人去动。这次补上：`src/CloudSync.cpp` 跑一轮完整的同步，`/api/cloud`、`/api/cloud/sync`、`/api/cloud/backup` 三条路由，凭据是按设备签发的 `X-Device-Token`（不是页面中继那把共享 `X-Board-Key`）。

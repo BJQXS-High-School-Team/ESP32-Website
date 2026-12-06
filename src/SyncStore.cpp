@@ -456,6 +456,10 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
       continue;
     }
     if (bodyBytes + bodyLen > kBundleBodyMax || !bodies.append(body, bodyLen)) {
+      // Say which one and why: a bundle that quietly holds 73 of 74 objects is a
+      // bundle that reads as complete.
+      logLine("%s does not fit in one bundle (%u B, %u of %u B used) - left out", r->key,
+              (unsigned)bodyLen, (unsigned)bodyBytes, (unsigned)kBundleBodyMax);
       ++skipped;
       continue;
     }

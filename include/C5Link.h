@@ -24,28 +24,32 @@
 
 class CaptureLog;
 
-// Pins. The C5's SDIO slave pads are fixed in silicon
-// (components/soc/esp32c5/include/soc/sdio_slave_pins.h: CLK 9, CMD 10, D0 8,
-// D1 7, D2 14, D3 13), so the S3 side has to meet them; this is the one part of
-// the link that cannot be negotiated. They are also exactly the pins the V2.0
-// board frees by dropping the TFT and its touch controller.
+// Pins, from GOAL.md section 3 ("SDIO 引脚映射") -- that table is the wiring the
+// board actually has, so the firmware follows it rather than the other way round.
+// The C5 half is fixed in silicon (soc/esp32c5/include/soc/sdio_slave_pins.h:
+// CLK 9, CMD 10, D0 8, D1 7, D2 14, D3 13); the S3 half is not, because
+// soc/esp32s3/include/soc/sdmmc_pins.h says the S3 routes SDMMC through the GPIO
+// matrix ("kept for compatibility only"), so any six free pads will do.
+// These were once the slot-1 IOMUX defaults (14/15/2/4/12/13), which matched no
+// cable on the bench: the measured symptom was a link that never left the
+// identification phase (sdmmc_init_ocr 0x107) at every clock from 400 kHz up.
 #ifndef PIN_SDIO_CLK
-#define PIN_SDIO_CLK 14
+#define PIN_SDIO_CLK 11
 #endif
 #ifndef PIN_SDIO_CMD
-#define PIN_SDIO_CMD 15
+#define PIN_SDIO_CMD 12
 #endif
 #ifndef PIN_SDIO_D0
-#define PIN_SDIO_D0 2
+#define PIN_SDIO_D0 10
 #endif
 #ifndef PIN_SDIO_D1
-#define PIN_SDIO_D1 4
+#define PIN_SDIO_D1 9
 #endif
 #ifndef PIN_SDIO_D2
-#define PIN_SDIO_D2 12
+#define PIN_SDIO_D2 13
 #endif
 #ifndef PIN_SDIO_D3
-#define PIN_SDIO_D3 13
+#define PIN_SDIO_D3 14
 #endif
 // Active-high reset of the C5. A negative value means "no reset line wired", in
 // which case a dead coprocessor can only be recovered by a power cycle - the
@@ -164,6 +168,11 @@ class C5Link {
   // Consecutive failed ladders. After kLadderTries the retry timer stops: an
   // absent coprocessor is a wiring question, and each attempt risks a reboot.
   uint8_t ladder_fails_ = 0;
+  // Consecutive failed reads on a link that came up. Card init can succeed while
+  // function-1 access still times out (a slave that is not serving packets), and
+  // each failed read costs ~120 ms inside the SDIO driver, so the drain loop has to
+  // be able to give up rather than spin on a link that will never answer.
+  uint16_t recv_fails_ = 0;
   volatile bool probing_ = false;
   int sdio_khz_ = 0;
   int sdio_width_ = 0;

@@ -266,7 +266,11 @@ void setup() {
   // between. Bringing it up before the portals means a failure shows up in the
   // capture log the browser will read, instead of only on a serial console
   // nobody is attached to.
+#if C5LINK_AUTOSTART
   C5Link::instance().begin(&gLog);
+#else
+  Serial.println("[c5] autostart off - GET /api/c5/probe to try the link");
+#endif
   // The data plane registers its own netif and routes downlink fragments into
   // lwIP. It starts even when the link has not handshaked yet: the netif's
   // output path refuses packets until the link is READY, which turns a missing
@@ -299,7 +303,11 @@ void setup() {
   // The HTTP task also runs the /api/ai TLS client, so it needs mbedtls' stack.
   xTaskCreatePinnedToCore(taskHttp, "http", 20480, nullptr, 3, nullptr, 0);
   xTaskCreatePinnedToCore(taskTls, "tls", 20480, nullptr, 3, nullptr, 0);
-  xTaskCreatePinnedToCore(taskNet, "net", 6144, nullptr, 2, nullptr, 0);
+  // 8192, not 6144: this task also drains the C5 link, and once the link came
+  // up the poll depth through the SDIO backend outgrew a 6 KB stack (the board
+  // reset every minute or so with no panic message, which is what a stack
+  // overflow looks like when the reset wins the race with the console).
+  xTaskCreatePinnedToCore(taskNet, "net", 8192, nullptr, 2, nullptr, 0);
 
   selfTestStart();
 

@@ -220,14 +220,16 @@ data: {"t":"text","v":"…","run":"r-42"}
 
 **引脚。** C5 的 SDIO slave 焊盘是硅片固定的（`components/soc/esp32c5/include/soc/sdio_slave_pins.h`：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13），S3 侧只能迁就，这是链路里唯一不可协商的部分：
 
+**S3 侧的数字来自 `GOAL.md` §3 的接线表，不是 IOMUX 默认值。** 早先这里写的是 slot 1 的 IOMUX 默认脚（14/15/2/4/12/13），与实板接线不一致——表现是 400 kHz/1-bit 起每一级时钟都停在识别阶段（`sdmmc_init_ocr` 返回 0x107）。S3 允许把 SDMMC 走 GPIO matrix（`soc/esp32s3/include/soc/sdmmc_pins.h` 原话是 "configurable through GPIO matrix ... kept for compatibility only"），所以"哪六个脚"由接线决定，固件照抄 GOAL 的表。
+
 | 信号 | S3 | 宏 | 说明 |
 |---|---|---|---|
-| CLK | GPIO14 | `PIN_SDIO_CLK` | |
-| CMD | GPIO15 | `PIN_SDIO_CMD` | |
-| D0 | GPIO2 | `PIN_SDIO_D0` | |
-| D1 | GPIO4 | `PIN_SDIO_D1` | |
-| D2 | GPIO12 | `PIN_SDIO_D2` | |
-| D3 | GPIO13 | `PIN_SDIO_D3` | |
+| CLK | GPIO11 | `PIN_SDIO_CLK` | |
+| CMD | GPIO12 | `PIN_SDIO_CMD` | |
+| D0 | GPIO10 | `PIN_SDIO_D0` | |
+| D1 | GPIO9 | `PIN_SDIO_D1` | |
+| D2 | GPIO13 | `PIN_SDIO_D2` | |
+| D3 | GPIO14 | `PIN_SDIO_D3` | |
 | C5 EN (RESET) | GPIO42 | `PIN_C5_RESET` | 高有效；负值表示未接复位线 |
 
 这七个脚正是 V2.0 去掉 TFT 与其触摸控制器后腾出来的，这也是 1.1 必须先做的原因（GOAL §3）。复位时序：拉低 20 ms（`kResetHoldMs`，够 C5 的复位监控看到）→ 释放 → 等 1200 ms（`kBootWaitMs`，bootloader 跑完）→ 再开始 SDIO 事务。上电时 S3 先把 C5 按在复位里，等 SDMMC host 建好才释放，否则 C5 会往一条没人采样的总线上自我介绍。GPIO42 未接（`PIN_C5_RESET < 0`）时状态机照常工作，只是死掉的协处理器只能靠断电恢复——这一点在代码里是显式分支，不是遗漏。

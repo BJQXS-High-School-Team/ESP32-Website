@@ -153,9 +153,29 @@
 | 7.1 | 内存预算 | ✅ | [`docs/MEMORY-BUDGET.md`](docs/MEMORY-BUDGET.md)：静态 183,076 B 的五块大头（`gLog` 15,404、`gEvents` 15,360、`c5netif` 13,868、`gChat` 13,072、`ChatStore::replay` 13,056 = 静态的 42%）+ 运行时低水位归因表 + PSRAM 清单。**改动**：`dashboard()` 与 `logJson()` 原来各自持有一块 15,360 B 的事件快照（共 30,720 B），合成一块 → 静态 RAM 183,076 → **167,716 B（51.2%）**；实测空闲 75,228 → **90,576 B**、空闲低水位 57,488 → **71,412 B**、一轮云同步的低水位 19,244 → **35,120 B**。**硬规则**：一次 HTTPS 握手 ~38 KB 内部 RAM，所以 `CloudSync::run()` 加了两道闸（`free < 45000` 与 `AiClient::runBusy()` 都拒绝，宁可不动也不要在握手中途失败——失败会在表里留下"动过"的假记录，下一轮变冲突）。剩下没搬的：`gChat`/`replay`（热数据，跨总线不划算）、`CAPTURE_LOG_CAPACITY` 64→32（省 7.7 KB，代价是抓包历史减半）、`c5netif`（不能搬）。省时间的下一步是复用一条 TLS 连接（同步 48 个对象 25.6 s 里几乎全是握手）。**顺手修**：备份包上限 64 → 128（板子上已有 69 个可备份对象，多出来的只被记成 `left out`），档案与计划表搬进 PSRAM；`CaptureLog` 的连续同源合并会把每条 `left out` 的原因压成一行，改由对象名当 peer 保存 |
 | 7.3 | 有界并发 | [ ] | `AI_MAX_RUNS` 仍然只是常量上限，没有排队位置与拒绝原因的可观测性 |
 | 7.4 | 长时间稳定性 | [ ] | 采样脚本 + 在最终固件上真跑，文档只写实际时长 |
-| 7.5 | 断电恢复 | [ ] | 写入过程中断电的一致性（`backup` 已按"索引最后写"设计，但没有实测） |
+| 7.5 | 断电恢复 | [~] | **一个真漏洞被找出来并修掉**：`storage_put()` 先写 `<name>.tmp` 再 rename，断电会留下残留 tmp，而 `SyncStore` 按名字前缀挑对象、`BackupStore` 按名单导出——`wsp.tmp`、`kbi0.tmp`、`wfb<name>.tmp` 会被当成数据列出来、备份甚至同步上云。修法：`protocol/storage_core.h` 新增 `storage_temp_name()`，`StorageService` 挂载后立刻 `sweepTemps()` 扫一遍（`storage_list` + 按 `.tmp` 结尾逐个 `erase`，命中就打 `swept %u temp file(s) left by an interrupted write`），宿主新增 `test_temp_name()`（11 条断言）→ 24 套全绿。**实测仍未完成**：`tools/powerloss_check.py` 用 RTS 主动复位，30 KB 文件写入基线 1.39 s，六个打断时点（0.02/0.05/0.08/0.12/0.18/0.26 s）本应只允许读到 old 或 new，但第一次跑六轮全部报"没有这个项目"——根因是**探针自己**（PowerShell 里 `curl -d "{...}"` 的引号被吃掉，请求体只剩 `{}`，登录 401；板子账号表完好：串口自述 `users=2 setup=0`、`login admin: 1 ()`）。换成 urllib 后待重跑 |
 | 7.6 | 安全检查 | ✅ | [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md)：按攻击者排序的清单（同 Wi-Fi 旁听、拿到板子、第三方页面、应用作者、中转机、上游 MITM）。**本轮修两条**：(1) 密码哈希从单轮 salted SHA-256 改成 **4096 轮拉伸**（`auth_hash_stretched` + `AUTH_HASH_ROUNDS`），老记录在登录成功那一刻就地升级——实测登录 325/387/342 ms、约 65 µs/轮，离线成本乘 4096；顺手抓到"升级会作废刚发的 token"（表现为第一次登录成功后一刷新就掉线），升级后重新签发。(2) 每个响应加 `X-Content-Type-Options: nosniff`，HTML 加 `X-Frame-Options: SAMEORIGIN`，但跳过自带 CSP sandbox 的 `/a/`、`/p/`（否则工作台预览 iframe 被自己挡住）。**接受并写清理由**：明文 HTTP 会话可被旁听、`setInsecure()`、flash 里的 API key、SameSite 代替 CSRF token（前提是写操作永远不是 GET）、`/api/appdata` 的 `Allow-Origin: *`、无匿名健康探针。**没做**：渗透测试、在线爆破速率量化、CSP 绕过研究（文档第 5 节明说） |
 | 7.7 | 完整文档 | [ ] | README + docs 索引 + 路由表 |
+
+**SDIO 引脚纠正（2026-12-06，用户指出）。** 固件原来用的是 S3 的 slot-1 IOMUX 默认脚
+（CLK 14 / CMD 15 / D0 2 / D1 4 / D2 12 / D3 13），而 `GOAL.md` §3 的接线表是
+**CLK 11 / CMD 12 / D0 10 / D1 9 / D2 13 / D3 14**（C5 侧硅片固定：9/10/8/7/14/13）。
+`ARCHITECTURE.md` 与 `README.md` 当时照抄了固件，所以三方一致、只跟 GOAL 和实板不一致。
+S3 的 SDMMC 可以走 GPIO matrix（`soc/esp32s3/include/soc/sdmmc_pins.h` 原话 "configurable through GPIO matrix ... 
+kept for compatibility only"），所以"哪六个脚"由接线决定。改完实测：
+- 改前：`sdmmc_card_init` 从 400 kHz 到 40 MHz **六级全部 `ESP_ERR_TIMEOUT`**（`sdmmc_init_ocr` 0x107）。
+- 改后：`sdmmc_card_init @1000 kHz 1-bit: ESP_ERR_INVALID_RESPONSE` → **`sdio link up: 1000 kHz 4-bit`**。
+  阶梯也按用户指示（"杜邦线不稳，从 1M 起步逐级上调"）改成「时钟 + 位宽」成对：
+  `{1000,1},{1000,4},{4000,4},{10000,4},{20000,4},{40000,4}`，C5 复位后等待 1200 → **2200 ms**
+  （1200 ms 时 C5 还在 bootloader 里，第一级失败看着像接线故障）。
+- **数据面仍未通**：`essl_sdio_init_dev` 的 CMD53 读寄存器一直 `sdmmc_io_rw_extended: sdmmc_send_cmd returned 0x107`
+  （超时），所以 1-bit/4-bit 的数据线到底通不通还没证明。症状是链路"起来了但读不出东西"，
+  每次失败在驱动里花 ~120 ms，20 ms 一次的 drain 循环会把 HTTP 一起拖慢。
+- 因此新增 `C5LINK_AUTOSTART 0`：**开机不再自动建链**，改由 `GET /api/c5/probe?mode=high` 显式触发；
+  同时数据面连续 32 次读失败就自己降级（`kRecvFailLimit`，日志 `sdio: %u reads in a row failed - link dropped`），
+  板子回到一个可用网站而不是一台读不了总线的服务器。
+- 下一步是 C5 侧：确认 `firmware/c5` 的从机真的在服务 CMD53（`sdio_slave_start()` 之后的收发缓冲、
+  `LINK_RECV_BUF` 与主机 `C5_SDIO_RECV_BUF 128` 是否一致），再用 `probe` 复测。
 
 ---
 

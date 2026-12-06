@@ -66,12 +66,25 @@ namespace {
 // boards joined by dupont wires: nothing rings at 400 kHz, and the slave samples
 // on a slow edge, so a link that cannot answer here has a wiring fault, not a
 // timing one. 1 MHz is where the benchmark used to start.
-constexpr int kSdioLadderKhz[] = {400, 1000, 4000, 10000, 20000, 40000};
-constexpr size_t kSdioLadderCount = sizeof(kSdioLadderKhz) / sizeof(kSdioLadderKhz[0]);
+// Each rung is a clock and a bus width. 1 MHz first is the operator's rule (dupont
+// wires are not 40 MHz cable); 1-bit comes before 4-bit on that same clock because
+// it is the only way to tell "the command line is bad" apart from "the data lines
+// are bad" - if 1-bit fails on a clock where 4-bit passed card init, the fault is
+// in D1..D3, not in the clock.
+static const struct { int khz; int width; } kSdioLadder[] = {
+    {1000, 1}, {1000, 4}, {4000, 4}, {10000, 4}, {20000, 4}, {40000, 4},
+};
+constexpr size_t kSdioLadderCount = sizeof(kSdioLadder) / sizeof(kSdioLadder[0]);
+// 32 reads in a row that time out: at a 20 ms poll and one 120 ms driver timeout
+// each, that is about four seconds of a link that is up and saying nothing.
+constexpr uint16_t kRecvFailLimit = 32;
 // Time the C5 needs from reset release to its first SDIO transaction. Its
 // bootloader runs before app_main, so this is boot time, not link time.
 constexpr uint32_t kResetHoldMs = 20;
-constexpr uint32_t kBootWaitMs = 1200;
+// 2200 ms, not 1200: at 1200 the very first rung came back ESP_ERR_INVALID_RESPONSE
+// (the C5 was still in its bootloader), the link only came up on the second rung,
+// and that made the first failure look like a wiring fault instead of a timing one.
+constexpr uint32_t kBootWaitMs = 2200;
 // Three ticks is enough to catch a C5 that was slow to boot; more than that is
 // just poking a bus that is not connected.
 constexpr uint8_t kLadderTries = 3;
@@ -220,8 +233,8 @@ C5Link::BeginResult C5Link::tryStart() {
     bool released = false;
 
     for (size_t rung = 0; rung < kSdioLadderCount; ++rung) {
-        const int khz = kSdioLadderKhz[rung];
-        const int width = (rung == 0) ? 1 : 4;
+        const int khz = kSdioLadder[rung].khz;
+        const int width = kSdioLadder[rung].width;
 
         sdmmc_host_t host = SDMMC_HOST_DEFAULT();
         host.flags = (width == 1) ? SDMMC_HOST_FLAG_1BIT : SDMMC_HOST_FLAG_4BIT;
@@ -475,7 +488,11 @@ void C5Link::poll() {
     // Drain everything the C5 queued, then let the core decide what it means.
     // Draining first matters: a heartbeat ack sitting in the queue is what
     // keeps the link out of DEGRADED, so the order is not arbitrary.
-    uint8_t buf[PROTO_MAX_FRAME * 2];
+    // Static, not stack: this poll runs on the 6 KB "net" task, and a 2 KB
+    // receive buffer plus the driver's own frames is how that task overflowed
+    // its stack in the first minutes of the link being up. Only this task
+    // reaches this line, so one buffer is enough.
+    static uint8_t buf[PROTO_MAX_FRAME * 2];
     for (int i = 0; i < 16; ++i) {
         size_t got = 0;
         const esp_err_t err = essl_get_packet(static_cast<essl_handle_t>(essl_), buf, sizeof(buf),
@@ -484,8 +501,20 @@ void C5Link::poll() {
         if (err != ESP_OK) {
             // A broken bus: let the core count it and decide about the reset.
             c5link_on_packet(&core_, nullptr, 0, now);
+            if (++recv_fails_ >= kRecvFailLimit) {
+                // Up, but not answering: stop paying 120 ms per poll for it.
+                logLine("sdio: %u reads in a row failed - link dropped, probe to retry",
+                        (unsigned)recv_fails_);
+                Serial.printf("[c5] up but %u reads failed - link dropped\n",
+                              (unsigned)recv_fails_);
+                started_ = false;
+                sdio_khz_ = 0;
+                sdio_width_ = 0;
+                recv_fails_ = 0;
+            }
             break;
         }
+        recv_fails_ = 0;
         if (got == 0) break;
         c5link_on_packet(&core_, buf, got, now);
     }
