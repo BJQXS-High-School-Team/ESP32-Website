@@ -3,6 +3,26 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — 修复：页面重启后再也读不回来（f04dfaf）
+
+### 修复
+
+- `PageStore::restore()` 把 `storage_list()` 写出的"一行一个名字"直接传给了 `storage_get()`，
+  而后者要 `const char*`——于是它把整份列表当成一个超长名字，返回 `invalid-name`，
+  每页在每次开机时都被跳过。日志其实一直在说（`[pages] demo-skill stays on flash (invalid-name)`），
+  只是之前只验证过"空存储 → restored 0"这一种情况，所以看起来是对的。
+- 现在每行先复制到自己的 NUL 结尾缓冲再查询；行名超过缓冲时跳过并回报长度。
+
+### 实测
+
+- 修复前发布的三页（`demo-skill`、`persist-test`、`persist-two`）在重新烧写并重启后全部恢复，
+  `GET /p/persist-test` 返回 964 字节、结尾是 `</html>`，与发布时一致。
+- `/api/status` 的 `pages.bytes` 从 0 变成 2187。
+
+### 未验证
+
+- 九个页面塞满 slot、以及单页接近 48 KB 上限时的恢复行为仍未在真板子上跑过。
+
 ## 未发布 — V2.0 Phase 3.7（Skills：把提示词做成可开关的索引）（e786da9）
 
 ### 新增
