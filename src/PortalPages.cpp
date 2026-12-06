@@ -130,6 +130,11 @@ String navHtml(int active) {
     out += F("<a href=\"");
     out += SITE_ORIGIN;
     out += F("/accounts\">账号 <small>成员与审计</small></a>");
+    // Skills ride beside accounts because both are admin tools: a switch here
+    // changes the prompt every account's agent runs against.
+    out += F("<a href=\"");
+    out += SITE_ORIGIN;
+    out += F("/skills\">技能 <small>提示词开关</small></a>");
   }
   out += F("<a href=\"");
   out += SITE_ORIGIN;

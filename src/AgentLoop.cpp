@@ -18,6 +18,7 @@
 #include "PsramString.h"
 #include "harness_core.h"
 #include "context_core.h"
+#include "SkillService.h"
 
 namespace AgentLoop {
 namespace {
@@ -522,6 +523,15 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   }
   messages += F("{\"role\":\"system\",\"content\":\"");
   PsramJson::escapeAppend(messages, systemPrompt, strlen(systemPrompt));
+  // Skills that match THIS question ride in the same system message as an index:
+  // one line each, and the model fetches a full body with skill_load if it wants
+  // one. Adding nothing (rather than an empty heading) when nothing matches keeps
+  // the prompt byte-identical to the pre-skills build for unrelated questions.
+  const String skillBlock = fetchOnly ? String() : SkillService::promptBlock(prompt);
+  if (skillBlock.length() > 0) {
+    messages += F("\\n\\n");
+    PsramJson::escapeAppend(messages, skillBlock.c_str(), skillBlock.length());
+  }
   messages += F("\"}");
   // Earlier turns the page handed back, verbatim and already in role/content
   // shape: the model answers "那它呢" with the previous page in view instead of

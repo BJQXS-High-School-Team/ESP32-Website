@@ -1,0 +1,316 @@
+#include "SkillService.h"
+
+#include <esp_random.h>
+#include <stdarg.h>
+#include <string.h>
+
+#include "Config.h"
+#include "StorageService.h"
+#include "harness_core.h"
+#include "skills_core.h"
+
+namespace {
+
+CaptureLog* gLog = nullptr;
+bool gReady = false;
+skill_state_t gState;
+
+// ---------------------------------------------------------------- the catalog
+//
+// Keywords are the whole matching mechanism: each hit is worth the same, and a
+// skill's priority only breaks ties (see skills_core.c). That is deliberate —
+// a board cannot run a classifier, and an operator reading a transcript needs
+// to be able to predict the pick from the question. Summaries are what the model
+// sees in the system prompt, so they say what the skill DOES, not what it is.
+
+const char* const kWebWords[] = {"html", "css", "网页", "页面", "布局", "样式", "响应式", nullptr};
+const char* const kStudyWords[] = {"解释", "为什么", "原理", "讲一下", "概念", "复习", nullptr};
+const char* const kDocWords[] = {"总结", "摘要", "分析", "文档", "报告", "长文", "提炼", nullptr};
+const char* const kChartWords[] = {"图表", "可视化", "画图", "chart", "plot", "曲线", nullptr};
+const char* const kPublishWords[] = {"发布", "托管", "看板", "dashboard", "挂在板上", "内网", nullptr};
+const char* const kDeviceWords[] = {"设备", "状态", "抓包", "日志", "连不上", "rssi", "内存", "重启", nullptr};
+const char* const kResearchWords[] = {"查一下", "搜一下", "最新", "官网", "引用", "来源", nullptr};
+
+// Tool bits, named so the catalog below reads as a sentence.
+constexpr uint16_t T_DEVICE = 1u << HARNESS_TOOL_DEVICE_STATUS;
+constexpr uint16_t T_CAPTURE = 1u << HARNESS_TOOL_CAPTURE_RECENT;
+constexpr uint16_t T_LOG_CLEAR = 1u << HARNESS_TOOL_LOG_CLEAR;
+constexpr uint16_t T_WRITE = 1u << HARNESS_TOOL_PAGE_WRITE;
+constexpr uint16_t T_PAGE_LIST = 1u << HARNESS_TOOL_PAGE_LIST;
+constexpr uint16_t T_FETCH = 1u << HARNESS_TOOL_FETCH_URL;
+constexpr uint16_t T_SEARCH = 1u << HARNESS_TOOL_WEB_SEARCH;
+
+const skill_def_t kCatalog[] = {
+    // id, name, summary (what the model sees), keywords, tools, priority
+    {"page-publish", "板上发布", "用 page_write 发单页，给出可点开的链接", kPublishWords,
+     T_WRITE | T_PAGE_LIST, 3},
+    {"web-development", "网页制作", "单页 HTML，内联样式，无外部依赖", kWebWords, T_WRITE | T_PAGE_LIST, 2},
+    {"device-ops", "设备排障", "先看 device_status 与抓包，再下结论", kDeviceWords,
+     T_DEVICE | T_CAPTURE | T_LOG_CLEAR, 2},
+    {"study-assistant", "学习助手", "先给结论，再讲原理，最后给一个例子", kStudyWords, 0, 1},
+    {"document-analysis", "长文分析", "先列要点，再给结构，标注出处", kDocWords, T_FETCH, 1},
+    {"scientific-visualization", "科研图表", "用 SVG 画坐标轴齐全的图", kChartWords, T_WRITE, 1},
+    {"web-research", "联网核实", "先 web_search，再 fetch_url 原文", kResearchWords,
+     T_SEARCH | T_FETCH, 1},
+};
+
+constexpr size_t kCatalogSize = sizeof(kCatalog) / sizeof(kCatalog[0]);
+
+// Bodies live in flash and are fetched one at a time by skill_load. Kept short
+// on purpose: 400-700 bytes is enough to change how a model answers, and a
+// 3 KB body would cost more prompt than the answer usually saves.
+const char kBodyPublish[] =
+    "在板上发布一个页面：\n"
+    "1. 先想清楚这一页要回答谁的什么问题，一页只做一件事。\n"
+    "2. 用单个 HTML 文件，CSS 内联，不引用任何外部脚本、字体或图片 URL"
+    "（板子在内网，外部资源大概率加载不出来）。\n"
+    "3. 调用 page_write 时 name 用小写字母、数字和连字符，content 传完整 HTML。\n"
+    "4. 发布后用 page_list 确认，并把 /p/<name> 链接给用户，不要只说\"已发布\"。\n"
+    "5. 覆盖同名页面会直接替换旧内容，删掉之前的版本要主动说明。";
+
+const char kBodyWeb[] =
+    "写一个能直接打开的网页：\n"
+    "- 结构：<header> 一句话说明这页是什么，<main> 放内容，<footer> 放生成时间。\n"
+    "- 样式：<style> 内联，深色底配浅色字足够；系统字体栈（system-ui）不要用 webfont。\n"
+    "- 布局：max-width: 68ch 居中，行高 1.6；窄屏靠 max-width 自适应，不要写死 px 宽度。\n"
+    "- 交互：只在确实需要时写几行原生 JS，不引入框架。\n"
+    "- 无外部请求、无追踪、无自动播放；图片用内联 SVG 或 CSS 渐变代替。\n"
+    "- 写完自己读一遍：标签闭合、中文标点、移动端不横向滚动。";
+
+const char kBodyDevice[] =
+    "排查板子本身的问题：\n"
+    "1. device_status：内存、PSRAM、Wi-Fi、C5 链路、存储挂载，先看有没有明显异常。\n"
+    "2. capture_recent：看最近的抓包与日志；过滤 host 只看关心的子系统"
+    "（如 c5link、auth、ai）。\n"
+    "3. 结论要分清\"看到的现象\"和\"推断的原因\"；没有证据就说不确定，不要编。\n"
+    "4. log_clear 会清掉别人的证据，除非用户明确要求，否则不要调用。";
+
+const char kBodyStudy[] =
+    "回答学习类问题：\n"
+    "- 第一句直接给答案或结论，不要先铺垫背景。\n"
+    "- 第二段讲为什么：机制、因果、边界条件。\n"
+    "- 第三段给一个最小可验证的例子（能算出来或能跑起来的那种）。\n"
+    "- 术语第一次出现时用一句话解释，之后直接用。\n"
+    "- 不确定的地方明说\"这点我不确定\"，不要为了完整而编造细节。";
+
+const char kBodyDoc[] =
+    "分析长文或文档：\n"
+    "- 先给 3-5 条要点，每条一行，按重要性排序。\n"
+    "- 再给结构：这份材料在回答什么问题，用了哪几段论证。\n"
+    "- 引用原文时标出章节或小节名，不要改写后再加引号。\n"
+    "- 材料没说的，明确写\"文中未提及\"。\n"
+    "- 需要原文时用 fetch_url 取全文，不要凭标题猜内容。";
+
+const char kBodyChart[] =
+    "画数据图表：\n"
+    "- 用内联 SVG，viewBox 固定，坐标轴、刻度、单位齐全。\n"
+    "- 一条曲线一个颜色，颜色之外再加线型或标记区分（考虑色盲）。\n"
+    "- 轴标签写清单位和量级（KB / ms / %），不要只写数字。\n"
+    "- 数据点少于 8 个时用柱状图，连续量用折线；不要用饼图。\n"
+    "- 图下面用一行字说明数据来源与时间范围。\n"
+    "- 附上生成这张图所用的数值，方便核对。";
+
+const char kBodyResearch[] =
+    "联网核实信息：\n"
+    "- 先 web_search 找候选，看清楚 title/summary 再决定读哪个。\n"
+    "- 用 fetch_url 读原文后再下结论；只有摘要时，答案里要说明依据是摘要。\n"
+    "- 时间敏感的问题（价格、版本、人事）必须看页面日期。\n"
+    "- 给出结论时附上来源 URL；找不到可靠来源就说没找到，不要用常识填空。\n"
+    "- 同一条事实最好两个来源，冲突时把冲突讲出来。";
+
+const char* bodyFor(uint8_t index) {
+  switch (index) {
+    case 0: return kBodyPublish;
+    case 1: return kBodyWeb;
+    case 2: return kBodyDevice;
+    case 3: return kBodyStudy;
+    case 4: return kBodyDoc;
+    case 5: return kBodyChart;
+    case 6: return kBodyResearch;
+    default: return nullptr;
+  }
+}
+
+// ------------------------------------------------------------- persistence
+//
+// One settings value, one line: "v1|<mask>". A mask rather than a name list so a
+// renamed skill does not lose its setting, and a version prefix so a future
+// format can be told apart instead of misparsed.
+constexpr const char* kStoreName = "skills";
+constexpr const char* kStoreVersion = "v1|";
+
+void logLine(const char* fmt, ...) {
+  if (gLog == nullptr) return;
+  char buf[160];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  gLog->add(CAP_HTTP, String("skill"), String("skills"), 0, String(buf), 0);
+}
+
+void persist() {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  char text[16];
+  const int n = snprintf(text, sizeof(text), "%s%u", kStoreVersion,
+                         (unsigned)gState.enabled);
+  if (n <= 0) return;
+  const storage_status_t st = store.put(kStoreName, text, (size_t)n);
+  if (st != STORAGE_OK) logLine("mask not saved: %s", storage_status_name(st));
+}
+
+void load() {
+  skills_state_init(&gState);
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  char text[32] = {0};
+  size_t got = 0;
+  if (store.get(kStoreName, text, sizeof(text) - 1, &got) != STORAGE_OK || got == 0) return;
+  text[got] = '\0';
+  const size_t versionLen = strlen(kStoreVersion);
+  if (strncmp(text, kStoreVersion, versionLen) != 0) {
+    logLine("unknown format, keeping the default mask");
+    return;
+  }
+  unsigned mask = 0;
+  if (sscanf(text + versionLen, "%u", &mask) != 1) {
+    logLine("mask not readable, keeping the default");
+    return;
+  }
+  // Only the bits this build actually has: a mask written by a firmware with
+  // more skills must not silently enable bits that mean something else here.
+  skills_state_from_mask(&gState, (uint8_t)(mask & 0xFFu));
+}
+
+String jsonEscape(const String& text) {
+  String out;
+  out.reserve(text.length() + 8);
+  for (size_t i = 0; i < text.length(); ++i) {
+    const char c = text[i];
+    switch (c) {
+      case '"': out += F("\\\""); break;
+      case '\\': out += F("\\\\"); break;
+      case '\n': out += F("\\n"); break;
+      case '\r': break;
+      case '\t': out += F(" "); break;
+      default:
+        if (static_cast<uint8_t>(c) < 0x20) {
+          out += ' ';
+        } else {
+          out += c;
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+namespace SkillService {
+
+bool begin(CaptureLog* log) {
+  gLog = log;
+  load();
+  gReady = true;
+  logLine("%u skills, mask 0x%02X", (unsigned)kCatalogSize, (unsigned)gState.enabled);
+  return true;
+}
+
+bool ready() { return gReady; }
+
+bool persistent() { return StorageService::instance().mounted(); }
+
+size_t count() { return kCatalogSize; }
+
+uint8_t enabledMask() { return skills_enabled_mask(&gState); }
+
+String promptBlock(const String& question) {
+  if (!gReady || question.length() == 0) return String();
+  skill_plan_t plan;
+  skills_plan(kCatalog, kCatalogSize, &gState, question.c_str(), question.length(), &plan);
+  if (plan.count == 0) return String();
+  char buf[SKILLS_BLOCK_MAX + 1];
+  const size_t wrote = skills_block(kCatalog, kCatalogSize, &plan, buf, sizeof(buf));
+  if (wrote == 0) return String();
+  logLine("matched %u (overflow %u, disabled %u)", (unsigned)plan.count,
+          (unsigned)plan.overflow, (unsigned)plan.skipped_disabled);
+  return String(buf);
+}
+
+String bodyJson(const String& id, size_t maxBytes) {
+  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (index < 0) {
+    return String(F("{\"ok\":false,\"message\":\"没有这个技能\"}"));
+  }
+  const uint8_t at = static_cast<uint8_t>(index);
+  if (!skills_is_enabled(&gState, at)) {
+    return String(F("{\"ok\":false,\"message\":\"这个技能被停用了\"}"));
+  }
+  const char* body = bodyFor(at);
+  if (body == nullptr) return String(F("{\"ok\":false,\"message\":\"技能正文缺失\"}"));
+  const size_t bodyLen = strlen(body);
+  const size_t keep = (maxBytes > 0 && bodyLen > maxBytes) ? maxBytes : bodyLen;
+
+  String out;
+  out.reserve(keep + 160);
+  out += F("{\"ok\":true,\"id\":\"");
+  out += skills_id(kCatalog, kCatalogSize, at);
+  out += F("\",\"name\":\"");
+  out += skills_name(kCatalog, kCatalogSize, at);
+  out += F("\",\"tools\":\"");
+  char names[128];
+  harness_mask_names(kCatalog[at].tools, names, sizeof(names));
+  out += names;
+  out += F("\",\"body\":\"");
+  // The body is written by hand with real newlines; escaping it here keeps the
+  // writer readable and means one mistake cannot break the JSON.
+  out += jsonEscape(String(body).substring(0, keep));
+  out += F("\"}");
+  return out;
+}
+
+String listJson() {
+  String out;
+  out.reserve(1200);
+  out += F("[");
+  for (size_t i = 0; i < kCatalogSize; ++i) {
+    if (i > 0) out += ',';
+    const uint8_t at = static_cast<uint8_t>(i);
+    out += F("{\"id\":\"");
+    out += skills_id(kCatalog, kCatalogSize, at);
+    out += F("\",\"name\":\"");
+    out += skills_name(kCatalog, kCatalogSize, at);
+    out += F("\",\"summary\":\"");
+    out += jsonEscape(kCatalog[i].summary == nullptr ? "" : String(kCatalog[i].summary));
+    out += F("\",\"enabled\":");
+    out += skills_is_enabled(&gState, at) ? F("true") : F("false");
+    out += F(",\"bytes\":");
+    out += String((unsigned)(bodyFor(at) == nullptr ? 0 : strlen(bodyFor(at))));
+    out += F(",\"tools\":\"");
+    char names[128];
+    harness_mask_names(kCatalog[i].tools, names, sizeof(names));
+    out += names;
+    out += F("\"}");
+  }
+  out += F("]");
+  return out;
+}
+
+bool setEnabled(const String& id, bool on, char* why, size_t whyCap) {
+  if (why != nullptr && whyCap > 0) why[0] = '\0';
+  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (index < 0) {
+    if (why != nullptr && whyCap > 0) {
+      snprintf(why, whyCap, "%s", "没有这个技能");
+    }
+    return false;
+  }
+  if (!skills_set_enabled(&gState, static_cast<uint8_t>(index), on)) return false;
+  persist();
+  logLine("%s %s", on ? "enabled" : "disabled", skills_id(kCatalog, kCatalogSize, (uint8_t)index));
+  return true;
+}
+
+}  // namespace SkillService

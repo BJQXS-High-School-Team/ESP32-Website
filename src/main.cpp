@@ -21,6 +21,7 @@
 #include "PageStore.h"
 #include "SessionStore.h"
 #include "HarnessStore.h"
+#include "SkillService.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -221,6 +222,11 @@ void setup() {
   if (!HarnessStore::begin(&gLog)) {
     Serial.println("[harness] no filesystem - checkpoints stay in RAM");
   }
+  // Skills are compiled in, so this only loads the one byte that says which of
+  // them the operator left on. Safe before any account exists: the catalog is
+  // the same for everybody, and the mask is not per-account (GOAL.md §12 asks
+  // for agent/workspace scoping, which needs the workspace layer of Phase 4).
+  SkillService::begin(&gLog);
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

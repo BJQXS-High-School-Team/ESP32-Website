@@ -256,6 +256,9 @@ bool adminOnlyPath(const String& path) {
          // Accounts are the one thing an admin manages ABOUT other people, so
          // the page, the user table and the audit tail all belong here.
          path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit") ||
+         // A skill switch changes the prompt every account's agent runs against,
+         // so it is an admin setting even though it destroys nothing.
+         path == "/skills" || path.startsWith("/api/skills") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
          path == "/api/ai/base" || path == "/api/ai/ping";

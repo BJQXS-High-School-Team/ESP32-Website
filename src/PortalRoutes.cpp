@@ -41,6 +41,8 @@
 #include "SystemMonitor.h"
 #include "HarnessStore.h"
 #include "SessionStore.h"
+#include "SkillService.h"
+#include "SkillsPage.h"
 #include "UserService.h"
 #include "WebProxy.h"
 
@@ -1198,6 +1200,54 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.body = AccountsPage::html(apIp, UserService::nameOf(UserService::currentUser()));
     cacheFor(out, CACHE_PAGE_S);
     return;
+  }
+
+  // ---- skills (Phase 3.7) ----
+  // The catalog with its on/off bits, plus a preview: `?q=<question>` returns the
+  // exact index block the agent would inject, which is the only way to see the
+  // ranking without reading a transcript.
+  if (path == "/skills" || path == "/skills/") {
+    out.body = SkillsPage::html(apIp);
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
+  if (path == "/api/skills") {
+    if (put_or_delete || post) {
+      const String id = body.length() > 0 ? jsonField(body, "id") : formValue(query, "id");
+      bool on = true;
+      if (body.length() > 0) {
+        on = body.indexOf(F("\"enabled\":false")) < 0;
+      } else {
+        on = formValue(query, "enabled") != "0";
+      }
+      char why[96] = {0};
+      if (!SkillService::setEnabled(id, on, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+        return;
+      }
+      setJson(out, String(F("{\"ok\":true,\"id\":")) + jsonQuote(id) +
+                          F(",\"enabled\":") + (on ? F("true") : F("false")) + F("}"));
+      return;
+    }
+    if (path == "/api/skills") {
+      String json = F("{\"ok\":true,\"persistent\":");
+      json += SkillService::persistent() ? F("true") : F("false");
+      json += F(",\"skills\":");
+      json += SkillService::listJson();
+      const String question = formValue(query, "q");
+      if (question.length() > 0) {
+        const String block = SkillService::promptBlock(question);
+        json += F(",\"block\":");
+        json += jsonQuote(block);
+        json += F(",\"matched\":");
+        json += block.length() > 0 ? F("true") : F("false");
+      }
+      json += F("}");
+      setJson(out, json);
+      return;
+    }
   }
 
   // ---- conversations (Phase 3.2) ----

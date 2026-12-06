@@ -16,6 +16,7 @@
 #include "harness_core.h"
 #include "provider_core.h"
 #include "context_core.h"
+#include "SkillService.h"
 
 namespace AgentTools {
 namespace {
@@ -69,6 +70,10 @@ const ToolSpec kTools[] = {
      "Fetch one absolute http(s) URL over the board's uplink and return the page text "
      "(tags stripped). Use it to read a site the user points at.",
      R"({"type":"object","properties":{"url":{"type":"string","description":"absolute http:// or https:// URL"},"max_chars":{"type":"integer","description":"100-24000, default 6000"}},"required":["url"],"additionalProperties":false})"},
+    {"skill_load",
+     "Load the full instructions of one named skill. The system prompt lists the skills "
+     "that apply to this question; call this when you need more than the one-line summary.",
+     R"({"type":"object","properties":{"id":{"type":"string","description":"a skill id from the prompt index, e.g. web-development"}},"required":["id"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1164,6 +1169,18 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolSearch(args, argsLen, out);
   } else if (nameIs(name, nameLen, "fetch_url")) {
     toolFetch(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "skill_load")) {
+    // Reads one compiled-in skill body. The system prompt carries only the index
+    // (see skills_core.h), so this is the only way the model gets the detail —
+    // and the only place the answer can say "that skill is off".
+    PsramString id;
+    argText(args, argsLen, "\"id\"", id);
+    if (id.length() == 0) {
+      out += F("{\"error\":\"pass the skill id from the prompt index\"}");
+    } else {
+      const String body = SkillService::bodyJson(id.toString(), 2400);
+      out += body;
+    }
   } else if (nameIs(name, nameLen, "log_clear")) {
     toolLogClear(args, argsLen, out);
   } else {

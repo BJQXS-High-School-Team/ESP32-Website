@@ -17,6 +17,7 @@ rem   tests\host\run_tests.bat mon        only the system monitor ring test
 rem   tests\host\run_tests.bat auth       only the users/roles/quota test
 rem   tests\host\run_tests.bat prov       only the provider policy test
 rem   tests\host\run_tests.bat harn      only the agent policy / checkpoint test
+rem   tests\host\run_tests.bat skill      only the agent policy / checkpoint test
 rem   tests\host\run_tests.bat sess       only the conversation index test
 rem
 rem The build products land in tests\host\ and are gitignored.
@@ -60,25 +61,27 @@ set AUTD=auth_core_test
 set DO_PROV=1
 set PROVD=provider_core_test
 set DO_HARN=1
+set DO_SKILL=1
 set DO_SESS=1
 set HARN=harness_core_test
 set SESD=session_core_test
 set SRC=%~dp0
 
-if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="data" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="storage" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="sched" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="events" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="mon" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="stats" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="auth" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="prov" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="harn" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_PARSE=0& set DO_HARN=1
-if /i "%ONLY%"=="sess" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_HARN=0
+if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="data" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="storage" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="sched" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="events" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="mon" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="stats" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="auth" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="prov" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_SESS=0& set DO_HARN=0& set DO_SKILL=0
+if /i "%ONLY%"=="harn" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_PARSE=0& set DO_HARN=1& set DO_SKILL=0
+if /i "%ONLY%"=="skill" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_HARN=0& set DO_SESS=0& set DO_SKILL=1
+if /i "%ONLY%"=="sess" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_HARN=0& set DO_SKILL=0
 
 if %DO_CODEC%==1 goto codec
 goto after_codec
@@ -258,6 +261,20 @@ if errorlevel 1 (set FAILED=1& goto after_harn)
 if errorlevel 1 set FAILED=1
 
 :after_harn
+
+:skill
+if %DO_SKILL%==0 goto after_skill
+echo.
+echo == skills_core ==
+g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
+  tests/host/skills_core_test.cpp ^
+  protocol/skills_core.c ^
+  -o tests/host/skills_core_test.exe
+if errorlevel 1 (set FAILED=1& goto after_skill)
+set /a RAN+=1
+"%SRC%skills_core_test.exe"
+if errorlevel 1 (set FAILED=1& goto after_skill)
+:after_skill
 
 if %DO_PARSE%==1 goto parse
 

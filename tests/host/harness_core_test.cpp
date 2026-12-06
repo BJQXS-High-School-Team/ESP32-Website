@@ -28,13 +28,13 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 13, "tool count");
-  checkEq(harness_mask_all(), 0x1FFF, "all thirteen bits");
+  checkEq(HARNESS_TOOL_COUNT, 14, "tool count");
+  checkEq(harness_mask_all(), 0x3FFF, "all fourteen bits");
 
   const uint16_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
   const uint16_t user = harness_default_mask(HARNESS_ROLE_USER);
-  checkEq(admin, 0x1FFF, "admin gets everything");
-  checkEq(user, 0x1FFF & ~((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
+  checkEq(admin, 0x3FFF, "admin gets everything");
+  checkEq(user, 0x3FFF & ~((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
                            (1u << HARNESS_TOOL_LOG_CLEAR)),
           "user loses the three destructive tools");
   checkEq((long)(admin & ~user), (1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
@@ -61,7 +61,8 @@ static void test_masks() {
 
 static void test_names() {
   checkStr(harness_tool_name(HARNESS_TOOL_DEVICE_STATUS), "device_status", "first tool name");
-  checkStr(harness_tool_name(HARNESS_TOOL_FETCH_URL), "fetch_url", "last tool name");
+  checkStr(harness_tool_name(HARNESS_TOOL_FETCH_URL), "fetch_url", "fetch tool name");
+  checkStr(harness_tool_name(HARNESS_TOOL_SKILL_LOAD), "skill_load", "last tool name");
   checkStr(harness_tool_name((harness_tool_t)99), "?", "out-of-range name");
 
   // Every name round-trips, and the lookup is bounded rather than NUL-terminated.
@@ -76,11 +77,11 @@ static void test_names() {
   checkEq(harness_tool_from_name("device_status", 0), -1, "empty name");
 
   char buffer[200];
-  checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), 155,
+  checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), 166,
           "all names length");
   checkStr(buffer, "device_status,capture_recent,agent_note,page_write,page_list,page_read,"
                    "page_remove,page_upload,page_download,page_cloud_list,log_clear,web_search,"
-                   "fetch_url",
+                   "fetch_url,skill_load",
            "all names text");
   checkEq((long)harness_mask_names(0, buffer, sizeof(buffer)), 0, "empty mask");
   checkStr(buffer, "", "empty mask text");

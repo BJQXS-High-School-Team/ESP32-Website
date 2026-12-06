@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 13
+#define HARNESS_TOOL_COUNT 14
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -58,14 +58,18 @@ typedef enum {
   HARNESS_TOOL_LOG_CLEAR = 10,
   HARNESS_TOOL_WEB_SEARCH = 11,
   HARNESS_TOOL_FETCH_URL = 12,
+  // Reads one skill body from the compiled-in catalog. Read-only and harmless,
+  // so both roles get it; it exists because the system prompt only carries the
+  // skill index (see skills_core.h) and something has to fetch the rest.
+  HARNESS_TOOL_SKILL_LOAD = 13,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.
 #define HARNESS_ROLE_USER 1
 #define HARNESS_ROLE_ADMIN 2
 
-// A mask of every tool. 13 bits fit; the top three stay zero so a stray bit
-// cannot mean "the fourteenth tool" in a later version.
+// A mask of every tool. 14 bits fit; the top two stay zero so a stray bit cannot
+// mean "the fifteenth tool" in a later version.
 uint16_t harness_mask_all(void);
 
 // What a role may call. An unknown role gets the read-only set, not the full
