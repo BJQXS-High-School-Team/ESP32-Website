@@ -19,6 +19,8 @@
 #include "ui_core.h"
 #include "SkillService.h"
 #include "WorkspaceStore.h"
+#include "UserService.h"
+#include "KnowledgeStore.h"
 
 namespace AgentTools {
 namespace {
@@ -105,6 +107,18 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
     {"app_publish", "Snapshot a project and put that version live at /a/<project>/ so the user can open it",
      R"({"type":"object","properties":{"project":{"type":"string"},"label":{"type":"string","description":"what changed in this version, max 32 chars"},"version":{"type":"string","description":"publish an existing version instead of snapshotting again - this is rollback"}},"required":["project"],"additionalProperties":false})"},
+  {"kb_add",
+   "Add a document to the knowledge base so later questions can cite it. Pass the whole text in `text`; the board splits and indexes it. Returns the document id.",
+   R"({"type":"object","properties":{"title":{"type":"string"},"text":{"type":"string"},"id":{"type":"string"},"type":{"type":"string","description":"text|md|json|pdf|docx|html"}},"required":["title","text"],"additionalProperties":false})"},
+  {"kb_search",
+   "Search the knowledge base (BM25 over Chinese bigrams and English words). Each hit carries the document id, title, chunk number and a snippet from the original text, so you can quote the source instead of paraphrasing. Answer with the doc id you used.",
+   R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})"},
+  {"kb_list",
+   "List the documents in the knowledge base with their sizes and chunk counts.",
+   R"({"type":"object","properties":{},"additionalProperties":false})"},
+  {"kb_remove",
+   "Delete a document and every chunk of it from the knowledge base. Ask the user first.",
+   R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1173,6 +1187,77 @@ void toolWorkspaceCreate(const char* args, size_t argsLen, PsramString& out) {
   out += F("/\",\"next\":\"用 file_write 写 index.html，再 app_publish\"}");
 }
 
+void toolKbAdd(const char* args, size_t argsLen, PsramString& out) {
+  const int user = UserService::currentUser();
+  PsramString title;
+  PsramString text;
+  PsramString id;
+  PsramString type;
+  argText(args, argsLen, "\"title\"", title);
+  argText(args, argsLen, "\"text\"", text);
+  argText(args, argsLen, "\"id\"", id);
+  argText(args, argsLen, "\"type\"", type);
+  if (text.length() == 0) {
+    appendRefusal(out, "要带 text 字段（正文全文）");
+    return;
+  }
+  // 没给 id 就自己生成一个：模型不该被要求想一个随机串。
+  String docId(id.c_str());
+  if (docId.length() == 0) {
+    char made[16];
+    snprintf(made, sizeof(made), "kb%08lx", (unsigned long)(esp_random() & 0xFFFFFFFFul));
+    docId = made;
+  }
+  const kb_type_t dup = kb_type_from_name(type.c_str(), type.length());
+  char why[KB_WHY_MAX] = {0};
+  if (!KnowledgeStore::addText(user, docId, String(title.c_str()),
+                               type.length() > 0 ? dup : KB_TYPE_TEXT, text.c_str(),
+                               text.length(), why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "存不进去");
+    return;
+  }
+  out += F("{\"ok\":true,\"id\":\"");
+  out += docId;
+  out += F("\",\"bytes\":");
+  out += String((unsigned long)text.length());
+  out += F(",\"docs\":");
+  out += String((unsigned long)KnowledgeStore::docCount(user));
+  out += F(",\"hint\":\"已经进库了，之后用 kb_search 检索\"}");
+}
+
+void toolKbRemove(const char* args, size_t argsLen, PsramString& out) {
+  const int user = UserService::currentUser();
+  PsramString id;
+  argText(args, argsLen, "\"id\"", id);
+  char why[KB_WHY_MAX] = {0};
+  if (!KnowledgeStore::removeDoc(user, String(id.c_str()), why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "删不掉");
+    return;
+  }
+  out += F("{\"ok\":true,\"removed\":\"");
+  out += id.c_str();
+  out += F("\"}");
+}
+
+void toolKbSearch(const char* args, size_t argsLen, PsramString& out) {
+  PsramString query;
+  argText(args, argsLen, "\"query\"", query);
+  if (query.length() == 0) {
+    appendRefusal(out, "要带 query 字段");
+    return;
+  }
+  const int user = UserService::currentUser();
+  const String json = KnowledgeStore::searchJson(user, String(query.c_str()), 6000);
+  out += json;
+}
+
+void toolKbList(const char* args, size_t argsLen, PsramString& out) {
+  (void)args;
+  (void)argsLen;
+  const int user = UserService::currentUser();
+  out += KnowledgeStore::listJson(user);
+}
+
 void toolFileList(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   argText(args, argsLen, "\"project\"", project);
@@ -1503,6 +1588,14 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     }
   } else if (nameIs(name, nameLen, "ui_render")) {
     toolUiRender(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "kb_search")) {
+    toolKbSearch(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "kb_add")) {
+    toolKbAdd(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "kb_list")) {
+    toolKbList(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "kb_remove")) {
+    toolKbRemove(args, argsLen, out);
   } else if (nameIs(name, nameLen, "workspace_list")) {
     toolWorkspaceList(out);
   } else if (nameIs(name, nameLen, "workspace_create")) {

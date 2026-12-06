@@ -23,6 +23,7 @@
 #include "HarnessStore.h"
 #include "SkillService.h"
 #include "WorkspaceStore.h"
+#include "KnowledgeStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -231,6 +232,9 @@ void setup() {
   // Phase 5.2: the workspace index. Reading it here does not touch the files yet
   // -- reload() happens on first use -- so a board with an unreadable index still
   // boots and can say so, instead of failing before the portal exists.
+  if (!KnowledgeStore::begin(&gLog)) {
+    Serial.println("[kb] no mutex - the knowledge base stays off");
+  }
   if (!WorkspaceStore::begin(&gLog)) {
     Serial.println("[ws] no filesystem - workspaces stay in RAM");
   }

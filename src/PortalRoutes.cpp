@@ -1,4 +1,4 @@
-#include "PortalRoutes.h"
+﻿#include "PortalRoutes.h"
 
 #include <WiFi.h>
 #include <Preferences.h>
@@ -46,6 +46,7 @@
 #include "UiRuntime.h"
 #include "StudioPage.h"
 #include "WorkspaceStore.h"
+#include "KnowledgeStore.h"
 #include "appdata_core.h"
 #include "UserService.h"
 #include "WebProxy.h"
@@ -1820,6 +1821,72 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.code = 405;
     out.reason = "Method Not Allowed";
     out.body = F("{\"ok\":false,\"message\":\"用法：GET / PUT / DELETE /api/appdata\"}");
+    return;
+  }
+
+  // ---- 知识库（6.1）：读所有人，写管理员（adminOnlyPath 挡在前面） ----
+  if (path == "/api/kb") {
+    const int kbUser = UserService::currentUser();
+    if (kbUser < 0) {
+      out.contentType = "application/json; charset=utf-8";
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      out.maxAge = 0;
+      return;
+    }
+    if (method.equalsIgnoreCase("GET")) {
+      const String kbQuery = formValue(query, "q");
+      out.contentType = "application/json; charset=utf-8";
+      if (kbQuery.length() > 0) {
+        out.body = KnowledgeStore::searchJson(kbUser, kbQuery, 12000);
+      } else {
+        out.body = KnowledgeStore::listJson(kbUser);
+      }
+      out.maxAge = 0;
+      return;
+    }
+    if (method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("POST")) {
+      const String id = bodyValue(body, "id");
+      const String title = bodyValue(body, "title");
+      const String typeName = bodyValue(body, "type");
+      const String text = bodyValue(body, "text");
+      String docId(id);
+      if (docId.length() == 0) {
+        char made[16];
+        snprintf(made, sizeof(made), "kb%08lx",
+                 static_cast<unsigned long>(esp_random() & 0xFFFFFFFFul));
+        docId = made;
+      }
+      char why[KB_WHY_MAX] = {0};
+      const kb_type_t type =
+          typeName.length() > 0 ? kb_type_from_name(typeName.c_str(), typeName.length()) : KB_TYPE_TEXT;
+      const bool ok = KnowledgeStore::addText(kbUser, docId, title, type, text.c_str(),
+                                              text.length(), why, sizeof(why));
+      out.contentType = "application/json; charset=utf-8";
+      if (!ok) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+      } else {
+        out.body = String(F("{\"ok\":true,\"id\":")) + jsonQuote(docId) + F("}");
+      }
+      out.maxAge = 0;
+      return;
+    }
+    if (method.equalsIgnoreCase("DELETE")) {
+      char why[KB_WHY_MAX] = {0};
+      const bool ok = KnowledgeStore::removeDoc(kbUser, formValue(query, "id"), why, sizeof(why));
+      out.contentType = "application/json; charset=utf-8";
+      if (!ok) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+      } else {
+        out.body = F("{\"ok\":true}");
+      }
+      out.maxAge = 0;
+      return;
+    }
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"只支持 GET/PUT/DELETE\"}");
+    out.maxAge = 0;
     return;
   }
 

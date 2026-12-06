@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 23
+#define HARNESS_TOOL_COUNT 27
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -81,6 +81,12 @@ typedef enum {
   // every later create answers "项目已满". Deleting one is admin-only, like the
   // rest of the writes.
   HARNESS_TOOL_WORKSPACE_REMOVE = 22,
+  // 知识库：写入和删除会改变每个人得到的答案能引用什么，所以是管理员；
+  // 检索和列出只是读，普通账号也该有。
+  HARNESS_TOOL_KB_ADD = 23,
+  HARNESS_TOOL_KB_REMOVE = 24,
+  HARNESS_TOOL_KB_SEARCH = 25,
+  HARNESS_TOOL_KB_LIST = 26,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.

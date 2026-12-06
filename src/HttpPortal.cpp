@@ -259,7 +259,7 @@ bool adminOnlyPath(const String& path) {
          path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit") ||
          // A skill switch changes the prompt every account's agent runs against,
          // so it is an admin setting even though it destroys nothing.
-         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" ||
+         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/api/kb" ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
          path == "/api/ai/base" || path == "/api/ai/ping" ||
@@ -808,6 +808,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // truncate every save into a parse failure — and a parse failure looked
     // exactly like "store an empty string".
     bodyCap = APPDATA_VALUE_MAX + 1024;
+  } else if (path == "/api/kb") {
+    // 一篇文档远大于一次聊天：默认的 512 字节会把正文直接截断，
+    // 而截断后的 JSON 解析失败和"正文是空的"在页面上长得一模一样。
+    bodyCap = KB_HTTP_BODY_MAX;
   } else if (workspaceCall) {
     bodyCap = WS_HTTP_BODY_MAX;
   } else if (aiCall || agentCall) {

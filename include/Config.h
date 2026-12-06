@@ -327,6 +327,9 @@
 // 撑大三成左右，所以这里留 48 KB：实际能写的单文件上限见 workspace_core 的
 // kFileMax（32 KB），两个数字是同一条约束的两头。
 #define WS_HTTP_BODY_MAX (48 * 1024)
+// 知识库一次传一篇正文明智的上限。板子单篇最多 256 KB，但一个 256 KB 的
+// HTTP 请求要一整块连续堆，所以这里取 64 KB：更大的文档在浏览器里切好再传。
+#define KB_HTTP_BODY_MAX (64 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET

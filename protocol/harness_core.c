@@ -7,12 +7,13 @@
 // of a block, NULL rather than nullptr, no compound literals.
 
 static const char* const kToolNames[HARNESS_TOOL_COUNT] = {
-    "device_status", "capture_recent", "agent_note",     "page_write",
-    "page_list",     "page_read",      "page_remove",    "page_upload",
-    "page_download", "page_cloud_list", "log_clear",     "web_search",
-    "fetch_url",     "skill_load",     "ui_render",      "workspace_list",
-    "workspace_create", "file_list",   "file_read",      "file_write",
-    "file_patch",    "app_publish",    "workspace_remove",
+    "device_status", "capture_recent", "agent_note", "page_write",
+    "page_list", "page_read", "page_remove", "page_upload",
+    "page_download", "page_cloud_list", "log_clear", "web_search",
+    "fetch_url", "skill_load", "ui_render", "workspace_list",
+    "workspace_create", "file_list", "file_read", "file_write",
+    "file_patch", "app_publish", "workspace_remove", "kb_add",
+    "kb_remove", "kb_search", "kb_list",
 };
 
 // Destructive or evidence-destroying: a normal user must not reach these even
@@ -24,7 +25,10 @@ static harness_mask_t admin_only_mask(void) {
                           (1u << HARNESS_TOOL_WORKSPACE_CREATE) | (1u << HARNESS_TOOL_FILE_WRITE) |
                           (1u << HARNESS_TOOL_FILE_PATCH) |
                           (1u << HARNESS_TOOL_APP_PUBLISH) |
-                          (1u << HARNESS_TOOL_WORKSPACE_REMOVE));
+                          (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
+                          // 往知识库里写、或从里面删，都会改变"别人问问题时能引用什么"，
+                          // 所以和删页面同级；检索和列出只是读。
+                          (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE));
 }
 
 harness_mask_t harness_mask_all(void) { return ((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u; }

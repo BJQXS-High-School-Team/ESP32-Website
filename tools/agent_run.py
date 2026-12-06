@@ -1,4 +1,4 @@
-"""Drive one agent run on the board and print the frames it streams.
+﻿"""Drive one agent run on the board and print the frames it streams.
 
     python tools/agent_run.py "用一句话写一个网页并发布到板上，名字叫 demo-skill"
     python tools/agent_run.py --tools "" "只回答一个字：好"
@@ -55,7 +55,7 @@ def main():
         prompt = prompt.lstrip('\ufeff').strip()
     print('prompt %d chars' % len(prompt))
 
-    conn = http.client.HTTPConnection(args.host, 80, timeout=30)
+    conn = http.client.HTTPConnection(args.host, 80, timeout=args.timeout)
     sid = login(conn)
     payload = {'prompt': prompt, 'provider': 'commandcode'}
     if args.tools:

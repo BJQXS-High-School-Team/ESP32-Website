@@ -28,7 +28,7 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 23, "tool count");
+  checkEq(HARNESS_TOOL_COUNT, 27, "tool count");
   checkEq((long)harness_mask_all(), (long)((1u << HARNESS_TOOL_COUNT) - 1u), "one bit per tool");
 
   const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
@@ -40,7 +40,8 @@ static void test_masks() {
                        (1u << HARNESS_TOOL_LOG_CLEAR) | (1u << HARNESS_TOOL_WORKSPACE_CREATE) |
                        (1u << HARNESS_TOOL_FILE_WRITE) | (1u << HARNESS_TOOL_FILE_PATCH) |
                        (1u << HARNESS_TOOL_APP_PUBLISH) |
-                       (1u << HARNESS_TOOL_WORKSPACE_REMOVE));
+                       (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
+                       (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE));
   checkEq((long)admin, (long)harness_mask_all(), "admin gets everything");
   checkEq((long)user, (long)(harness_mask_all() & ~destructive),
           "user loses the tools that change stored bytes");
@@ -57,6 +58,12 @@ static void test_masks() {
   checkTrue(!harness_allowed(user, HARNESS_TOOL_PAGE_REMOVE), "user may not delete a page");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_PAGE_UPLOAD), "user may not upload a page");
   checkTrue(harness_allowed(admin, HARNESS_TOOL_LOG_CLEAR), "admin may clear the log");
+  // 知识库：读是所有人的，写是管理员的（写进去的每一篇都会改变别人得到的答案）。
+  checkTrue(harness_allowed(user, HARNESS_TOOL_KB_SEARCH), "user may search the knowledge base");
+  checkTrue(harness_allowed(user, HARNESS_TOOL_KB_LIST), "user may list it");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_ADD), "user may not add a document");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_REMOVE), "user may not delete a document");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_KB_REMOVE), "admin may delete a document");
 
   // Out-of-range tools are refused on both sides of the mask.
   checkTrue(!harness_allowed(harness_mask_all(), (harness_tool_t)HARNESS_TOOL_COUNT),
