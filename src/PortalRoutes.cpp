@@ -43,6 +43,7 @@
 #include "SessionStore.h"
 #include "SkillService.h"
 #include "SkillsPage.h"
+#include "UiRuntime.h"
 #include "UserService.h"
 #include "WebProxy.h"
 
@@ -630,6 +631,15 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/favicon.svg") {
     out.contentType = "image/svg+xml";
     out.body = ConfigPage::icon();
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
+  // The declarative-UI renderer. Handed out from flash as raw bytes: it is the
+  // same script for /ai and /agent, and a second copy would be a second dialect.
+  if (path == "/ui.js") {
+    out.contentType = "application/javascript; charset=utf-8";
+    out.raw = UiRuntime::script();
+    out.rawLen = UiRuntime::scriptLength();
     cacheFor(out, CACHE_PAGE_S);
     return;
   }

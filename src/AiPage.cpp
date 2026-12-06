@@ -190,6 +190,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   </footer>
 </div>
 
+<script src="/ui.js"></script>
 <script>
 (function(){
   var main=document.getElementById('main'), hero=document.getElementById('hero'),
@@ -281,7 +282,23 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     var parts=text.split(/```/);
     parts.forEach(function(part,i){
       if(i%2===1){
-        var pre=el('pre'), code=el('code',null,part.replace(/^\w*\n/,''));
+        // A ```ui block is a declarative document, not code: hand it to the
+        // shared runtime. A half-arrived block (mid-stream) or a stale one
+        // fails, and the runtime says why, so the reader still gets the JSON.
+        var fence=/^([A-Za-z0-9_-]*)\n/.exec(part);
+        var lang=fence?fence[1]:'';
+        var body=fence?part.slice(fence[0].length):part;
+        if(lang==='ui'&&window.UIRender){
+          var box=el('div','ui-doc');
+          var why=window.UIRender.fromText(body,box);
+          if(!why){frag.appendChild(box);return;}
+          var pre2=el('pre'), code2=el('code',null,body);
+          pre2.appendChild(code2); frag.appendChild(pre2);
+          var note=el('div',null,'UI 没能渲染：'+why);
+          note.style.cssText='font-size:12px;color:#d29922;margin:2px 0 8px';
+          frag.appendChild(note); return;
+        }
+        var pre=el('pre'), code=el('code',null,body);
         pre.appendChild(code); frag.appendChild(pre); return;
       }
       part.split(/\n{2,}/).forEach(function(block){

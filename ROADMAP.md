@@ -102,7 +102,7 @@
 | # | 任务 | 验收标准 |
 |---|---|---|
 | 4.1 `[~]` | schema v1 + 校验器 | **服务端校验器有单测 ✅**（`protocol/ui_core.c`，176 条断言：25 个组件的名字折叠、节点键白名单、props 值类型、深度/节点/字符串/子节点/字节六道上限、`when` 表达式语法、16 个拒绝码各有一条用例）；**超限降级为 Markdown ✅**（`ui_to_markdown` 走同一棵树的宽松检查，实测拒绝 `barchart` 后给出的兜底里带着组件名与 props：`- 未支持的组件 barchart:x=a`）；**`ui_render` 工具 ✅ 上板实测**（合法文档回 `{"ok":true,"schema":1,"nodes":4,"depth":2,"bytes":244}`，模型随即把它放进 ```ui 代码块；非法文档回 `{"ok":false,"error":"component","message":"不认识的组件：barchart",…}` 并直接改用兜底 Markdown 作答，两轮各 11.5 s / 11.3 s）；**❌ 还没有渲染器**（4.2）：本阶段只保证"服务端说合法"，页面上仍是代码块 |
-| 4.2 | 渲染器 | 白名单组件全部可渲染；深度/节点上限生效 |
+| 4.2 `[~]` | 渲染器 | **25 个白名单组件全部可渲染 ✅**（`src/UiRuntime.cpp` 里的 `window.UIRender`，经 `/ui.js` 发给浏览器；`tools/ui_render_test.js` 用假 DOM 逐个渲染出 `.uir` 面板，102 条断言：卡片/行/列/网格/标签页/折叠/时间线/表单/表格/指标/进度/徽章/图表位，以及 8 个输入类组件的 `uir-change`、`uir-action`、`uir-submit` 事件）；**深度/节点上限两端都生效 ✅**（服务端 `protocol/ui_core.c` 128 节点 6 层，浏览器端同样再挡一次并回中文原因：`节点超过 128 个`、`层级超过 6 层`、`这张页面不认识 schema v2`）；**模型文本永不进 innerHTML ✅**（假 DOM 里 `<img src=x onerror=…>` 只产生一个文本节点，没有元素）；**渲染失败退回代码块 ✅**（`md()` 里 `fromText` 返回原因，页面画 `<pre><code>` 并加一行 `UI 没能渲染：…`）；**/ui.js 上板实测 ✅**（19,532 B，`application/javascript; charset=utf-8`，`ETag "27ba39a4"`，`Cache-Control: public, max-age=2592000`，带 `If-None-Match` 复问回 304 且 0 字节；`/ai` 与 `/agent` 各引用 1 次，两页脚本 `node --check` 都过）；**❌ 未在真实浏览器里看过**（只有假 DOM 与线上字节，没跑过一台真机的截图）；**❌ `when` 条件渲染还没接**（属于 4.3） |
 | 4.3 | 受限表达式 | 自有 AST，无 eval/Function；恶意样例被拒 |
 | 4.4 | 状态与事件 | 组件状态、绑定、事件回传 Agent；历史重开能恢复交互状态 |
 | 4.5 | 图表/数学 | Canvas 增量重绘；2000 点曲线在目标设备上 ≥30 FPS |

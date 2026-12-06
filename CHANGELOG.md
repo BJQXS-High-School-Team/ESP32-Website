@@ -3,6 +3,32 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 4.2（渲染器：把校验过的文档画到页面上）
+
+### 新增
+- `include/UiRuntime.h` + `src/UiRuntime.cpp`：浏览器端的声明式渲染器，正文编译进 flash，经 `/ui.js` 发出（19,532 B）。`window.UIRender = {render, fromText, version:1, caps}`，`caps` 与服务端同值（128 节点 / 6 层）——上界被挡两次，因为"服务端说合法"是对它收到的文档的承诺，不是对浏览器手里这份的承诺。
+- 25 个白名单组件全部可渲染：卡片、行、列、网格(1–6 列)、标签页(点切换 `aria-selected` + `hidden`)、折叠(`<details>`，首项展开)、时间线(`<time>`)、表单、标题、文本、Markdown(段落/列表/粗体/行内码)、代码块、表格、指标、进度、徽章、按钮、滑块、输入框、多行框、下拉、复选、单选组、分段控件、日期选择。
+- 交互组件不假装 4.4 已经存在，只发 `CustomEvent`：`uir-change`(带 value)、`uir-action`(按钮)、`uir-submit`(表单)，留给页面接回 Agent。
+
+### 变更
+- `src/AiPage.cpp`、`src/AgentPage.cpp`：`md()` 里 ```ui 代码块改走 `window.UIRender.fromText(body, box)`；成功就把面板塞进这条消息，失败退回 `<pre><code>` 并补一行 `UI 没能渲染：<原因>`。两页各引用 `/ui.js` 一次。
+- `src/PortalRoutes.cpp`：新增 `/ui.js` 路由，`Content-Type: application/javascript; charset=utf-8`，复用已有的 `CACHE_PAGE_S` 与 ETag 通道（脚本来自 flash，不占堆）。
+
+### 修复（三个都是假 DOM 测试抓到的）
+- IIFE 结尾写成 `})());`——整个运行时是语法错误，页面引了也等于没引。现在 `node --check` 是验证循环的一部分。
+- 折叠与时间线从 `kids()` 返回的**元素**上读 `__uirTitle` / `__uirTime`，而标记挂在源节点上，于是每项都退化成"第 N 项"、`<time>` 从不出现；改为遍历 `arr(node.children)`，从源节点取标记。
+- `fieldIn(p, host, node)` 读不存在的 `p.control`、又忽略 `t`，`textarea` 永远拿不到 `rows`。
+
+### 实测
+- 假 DOM：`UI RENDER DOM OK 102 checks`——25 个组件各渲染一次；节点/深度超限、`v` 不为 1、缺 root、坏 JSON 都返回中文原因；模型写的 `<img src=x onerror=alert(1)>` 只产生文本节点；分段点击回 `{value:'周'}`；标签页渲染两个按钮且第一个选中。
+- 线上：`/ui.js` 200、19,532 B、`ETag "27ba39a4"`、`Cache-Control: public, max-age=2592000`，带 `If-None-Match` 复问 304 且 0 字节；`/ai` 30,796 B、`/agent` 15,667 B，各 1 次 `/ui.js` 引用；两页脚本 `node --check` 均 rc 0。
+- 尺寸：`esp32-s3-n16r8` RAM 163,208 B(49.8%) / Flash 2,108,073 B(50.3%)；`esp32-s3-napt` RAM 152,052 B(46.4%) / Flash 1,941,181 B(46.3%)。主机 16 个套件全过（`ui_core` 176 条）。
+
+### 未验证
+- 没在真实浏览器里看过一眼：证据只有假 DOM 和线上字节，没有真机截图。
+- `when` 条件渲染还没接（要等 4.3 的表达式求值器）。
+- 128 节点文档的渲染耗时没测。
+
 ## 未发布 — V2.0 Phase 4.1（Intelligent UI：先校验，再决定画不画）
 
 ### 新增

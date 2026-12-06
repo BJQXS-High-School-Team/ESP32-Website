@@ -106,6 +106,9 @@ const char kBody[] =
     "</div><div class=meta id=meta></div></footer>";
 
 const char kScript[] =
+    // The declarative-UI runtime is shared with /ai; if it fails to load, the
+    // page still works because every caller checks window.UIRender first.
+    "<script src=\"/ui.js\"></script>"
     "<script>(function(){"
     "var log=document.getElementById('log'),f=document.getElementById('f'),"
     "q=document.getElementById('q'),btn=document.getElementById('send'),"
@@ -172,8 +175,17 @@ const char kScript[] =
     "function md(text){var frag=document.createDocumentFragment();"
     "var parts=text.split(/```/);"
     "parts.forEach(function(part,i){"
-    "if(i%2===1){var pre=el('pre');"
-    "pre.appendChild(el('code',null,part.replace(/^\\w*\\n/,'')));"
+    "if(i%2===1){var fence=/^([A-Za-z0-9_-]*)\\n/.exec(part);"
+    "var lang=fence?fence[1]:'';var body=fence?part.slice(fence[0].length):part;"
+    "if(lang==='ui'&&window.UIRender){var ubox=el('div','ui-doc');"
+    "var uwhy=window.UIRender.fromText(body,ubox);"
+    "if(!uwhy){frag.appendChild(ubox);return;}"
+    "var upre=el('pre');upre.appendChild(el('code',null,body));frag.appendChild(upre);"
+    "var unote=el('div',null,'UI 没能渲染：'+uwhy);"
+    "unote.style.cssText='font-size:12px;color:#d29922;margin:2px 0 8px';"
+    "frag.appendChild(unote);return}"
+    "var pre=el('pre');"
+    "pre.appendChild(el('code',null,body));"
     "frag.appendChild(pre);return}"
     "part.split(/\\n{2,}/).forEach(function(block){"
     "if(!block.trim())return;var lines=block.split('\\n');"
