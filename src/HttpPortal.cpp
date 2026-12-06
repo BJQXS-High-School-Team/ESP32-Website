@@ -18,6 +18,7 @@
 #include "PageStore.h"
 #include "PsramString.h"
 #include "RelayGateway.h"
+#include "HarnessStore.h"
 #include "UserService.h"
 
 namespace {
@@ -830,7 +831,9 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
     // One view per client: the transcript and the live state of the session the
     // page names, so two people can hold two threads and both survive a reload.
     sendResponse(client, 200, "OK", "application/json",
-                 AgentSession::stateJson(formValue(query, "s")), "Cache-Control: no-store\r\n");
+                 HarnessStore::attachCheckpoint(AgentSession::stateJson(formValue(query, "s")),
+                                                UserService::currentUser()),
+                 "Cache-Control: no-store\r\n");
     return;
   }
   if (path == "/api/agent/reset") {

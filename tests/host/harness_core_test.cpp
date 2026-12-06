@@ -1,0 +1,335 @@
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "harness_core.h"
+
+static int gChecks = 0;
+static int gFailed = 0;
+
+static void checkEq(long got, long want, const char* what) {
+  ++gChecks;
+  if (got != want) {
+    ++gFailed;
+    std::printf("  FAIL %s: got %ld want %ld\n", what, got, want);
+  }
+}
+
+static void checkStr(const char* got, const char* want, const char* what) {
+  ++gChecks;
+  if (std::strcmp(got, want) != 0) {
+    ++gFailed;
+    std::printf("  FAIL %s: got \"%s\" want \"%s\"\n", what, got, want);
+  }
+}
+
+static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, what); }
+
+// ------------------------------------------------------------------- masks
+
+static void test_masks() {
+  checkEq(HARNESS_TOOL_COUNT, 13, "tool count");
+  checkEq(harness_mask_all(), 0x1FFF, "all thirteen bits");
+
+  const uint16_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
+  const uint16_t user = harness_default_mask(HARNESS_ROLE_USER);
+  checkEq(admin, 0x1FFF, "admin gets everything");
+  checkEq(user, 0x1FFF & ~((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                           (1u << HARNESS_TOOL_LOG_CLEAR)),
+          "user loses the three destructive tools");
+  checkEq((long)(admin & ~user), (1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                                      (1u << HARNESS_TOOL_LOG_CLEAR),
+          "the difference is exactly those three");
+
+  // Failing closed: an unknown or missing role must not be treated as admin.
+  checkEq(harness_default_mask(0), user, "role 0 is the restricted set");
+  checkEq(harness_default_mask(99), user, "an unknown role is the restricted set");
+  checkEq(harness_default_mask(-1), user, "a negative role is the restricted set");
+
+  checkTrue(harness_allowed(user, HARNESS_TOOL_FETCH_URL), "user may fetch a url");
+  checkTrue(harness_allowed(user, HARNESS_TOOL_PAGE_WRITE), "user may publish a page");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_LOG_CLEAR), "user may not clear the log");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_PAGE_REMOVE), "user may not delete a page");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_PAGE_UPLOAD), "user may not upload a page");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_LOG_CLEAR), "admin may clear the log");
+
+  // Out-of-range tools are refused on both sides of the mask.
+  checkTrue(!harness_allowed(harness_mask_all(), (harness_tool_t)HARNESS_TOOL_COUNT),
+            "bit above the table is not allowed");
+  checkTrue(!harness_allowed(harness_mask_all(), (harness_tool_t)-1), "negative tool not allowed");
+}
+
+static void test_names() {
+  checkStr(harness_tool_name(HARNESS_TOOL_DEVICE_STATUS), "device_status", "first tool name");
+  checkStr(harness_tool_name(HARNESS_TOOL_FETCH_URL), "fetch_url", "last tool name");
+  checkStr(harness_tool_name((harness_tool_t)99), "?", "out-of-range name");
+
+  // Every name round-trips, and the lookup is bounded rather than NUL-terminated.
+  for (int i = 0; i < HARNESS_TOOL_COUNT; ++i) {
+    const char* name = harness_tool_name((harness_tool_t)i);
+    checkEq(harness_tool_from_name(name, std::strlen(name)), i, "name round-trip");
+  }
+  checkEq(harness_tool_from_name("page_remov", 10), -1, "a prefix is not a match");
+  checkEq(harness_tool_from_name("page_removexyz", 13), -1, "a longer name is not a match");
+  checkEq(harness_tool_from_name("page_uploadx", 12), -1, "page_upload plus junk is not a match");
+  checkEq(harness_tool_from_name(nullptr, 5), -1, "null name");
+  checkEq(harness_tool_from_name("device_status", 0), -1, "empty name");
+
+  char buffer[200];
+  checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), 155,
+          "all names length");
+  checkStr(buffer, "device_status,capture_recent,agent_note,page_write,page_list,page_read,"
+                   "page_remove,page_upload,page_download,page_cloud_list,log_clear,web_search,"
+                   "fetch_url",
+           "all names text");
+  checkEq((long)harness_mask_names(0, buffer, sizeof(buffer)), 0, "empty mask");
+  checkStr(buffer, "", "empty mask text");
+  checkEq((long)harness_mask_names((uint16_t)(1u << HARNESS_TOOL_FETCH_URL), buffer, sizeof(buffer)),
+          9, "single name");
+
+  // A buffer too small for the next name must stop on a boundary, not mid-name.
+  char small[29];
+  const size_t used = harness_mask_names(harness_mask_all(), small, sizeof(small));
+  checkEq((long)used, 28, "clipped to whole names");
+  checkStr(small, "device_status,capture_recent", "clipped text ends on a boundary");
+  char one[14];
+  checkEq((long)harness_mask_names(harness_mask_all(), one, sizeof(one)), 13,
+          "exactly one name fits");
+  checkStr(one, "device_status", "one name and the terminator");
+  checkEq((long)harness_mask_names(harness_mask_all(), nullptr, 10), 0, "null out");
+  checkEq((long)harness_mask_names(harness_mask_all(), small, 0), 0, "no room");
+}
+
+// -------------------------------------------------------------- checkpoints
+
+static harness_checkpoint_t sample() {
+  harness_checkpoint_t cp;
+  harness_checkpoint_reset(&cp);
+  cp.used = true;
+  cp.account = 1;
+  cp.state = (uint8_t)HARNESS_RUNNING;
+  cp.step = 3;
+  cp.turns = 7;
+  cp.started_s = 1000;
+  cp.saved_s = 1042;
+  std::snprintf(cp.session, sizeof(cp.session), "%s", "ab12cd34ef56");
+  std::snprintf(cp.last_tool, sizeof(cp.last_tool), "%s", "fetch_url");
+  std::snprintf(cp.prompt, sizeof(cp.prompt), "%s", "read the docs");
+  return cp;
+}
+
+// Builds a line around a body of the form "acct|state|step|turns|started|saved|session|tool|prompt"
+// with a correct leading length, so a case can break exactly one field and
+// nothing else.
+static std::string makeLine(const std::string& body) {
+  for (int digits = 1; digits <= 7; ++digits) {
+    const int total = static_cast<int>(body.size()) + 3 + digits + 1;  // "v1|" digits "|"
+    int seen = 1;
+    int rest = total;
+    while (rest >= 10) {
+      rest /= 10;
+      ++seen;
+    }
+    if (seen == digits) {
+      char head[16];
+      std::snprintf(head, sizeof(head), "v1|%d|", total);
+      return std::string(head) + body;
+    }
+  }
+  return std::string();
+}
+
+static void test_serialize_roundtrip() {
+  harness_checkpoint_t cp = sample();
+  char line[512];
+  const size_t len = harness_checkpoint_serialize(&cp, line, sizeof(line));
+  checkTrue(len > 0, "serialize succeeds");
+  // The declared length is the whole line, so it has to agree with what was written.
+  checkStr(line, makeLine("1|1|3|7|1000|1042|ab12cd34ef56|fetch_url|read the docs").c_str(),
+           "serialized line");
+  checkEq((long)len, (long)std::strlen(line), "length excludes the terminator");
+
+  harness_checkpoint_t back;
+  char why[HARNESS_REASON_MAX];
+  checkTrue(harness_checkpoint_parse(line, len, &back, why, sizeof(why)), "parse succeeds");
+  checkTrue(back.used, "parsed is used");
+  checkEq(back.account, 1, "account survives");
+  checkEq(back.state, HARNESS_RUNNING, "state survives");
+  checkEq(back.step, 3, "step survives");
+  checkEq(back.turns, 7, "turns survive");
+  checkEq((long)back.started_s, 1000, "started survives");
+  checkEq((long)back.saved_s, 1042, "saved survives");
+  checkStr(back.session, "ab12cd34ef56", "session survives");
+  checkStr(back.last_tool, "fetch_url", "tool survives");
+  checkStr(back.prompt, "read the docs", "prompt survives");
+}
+
+static void test_prompt_edges() {
+  harness_checkpoint_t cp = sample();
+  // A '|' inside the prompt is safe because the prompt is the last field.
+  std::snprintf(cp.prompt, sizeof(cp.prompt), "%s", "a|b|c");
+  char line[512];
+  harness_checkpoint_serialize(&cp, line, sizeof(line));
+  harness_checkpoint_t back;
+  char why[HARNESS_REASON_MAX];
+  checkTrue(harness_checkpoint_parse(line, std::strlen(line), &back, why, sizeof(why)),
+            "pipe in prompt parses");
+  checkStr(back.prompt, "a|b|c", "pipe in prompt survives");
+
+  // Newlines are folded: a checkpoint is one line.
+  std::snprintf(cp.prompt, sizeof(cp.prompt), "line1\nline2");
+  harness_checkpoint_serialize(&cp, line, sizeof(line));
+  checkTrue(std::strchr(line, '\n') == nullptr, "no newline in the line");
+  checkTrue(harness_checkpoint_parse(line, std::strlen(line), &back, why, sizeof(why)),
+            "folded prompt parses");
+  checkStr(back.prompt, "line1 line2", "newline became a space");
+
+  // An empty prompt and an empty tool are legal: a run can die before it calls one.
+  std::snprintf(cp.prompt, sizeof(cp.prompt), "%s", "");
+  std::snprintf(cp.last_tool, sizeof(cp.last_tool), "%s", "");
+  harness_checkpoint_serialize(&cp, line, sizeof(line));
+  checkTrue(harness_checkpoint_parse(line, std::strlen(line), &back, why, sizeof(why)),
+            "empty fields parse");
+  checkStr(back.prompt, "", "empty prompt");
+  checkStr(back.last_tool, "", "empty tool");
+}
+
+static void test_serialize_bounds() {
+  harness_checkpoint_t cp = sample();
+  char tiny[16];
+  checkEq((long)harness_checkpoint_serialize(&cp, tiny, sizeof(tiny)), 0, "too small refused");
+  checkStr(tiny, "", "refused write leaves an empty string");
+  checkEq((long)harness_checkpoint_serialize(nullptr, tiny, sizeof(tiny)), 0, "null checkpoint");
+  char line[512];
+  checkEq((long)harness_checkpoint_serialize(&cp, nullptr, sizeof(line)), 0, "null out");
+
+  // A prompt longer than the field is clipped on the way in, not on the way out.
+  harness_checkpoint_t wide = sample();
+  std::memset(wide.prompt, 'x', sizeof(wide.prompt) - 1);
+  wide.prompt[sizeof(wide.prompt) - 1] = '\0';
+  const size_t len = harness_checkpoint_serialize(&wide, line, sizeof(line));
+  checkTrue(len > 0, "long prompt still fits the line");
+  harness_checkpoint_t back;
+  char why[HARNESS_REASON_MAX];
+  checkTrue(harness_checkpoint_parse(line, len, &back, why, sizeof(why)), "long prompt parses");
+  checkEq((long)std::strlen(back.prompt), HARNESS_PROMPT_MAX - 1, "prompt clipped at the field");
+}
+
+static void test_parse_rejects() {
+  harness_checkpoint_t back;
+  char why[HARNESS_REASON_MAX];
+
+  checkTrue(!harness_checkpoint_parse(nullptr, 4, &back, why, sizeof(why)), "null text");
+  checkTrue(!harness_checkpoint_parse("", 0, &back, why, sizeof(why)), "empty text");
+  checkStr(why, "empty", "empty reason");
+
+  checkTrue(!harness_checkpoint_parse("v2|1|1|3|7|1|2|a|b|c", 20, &back, why, sizeof(why)),
+            "version 2 refused");
+  checkStr(why, "not a v1 checkpoint", "version reason");
+  checkTrue(!harness_checkpoint_parse("garbage", 7, &back, why, sizeof(why)), "garbage refused");
+
+  // A missing field is caught by the separator check.
+  std::string line = makeLine("1|1|3|7|1000|1042|ab12cd34ef56|fetch_url");
+  checkTrue(!line.empty(), "built a line without a prompt");
+  checkTrue(!harness_checkpoint_parse(line.c_str(), line.size(), &back, why, sizeof(why)),
+            "missing prompt field");
+  checkStr(why, "malformed", "missing field reason");
+
+  // A field that is not a number: the declared length is right, so the number
+  // reader is what has to refuse it.
+  const std::string badNumber = makeLine("1|x|3|7|1|2|ab12cd34ef56|fetch_url|q");
+  checkTrue(!harness_checkpoint_parse(badNumber.c_str(), badNumber.size(), &back, why,
+                                      sizeof(why)),
+            "non-numeric state");
+  checkStr(why, "malformed", "non-numeric state reason");
+
+  // Build a well-formed line and then break exactly one thing in it.
+  const std::string good = makeLine("1|1|3|7|1000|1042|ab12cd34ef56|fetch_url|read the docs");
+  checkTrue(!good.empty(), "reference line builds");
+  checkTrue(harness_checkpoint_parse(good.c_str(), good.size(), &back, why, sizeof(why)),
+            "reference line parses");
+
+  // One byte short: the declared length no longer matches.
+  checkTrue(!harness_checkpoint_parse(good.c_str(), good.size() - 1, &back, why, sizeof(why)),
+            "a line one byte short is refused");
+  checkEq(std::strncmp(why, "length ", 7) == 0 ? 1 : 0, 1, "short line is named as a length mismatch");
+
+  // An unknown state is named in the reason so the log says which value arrived.
+  std::string badState = makeLine("1|9|3|7|1000|1042|ab12cd34ef56|fetch_url|q");
+  checkTrue(!harness_checkpoint_parse(badState.c_str(), badState.size(), &back, why, sizeof(why)),
+            "state 9 refused");
+  checkStr(why, "unknown state 9", "unknown state reason");
+
+  // A cut line is refused rather than half-read: without the length field this
+  // parsed happily and reported a shorter question than the user asked.
+  checkTrue(!harness_checkpoint_parse(good.c_str(), good.size() - 20, &back, why, sizeof(why)),
+            "a cut line is refused");
+
+  // A session id longer than the field is refused rather than truncated. The
+  // length is consistent, so only the field bound can reject this.
+  const std::string longId = makeLine("1|1|3|7|1000|1042|0123456789abcde|fetch_url|q");
+  checkTrue(!harness_checkpoint_parse(longId.c_str(), longId.size(), &back, why, sizeof(why)),
+            "over-long session refused");
+
+  // A value with a trailing newline (a store that appends one) is accepted.
+  std::string withNewline = good + "\n";
+  checkTrue(harness_checkpoint_parse(withNewline.c_str(), withNewline.size(), &back, why,
+                                     sizeof(why)),
+            "trailing newline ok");
+  checkStr(back.prompt, "read the docs", "prompt without the newline");
+
+  // Every refusal leaves the output reset rather than half-filled.
+  checkTrue(!harness_checkpoint_parse("garbage", 7, &back, why, sizeof(why)), "garbage again");
+  checkTrue(!back.used, "refusal leaves the checkpoint unused");
+  checkEq(back.step, 0, "refusal zeroes step");
+}
+
+static void test_states() {
+  checkStr(harness_state_name(HARNESS_IDLE), "idle", "idle");
+  checkStr(harness_state_name(HARNESS_RUNNING), "running", "running");
+  checkStr(harness_state_name(HARNESS_PAUSED), "paused", "paused");
+  checkStr(harness_state_name(HARNESS_DONE), "done", "done");
+  checkStr(harness_state_name(HARNESS_FAILED), "failed", "failed");
+  checkStr(harness_state_name(HARNESS_INTERRUPTED), "interrupted", "interrupted");
+  checkStr(harness_state_name((harness_state_t)99), "?", "unknown state name");
+
+  checkTrue(harness_state_is_live(HARNESS_RUNNING), "running is live");
+  checkTrue(harness_state_is_live(HARNESS_PAUSED), "paused is live");
+  checkTrue(!harness_state_is_live(HARNESS_DONE), "done is not live");
+  checkTrue(!harness_state_is_live(HARNESS_INTERRUPTED), "interrupted is not live");
+
+  // A run that was live at power-off becomes interrupted; a finished one is left
+  // alone, so the page can still say what the last run did.
+  harness_checkpoint_t cp = sample();
+  checkTrue(harness_checkpoint_adopt(&cp), "running becomes interrupted");
+  checkEq(cp.state, HARNESS_INTERRUPTED, "adopted state");
+  checkTrue(!harness_checkpoint_adopt(&cp), "adopt is idempotent");
+
+  cp.state = (uint8_t)HARNESS_PAUSED;
+  checkTrue(harness_checkpoint_adopt(&cp), "paused becomes interrupted");
+  cp.state = (uint8_t)HARNESS_DONE;
+  checkTrue(!harness_checkpoint_adopt(&cp), "done is untouched");
+  checkEq(cp.state, HARNESS_DONE, "done keeps its state");
+  cp.used = false;
+  checkTrue(!harness_checkpoint_adopt(&cp), "unused is untouched");
+  checkTrue(!harness_checkpoint_adopt(nullptr), "null checkpoint");
+}
+
+int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+  test_masks();
+  test_names();
+  test_serialize_roundtrip();
+  test_prompt_edges();
+  test_serialize_bounds();
+  test_parse_rejects();
+  test_states();
+
+  if (gFailed == 0) {
+    std::printf("PASS harness_core (%d checks)\n", gChecks);
+    return 0;
+  }
+  std::printf("FAIL harness_core (%d of %d checks failed)\n", gFailed, gChecks);
+  return 1;
+}

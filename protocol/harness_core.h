@@ -1,0 +1,139 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Phase 3.4 policy layer: which tools a run may call, and the one line of state
+// that has to survive a reboot.
+//
+// Two jobs, both of which have to be reason-able from outside the firmware:
+//
+//  1. TOOL PERMISSIONS. Until now every run got the whole catalog, so a chat
+//     turn on the /ai page and a full agent run on /agent could both delete a
+//     published page or wipe the capture log. The permission is expressed as a
+//     16-bit mask over a fixed tool table so it can be stored in a checkpoint,
+//     compared in a test, and shown in /api/status without a second encoding.
+//
+//     The default is by ROLE, not by page, because the page is the attacker's
+//     choice: a user cannot gain a tool by calling /api/agent directly instead
+//     of /ai. Destructive tools (page_write is not one - it is how the product
+//     is meant to work - but page_remove, page_upload and log_clear are) are
+//     admin-only.
+//
+//  2. CHECKPOINTS. The agent transcript lives in PSRAM and dies with the power.
+//     What is worth keeping is the shape of the run: which session, which step,
+//     what was asked, which tool was running when the lights went out. That is
+//     small enough for one LittleFS value and honest about what it cannot do -
+//     it does not resurrect a transcript, it tells the next boot what happened.
+//
+// Everything here is pure: no Arduino, no logging, no filesystem, so the host
+// tests can drive every branch.
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HARNESS_TOOL_COUNT 13
+#define HARNESS_ID_LEN 13
+#define HARNESS_PROMPT_MAX 160
+#define HARNESS_TOOL_NAME_MAX 24
+#define HARNESS_REASON_MAX 64
+
+// Tool table, in the order the catalog declares it. The bit index IS the enum
+// value, so a mask is portable across firmware versions as long as this order
+// does not change - and if it does, a stored checkpoint names its tool in text
+// as well, so an old checkpoint still reads.
+typedef enum {
+  HARNESS_TOOL_DEVICE_STATUS = 0,
+  HARNESS_TOOL_CAPTURE_RECENT = 1,
+  HARNESS_TOOL_AGENT_NOTE = 2,
+  HARNESS_TOOL_PAGE_WRITE = 3,
+  HARNESS_TOOL_PAGE_LIST = 4,
+  HARNESS_TOOL_PAGE_READ = 5,
+  HARNESS_TOOL_PAGE_REMOVE = 6,
+  HARNESS_TOOL_PAGE_UPLOAD = 7,
+  HARNESS_TOOL_PAGE_DOWNLOAD = 8,
+  HARNESS_TOOL_PAGE_CLOUD_LIST = 9,
+  HARNESS_TOOL_LOG_CLEAR = 10,
+  HARNESS_TOOL_WEB_SEARCH = 11,
+  HARNESS_TOOL_FETCH_URL = 12,
+} harness_tool_t;
+
+// Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.
+#define HARNESS_ROLE_USER 1
+#define HARNESS_ROLE_ADMIN 2
+
+// A mask of every tool. 13 bits fit; the top three stay zero so a stray bit
+// cannot mean "the fourteenth tool" in a later version.
+uint16_t harness_mask_all(void);
+
+// What a role may call. An unknown role gets the read-only set, not the full
+// one: a caller that forgets to pass a role must not end up with log_clear.
+uint16_t harness_default_mask(int role);
+
+// True when the role may call the tool at all, ignoring per-run restrictions.
+bool harness_role_allows(int role, harness_tool_t tool);
+
+// Combined check: the role mask minus whatever a single run turned off (the /ai
+// page's "联网抓取" switch is exactly a per-run fetch_url denial).
+bool harness_allowed(uint16_t mask, harness_tool_t tool);
+
+const char* harness_tool_name(harness_tool_t tool);
+// -1 when the name is not in the table. Bounded, so a name cut out of a
+// checkpoint does not have to be NUL-terminated first.
+int harness_tool_from_name(const char* name, size_t len);
+
+// Comma-separated names of the allowed tools, for the page and for /api/status.
+// Writes at most `cap` bytes including the terminator and returns the length.
+size_t harness_mask_names(uint16_t mask, char* out, size_t cap);
+
+// ---------------------------------------------------------------- checkpoint
+
+typedef enum {
+  HARNESS_IDLE = 0,      // no run has ever happened in this slot
+  HARNESS_RUNNING = 1,
+  HARNESS_PAUSED = 2,
+  HARNESS_DONE = 3,
+  HARNESS_FAILED = 4,
+  HARNESS_INTERRUPTED = 5,  // found RUNNING or PAUSED after a reboot
+} harness_state_t;
+
+typedef struct {
+  bool used;
+  uint8_t account;  // which user started it
+  uint8_t state;    // harness_state_t
+  uint8_t step;     // steps completed, saturating at 255
+  uint16_t turns;   // messages the slot had accumulated
+  uint32_t started_s;
+  uint32_t saved_s;
+  char session[HARNESS_ID_LEN];
+  char last_tool[HARNESS_TOOL_NAME_MAX];
+  char prompt[HARNESS_PROMPT_MAX];
+} harness_checkpoint_t;
+
+void harness_checkpoint_reset(harness_checkpoint_t* cp);
+// After a reboot: a run that was RUNNING or PAUSED cannot still be running,
+// because its task died with the power. Calling this once at boot is what makes
+// the page able to say "上次在第 3 步断了" instead of showing a spinner forever.
+bool harness_checkpoint_adopt(harness_checkpoint_t* cp);
+
+const char* harness_state_name(harness_state_t state);
+bool harness_state_is_live(harness_state_t state);
+
+// One line, `|` separated, with the prompt LAST so a `|` inside it is harmless:
+//   v1|<account>|<state>|<step>|<turns>|<started>|<saved>|<session>|<tool>|<prompt>
+// Returns the number of bytes written excluding the terminator, or 0 when it
+// does not fit (a truncated checkpoint is worse than none: it would report the
+// wrong step).
+size_t harness_checkpoint_serialize(const harness_checkpoint_t* cp, char* out, size_t cap);
+
+// Parses a line produced by the function above. Returns false and fills `why`
+// when the version, a field or a bound is wrong; a checkpoint from a newer
+// firmware is rejected rather than half-read.
+bool harness_checkpoint_parse(const char* text, size_t len, harness_checkpoint_t* out,
+                              char* why, size_t why_cap);
+
+#ifdef __cplusplus
+}
+#endif

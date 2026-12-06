@@ -5,7 +5,9 @@
 
 #include "AgentSession.h"
 #include "AgentTools.h"
+#include "HarnessStore.h"
 #include "ImageStore.h"
+#include "UserService.h"
 #include "AiClient.h"
 #include "AiKey.h"
 #include "AiProvider.h"
@@ -14,6 +16,7 @@
 #include "PortalPages.h"
 #include "PsramJson.h"
 #include "PsramString.h"
+#include "harness_core.h"
 
 namespace AgentLoop {
 namespace {
@@ -490,6 +493,18 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // Everyone on the hotspot sees the same run, and a reload of /agent comes back
   // to the same transcript, because the board keeps it (see AgentSession).
   ctx.share = !fetchOnly && ctx.id.length() > 0;
+  // Phase 3.4: who is running decides what it may touch. The account is read
+  // once here, from the task body that already authenticated the cookie, and
+  // installed on the dispatcher for the whole run - so a tool call cannot pick a
+  // different identity than the request that started it.
+  const int runUser = UserService::currentUser();
+  if (runUser >= 0) {
+    const auth_role_t role = UserService::role(runUser);
+    AgentTools::setAllowMask(harness_default_mask(static_cast<int>(role)));
+  } else {
+    AgentTools::setAllowMask(harness_default_mask(HARNESS_ROLE_USER));
+  }
+  HarnessStore::noteStart(runUser, ctx.id, prompt);
   if (ctx.share) AgentSession::startRun(ctx.id, prompt);
 
   // system + user, then every assistant/tool turn is appended verbatim. This
@@ -498,6 +513,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   if (!messages.reserve(8192)) {
     emit(ctx, sink, "err", "PSRAM 分配失败，没法开始这一轮");
     emit(ctx, sink, "end", "");
+    HarnessStore::noteEnd(runUser, false);
     return false;
   }
   messages += F("{\"role\":\"system\",\"content\":\"");
@@ -532,6 +548,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     if (!ImageStore::appendDataUrl(messages)) {
       emit(ctx, sink, "err", "图片太大，base64 塞不进内存");
       emit(ctx, sink, "end", "");
+      HarnessStore::noteEnd(runUser, false);
       return false;
     }
     messages += F("\"}}]}");
@@ -555,6 +572,9 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 
   for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
     if (ctx.share) AgentSession::noteStep(ctx.id, step);
+    // Written before the step runs, not after: a checkpoint that only records
+    // steps that finished cannot answer "where did it die".
+    HarnessStore::noteStep(runUser, step, nullptr);
     if (ctx.stop || ctx.clientGone || !sink.alive()) {
       Serial.println("[agent] stopped by the browser");
       break;
@@ -703,6 +723,9 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         lastSig = sig;
         haveSig = true;
         const uint32_t toolStarted = millis();
+        // The checkpoint names the tool BEFORE it runs, so a reboot during a
+        // fetch_url says which fetch, not just which step.
+        HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
         AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
                         calls[i].args.length(), result);
         Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums\n", calls[i].name.c_str(),
@@ -765,6 +788,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
                 static_cast<unsigned>(Psram::freeBytes()), maxSteps);
   if (ctx.share) AgentSession::endRun(ctx.id, true);
+  HarnessStore::noteEnd(runUser, true);
   unregisterRun(&ctx);
   emit(ctx, sink, "end", "");
   return true;

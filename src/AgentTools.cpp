@@ -13,12 +13,17 @@
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
+#include "harness_core.h"
 
 namespace AgentTools {
 namespace {
 
 CaptureLog* gLog = nullptr;
 NetManager* gNet = nullptr;
+// 0xFFFF means "no policy installed", which is what the tools' own unit tests
+// and any caller that has not thought about accounts should get: refusing every
+// tool whenever nobody set a mask would break them silently.
+uint16_t gAllowMask = 0xFFFFu;
 
 // One entry per callable tool. The schema text is spliced into the catalog
 // verbatim, so the model sees exactly what the dispatcher enforces.
@@ -83,6 +88,12 @@ int argInt(const char* args, size_t len, const char* quotedKey, int fallback) {
 }
 
 bool argBool(const char* args, size_t len, const char* quotedKey) {
+  // A JSON boolean is the shape the schema asks for, so it is tried first; the
+  // string form stays because some models quote it anyway. Without the first
+  // branch `{"confirm": true}` read as false and log_clear reported "pass
+  // confirm=true to wipe the log" for a request that had done exactly that.
+  bool flag = false;
+  if (PsramJson::boolValue(args, len, quotedKey, flag)) return flag;
   PsramString text;
   argText(args, len, quotedKey, text);
   return text.startsWith("true") || text.startsWith("1");
@@ -850,6 +861,22 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
   out.clear();
   out.reserve(4096);
 
+  // The permission check is the FIRST thing in this dispatcher, before the name
+  // is even compared: a tool the run may not use must be refused by the same
+  // code path that would have run it, or a future tool added to the table would
+  // arrive with no check at all.
+  if (gAllowMask != 0xFFFFu) {
+    const int index = harness_tool_from_name(name, nameLen);
+    if (index >= 0 && !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) {
+      out += F("{\"error\":\"tool not permitted for this account");
+      out += F("\",\"tool\":\"");
+      out.append(name, nameLen);
+      out += F("\"}");
+      clampToolResult(out);
+      return;
+    }
+  }
+
   if (nameIs(name, nameLen, "device_status")) {
     toolStatus(out);
   } else if (nameIs(name, nameLen, "capture_recent")) {
@@ -1003,6 +1030,10 @@ String run(const String& name, const String& args) {
   run(name.c_str(), name.length(), args.c_str(), args.length(), out);
   return out.toString();
 }
+
+void setAllowMask(uint16_t mask) { gAllowMask = mask; }
+
+uint16_t allowMask() { return gAllowMask; }
 
 String names() {
   String out;

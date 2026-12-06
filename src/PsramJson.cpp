@@ -168,6 +168,35 @@ bool numberValue(const char* json, size_t len, const char* quotedKey, long& out)
   return true;
 }
 
+bool boolValue(const char* json, size_t len, const char* quotedKey, bool& out) {
+  size_t at = 0;
+  if (!valueStart(json, len, quotedKey, at)) return false;
+  // Quoted or bare both appear in the wild; skip the opening quote and any
+  // whitespace so `"confirm": true` and `"confirm": "true"` read the same.
+  if (json[at] == '"') {
+    ++at;
+    while (at < len && isWs(json[at])) ++at;
+  }
+  const size_t rest = len - at;
+  if (rest >= 4 && strncmp(json + at, "true", 4) == 0) {
+    out = true;
+    return true;
+  }
+  if (rest >= 5 && strncmp(json + at, "false", 5) == 0) {
+    out = false;
+    return true;
+  }
+  if (rest >= 1 && json[at] == '1') {
+    out = true;
+    return true;
+  }
+  if (rest >= 1 && json[at] == '0') {
+    out = false;
+    return true;
+  }
+  return false;
+}
+
 bool escapeAppend(PsramString& out, const char* text, size_t len) {
   if (text == nullptr) return true;
   for (size_t i = 0; i < len; ++i) {

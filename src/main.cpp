@@ -20,6 +20,7 @@
 #include "Ota.h"
 #include "PageStore.h"
 #include "SessionStore.h"
+#include "HarnessStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -214,6 +215,12 @@ void setup() {
   // Conversations belong to an account, so this only creates the lock: which
   // index to load depends on who logs in, and at boot nobody has.
   SessionStore::begin(&gLog);
+  // Phase 3.4: the agent checkpoint. Reading the files here, before any account
+  // has logged in, is what lets the first page load say "上次运行在第 3 步断了"
+  // instead of showing a spinner for a task that no longer exists.
+  if (!HarnessStore::begin(&gLog)) {
+    Serial.println("[harness] no filesystem - checkpoints stay in RAM");
+  }
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

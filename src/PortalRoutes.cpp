@@ -39,6 +39,7 @@
 #include "LoginPage.h"
 #include "MonitorPage.h"
 #include "SystemMonitor.h"
+#include "HarnessStore.h"
 #include "SessionStore.h"
 #include "UserService.h"
 #include "WebProxy.h"
@@ -856,7 +857,10 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/api/agent/state") {
     // Served before routing on the HTTP portal; this copy keeps the TLS side
     // consistent, so a page opened over https can still read the transcript.
-    out.body = AgentSession::stateJson(formValue(query, "s"));
+    // Phase 3.4: the checkpoint rides along with the transcript instead of in a
+    // second request the page would have to keep in step.
+    out.body = HarnessStore::attachCheckpoint(AgentSession::stateJson(formValue(query, "s")),
+                                              UserService::currentUser());
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;

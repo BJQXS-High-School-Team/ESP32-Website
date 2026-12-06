@@ -26,6 +26,12 @@ bool stringValue(const char* json, size_t len, const char* quotedKey, PsramStrin
 // "integer" while some of them quote it anyway.
 bool numberValue(const char* json, size_t len, const char* quotedKey, long& out);
 
+// Boolean value that follows `quotedKey`. Accepts a bare `true`/`false`, the
+// quoted form `"true"`, and 1/0: the tool schemas say "boolean" but a model that
+// writes `"confirm": true` and one that writes `"confirm": "true"` are both
+// answering the question, and only one of them used to be understood.
+bool boolValue(const char* json, size_t len, const char* quotedKey, bool& out);
+
 // True when `quotedKey` exists as a key (not as a prefix of a longer name).
 bool hasKey(const char* json, size_t len, const char* quotedKey);
 

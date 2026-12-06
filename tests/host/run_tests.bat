@@ -16,6 +16,7 @@ rem   tests\host\run_tests.bat stats      only the HTTP timing window test
 rem   tests\host\run_tests.bat mon        only the system monitor ring test
 rem   tests\host\run_tests.bat auth       only the users/roles/quota test
 rem   tests\host\run_tests.bat prov       only the provider policy test
+rem   tests\host\run_tests.bat harn      only the agent policy / checkpoint test
 rem   tests\host\run_tests.bat sess       only the conversation index test
 rem
 rem The build products land in tests\host\ and are gitignored.
@@ -58,11 +59,13 @@ set MOND=monitor_core_test
 set AUTD=auth_core_test
 set DO_PROV=1
 set PROVD=provider_core_test
+set DO_HARN=1
 set DO_SESS=1
+set HARN=harness_core_test
 set SESD=session_core_test
 set SRC=%~dp0
 
-if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
+if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
 if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
 if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
 if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
@@ -74,6 +77,7 @@ if /i "%ONLY%"=="mon" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LI
 if /i "%ONLY%"=="stats" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
 if /i "%ONLY%"=="auth" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_PROV=0& set DO_SESS=0
 if /i "%ONLY%"=="prov" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_SESS=0
+if /i "%ONLY%"=="harn" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_PARSE=0& set DO_HARN=1
 if /i "%ONLY%"=="sess" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0
 
 if %DO_CODEC%==1 goto codec
@@ -242,6 +246,19 @@ if errorlevel 1 (set FAILED=1& goto after_sess)
 if errorlevel 1 set FAILED=1
 
 :after_sess
+:harn
+if %DO_HARN%==0 goto after_harn
+set /a RAN+=1
+echo [harn] building
+g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
+    tests/host/harness_core_test.cpp protocol/harness_core.c ^
+    -o tests/host/harness_core_test.exe
+if errorlevel 1 (set FAILED=1& goto after_harn)
+"%SRC%harness_core_test.exe"
+if errorlevel 1 set FAILED=1
+
+:after_harn
+
 if %DO_PARSE%==1 goto parse
 
 goto summary

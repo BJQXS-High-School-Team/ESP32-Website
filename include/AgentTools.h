@@ -31,6 +31,15 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
 // Same thing for the callers that already have Arduino Strings (tests, tools).
 String run(const String& name, const String& args);
 
+// Phase 3.4: which tools a run may call. `run()` refuses a tool that is outside
+// the mask before it dispatches, so a new tool added to the table is covered by
+// the same check without a second edit. The default is 0xFFFF ("no policy"),
+// which is what an unauthenticated tool test expects; every real run installs a
+// role-dependent mask (see AgentLoop), because the page is the caller's choice
+// and the account is not.
+void setAllowMask(uint16_t mask);
+uint16_t allowMask();
+
 String names();
 
 }  // namespace AgentTools
