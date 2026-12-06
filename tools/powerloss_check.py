@@ -98,7 +98,9 @@ def main():
     parser.add_argument('--com', default='COM8')
     parser.add_argument('--user', default='admin')
     parser.add_argument('--pass', dest='password', default='iflytek2026')
-    parser.add_argument('--rounds', type=int, default=6)
+    parser.add_argument('--rounds', type=int, default=8)
+    parser.add_argument('--delays', default='',
+                        help='comma separated seconds, overrides the built-in spread')
     args = parser.parse_args()
 
     opener = new_session()
@@ -119,7 +121,14 @@ def main():
     baseline = time.time() - started
     print('baseline write: %d in %.2f s (%s)' % (status, baseline, raw[:80].decode('utf-8', 'replace')))
 
-    delays = [0.02, 0.05, 0.08, 0.12, 0.18, 0.26][: args.rounds]
+    # Spread across the baseline write instead of all landing before the
+    # rename: an experiment that can only produce one answer is not measuring
+    # anything.
+    if args.delays:
+        delays = [float(part) for part in args.delays.split(",") if part.strip()]
+    else:
+        delays = [0.02, 0.08, 0.18, 0.30, 0.45, 0.60, 0.80, 1.00]
+    delays = delays[: args.rounds]
     outcomes = []
     for index, delay in enumerate(delays, start=1):
         before = current
@@ -150,7 +159,13 @@ def main():
             outcomes.append('no-login')
             continue
 
-        text, preview = read_file(opener)
+        text, preview = None, b""
+        for attempt in range(12):
+            text, preview = read_file(opener)
+            if text is not None or b"need_login" not in preview:
+                break
+            time.sleep(2)
+            login(opener, args.user, args.password)
         if text == before:
             verdict = 'old'
         elif text == after:

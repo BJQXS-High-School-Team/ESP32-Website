@@ -529,6 +529,21 @@ long jsonNumber(const String& body, const char* key, long fallback) {
   return negative ? -value : value;
 }
 
+// The project is called `name` in this file and `project` in the agent tools and
+// in the workspace routes. Reading only one of them means a caller that guessed wrong
+// gets "没有这个项目" about a project that is right there.
+String projectValue(const String& body) {
+  String value = bodyValue(body, "name");
+  if (value.length() == 0) value = bodyValue(body, "project");
+  return value;
+}
+
+String projectFromQuery(const String& query) {
+  String value = formValue(query, "name");
+  if (value.length() == 0) value = formValue(query, "project");
+  return value;
+}
+
 String bodyValue(const String& body, const char* key) {
   String value = jsonField(body, key);
   if (value.length() == 0) value = formValue(body, key);
@@ -1635,7 +1650,12 @@ void resolve(const String& method, const String& path, const String& query, cons
         return;
       }
       if (post) {
-        const int index = WorkspaceStore::create(bodyValue(body, "name"), bodyValue(body, "title"),
+        // `name` is the field every caller here uses, but the agent tools and the
+        // file route call the same thing `project`; accepting both is cheaper than
+        // making people read the source to find out which one this route picked.
+        String wanted = bodyValue(body, "name");
+        if (wanted.length() == 0) wanted = bodyValue(body, "project");
+        const int index = WorkspaceStore::create(wanted, bodyValue(body, "title"),
                                                  bodyValue(body, "root"), why, sizeof(why));
         if (index < 0) {
           out.code = 400;
@@ -1648,7 +1668,7 @@ void resolve(const String& method, const String& path, const String& query, cons
         return;
       }
       if (del) {
-        const int index = WorkspaceStore::findProject(formValue(query, "name"));
+        const int index = WorkspaceStore::findProject(projectFromQuery(query));
         if (index < 0) {
           out.code = 400;
           out.reason = "Bad Request";
@@ -1671,7 +1691,7 @@ void resolve(const String& method, const String& path, const String& query, cons
     }
 
     if (path == "/api/workspace/files") {
-      const int index = WorkspaceStore::findProject(formValue(query, "name"));
+      const int index = WorkspaceStore::findProject(projectFromQuery(query));
       String json;
       if (index < 0 || !WorkspaceStore::listFiles(index, &json, why, sizeof(why))) {
         out.code = 400;
@@ -1689,7 +1709,7 @@ void resolve(const String& method, const String& path, const String& query, cons
       // GET and DELETE address it in the query, where a URL can name it.
       // 项目在 body 里叫 name（和 /api/workspace 一致），Agent 工具里叫 project；
       // 两种都收，不然只有读过源码的人知道该传哪个。
-      const String name = put ? pickValue(body, "name", "project") : formValue(query, "name");
+      const String name = put ? projectValue(body) : projectFromQuery(query);
       const String filePath = put ? pickValue(body, "path", "file") : formValue(query, "path");
       const int index = WorkspaceStore::findProject(name);
       if (index < 0) {

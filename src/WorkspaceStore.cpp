@@ -109,6 +109,8 @@ String quoted(const char* text, size_t len) {
   return out;
 }
 
+size_t sweepOrphanBlobsLocked();  // 定义在下面，loadIndexLocked 里要用
+
 bool loadIndexLocked() {
   if (gLoaded) return true;
   if (!gReady) return false;
@@ -134,6 +136,10 @@ bool loadIndexLocked() {
   free(buf);
   if (!ok) ws_init(&gState);
   gLoaded = true;
+  // 索引刚读到内存，正是清孤儿的时候（见 sweepOrphanBlobsLocked 的注释）。
+  const size_t swept = sweepOrphanBlobsLocked();
+  if (swept > 0) logLine("swept %u orphaned blob(s) left by an interrupted write",
+                        static_cast<unsigned>(swept));
   return ok;
 }
 
@@ -170,6 +176,51 @@ void dropBlobIfUnusedLocked(uint32_t hash, const ws_project_t* skip, int skipFil
   char name[kNameMax];
   blobName(hash, name, sizeof(name));
   StorageService::instance().erase(name);
+}
+
+// 断电会留下"正文写完了、索引没来得及指它"的孤儿（这是顺序修复的代价：宁可留垃圾，
+// 也不留悬空的指针）。启动时清一次。只在没有任何项目带版本时才动手：发布清单 wsm 也
+// 指着正文，而清单里有什么得先读出来才知道。
+size_t sweepOrphanBlobsLocked() {
+  for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
+    if (!gState.items[p].used) continue;
+    for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+      if (gState.items[p].versions[v].used) return 0;
+    }
+  }
+  constexpr size_t kListingCap = 8 * 1024;
+  char* listing = static_cast<char*>(malloc(kListingCap));
+  if (listing == nullptr) return 0;
+  size_t listed = 0;
+  size_t erased = 0;
+  if (StorageService::instance().list(listing, kListingCap, &listed) == STORAGE_OK) {
+    size_t pos = 0;
+    while (pos < listed) {
+      const char* nl_at = static_cast<const char*>(memchr(listing + pos, '\n', listed - pos));
+      const size_t len = nl_at == nullptr ? listed - pos : static_cast<size_t>(nl_at - (listing + pos));
+      // 正文 blob 的名字就是 wsb + 8 位十六进制，别的名字一概不碰。
+      if (len == 11 && memcmp(listing + pos, "wsb", 3) == 0) {
+        uint32_t hash = 0;
+        bool looked = true;
+        for (size_t i = 3; i < 11; ++i) {
+          const char c = listing[pos + i];
+          int digit = -1;
+          if (c >= '0' && c <= '9') digit = c - '0';
+          else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+          else { looked = false; break; }
+          hash = (hash << 4) | static_cast<uint32_t>(digit);
+        }
+        if (looked && hash != 0 && !hashStillUsedLocked(hash, nullptr, -1)) {
+          char name[kNameMax];
+          blobName(hash, name, sizeof(name));
+          if (StorageService::instance().erase(name) == STORAGE_OK) ++erased;
+        }
+      }
+      pos = nl_at == nullptr ? listed : pos + len + 1;
+    }
+  }
+  free(listing);
+  return erased;
 }
 
 }  // namespace
@@ -237,10 +288,10 @@ bool remove(int index, char* why, size_t whyCap) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
+  saveIndexLocked();
   for (int f = 0; f < WS_MAX_FILES; ++f) {
     if (hashes[f] != 0) dropBlobIfUnusedLocked(hashes[f], nullptr, -1);
   }
-  saveIndexLocked();
   return true;
 }
 
@@ -496,12 +547,15 @@ bool writeFile(int index, const String& path, const char* data, size_t len, bool
     dropBlobIfUnusedLocked(hash, nullptr, -1);
     return false;
   }
+  if (changed != nullptr) *changed = didChange;
+  // 先落盘索引，再回收旧正文：顺序反过来时，断电会留下"索引还指着刚被删掉的
+  // 正文"，于是这个文件永久返回"正文丢了（索引还在）"。反过来的坏结果只是一块
+  // 没人指着的数据——那是垃圾，不是坏数据。（tools/powerloss_check.py 实测出来的）
+  saveIndexLocked();
   if (didChange && oldHash != 0 && oldHash != hash && !projectHasVersions(proj)) {
     const int nowAt = ws_file_find(proj, path.c_str(), path.length());
     dropBlobIfUnusedLocked(oldHash, proj, nowAt);
   }
-  if (changed != nullptr) *changed = didChange;
-  saveIndexLocked();
   return true;
 }
 
@@ -525,8 +579,9 @@ bool removeFile(int index, const String& path, char* why, size_t whyCap) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  dropBlobIfUnusedLocked(hash, proj, fi);
+  // 同上：索引先落盘，正文后回收。
   saveIndexLocked();
+  dropBlobIfUnusedLocked(hash, proj, fi);
   return true;
 }
 
