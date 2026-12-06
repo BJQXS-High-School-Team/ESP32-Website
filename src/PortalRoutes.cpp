@@ -2151,8 +2151,60 @@ void resolve(const String& method, const String& path, const String& query, cons
       return;
     }
 
+    // 云端有哪几份包。原样转发服务器的 JSON：这一份只有人要看，机器用的是
+    // 下面的 restore。
+    if (path == "/api/cloud/backups" && method.equalsIgnoreCase("GET")) {
+      char why[96] = {0};
+      String list;
+      if (!CloudSync::listBackups(&list, why, sizeof(why))) {
+        out.code = 502;
+        out.body = F("{\"ok\":false,\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"}");
+        return;
+      }
+      out.body = list;
+      return;
+    }
+
+    // 把云端某一份取回来落地。dry=1 只报数：恢复会覆盖整块板子的数据，先看一眼
+    // 要比先动手便宜。
+    if (path == "/api/cloud/restore" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      const String idText = formValue(query, "id");
+      const int backupId = idText.toInt();
+      const bool dryRun = formValue(query, "dry") == "1";
+      char why[128] = {0};
+      CloudSync::Restore result;
+      const bool ok = CloudSync::restore(backupId, dryRun, &result, why, sizeof(why));
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"id\":");
+      out.body += String(backupId);
+      out.body += F(",\"dryRun\":");
+      out.body += dryRun ? F("true") : F("false");
+      out.body += F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(result.bytes));
+      out.body += F(",\"added\":");
+      out.body += String(result.added);
+      out.body += F(",\"overwritten\":");
+      out.body += String(result.overwritten);
+      out.body += F(",\"skipped\":");
+      out.body += String(result.skipped);
+      out.body += F(",\"refused\":");
+      out.body += String(result.refused);
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
     out.code = 405;
-    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup\"}");
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]\"}");
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {

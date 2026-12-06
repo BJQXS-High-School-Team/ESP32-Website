@@ -90,6 +90,8 @@
 | `/api/cloud` | GET | 云客户端状态：`configured`、上次结果、计数器 |
 | `/api/cloud/sync` | POST/PUT | 跑一轮同步（push/pull/墓碑/冲突计数） |
 | `/api/cloud/backup` | POST/PUT | 把当前备份推到云端，回 `backupId` |
+| `/api/cloud/backups` | GET | 云端有哪几份包（服务器原样的 JSON：`id`/`label`/`bytes`/`created`） |
+| `/api/cloud/restore` | POST/PUT | `?id=N[&dry=1]`：把云端某一份取回来落地；先整包校验，任何一条不对整体拒绝（`dry=1` 只报数） |
 
 ### 工作流与应用管理
 

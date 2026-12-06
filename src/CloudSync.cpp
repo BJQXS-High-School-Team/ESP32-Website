@@ -418,6 +418,103 @@ bool pushBackup(char* why, size_t whyCap, size_t* bytes, int* backupId) {
   return true;
 }
 
+bool listBackups(String* json, char* why, size_t whyCap) {
+  if (json != nullptr) *json = "";
+  if (!Cloud::apiConfigured()) {
+    setWhy(why, whyCap, "没配设备令牌");
+    return false;
+  }
+  PsramString reply;
+  int status = 0;
+  String err;
+  if (!Cloud::apiGet(String(F("/api/v1/backups")), reply, status, err)) {
+    setWhy(why, whyCap, err.c_str());
+    return false;
+  }
+  if (status != 200) {
+    char msg[80];
+    snprintf(msg, sizeof(msg), "云端列备份回了 %d", status);
+    setWhy(why, whyCap, msg);
+    return false;
+  }
+  // 服务器给的已经是人要看的东西，不再拆开重拼：多一层解析就多一层和云端
+  // 字段名对不上的机会，而这一份只有页面在看。
+  if (json != nullptr) *json = String(reply.c_str(), reply.length());
+  return true;
+}
+
+bool restore(int backupId, bool dryRun, Restore* out, char* why, size_t whyCap) {
+  if (out != nullptr) *out = Restore();
+  if (!Cloud::apiConfigured()) {
+    setWhy(why, whyCap, "没配设备令牌");
+    return false;
+  }
+  if (!BackupStore::ready()) {
+    setWhy(why, whyCap, "备份没起来（没有文件系统？）");
+    return false;
+  }
+  if (backupId <= 0) {
+    setWhy(why, whyCap, "要带上 id：GET /api/cloud/backups 里每一份都有编号");
+    return false;
+  }
+  char path[48];
+  snprintf(path, sizeof(path), "/api/v1/backups/%d", backupId);
+  PsramString pkg;
+  int status = 0;
+  String err;
+  if (!Cloud::apiGet(String(path), pkg, status, err)) {
+    setWhy(why, whyCap, err.c_str());
+    return false;
+  }
+  if (status == 404) {
+    setWhy(why, whyCap, "云端没有这一份（编号不对，或者已经被清掉了）");
+    return false;
+  }
+  if (status != 200) {
+    char msg[80];
+    snprintf(msg, sizeof(msg), "云端取备份回了 %d", status);
+    setWhy(why, whyCap, msg);
+    return false;
+  }
+  if (pkg.length() == 0) {
+    setWhy(why, whyCap, "云端这一份是空的");
+    return false;
+  }
+  // 和页面上传走同一条通道：整包先进 RAM，`bk_parse` 校验通过才开始写 flash。
+  // 这条规矩不是洁癖——半途发现包不完整时，盘上不能有任何一条已经写下去了。
+  BackupStore::uploadCancel();
+  size_t filled = 0;
+  const size_t total = pkg.length();
+  if (!BackupStore::uploadAppend(pkg.data(), total, 0, &filled, why, whyCap)) {
+    BackupStore::uploadCancel();
+    if (why == nullptr || why[0] == '\0') setWhy(why, whyCap, "包没能进内存");
+    return false;
+  }
+  size_t added = 0;
+  size_t overwritten = 0;
+  size_t skipped = 0;
+  size_t refused = 0;
+  const bool applied =
+      BackupStore::apply(dryRun, &added, &overwritten, &skipped, &refused, why, whyCap);
+  BackupStore::uploadCancel();
+  if (out != nullptr) {
+    out->bytes = total;
+    out->added = static_cast<int>(added);
+    out->overwritten = static_cast<int>(overwritten);
+    out->skipped = static_cast<int>(skipped);
+    out->refused = static_cast<int>(refused);
+    out->dryRun = dryRun;
+  }
+  if (!applied) {
+    if (why == nullptr || why[0] == '\0') setWhy(why, whyCap, "这份包被整体拒绝了");
+    return false;
+  }
+  logLine("restore from cloud id %d: %u bytes, +%u ~%u =%u !%u%s", backupId, (unsigned)total,
+          (unsigned)added, (unsigned)overwritten, (unsigned)skipped, (unsigned)refused,
+          dryRun ? " (dry run)" : "");
+  return true;
+}
+
 String statusJson() {
   String json;
   json.reserve(320);

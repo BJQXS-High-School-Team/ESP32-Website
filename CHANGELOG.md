@@ -3,6 +3,37 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.8c（推上去的包，现在能取回来）
+
+6.8 留了一条 ❌：备份能推到云端，却没有办法从云端拿回来。服务器早就有
+`GET /api/v1/backups/<id>`，板子侧没有对应路由——一份只能上不能下的备份，在真正需要它的
+那天（板子被刷了、换了一块、数据被误删）等于不存在。
+
+- **`GET /api/cloud/backups`**：云端有哪几份，原样转发服务器的 JSON（`id`/`label`/`bytes`/
+  `created`/`sha256`）。不在板上再解析一遍——多一层解析就多一层和云端字段名对不上的机会，
+  而这一份只有人要看。
+- **`POST /api/cloud/restore?id=N[&dry=1]`**：把某一份取回来落地。走的**和页面上传同一条通道**：
+  整包先进 RAM、`bk_parse` 校验通过才开始写 flash，任何一条不对就整体拒绝——"尽量恢复"不是恢复，
+  是一半旧一半新。`dry=1` 只报数（`added`/`overwritten`/`skipped`/`refused`）。
+- **`apply()` 只写不删**，所以恢复不会清掉备份之后新建的对象；恢复是"写回包里的那一份"，
+  不做三方合并。
+- **实现**：`include/CloudSync.h` 加 `struct Restore {bytes, added, overwritten, skipped, refused, dryRun}`
+  与 `listBackups()` / `restore()`；`src/CloudSync.cpp` 里 `apiGet` → `BackupStore::uploadAppend`
+  → `BackupStore::apply` → `uploadCancel`，失败路径把 `why` 留成人话（`云端没有这一份（编号不对，
+  或者已经被清掉了）`、`云端这一份是空的`、`要带上 id：GET /api/cloud/backups 里每一份都有编号`）。
+- **实测**（`tools/cloud_restore_check.py`，14 项全 PASS）：云端 5 份（`id 9/8/7/6/5`，
+  9,957 … 9,082 B）；`dry=1` → `{bytes:9957, added:0, overwritten:0, skipped:77, refused:0}`
+  （板子和包里本来就一致）；真恢复 → 200 且 `refused:0`；`id=999999` → 502 + `云端没有这一份`；
+  `id=0` → 502 + `要带上 id`；恢复之后 `/api/backup` 仍然 `ready:true`。
+- **顺手抓到一个"监视器把操作者踢下线"的坑**：`tools/stability.py` 一直用 `admin` 每 60 s 登录一次，
+  而板子**一个账号只保留一个会话**（新登录踢掉旧的）——于是它每 60 s 就把正在用浏览器/脚本的人踢出去，
+  我第一次跑恢复检查时七项 401 全是这个原因，不是固件。采样器改成默认 `bob`（普通账号，
+  `/api/status` 对它一样是 200），并把这个理由写进了脚本注释。**一个每分钟登录一次的监视器，
+  应该用自己那个账号。**
+- **❌** 恢复没有页面入口（现在只有 API 与 curl，`/backup` 页还没有"从云端恢复"那张卡）；
+  恢复不做三方合并，也不删除多出来的对象；没有校验"恢复之后同步表还准不准"（`apply()` 之后会
+  `WorkspaceStore::reload()` 等三个 reload，但 `SyncStore` 的表要等下一轮扫描才对上）。
+
 ## 未发布 — V2.0 Phase 1.4b（SDIO 数据面：function 1 从来没被使能）
 
 一天里三次尝试之后，数据面不通的原因不是接线、不是时钟、也不是 C5 侧的顺序，而是**主机从来没把

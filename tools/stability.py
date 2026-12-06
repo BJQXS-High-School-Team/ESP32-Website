@@ -27,8 +27,11 @@ def board_call(opener, url, body=None, timeout=25):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--board', default='192.168.1.53')
-    ap.add_argument('--user', default='admin')
-    ap.add_argument('--pass', dest='password', default='iflytek2026')
+    # bob, not admin, and that is on purpose: the board keeps one session per account,
+    # so a monitor that logs in every minute as admin kicks the operator out of their
+    # own browser tab every minute. /api/status answers a plain user just fine.
+    ap.add_argument('--user', default='bob')
+    ap.add_argument('--pass', dest='password', default='bob123456')
     ap.add_argument('--minutes', type=float, default=30.0)
     ap.add_argument('--interval', type=float, default=30.0)
     ap.add_argument('--out', default='tools/stability.csv')
