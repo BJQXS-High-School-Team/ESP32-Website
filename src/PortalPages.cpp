@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "Config.h"
+#include "UserService.h"
 
 namespace {
 
@@ -122,6 +123,14 @@ String navHtml(int active) {
   }
   // Sign out is a link, not a form: it is a GET that clears the cookie and
   // redirects, so it works from a bookmark and from a phone with no JS.
+  // Accounts sits beside it because it is about the person, not about the
+  // device, and it only appears for an admin — the portal would refuse the URL
+  // anyway, but a link that always 403s is a link that teaches nothing.
+  if (UserService::role(UserService::currentUser()) == AUTH_ROLE_ADMIN) {
+    out += F("<a href=\"");
+    out += SITE_ORIGIN;
+    out += F("/accounts\">账号 <small>成员与审计</small></a>");
+  }
   out += F("<a href=\"");
   out += SITE_ORIGIN;
   out += F("/api/logout\">账号 <small>退出</small></a>");

@@ -252,7 +252,9 @@ bool adminOnlyPath(const String& path) {
          path == "/api/aikey" || path == "/api/wipe" || path == "/api/clear" ||
          path == "/api/ota" || path == "/api/ota/pull" || path == "/api/wifi" ||
          path == "/api/wifi/forget" || path == "/api/ap" || path == "/api/scan" ||
-         path.startsWith("/api/users") || path.startsWith("/api/audit");
+         // Accounts are the one thing an admin manages ABOUT other people, so
+         // the page, the user table and the audit tail all belong here.
+         path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit");
 }
 
 

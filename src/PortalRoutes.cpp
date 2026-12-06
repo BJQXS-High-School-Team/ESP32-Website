@@ -34,6 +34,7 @@
 // /api/status reports the portal's own request timings; the portal instance is
 // private to main.cpp, so it is reached through HttpPortal::active().
 #include "HttpPortal.h"
+#include "AccountsPage.h"
 #include "LoginPage.h"
 #include "MonitorPage.h"
 #include "SystemMonitor.h"
@@ -1060,7 +1061,13 @@ void resolve(const String& method, const String& path, const String& query, cons
     const String pass = jsonField(body, "pass");
     const bool admin = body.indexOf("\"admin\":true") >= 0;
     char why[AUTH_AUDIT_TEXT] = {};
-    if (!UserService::addUser(name, pass, admin, why, sizeof(why))) {
+    // Two writes on one endpoint: creating an account and changing a password
+    // are both "POST a user with a password", and a separate path would only
+    // duplicate the body parse and the error mapping.
+    const bool changePassword = jsonField(body, "action") == "pass";
+    const bool done = changePassword ? UserService::setPassword(name, pass, why, sizeof(why))
+                                     : UserService::addUser(name, pass, admin, why, sizeof(why));
+    if (!done) {
       out.code = 400;
       out.reason = "Bad Request";
       setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
@@ -1070,6 +1077,11 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
 
+  if (path == "/accounts" || path == "/accounts/") {
+    out.body = AccountsPage::html(apIp, UserService::nameOf(UserService::currentUser()));
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
   if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
     return;
