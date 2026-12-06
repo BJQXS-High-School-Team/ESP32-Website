@@ -23,6 +23,14 @@
 
 - 九个页面塞满 slot、以及单页接近 48 KB 上限时的恢复行为仍未在真板子上跑过。
 
+## 未发布 — 实测：keep-alive 真的在复用
+
+### 实测
+
+- 一条 TCP 连接连发两次 `GET /api/status`：`/api/status.http` 从 `{"conns":10,"requests":10,"reused":0}`
+  变成 `{"conns":10,"requests":11,"reused":1}`——连接数没涨、复用计数涨了，说明浏览器刷新页面走的是同一条 socket。
+- 此前一直显示 `reused: 0`，原因是每次 `curl` 都是一条新连接，不是因为 keep-alive 没生效。
+
 ## 未发布 — V2.0 Phase 3.7（Skills：把提示词做成可开关的索引）（e786da9）
 
 ### 新增
