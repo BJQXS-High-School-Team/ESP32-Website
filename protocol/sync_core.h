@@ -20,6 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define SYNC_MAX_RECORDS 32
 #define SYNC_NAME_MAX 48      // 一条记录在同步层的名字（sess0 / wskb / page.demo）
 #define SYNC_QUEUE_MAX 16
@@ -140,5 +144,9 @@ size_t sync_export(const sync_state_t* s, const sync_queue_t* q, char* out, size
 size_t sync_serialize(const sync_state_t* s, const sync_queue_t* q, char* out, size_t cap);
 sync_status_t sync_parse(const char* text, size_t len, sync_state_t* s, sync_queue_t* q,
                          char* why, size_t why_cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // PROTOCOL_SYNC_CORE_H

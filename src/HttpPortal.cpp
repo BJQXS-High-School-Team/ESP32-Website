@@ -260,6 +260,9 @@ bool adminOnlyPath(const String& path) {
          // A skill switch changes the prompt every account's agent runs against,
          // so it is an admin setting even though it destroys nothing.
          path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/api/kb" ||
+         // The sync table moves every account's data, so it is admin-only until
+         // there is a per-account scope (the same reason /api/kb is here).
+         path == "/api/sync" || path.startsWith("/api/sync/") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
          path == "/api/ai/base" || path == "/api/ai/ping" ||
@@ -812,6 +815,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // 一篇文档远大于一次聊天：默认的 512 字节会把正文直接截断，
     // 而截断后的 JSON 解析失败和"正文是空的"在页面上长得一模一样。
     bodyCap = KB_HTTP_BODY_MAX;
+  } else if (path.startsWith("/api/sync/")) {
+    // 导入的包比一次聊天大：截断后 sync_parse 只会说"头字段数不对"，
+    // 看不出真正的原因是收的时候少了一半。
+    bodyCap = SYNC_HTTP_BODY_MAX;
   } else if (workspaceCall) {
     bodyCap = WS_HTTP_BODY_MAX;
   } else if (aiCall || agentCall) {

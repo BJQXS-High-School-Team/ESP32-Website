@@ -1,0 +1,590 @@
+#include "SyncStore.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "CaptureLog.h"
+#include "StorageService.h"
+
+namespace {
+
+SemaphoreHandle_t gMutex = nullptr;
+CaptureLog* gLog = nullptr;
+sync_state_t gState;
+sync_queue_t gQueue;
+bool gReady = false;
+bool gLoaded = false;
+
+constexpr const char* kStateName = "syncstate";  // 不在可同步白名单里
+constexpr size_t kStateMax = 16 * 1024;
+constexpr const char* kBodiesMarker = "#BODIES\n";
+// 用 sizeof 数，不手数："#BODIES\n" 是 8 个字节，手写成 9 的话比较时会多算上
+// 终止符，于是永远找不到标记 —— 导出能写、导入读不回来，两边看起来都对。
+constexpr size_t kBodiesMarkerLen = sizeof("#BODIES\n") - 1;
+constexpr size_t kBlobMax = STORAGE_VALUE_MAX;
+constexpr size_t kNameMax = STORAGE_NAME_MAX;
+
+struct Lock {
+  explicit Lock(uint32_t ticks = portMAX_DELAY) {
+    held = gMutex != nullptr && xSemaphoreTakeRecursive(gMutex, ticks) == pdTRUE;
+  }
+  ~Lock() {
+    if (held) xSemaphoreGiveRecursive(gMutex);
+  }
+  Lock(const Lock&) = delete;
+  Lock& operator=(const Lock&) = delete;
+  bool held = false;
+};
+
+void logLine(const char* fmt, ...) {
+  if (gLog == nullptr) return;
+  char buf[160];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  gLog->add(CAP_HTTP, String("sync"), String("sync"), 0, String(buf), 0);
+}
+
+void setWhy(char* why, size_t cap, const char* text) {
+  if (why == nullptr || cap == 0) return;
+  const size_t len = strlen(text);
+  const size_t take = len < cap - 1 ? len : cap - 1;
+  memcpy(why, text, take);
+  why[take] = '\0';
+}
+
+uint32_t hashOf(const char* data, size_t len) {
+  // FNV-1a。空正文的 hash 不是 0（0 表示"没有这一条"），所以用 offset basis。
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<uint8_t>(data[i]);
+    h *= 16777619u;
+  }
+  return h;
+}
+
+// 板子没有 RTC：SNTP 之前 time() 是开机秒数。同步表记的 mtime 也用它，
+// 所以这里和 WorkspaceStore 一样锚在固定纪元上。
+uint32_t nowEpoch() {
+  const time_t wall = time(nullptr);
+  if (static_cast<long>(wall) >= 1600000000L) return static_cast<uint32_t>(wall);
+  return 1600000000u + static_cast<uint32_t>(millis() / 1000u);
+}
+
+void base36(uint32_t value, char* out, size_t cap) {
+  char tmp[16];
+  size_t n = 0;
+  do {
+    const unsigned d = value % 36u;
+    tmp[n++] = static_cast<char>(d < 10 ? '0' + d : 'a' + (d - 10));
+    value /= 36u;
+  } while (value != 0 && n + 1 < sizeof(tmp));
+  size_t i = 0;
+  while (n > 0 && i + 1 < cap) out[i++] = tmp[--n];
+  out[i] = '\0';
+}
+
+// 冲突留档名：<原名>@conflict-<base36 mtime>。storage 名字上限 48，所以原名
+// 按需截短——留档名短一点，好过写不进去。
+constexpr const char* kArchiveMark = "@conflict-";
+
+bool conflictName(const char* key, uint32_t mtime, char* out, size_t cap) {
+  char stamp[16];
+  base36(mtime, stamp, sizeof(stamp));
+  const size_t suffix = 10 + strlen(stamp);  // "@conflict-"
+  if (cap <= suffix + 1) return false;
+  size_t keep = strlen(key);
+  const size_t room = cap - suffix - 1;
+  if (keep > room) {
+    keep = room;
+    // 别把 UTF-8 字符截成半个
+    while (keep > 0 && (static_cast<unsigned char>(key[keep]) & 0xC0) == 0x80) --keep;
+  }
+  memcpy(out, key, keep);
+  memcpy(out + keep, kArchiveMark, 10);
+  memcpy(out + keep + 10, stamp, strlen(stamp));
+  out[keep + suffix] = '\0';
+  return true;
+}
+
+// 读一个 storage 值到 PSRAM。storage_get 没有"先问大小"的接口，超了只回
+// TOO_LARGE 且长度留 0，所以一次按 64 KB 要（PSRAM 里不心疼）。
+bool readBlob(const char* name, PsramString* out) {
+  out->clear();
+  if (!out->reserve(kBlobMax + 1)) return false;
+  size_t len = 0;
+  const storage_status_t st =
+      StorageService::instance().get(name, out->mutableData(), kBlobMax, &len);
+  if (st == STORAGE_ERR_NOT_FOUND) return false;
+  if (st != STORAGE_OK) return false;
+  out->setLength(len);
+  return true;
+}
+
+// storage 的 list 是 "name\nname\n"（每行没有 NUL），所以必须按换行切，
+// 不能 strlen —— 这个坑 PageStore 和工作区都踩过。
+bool nextName(const char* listing, size_t listed, size_t* pos, char* out, size_t cap) {
+  while (*pos < listed) {
+    const char* start = listing + *pos;
+    const char* nl = static_cast<const char*>(memchr(start, '\n', listed - *pos));
+    const size_t len = nl != nullptr ? static_cast<size_t>(nl - start) : listed - *pos;
+    *pos += len + 1;
+    if (len == 0 || len >= cap) continue;
+    memcpy(out, start, len);
+    out[len] = '\0';
+    return true;
+  }
+  return false;
+}
+
+void saveLocked() {
+  if (!gReady) return;
+  PsramString text;
+  if (!text.reserve(kStateMax)) return;
+  const size_t len = sync_serialize(&gState, &gQueue, text.mutableData(), text.capacity());
+  if (len == 0) return;
+  StorageService::instance().put(kStateName, text.c_str(), len);
+}
+
+void loadLocked() {
+  if (gLoaded) return;
+  gLoaded = true;
+  sync_init(&gState);
+  sync_queue_init(&gQueue);
+  if (!gReady) return;
+  PsramString text;
+  if (!readBlob(kStateName, &text)) return;  // 第一次上电：空表就是对的
+  char why[SYNC_WHY_MAX] = {0};
+  if (sync_parse(text.c_str(), text.length(), &gState, &gQueue, why, sizeof(why)) != SYNC_OK) {
+    logLine("state unreadable (%s) - starting empty", why);
+  }
+}
+
+// 扫一遍 storage，把本地这一侧的状态刷新到同步表里。
+//
+// 只有"内容和上次记的不一样"才推 local_mtime：文件系统没有可信的 mtime，
+// 每次扫描都盖一个新时间戳，墓碑比较就永远判"刚刚改过"。
+void scanLocked() {
+  static bool seen[SYNC_MAX_RECORDS];
+  memset(seen, 0, sizeof(seen));
+
+  PsramString listing;
+  if (listing.reserve(4096)) {
+    size_t listed = 0;
+    if (StorageService::instance().list(listing.mutableData(), listing.capacity(), &listed) ==
+        STORAGE_OK) {
+      size_t pos = 0;
+      char name[kNameMax + 1];
+      while (nextName(listing.c_str(), listed, &pos, name, sizeof(name))) {
+        const size_t nlen = strlen(name);
+        if (!SyncStore::syncable(name, nlen)) continue;
+        PsramString body;
+        if (!readBlob(name, &body)) continue;
+        const uint32_t hash = hashOf(body.c_str(), body.length());
+        sync_record_t* r = sync_find(&gState, name, nlen);
+        if (r == nullptr) {
+          if (sync_upsert(&gState, name, nlen, &r) != SYNC_OK) continue;  // 表满：扫到这就够
+          r->local_hash = hash;
+          r->local_mtime = nowEpoch();
+          r->bytes = static_cast<uint32_t>(body.length());
+          r->local_deleted = false;
+        } else if (r->local_hash != hash) {
+          r->local_hash = hash;
+          r->local_mtime = nowEpoch();
+          r->bytes = static_cast<uint32_t>(body.length());
+          r->local_deleted = false;
+        } else if (r->local_deleted) {
+          r->local_deleted = false;  // 又写回来了
+          r->local_mtime = nowEpoch();
+        }
+        if (r >= gState.items && r < gState.items + SYNC_MAX_RECORDS) {
+          seen[r - gState.items] = true;
+        }
+      }
+    }
+  }
+
+  // 表里有、盘上没有：本地删了。墓碑要留着，否则对面会把它"补"回来。
+  const uint32_t now = nowEpoch();
+  for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    sync_record_t* r = &gState.items[i];
+    if (!r->used || seen[i]) continue;
+    if (r->local_hash == 0 && r->local_deleted) continue;
+    if (r->local_hash == 0) continue;
+    r->local_hash = 0;
+    r->local_deleted = true;
+    // 删掉的东西没有体积：留档的 bytes 会让导出写出一份"承诺了正文却没有正文"
+    // 的头，导入端当场就报长度对不上。
+    r->bytes = 0;
+    r->local_mtime = now;
+    logLine("%s disappeared - tombstoned", r->key);
+  }
+}
+
+// 数一数盘上有几份冲突存档。不进同步表，只报个数：存档是给人看的证据，
+// 不是要同步的对象。
+size_t countArchivesLocked() {
+  PsramString listing;
+  if (!listing.reserve(4096)) return 0;
+  size_t listed = 0;
+  if (StorageService::instance().list(listing.mutableData(), listing.capacity(), &listed) !=
+      STORAGE_OK) {
+    return 0;
+  }
+  size_t count = 0;
+  size_t pos = 0;
+  char name[kNameMax + 1];
+  while (nextName(listing.c_str(), listed, &pos, name, sizeof(name))) {
+    if (strstr(name, kArchiveMark) != nullptr) ++count;
+  }
+  return count;
+}
+
+}  // namespace
+
+namespace SyncStore {
+
+bool begin(CaptureLog* log) {
+  gLog = log;
+  if (gMutex == nullptr) gMutex = xSemaphoreCreateRecursiveMutex();
+  gReady = StorageService::instance().mounted();
+  if (!gReady) {
+    logLine("no filesystem - sync stays in RAM");
+  }
+  return gReady;
+}
+
+bool ready() { return gReady; }
+
+bool syncable(const char* name, size_t len) {
+  if (name == nullptr || len == 0 || len > kNameMax) return false;
+  // 带 @ 的名字是冲突存档，不是"一个东西"：它是某条记录的旧副本，靠记录名 +
+  // 时间戳活着。把它当对象同步出去，对面会多出一条谁也没创建过的记录，
+  // 再导回来又是新的冲突。真名字里不可能有 @（见 sync_name_ok 的字符集）。
+  for (size_t i = 0; i < len; ++i) {
+    if (name[i] == '@') return false;
+  }
+  // 会话、页面
+  if (len > 5 && memcmp(name, "sess.", 5) == 0) return true;
+  if (len > 5 && memcmp(name, "page.", 5) == 0) return true;
+  // 工作区：索引、正文、版本清单。wst（应用令牌）不在里面，见头文件。
+  if (len == 3 && memcmp(name, "wsp", 3) == 0) return true;
+  if (len > 3 && memcmp(name, "wsb", 3) == 0) return true;
+  if (len > 3 && memcmp(name, "wsm", 3) == 0) return true;
+  // 知识库索引与分块
+  if (len > 3 && memcmp(name, "kbi", 3) == 0) return true;
+  if (len > 3 && memcmp(name, "kbc", 3) == 0) return true;
+  // 应用自己的数据（不含令牌）
+  if (len > 3 && memcmp(name, "wad", 3) == 0) return true;
+  return false;
+}
+
+String statusJson() {
+  Lock lock;
+  if (!lock.held) return F("{\"ok\":false,\"message\":\"同步表忙\"}");
+  loadLocked();
+  scanLocked();
+
+  uint32_t bytes = 0;
+  int live = 0;
+  for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    if (!gState.items[i].used) continue;
+    ++live;
+    bytes += gState.items[i].bytes;
+  }
+
+  String out;
+  out.reserve(320);
+  out += F("{\"ok\":true,\"ready\":");
+  out += gReady ? "true" : "false";
+  out += F(",\"records\":");
+  out += live;
+  out += F(",\"bytes\":");
+  out += bytes;
+  out += F(",\"queued\":");
+  out += static_cast<unsigned>(sync_queue_pending(&gQueue));
+  out += F(",\"lastSync\":");
+  out += gState.last_sync;
+  out += F(",\"maxRecords\":");
+  out += SYNC_MAX_RECORDS;
+  out += F(",\"maxBytes\":");
+  out += SYNC_TOTAL_BYTES;
+  out += F(",\"budget\":");
+  out += static_cast<unsigned>(kBundleBodyMax);
+  // 冲突存档数：存档不进同步表（见 syncable），但用户必须知道它们存在，
+  // 否则一份被改名留档的旧副本就永远看不见了。
+  out += F(",\"conflicts\":");
+  out += static_cast<unsigned>(countArchivesLocked());
+  out += F(",\"server\":\"none\"");
+  out += F("}");
+
+  // 顺手把扫描结果落盘：下次开机不用重新判断"谁改过"。
+  saveLocked();
+  return out;
+}
+
+bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why, size_t whyCap) {
+  if (out == nullptr) {
+    setWhy(why, whyCap, "没有地方放这份包");
+    return false;
+  }
+  Lock lock;
+  if (!lock.held) {
+    setWhy(why, whyCap, "同步表忙");
+    return false;
+  }
+  loadLocked();
+  scanLocked();
+
+  // 两段式，顺序和直觉相反：先把正文装好，再按"真正装进去的那些"写状态头。
+  //
+  // 反过来写（先写头、再逐条append正文）第一次实现就是那样，问题是头一旦写出去
+  // 就改不了了：某条正文读不出来、或者长度和记录对不上时只能跳过，于是包里
+  // 出现了"头上有 162 字节、后面没有"的记录，导入端从那里开始全部错位。
+  // 导出要么完整，要么少一条并说清楚少了几条 —— 不能写出一个自己都读不回来的包。
+  sync_state_t pick;
+  sync_init(&pick);
+  PsramString bodies;
+  if (!bodies.reserve(kBundleBodyMax + 1024)) {
+    setWhy(why, whyCap, "PSRAM 不够放这份包");
+    return false;
+  }
+  size_t count = 0;
+  size_t bodyBytes = 0;
+  size_t skipped = 0;
+  for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    const sync_record_t* r = &gState.items[i];
+    if (!r->used) continue;
+    if (r->local_hash == 0 && !r->local_deleted) continue;
+
+    if (r->local_hash == 0) {
+      // 墓碑：只带"删过"这件事，没有正文，所以占 0 字节。
+      sync_record_t* slot = &pick.items[pick.count];
+      *slot = *r;
+      slot->bytes = 0;
+      ++pick.count;
+      ++count;
+      continue;
+    }
+
+    PsramString body;
+    if (!readBlob(r->key, &body) || body.length() != r->bytes) {
+      // 扫过之后被删/被改：如实少带这一条，不要带一段空正文冒充原文。
+      logLine("%s unreadable or changed while exporting - left out", r->key);
+      ++skipped;
+      continue;
+    }
+    if (bodyBytes + body.length() > kBundleBodyMax || !bodies.append(body.c_str(), body.length())) {
+      ++skipped;
+      continue;
+    }
+    sync_record_t* slot = &pick.items[pick.count];
+    *slot = *r;
+    slot->bytes = static_cast<uint32_t>(body.length());
+    ++pick.count;
+    bodyBytes += body.length();
+    ++count;
+  }
+
+  PsramString header;
+  if (!header.reserve(kStateMax) || !out->reserve(header.capacity())) {
+    setWhy(why, whyCap, "PSRAM 不够放这份包");
+    return false;
+  }
+  const size_t headerLen = sync_serialize(&pick, nullptr, header.mutableData(), header.capacity());
+  if (headerLen == 0) {
+    setWhy(why, whyCap, "状态头写不出来");
+    return false;
+  }
+  header.setLength(headerLen);
+
+  out->clear();
+  if (!out->append(header.c_str(), headerLen) || !out->append(kBodiesMarker) ||
+      !out->append(bodies.c_str(), bodies.length())) {
+    setWhy(why, whyCap, "PSRAM 不够放这份包");
+    return false;
+  }
+
+  // 导出不算同步：last_sync 说的是"上次把别人的包应用到本机是什么时候"，
+  // 拿它当"上次导出"用，界面就会报一个从没发生过的同步。
+  saveLocked();
+  if (records != nullptr) *records = count;
+  if (leftOut != nullptr) *leftOut = skipped;
+  return true;
+}
+
+bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflicts, size_t* queued,
+                  size_t* skipped, char* why, size_t whyCap) {
+  if (applied != nullptr) *applied = 0;
+  if (conflicts != nullptr) *conflicts = 0;
+  if (queued != nullptr) *queued = 0;
+  if (skipped != nullptr) *skipped = 0;
+  if (text == nullptr || len == 0) {
+    setWhy(why, whyCap, "包是空的");
+    return false;
+  }
+
+  // 状态头和正文的分界：第一个 "#BODIES\n"。状态头里只有 S1| 和 R| 行，
+  // 记录名限定在 [a-z0-9._-]，所以这个标记不可能出现在头里。
+  const char* marker = nullptr;
+  for (size_t i = 0; i + kBodiesMarkerLen <= len; ++i) {
+    if (memcmp(text + i, kBodiesMarker, kBodiesMarkerLen) == 0) {
+      marker = text + i;
+      break;
+    }
+  }
+  if (marker == nullptr) {
+    setWhy(why, whyCap, "这份包没有正文分界（不是 sync 导出的？）");
+    return false;
+  }
+  const size_t headerLen = static_cast<size_t>(marker - text);
+
+  sync_state_t incoming;
+  sync_queue_t incomingQueue;
+  sync_init(&incoming);
+  sync_queue_init(&incomingQueue);
+  char parseWhy[SYNC_WHY_MAX] = {0};
+  if (sync_parse(text, headerLen, &incoming, &incomingQueue, parseWhy, sizeof(parseWhy)) !=
+      SYNC_OK) {
+    setWhy(why, whyCap, parseWhy[0] != '\0' ? parseWhy : "包里的状态头读不出来");
+    return false;
+  }
+
+  // 先把正文长度整体核对一遍，一个字节都还没改。半份导入比拒绝更危险：
+  // 用户看到"导入成功"，却发现有一部分数据没进来，而且没法知道是哪部分。
+  {
+    size_t check = headerLen + kBodiesMarkerLen;
+    if (check > len) {
+      setWhy(why, whyCap, "包里的正文长度和记录对不上");
+      return false;
+    }
+    for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+      const sync_record_t* remote = &incoming.items[i];
+      if (!remote->used) continue;
+      if (remote->bytes > len - check) {
+        setWhy(why, whyCap, "包里的正文长度和记录对不上");
+        return false;
+      }
+      check += remote->bytes;
+    }
+  }
+
+  Lock lock;
+  if (!lock.held) {
+    setWhy(why, whyCap, "同步表忙");
+    return false;
+  }
+  loadLocked();
+  // 决定之前必须重新扫一遍本地：表里存的 local_hash 是上次导出时的样子，
+  // 而用户可能在导出之后改过。拿旧画像去比，改过的那一条会"打平"成 SKIP，
+  // 于是导入看起来成功、实际什么也没发生 —— 正是这张表最该抓住的情况。
+  scanLocked();
+
+  size_t pos = headerLen + kBodiesMarkerLen;
+  size_t nApplied = 0;
+  size_t nConflicts = 0;
+  size_t nQueued = 0;
+  size_t nSkipped = 0;
+
+  for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    const sync_record_t* remote = &incoming.items[i];
+    if (!remote->used) continue;
+
+    const char* body = text + pos;
+    if (remote->bytes > len - pos) {
+      setWhy(why, whyCap, "包里的正文长度和记录对不上");
+      return false;
+    }
+    pos += remote->bytes;
+
+    sync_record_t* local = sync_find(&gState, remote->key, strlen(remote->key));
+    if (local == nullptr) {
+      if (sync_upsert(&gState, remote->key, strlen(remote->key), &local) != SYNC_OK) {
+        setWhy(why, whyCap, "同步表满了，这一条进不来");
+        return false;
+      }
+    }
+
+    // 从本机看：对面那份就是 remote。
+    local->remote_hash = remote->local_hash;
+    local->remote_mtime = remote->local_mtime;
+    local->remote_deleted = remote->local_deleted;
+    if (remote->bytes > 0) local->bytes = remote->bytes;
+
+    const sync_action_t action = sync_decide(local);
+    switch (action) {
+      case SYNC_PULL: {
+        if (StorageService::instance().put(local->key, body, remote->bytes) != STORAGE_OK) {
+          setWhy(why, whyCap, "正文写不进 flash");
+          return false;
+        }
+        local->local_hash = remote->local_hash;
+        local->local_mtime = remote->local_mtime;
+        local->local_deleted = false;
+        local->base_hash = local->local_hash;
+        ++nApplied;
+        break;
+      }
+      case SYNC_CONFLICT: {
+        // 两边都改过：本机这份留着，对面那份改名留档。不选边，因为选错一次
+        // 就是一位用户的劳动成果没了。
+        char name[kNameMax + 1];
+        if (conflictName(local->key, local->remote_mtime, name, sizeof(name))) {
+          if (StorageService::instance().put(name, body, remote->bytes) == STORAGE_OK) {
+            logLine("%s conflicted - kept as %s", local->key, name);
+          } else {
+            setWhy(why, whyCap, "冲突存档写不进 flash");
+            return false;
+          }
+        }
+        sync_queue_add(&gQueue, SYNC_OP_PUSH, local->key, strlen(local->key), local->local_hash);
+        // 这份远端已经留档了：把它记成"见过的版本"，否则同一份包再导一次会
+        // 再留一份档，用户看到的冲突数会随着重试次数一直涨。记成 base 之后，
+        // 同一份包再来是 PUSH（本机这份要发出去），远端真又改了才会再冲突。
+        local->base_hash = local->remote_hash;
+        ++nConflicts;
+        break;
+      }
+      case SYNC_PUSH:
+        // 本机这份是新的：排进队列，下一次导出会把它带走。
+        sync_queue_add(&gQueue, SYNC_OP_PUSH, local->key, strlen(local->key), local->local_hash);
+        ++nQueued;
+        break;
+      case SYNC_DELETE_LOCAL: {
+        StorageService::instance().erase(local->key);
+        local->local_hash = 0;
+        local->local_deleted = true;
+        local->local_mtime = remote->local_mtime;
+        local->base_hash = 0;
+        ++nApplied;
+        break;
+      }
+      case SYNC_DELETE_REMOTE:
+        // 对面还在，本机已经删了：这个删除要随下一份包走。
+        sync_queue_add(&gQueue, SYNC_OP_DELETE_REMOTE, local->key, strlen(local->key), 0);
+        ++nQueued;
+        break;
+      case SYNC_SKIP:
+      default:
+        if (local->local_hash != 0 && local->local_hash == local->remote_hash) {
+          local->base_hash = local->local_hash;  // 收敛：这就是"上次同步时"的样子
+        }
+        ++nSkipped;
+        break;
+    }
+  }
+
+  gState.last_sync = nowEpoch();
+  saveLocked();
+  logLine("import: %u applied, %u conflicted, %u queued, %u skipped", (unsigned)nApplied,
+          (unsigned)nConflicts, (unsigned)nQueued, (unsigned)nSkipped);
+
+  if (applied != nullptr) *applied = nApplied;
+  if (conflicts != nullptr) *conflicts = nConflicts;
+  if (queued != nullptr) *queued = nQueued;
+  if (skipped != nullptr) *skipped = nSkipped;
+  return true;
+}
+
+}  // namespace SyncStore

@@ -330,6 +330,10 @@
 // 知识库一次传一篇正文明智的上限。板子单篇最多 256 KB，但一个 256 KB 的
 // HTTP 请求要一整块连续堆，所以这里取 64 KB：更大的文档在浏览器里切好再传。
 #define KB_HTTP_BODY_MAX (64 * 1024)
+// 同步包一次能收多大。包 = 状态头（每条记录一行，最多 32 行）+ "#BODIES" +
+// 正文，而导出的正文预算见 SyncStore::kBundleBodyMax（16 KB）。这里留 40 KB：
+// 够一份满额包，又不到一次 TLS 握手的量级。
+#define SYNC_HTTP_BODY_MAX (40 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET

@@ -3,6 +3,59 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.2b（同步落地：一次导出是一次完整的真话）
+
+**新增**
+- `include/SyncStore.h` + `src/SyncStore.cpp`：把 `storage_core` 里的白名单对象
+  （`sess.`、`page.`、`wsp/wsb/wsm`、`kbi/kbc`、`wad`）扫成一张同步表（最多 32 条），
+  并对它做导出/回放。`syncable()` 是白名单而不是黑名单：将来新加的存储不会
+  默默开始同步；带 `@` 的名字（就是冲突存档）不参与。
+- 三个路由：`GET /api/sync`、`GET /api/sync/export`（`text/plain` + `Content-Disposition`，
+  头部 `X-Sync-Records`/`X-Sync-Left-Out`）、`POST|PUT /api/sync/import`。
+  导出包格式：`S1|记录数|队列数|last_sync|总字节` + `R|key|lh|rh|bh|lm|rm|bytes|dd`
+  + `#BODIES` + `key\nbytes\n` + 正文。
+- `include/Config.h` 新增 `SYNC_HTTP_BODY_MAX (40 * 1024)`；`/api/sync*` 只给管理员（它能把
+  每个人的数据搬走）。
+
+**修复（六个真 bug，全部是跑上板子才暴露的）**
+1. `kBodiesMarkerLen = 9` 而 `"#BODIES\n"` 是 8 字节，`memcmp` 多比了一个 NUL，
+   分界永远找不到 —— 导出正常、回放恒报
+   `这份包没有正文分界`。现在写成 `sizeof("#BODIES\n") - 1`。
+2. 导出会写 `last_sync`，于是“导出一次”看起来像“同步过一次”。
+   `exportBundle()` 不再改状态。
+3. 回放只 `loadLocked()` 不 `scanLocked()`，拿到的是上次导出时的 `local_hash`；
+   期间改过的对象两边比出“一样”，32 条全部 `skipped` —— 正是这张表要捕的那个情形。
+4. 冲突存档后不更新 `base_hash`，同一份包发两次就存两份档。
+   现在存档成功后 `base_hash = remote_hash`：重放判 `PUSH`，真的更新过仍然冲突。
+5. 导出是单趟写：头部先写出去，后面读不到或长度不对的正文被
+   `continue` 跳过，头部声称的字节数就不再成立。改成两趟：先把正文
+   收进一个 `PsramString`，只对真正收下的记录序列化头部。
+6. 回放是“边验证边写”：前面几条的存档已经落盘，后面才报
+   `包里的正文长度和记录对不上`。现在在拿锁之前先把每条记录的
+   `bytes` 和包长度对完，不对就一个字都不写。
+
+**实测**
+- `GET /api/sync` → `{"ok":true,"ready":true,"records":32,"bytes":6207,"queued":1,
+  "lastSync":1796547142,"maxRecords":32,"maxBytes":524288,"budget":16384,"conflicts":5,"server":"none"}`
+- `GET /api/sync/export` → 200，8,730 字节，分界在 2,515，32 条记录，头部声称 6,207 字节
+  = 正文实际 6,207 字节、剩余 0。
+- 匿名 `GET /api/sync` → 401；空包 → `400 包是空的`；非包 →
+  `400 这份包没有正文分界（不是 sync 导出的？）`。
+- 冲突：`import #1 → {"applied":0,"conflicts":1,"queued":0,"skipped":31}`，
+  `import #2（同一份包）→ {"conflicts":0,"queued":1}`，`conflicts` 计数 3 → 4 不再增长。
+- 墓碑：记录 `R|kbc0kb6ed9bf7900|1942325821|…|239|00` → 删文档后
+  `R|…|0|…|0|10` → 回放旧包后原样（`applied:0, queued:1`，没有复活）
+  → 把 `lm` 推后两小时回放 `applied:1`，正文 239 字节回来。
+- `esp32-s3-n16r8` RAM 184,428 B (56.3%) / Flash 2,244,017 B (53.5%)；`PASS sync_core (229 checks)`，
+  宿主 20 套全绿。
+
+**未验证**
+- 没有云：`esp32.zuoqirun.top` 只有页面中继，没有同步端点，`server` 字段永远是 `"none"`。
+- 同步表全局共一张、仅管理员；没有自动/定时同步；队列里的 `PUSH`
+  还没有人发送出去（只在本地记账）。
+- 容量：白名单对象高于 32 条时多出的会被计入 `leftOut`（导出头部可见），
+  但还没有分页导出。
+
 ## 未发布 — V2.0 Phase 6.2a（同步的决定表：先算清楚谁该动，再谈网络）
 
 **新增**

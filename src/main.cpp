@@ -24,6 +24,7 @@
 #include "SkillService.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "SyncStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -237,6 +238,11 @@ void setup() {
   }
   if (!WorkspaceStore::begin(&gLog)) {
     Serial.println("[ws] no filesystem - workspaces stay in RAM");
+  }
+  // Phase 6.2: the sync table. It only reads storage on demand, so a board whose
+  // sync state is unreadable still boots and says so on GET /api/sync.
+  if (!SyncStore::begin(&gLog)) {
+    Serial.println("[sync] no filesystem - the sync table stays in RAM");
   }
 
 #if C5LINK_ENABLED

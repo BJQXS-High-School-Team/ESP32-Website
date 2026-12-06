@@ -1,4 +1,4 @@
-﻿#include "PortalRoutes.h"
+#include "PortalRoutes.h"
 
 #include <WiFi.h>
 #include <Preferences.h>
@@ -47,6 +47,7 @@
 #include "StudioPage.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "SyncStore.h"
 #include "appdata_core.h"
 #include "UserService.h"
 #include "WebProxy.h"
@@ -1887,6 +1888,64 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.code = 405;
     out.body = F("{\"ok\":false,\"message\":\"只支持 GET/PUT/DELETE\"}");
     out.maxAge = 0;
+    return;
+  }
+
+  if (path == "/api/sync" || path.startsWith("/api/sync/")) {
+    out.maxAge = 0;
+    out.contentType = "application/json; charset=utf-8";
+
+    if (path == "/api/sync" && method.equalsIgnoreCase("GET")) {
+      out.body = SyncStore::statusJson();
+      return;
+    }
+
+    if (path == "/api/sync/export" && method.equalsIgnoreCase("GET")) {
+      PsramString bundle;
+      size_t records = 0;
+      size_t leftOut = 0;
+      char why[SYNC_WHY_MAX] = {0};
+      if (!SyncStore::exportBundle(&bundle, &records, &leftOut, why, sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      // 包本身是文本（状态头 + #BODIES + 正文），Content-Type 说清楚，
+      // 下载名固定，用户拿到的就是一个能再喂回来的文件。
+      out.contentType = "text/plain; charset=utf-8";
+      out.extraHeader = F("Content-Disposition: attachment; filename=\"board-sync.txt\"\r\n");
+      out.extraHeader += F("X-Sync-Records: ");
+      out.extraHeader += static_cast<unsigned>(records);
+      out.extraHeader += F("\r\nX-Sync-Left-Out: ");
+      out.extraHeader += static_cast<unsigned>(leftOut);
+      out.extraHeader += F("\r\n");
+      out.body = String(bundle.c_str(), static_cast<unsigned>(bundle.length()));
+      return;
+    }
+
+    if (path == "/api/sync/import" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      size_t applied = 0;
+      size_t conflicts = 0;
+      size_t queued = 0;
+      size_t skipped = 0;
+      char why[SYNC_WHY_MAX] = {0};
+      const bool ok = SyncStore::importBundle(body.c_str(), body.length(), &applied, &conflicts,
+                                             &queued, &skipped, why, sizeof(why));
+      if (!ok) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"applied\":")) + static_cast<unsigned>(applied) +
+                 F(",\"conflicts\":") + static_cast<unsigned>(conflicts) + F(",\"queued\":") +
+                 static_cast<unsigned>(queued) + F(",\"skipped\":") +
+                 static_cast<unsigned>(skipped) + F("}");
+      return;
+    }
+
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/sync、GET /api/sync/export、POST /api/sync/import\"}");
     return;
   }
 
