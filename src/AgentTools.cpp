@@ -16,6 +16,7 @@
 #include "harness_core.h"
 #include "provider_core.h"
 #include "context_core.h"
+#include "ui_core.h"
 #include "SkillService.h"
 
 namespace AgentTools {
@@ -74,6 +75,14 @@ const ToolSpec kTools[] = {
      "Load the full instructions of one named skill. The system prompt lists the skills "
      "that apply to this question; call this when you need more than the one-line summary.",
      R"({"type":"object","properties":{"id":{"type":"string","description":"a skill id from the prompt index, e.g. web-development"}},"required":["id"],"additionalProperties":false})"},
+    // The document travels as a nested object, not as an escaped string: the
+    // validator walks the same bytes the client will receive, so there is no
+    // unescape step that could change what was validated.
+    {"ui_render",
+     "Validate a declarative UI document before you show it. Schema v1: {v:1, title:..., root:{t:..., props:{}, children:[]}}. "
+     "On success, put the SAME document in your answer inside a fenced ui code block and the client renders it. "
+     "On failure the result carries a Chinese reason plus an equivalent Markdown: answer with that Markdown instead of retrying the same document.",
+     R"({"type":"object","properties":{"document":{"type":"object","description":"schema v1 document: {v:1, title, root}"}},"required":["document"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -943,6 +952,102 @@ void toolLogClear(const char* args, size_t argsLen, PsramString& out) {
   out += F("{\"ok\":true}");
 }
 
+// Finds the span of the value stored under `quotedKey` in a JSON object. Used
+// for ui_render's document: it can be 32 KB, and both the validator and the
+// Markdown fallback walk bytes in place, so nothing is copied or unescaped on
+// the way in. Only the framing is scanned here; ui_validate does the real
+// syntax check.
+bool valueSpan(const char* json, size_t len, const char* quotedKey, size_t* off, size_t* span) {
+  const size_t keyLen = strlen(quotedKey);
+  if (keyLen + 2 > len) return false;
+  for (size_t i = 0; i + keyLen < len; ++i) {
+    if (memcmp(json + i, quotedKey, keyLen) != 0) continue;
+    size_t j = i + keyLen;
+    while (j < len && (json[j] == ' ' || json[j] == '\t')) ++j;
+    if (j >= len || json[j] != ':') continue;
+    ++j;
+    while (j < len && (json[j] == ' ' || json[j] == '\t' || json[j] == '\n' || json[j] == '\r')) ++j;
+    if (j >= len || (json[j] != '{' && json[j] != '[')) return false;
+    const size_t start = j;
+    int depth = 0;
+    bool inString = false;
+    for (; j < len; ++j) {
+      const char c = json[j];
+      if (inString) {
+        if (c == '\\') {
+          ++j;
+          continue;
+        }
+        if (c == '"') inString = false;
+        continue;
+      }
+      if (c == '"') {
+        inString = true;
+      } else if (c == '{' || c == '[') {
+        ++depth;
+      } else if (c == '}' || c == ']') {
+        --depth;
+        if (depth <= 0) {
+          ++j;
+          break;
+        }
+      }
+    }
+    *off = start;
+    *span = j - start;
+    return true;
+  }
+  return false;
+}
+
+void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
+  size_t off = 0;
+  size_t span = 0;
+  if (!valueSpan(args, argsLen, "\"document\"", &off, &span)) {
+    out += F("{\"error\":\"需要一个 document 对象：{\\\"v\\\":1,\\\"root\\\":{...}}\"}");
+    return;
+  }
+  ui_report_t rep;
+  rep.nodes = 0;
+  rep.max_depth = 0;
+  rep.bytes = 0;
+  rep.strings = 0;
+  rep.unknown_props = 0;
+  char why[UI_WHY_MAX];
+  why[0] = '\0';
+  const ui_error_t err = ui_validate(args + off, span, nullptr, &rep, why, sizeof(why));
+
+  char head[192];
+  if (err == UI_OK) {
+    // The model already holds the document in its own message; echoing 30 KB
+    // back would spend a step's tokens on text both sides already have. The
+    // verdict is the whole value of the call.
+    snprintf(head, sizeof(head),
+             "{\"ok\":true,\"schema\":1,\"nodes\":%u,\"depth\":%u,\"bytes\":%u,"
+             "\"hint\":\"把这段 JSON 原样放进回答的 ui 代码块，客户端会渲染它\"}",
+             static_cast<unsigned>(rep.nodes), static_cast<unsigned>(rep.max_depth),
+             static_cast<unsigned>(span));
+    out += head;
+    return;
+  }
+
+  // Refused: say which rule broke and hand back a Markdown answer, because the
+  // user is waiting and a retry of the same document cannot succeed.
+  out += F("{\"ok\":false,\"error\":\"");
+  PsramJson::escapeAppend(out, ui_error_name(err), strlen(ui_error_name(err)));
+  out += F("\",\"message\":\"");
+  PsramJson::escapeAppend(out, why, strlen(why));
+  out += F("\",\"markdown\":\"");
+  PsramString markdown;
+  if (markdown.reserve(AI_AGENT_UI_MARKDOWN_MAX + 1)) {
+    const size_t n = ui_to_markdown(args + off, span, markdown.mutableData(),
+                                    AI_AGENT_UI_MARKDOWN_MAX + 1);
+    if (n > 0) PsramJson::escapeAppend(out, markdown.c_str(), n);
+  }
+  out += F("\",\"hint\":\"按 message 改一次再调；或者直接把 markdown 字段当作回答，别再重试同一个文档\"}");
+  Serial.printf("[agent] ui_render refused: %s (%s)\n", ui_error_name(err), why);
+}
+
 void clampToolResult(PsramString& out) {
   if (out.length() <= AI_AGENT_TOOL_MAX) return;
   out.truncate(AI_AGENT_TOOL_MAX - 20);
@@ -1181,6 +1286,8 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
       const String body = SkillService::bodyJson(id.toString(), 2400);
       out += body;
     }
+  } else if (nameIs(name, nameLen, "ui_render")) {
+    toolUiRender(args, argsLen, out);
   } else if (nameIs(name, nameLen, "log_clear")) {
     toolLogClear(args, argsLen, out);
   } else {

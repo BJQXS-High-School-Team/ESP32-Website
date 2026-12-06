@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 14
+#define HARNESS_TOOL_COUNT 15
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -62,6 +62,10 @@ typedef enum {
   // so both roles get it; it exists because the system prompt only carries the
   // skill index (see skills_core.h) and something has to fetch the rest.
   HARNESS_TOOL_SKILL_LOAD = 13,
+  // Validates a declarative UI document (see ui_core.h) and hands back a
+  // Markdown fallback when it is refused. It stores nothing and publishes
+  // nothing, so both roles get it.
+  HARNESS_TOOL_UI_RENDER = 14,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.

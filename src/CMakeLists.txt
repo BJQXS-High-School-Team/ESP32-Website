@@ -48,6 +48,7 @@ ${PROTOCOL_DIR}/auth_core.c ${PROTOCOL_DIR}/provider_core.c
                 ${PROTOCOL_DIR}/session_core.c
     ${PROTOCOL_DIR}/harness_core.c
                 ${PROTOCOL_DIR}/context_core.c ${PROTOCOL_DIR}/skills_core.c
+                ${PROTOCOL_DIR}/ui_core.c
                ${ESSL_DIR}/essl.c ${ESSL_DIR}/essl_sdio.c ${ESSL_DIR}/essl_sdio_defs.c)
   if(NOT EXISTS "${shared}")
     message(FATAL_ERROR "${shared} is missing; the S3 cannot talk to the C5 without it")

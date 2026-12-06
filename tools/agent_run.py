@@ -44,9 +44,20 @@ def main():
     ap.add_argument('--timeout', type=float, default=180.0)
     args = ap.parse_args()
 
+    prompt = args.prompt
+    # A prompt full of quotes and braces cannot survive a Windows shell: the
+    # console rewrites them before the process ever sees them. '@file' reads the
+    # text from a UTF-8 file instead, which is also how a real Chinese prompt
+    # avoids the code page entirely.
+    if prompt.startswith('@'):
+        with open(prompt[1:], encoding='utf-8') as f:
+            prompt = f.read()
+        prompt = prompt.lstrip('\ufeff').strip()
+    print('prompt %d chars' % len(prompt))
+
     conn = http.client.HTTPConnection(args.host, 80, timeout=30)
     sid = login(conn)
-    payload = {'prompt': args.prompt, 'provider': 'commandcode'}
+    payload = {'prompt': prompt, 'provider': 'commandcode'}
     if args.tools:
         payload['tools'] = args.tools
     conn.request('POST', '/api/agent', json.dumps(payload),

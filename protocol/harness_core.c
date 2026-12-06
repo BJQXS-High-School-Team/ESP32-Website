@@ -10,7 +10,7 @@ static const char* const kToolNames[HARNESS_TOOL_COUNT] = {
     "device_status", "capture_recent", "agent_note",     "page_write",
     "page_list",     "page_read",      "page_remove",    "page_upload",
     "page_download", "page_cloud_list", "log_clear",     "web_search",
-    "fetch_url",     "skill_load",
+    "fetch_url",     "skill_load",     "ui_render",
 };
 
 // Destructive or evidence-destroying: a normal user must not reach these even

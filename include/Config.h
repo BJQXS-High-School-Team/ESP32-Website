@@ -317,6 +317,11 @@
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
 #define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
+// Markdown fallback for a refused UI document (ui_render). Bounded by what a
+// tool result can carry, not by what the document could contain: a fallback that
+// silently outweighs the document it replaces is not a fallback, it is a second
+// problem. When it does not fit, the tool says so and hands back no text.
+#define AI_AGENT_UI_MARKDOWN_MAX (6 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET
