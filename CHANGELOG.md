@@ -3,6 +3,44 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 2.6（账号、角色与配额）
+
+### 新增
+- `protocol/auth_core.{h,c}`：4 账号 / 6 会话 / 每账号同一时刻一个会话（再次登录挤掉前一个）/ 12 h 滑动过期 / 5 次失败锁 60 s / 角色 / 每日 Token 预算 / 并发上限 / 24 条审计环。SHA-256 写在文件里而不是借平台实现——摘要在 S3、C5、PC 上必须逐字节相同，而"平台自带的那份"没法用已知答案钉住；测试钉 FIPS 180-2 向量，其中 `salt="ab"` + `plain="c"` 那条正好证明哈希输入是 `salt||plain` 的拼接边界。比较是常量时间的。
+- `include/UserService.h` + `src/UserService.cpp`：账号表存 `/cfg/users`（纯文本，走 `storage_core` 的原子 rename），每次变更整表重写。`beginRun` / `endRun` / `chargeRun` 按任务身份记账，因为跑模型的不是接请求的那个任务。
+- `include/LoginPage.h` + `src/LoginPage.cpp`：一个模板服务两种模式（首次建档 / 登录），模式只写进 `<body data-mode>`，字段由 CSS 显隐，脚本只读该属性决定端点。密码只在"表单 → 板子"这一个方向流动，被拒绝时是横幅里的一句话而不是一次页面刷新，所以名字还在。
+- `/api/login`、`/api/setup`、`/api/logout`、`/api/session`、`/api/users`、`/api/audit` 六条路由，以及 `/login` 页面。Cookie 是 `HttpOnly`：页面没有理由读 token，读不到的脚本也就没法把它交给 agent 发布的页面。
+- `tests/host/auth_core_test.cpp`：19 例 139 断言。
+
+### 变更
+- `HttpPortal::serveOne`：认证关卡前置到**所有** handler 之前，含 OTA、图片上传、云存档这三个直接读 socket 的路径——写进 `route()` 就等于对它们敞开。三种状态：还没有账号（只放行建档与建会话的端点）、未登录（页面 303 带上原路径，API 回 401 JSON）、已登录（放行，管理员清单收在一个函数里）。
+- `AiServer` / `AgentServer`：`streamAsync` 多带 `(user, token)`，运行任务一起来就把身份写到自己的任务槽上，配额检查因此能看见"谁在跑"。
+- 导航栏加"账号 / 退出"：GET `/api/logout` 回 303 到 `/login`，因为从浏览器标签点进来的链接不该甩一屏 JSON。
+- `tests/host/run_tests.bat`：11 套（新增 `auth` 选择器）。
+
+### 修复
+- `src/UserService.cpp` 的 `split()` 用 `strncpy` 触发 `-Werror=stringop-truncation`（napt env 才报，因为两套 env 的告警等级不同）：改用 `strnlen` + `memcpy`，截断本来就是这里想要的行为。
+- `auth_core` 的 `user_at()` 在检查 `a` 之前就解引用，空表调用直接段错误；`auth_acquire_run` 允许在没有活会话时占槽，那个槽永远回不来。两处都是测试先发现的。
+- `LoginPage` 的 `fmt()` 同类问题前移到这里一次：`MONITOR_UNKNOWN`（-1）曾被按"无单位"的清单漏掉，渲染成 `-0.1 %`；现在 `v < 0 && name !== 'rssi'` 一律当不可用。
+
+### 尺寸（4 MiB app 槽，实测）
+| env | RAM | Flash |
+| --- | --- | --- |
+| `esp32-s3-n16r8` | 48.8%（159,744 B） | 46.5%（1,951,289 B） |
+| `esp32-s3-napt` | 45.4%（148,796 B） | 43.3%（1,817,745 B） |
+
+RAM 增加约 2.3 KB：账号表 4 × 约 180 B、会话表 6 × 48 B、审计环 24 × 56 B，加上锁与任务身份表。
+
+### 测试
+- host 11 套全 PASS（新增 `auth_core` 139 断言：SHA-256 已知答案、盐改变摘要、账号上限、登录/校验/过期边界、二次登录挤掉前一个、锁定与解锁、改密/删号立刻失效会话、配额与跨日重置、并发上限与释放、审计环顺序与容量、空指针安全）。
+- 两套 S3 env 均 SUCCESS。
+
+### 未验证（2.6）
+- **用户管理页与审计页没有 UI**：路由可用（`/api/users`、`/api/audit`），页面未做。
+- **独立工作区/独立文件空间属于 Phase 3**，本阶段只做了账号维度的预算与并发。
+- **没有任何一步在实物上跑过**：登录流程、Cookie 往返、303 跳转都只有编译期和 node 驱动的 JS 校验。
+- 扣费按输出字符估算（÷3），因为这份代码里没有任何地方解析厂商的 usage 块；页面照此标注为估算。
+
 ## 未发布 — V2.0 Phase 2（系统服务）
 
 ### 新增
