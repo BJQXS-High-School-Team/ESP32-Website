@@ -6,7 +6,9 @@
 - 烧录：S3 只用板载原生 USB（D+/D-，GPIO19/GPIO20），无需 USB-TTL；C5 走它自己的 USB-Serial-JTAG
 - 工程：S3 = PlatformIO / Arduino framework（`env:esp32-s3-n16r8`、`env:esp32-s3-napt`）；C5 = 独立 ESP-IDF 5.5 工程 `firmware/c5`（见 `firmware/c5/README.md`）
 - 架构：`ARCHITECTURE.md`（双 SoC 分层、SDIO 线协议、数据契约）；阶段计划与验收 `ROADMAP.md`；旧代码资产盘点 `LEGACY_INVENTORY.md`
+- **文档索引：[`docs/README.md`](docs/README.md)**——安全/内存/存储/云四份审计，`docs/ROUTES.md` 是每个板载路径的门与行为，`docs/CLOUD-SYNC-PROTOCOL.md` 是板子↔服务器的唯一契约
 - 板载网页：捕获面板 `/`（顶部导航直达聊天室、AI、配置）、设备配置页（`www.iflytek.com` / `/setup`）、局域网聊天室 `/chat`、AI 对话 `/ai`（SSE 流式）、板内 agent `/agent`、网页仓库 `/cloud`、街机厅 `/play`、在线升级 `/ota`
+- V2 新增的页面（都在管理员门后）：应用工作台 `/studio`（项目/文件/版本/发布/草稿预览）、定时任务 `/workflows`、应用统计 `/apps`、备份 `/backup`（导出、上传、预演恢复）；发布的页面在 `/p/<名字>`，应用沙箱在 `/a/<项目>/<文件>`
 - 不含任何密钥：仓库里没有 API key、没有私钥、没有别人的 SSID；证书在首次编译时本地生成（`certs/` 与 `include/PortalCerts.h` 已 gitignore），key 用 `/setup` 页写进板子或放进 `include/Secrets.h`
 
 ![配置页](docs/config-page.png)

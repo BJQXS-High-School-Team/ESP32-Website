@@ -1,0 +1,125 @@
+# 板载路由表
+
+这张表是给"我要改这个页面 / 这个接口"的人看的：每个路径做什么、谁能打开、失败时通常回什么。
+来源是 `src/PortalRoutes.cpp`（路由分发）、`src/HttpPortal.cpp`（两道门：登录门与管理员门）、`src/PortalPages.cpp`（导航）。**改路由时一起改这张表**，否则下一个人只能靠读 3000 行分发代码。
+
+## 三道门
+
+| 门 | 判据 | 打不开时 |
+| --- | --- | --- |
+| 公开 | `HttpPortal::serveOne()` 里的 `openPath`：`/login`、`/api/login`、`/api/setup`、`/ca.crt`、`/favicon.ico`、`/a` 与 `/a/…`、`/api/appdata`、`/api/apps/error` | — |
+| 登录 | 其余全部：请求头 `Cookie: sid=<令牌>` 能换到一个账号（`UserService::check`） | 页面 303 到 `/login`；API 回 `401 {"ok":false,"need_login":true}` |
+| 管理员 | `HttpPortal::adminOnlyPath()`：`/config`、`/setup`、`/accounts`、`/skills`、`/studio`、`/workflows`、`/apps`、`/backup`，以及 `/api/setup`、`/api/aikey`、`/api/wipe`、`/api/clear`、`/api/ota*`、`/api/wifi*`、`/api/ap`、`/api/scan`、`/api/users*`、`/api/audit*`、`/api/skills*`、`/api/apps*`（`/api/apps/error` 除外）、`/api/kb`、`/api/sync*`、`/api/backup*`、`/api/cloud*`、`/api/workflows*`、`/api/ai/base`、`/api/ai/ping`、`/api/workspace*` | 页面 403 页；API 回 `403 {"ok":false,"forbidden":true,"message":"这个操作需要管理员"}` |
+| 应用令牌 | `/api/appdata` 自己验：`token` 必须等于该项目的 `WorkspaceStore::appToken(index)` | `403 应用的令牌不对` |
+| 设备令牌 | 出板子的（同步、备份推送）：`X-Device-Token`，签发在 `cloud/main.py device-add` | 云端 401；板子侧先看 `/api/cloud` 的 `configured` |
+| 无 | 还没有任何账号（首次开机）时，所有非公开路径都指向 `/setup` 的建号表单 | `403 {"ok":false,"need_setup":true}` |
+
+## 页面
+
+| 路径 | 作用 | 门 |
+| --- | --- | --- |
+| `/`、`/dashboard` | 捕获面板：DNS/SNI/HTTP 事件流、堆与存储、AI 调用统计 | 登录 |
+| `/chat` | 局域网聊天室（SSE 流式） | 登录 |
+| `/ai` | AI 对话（SSE 流式、图片附件、工具调用） | 登录 |
+| `/agent` | agent 控制台：29 个工具、回合记录、运行队列 | 登录 |
+| `/monitor` | 网络监视（STA/AP、中继、DNS 应答） | 登录 |
+| `/setup`、`/config` | 设备配置：Wi-Fi、上游、AI key、站点名 | 管理员 |
+| `/accounts` | 账号与审计尾巴 | 管理员 |
+| `/skills` | 技能开关（改的是每个账号的 agent 提示词） | 管理员 |
+| `/studio` | 应用工作台：项目、文件、版本、发布、草稿预览 | 管理员 |
+| `/workflows` | 定时任务：创建/启停/立即运行/看结果页 | 管理员 |
+| `/apps` | 应用统计：文件数、字节、版本、数据键、最近错误 | 管理员 |
+| `/backup` | 导出整机备份、上传并预演恢复、确认恢复 | 管理员 |
+| `/cloud` | 板载网页仓库（云端书架、编辑、保存） | 登录 |
+| `/play` | 街机厅（遗留演示） | 登录 |
+| `/ota` | 在线升级（上传固件写到空闲 OTA 槽） | 管理员 |
+| `/web`、`/web/r` | 站内代理/重写（遗留） | 登录 |
+| `/p/<名字>` | 已发布的页面（工作流结果、云端书架） | 登录 |
+| `/a/<项目>/<文件>` | 应用沙箱（CSP `sandbox`），`?draft=1` 取草稿 | 公开（草稿仅管理员） |
+| `/ca.crt`、`/favicon.ico`、`/ui.js` | CA 证书、图标、UI 运行时脚本 | 公开 / 登录 |
+
+## API
+
+读写约定：读用 `GET`，写用 `POST`/`PUT`/`PATCH`，删用 `DELETE`；同一路径接受多种方法时下表写明。所有 JSON 响应都有 `"ok"` 字段，出错还有 `"message"`（中文，直接可以显示给用户）。
+
+### 认证与账号
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/session` | GET | 当前身份：`{ok,user,role,setup}`，未登录 401 |
+| `/api/login` | POST | `{"user","pass"}` → `Set-Cookie: sid`；错密码 401 |
+| `/api/setup` | POST | 首次开机建管理员；已有账号时 403 |
+| `/api/logout` | POST | 作废当前令牌 |
+| `/api/users` | GET/POST/PATCH/DELETE | 账号表（管理员） |
+
+### 聊天、AI 与 agent
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/chat` | GET/POST/DELETE | 聊天室消息；POST 走 SSE |
+| `/api/chat/clear` | POST | 清空聊天室 |
+| `/api/ai` | POST | 一问一答（SSE，`fetchOnly` 走 `/api/ai/ping`） |
+| `/api/agent` | POST | agent 回合（SSE，工具调用、会话 id） |
+| `/api/agent/state` | GET/POST | 当前回合状态、运行队列位置 |
+| `/api/agent/reset` | POST | 中止当前回合 |
+| `/api/sessions`、`/api/sessions/turns` | GET/DELETE | 会话与回合记录 |
+
+### 工作区、应用与数据
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/workspace` | GET/POST/PATCH/DELETE | 项目列表/新建/改名/删除（最多 4 个） |
+| `/api/workspace/files` | GET/POST/DELETE | 项目内文件列表/新建/删除 |
+| `/api/workspace/file` | GET/POST/PUT | 读、写、`mode=patch` 局部替换；返回 `changed` 与 `hits` |
+| `/api/workspace/snapshot` | POST | 存一个版本，返回版本 id |
+| `/api/workspace/publish` | POST | 发布某个版本为线上（`?draft=1` 取草稿时用） |
+| `/api/appdata` | GET/PUT/POST/DELETE | 每应用键值数据：8 KB/键、32 KB/应用、24 键；带应用令牌。CORS `*` |
+
+### 知识库、同步、备份、云
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/kb` | GET/POST/PUT/DELETE | 知识库：加文档、`?q=` 检索（BM25 + 分块引用）、删文档 |
+| `/api/sync` | GET | 同步表现状；`?scan=1` 才重算哈希（慢，约 5 s/32 条） |
+| `/api/sync/export` | GET | 导出同步包（`#BODIES` 之后是原始正文） |
+| `/api/sync/import` | POST/PUT | 导入同步包；冲突存档 `<key>@conflict-<stamp>` |
+| `/api/backup` | GET | 备份能力：覆盖哪些前缀、跳过哪些、待恢复字节数 |
+| `/api/backup/export` | GET | 整机备份包（`iflytek-backup/1`，逐条 sha 校验） |
+| `/api/backup/upload` | PUT/POST/DELETE | 分块上传到 RAM（`?ofs=`），DELETE 放弃 |
+| `/api/backup/apply` | POST/PUT | 应用/预演（`?dry=1` 只报数）；写盘时索引最后写 |
+| `/api/cloud` | GET | 云客户端状态：`configured`、上次结果、计数器 |
+| `/api/cloud/sync` | POST/PUT | 跑一轮同步（push/pull/墓碑/冲突计数） |
+| `/api/cloud/backup` | POST/PUT | 把当前备份推到云端，回 `backupId` |
+
+### 工作流与应用管理
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/workflows` | GET/POST/PATCH/DELETE | 列表/创建（`trigger` 为 `manual`/`every`/`daily`）/启停/删除 |
+| `/api/workflows/run` | POST | 立即运行一次，结果写成 `/p/wf-<名字>` |
+| `/api/apps` | GET | 每个项目的文件数、字节、版本、发布状态、数据键、错误计数 |
+| `/api/apps/errors` | GET | 某个项目最近 8 条错误 |
+| `/api/apps/error` | POST | 应用自报运行时错误（带应用令牌，沙箱页面用） |
+
+### 系统
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/status` | GET | 堆（free/min/block/psram）、存储、Wi-Fi、HTTP 计数、C5 链路。**需登录，没有匿名健康探针** |
+| `/api/monitor` | GET | 监视页数据（DNS/中继/STA） |
+| `/api/audit` | GET | 认证审计尾巴（管理员） |
+| `/api/log` | GET | 抓包事件（`?stream=http&n=200`），或 `{"stats":…,"events":[…]}` |
+| `/api/clear`、`/api/wipe` | POST | 清日志 / 擦存储（管理员） |
+| `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
+| `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | GET/POST | 上游地址、连通性探测、API key（管理员） |
+| `/api/ota`、`/api/ota/pull` | POST | 上传固件 / 从上游拉固件 |
+| `/api/c5/probe` | GET | `?mode=high|low|float|pulse`：总线电平 + 单级 SDIO 建链（管理员）。链路已起时 409 |
+| `/api/duel/join`、`/api/duel/state`、`/api/duel/blob` | POST | 街机厅联机（遗留演示） |
+
+## 改动时的约定
+
+1. **新路径先想清楚它属于哪道门**：会动的（写存储、改别人的东西、花额度）默认进 `adminOnlyPath()`，等有了真正的按账号隔离再放出来。
+2. **页面 API 的形状**：`{"ok":true,…}` / `{"ok":false,"message":"中文原因"}`；原因要写"下一步该做什么"，不要只写"失败"。
+3. **大正文不要过表单 String**（上限 512 B）：走 raw 读（`readRawInto`）或 `out.raw`，`/api/backup/upload`、`/api/workspace/file`、`/api/sync/import` 都是这么做的。
+4. **响应头**：HTML 会自动带 `nosniff` 与 `X-Frame-Options: SAMEORIGIN`（`/a/`、`/p/` 故意不带后者，否则工作台预览被自己挡住）；`/api/appdata` 带 CORS，其余不带。
+5. **改完跑 `tools/regress.py`**（87 项，覆盖门、权限、工作区/知识库/同步/工作流/备份/云的主链路）。它会真的写数据，用完自己删。

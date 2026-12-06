@@ -3,6 +3,18 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 7.7（文档：先把"有哪些门"写清楚）
+
+三份文件：`docs/ROUTES.md`、`docs/README.md`、`README.md` 头部。
+
+**为什么要从代码里抽路由，而不是凭印象写**：`src/PortalRoutes.cpp` 有 106 处路径字面量，其中 85 条去掉参数名和重复后是真路由。手写表格一定会漏掉 `/api/c5/probe`、`/api/apps/error`、`/p/<名字>` 这类"看起来不该存在"的入口，而它们恰恰是最容易放错门的东西——比如 `/api/apps/error` 必须留在公开面（沙箱页面用应用令牌自报错），而 `/api/apps` 其余部分是管理员专属。
+
+**`docs/ROUTES.md` 的结构**：三道门表（公开 / 登录 / 管理员 / 应用令牌 / 设备令牌 / 无账号）、页面表（20 个页面，含每个页面属于哪道门）、API 表（按用途分六组：认证与账号、聊天-AI-agent、工作区-应用-数据、知识库-同步-备份-云、工作流-应用管理、系统）、以及五条"改动时的约定"（新路径先想门、错误一律 `{"ok":false,"message":…}`、大正文不过表单 `String`、响应头策略、改完跑 `tools/regress.py`）。
+
+**`docs/README.md`** 是索引而不是目录复述：它写"先读这四份"（README / ARCHITECTURE / ROADMAP / GOAL）、"审计与预算"（SECURITY-AUDIT / MEMORY-BUDGET / STORAGE-AUDIT / CLOUD-AUDIT）、"契约与映射"（CLOUD-SYNC-PROTOCOL / ROUTES / LEGACY_INVENTORY）、"固件与子系统"（`firmware/c5/README.md`、`cloud/README.md`）、截图、以及写文档的约定（数字必须来自实测、未做的事写 ❌ 而不是省略）。
+
+**没做**：没有逐条标注每个 API 的 HTTP 方法（静态扫描只认出 44 处，剩下的靠约定），没有把响应体示例抄进表格（那会和源码一起腐坏）。
+
 ## 未发布 — V2.0 Phase 7.5（断电恢复：`.tmp` 是真的会漏，SDIO 引脚是真的错了）
 
 **一、断电留下的 `.tmp` 会被当成数据。** `storage_put()` 先写 `<name>.tmp` 再 rename，
