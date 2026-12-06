@@ -3,11 +3,24 @@
 #include <Arduino.h>
 
 // Tiny page registry for the in-board agent: the model can write an HTML page
-// and the board immediately serves it at /p/<name>. Pages live in PSRAM (not
-// flash), so nothing is repartitioned and a reboot wipes them.
+// and the board immediately serves it at /p/<name>.
+//
+// Pages are kept in PSRAM because a page is read far more often than it is
+// written and PSRAM is the only place with room for a 48 KB document. They are
+// also mirrored into LittleFS, so a reboot no longer wipes what the agent
+// published: begin() clears the RAM set, restore() reads it back off the
+// filesystem. With no filesystem the registry still works for the current boot
+// and persistent() says so.
 namespace PageStore {
 
 void begin();
+
+// Reads the persisted pages back into the slot table. Called after the
+// storage service has mounted; a no-op when it has not.
+void restore();
+
+// True when writes reach flash, i.e. when the pages outlive a reboot.
+bool persistent();
 
 // name: [a-z0-9._-], 1..PAGE_NAME_MAX-1 chars, no slashes.
 bool put(const String& name, const String& html, String& err);
@@ -16,7 +29,7 @@ bool put(const String& name, const String& html, String& err);
 bool put(const String& name, const char* html, size_t len, String& err);
 bool get(const String& name, String& html);
 bool remove(const String& name);
-// 把 PSRAM 里所有页面都扔掉，返回扔掉的数量（"清空板子上的东西"用它）。
+// Drops every page from PSRAM AND from flash, returning how many went away.
 size_t clear();
 bool validName(const String& name);
 
@@ -27,6 +40,7 @@ String listJson();
 String listHtml();
 // "demo (812 B), about (1.2 KB)" - one line for the model / the screen.
 String listText();
+// Bytes held in PSRAM right now, i.e. what the process is paying for.
 size_t usedBytes();
 
 }  // namespace PageStore

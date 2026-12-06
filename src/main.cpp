@@ -200,6 +200,11 @@ void setup() {
   // gChat.begin() above: that call only allocates the ring's mutex.
   // With no filesystem this is a no-op and the room is RAM-only, as it was.
   gChat.restore();
+  // Pages the agent published in an earlier boot come back the same way. This
+  // runs after storage for the usual reason, and it is not lazy on purpose: a
+  // page that is on flash but not in a slot would be listed nowhere, so the
+  // restore either puts it in memory or says in the log why it could not.
+  PageStore::restore();
   // Accounts load after the filesystem for the same reason, and before the
   // portals for a stronger one: the HTTP layer refuses everything until it can
   // tell who is asking. With no filesystem this starts in "no accounts" mode,

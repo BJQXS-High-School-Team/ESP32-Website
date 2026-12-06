@@ -358,6 +358,15 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += String(static_cast<unsigned long>(store.freeBytes()));
     json += '}';
   }
+  // Pages the agent published, and whether they survive a reboot. `persistent`
+  // is the same question StorageService answers, asked from the caller's side.
+  {
+    json += F(",\"pages\":{\"persistent\":");
+    json += PageStore::persistent() ? F("true") : F("false");
+    json += F(",\"bytes\":");
+    json += String(static_cast<unsigned long>(PageStore::usedBytes()));
+    json += '}';
+  }
   // AI run admission, so the monitor page can show a queue building up before
   // the browser does. running/waiting come from the scheduler's own counters and
   // cannot disagree with what takeTicket() sees.

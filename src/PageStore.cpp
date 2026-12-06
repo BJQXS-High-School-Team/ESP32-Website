@@ -3,6 +3,7 @@
 #include <esp_heap_caps.h>
 
 #include "Config.h"
+#include "StorageService.h"
 
 namespace PageStore {
 namespace {
@@ -47,56 +48,25 @@ Slot* freeSlot() {
   return nullptr;
 }
 
-}  // namespace
+// Storage names are "page.<name>". The prefix is why the page registry does not
+// need a second store: settings and pages share one namespace, and pages are
+// the entries that start with this. `name` is at most PAGE_NAME_MAX-1 = 23
+// characters, so the result always fits STORAGE_NAME_MAX (48).
+constexpr const char* kStorePrefix = "page.";
+constexpr size_t kStorePrefixLen = 5;
 
-void begin() {
-  for (Slot& slot : gSlots) release(slot);
-  gUsed = 0;
-  Serial.printf("[pages] registry ready: %u slots, %u KB cap\n", static_cast<unsigned>(PAGE_SLOTS),
-                static_cast<unsigned>(PAGE_POOL_BYTES / 1024));
+bool storeName(const String& name, char* out, size_t cap) {
+  const size_t need = kStorePrefixLen + name.length();
+  if (out == nullptr || cap < need + 1) return false;
+  memcpy(out, kStorePrefix, kStorePrefixLen);
+  memcpy(out + kStorePrefixLen, name.c_str(), name.length());
+  out[need] = '\0';
+  return true;
 }
 
-size_t clear() {
-  size_t gone = 0;
-  for (Slot& slot : gSlots) {
-    if (slot.html == nullptr) continue;
-    release(slot);
-    ++gone;
-  }
-  gUsed = 0;
-  return gone;
-}
-
-bool validName(const String& name) {
-  if (name.length() == 0 || name.length() >= PAGE_NAME_MAX) return false;
-  for (size_t i = 0; i < name.length(); ++i) {
-    const char c = name[i];
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-                    c == '.';
-    if (!ok) return false;
-  }
-  return name != "." && name != "..";
-}
-
-bool put(const String& name, const String& html, String& err) {
-  return put(name, html.c_str(), html.length(), err);
-}
-
-bool put(const String& name, const char* html, size_t len, String& err) {
-  if (!validName(name)) {
-    err = "name must match [a-z0-9._-] and be shorter than " + String(PAGE_NAME_MAX - 1);
-    return false;
-  }
-  if (html == nullptr || len == 0) {
-    err = "html is empty";
-    return false;
-  }
-  if (len > PAGE_MAX_BYTES) {
-    err = "page is " + String(static_cast<unsigned>(len)) + " B, limit is " +
-          String(PAGE_MAX_BYTES) + " B";
-    return false;
-  }
-
+// Copies a document into a slot. This is the half that touches RAM only, so
+// restore() can reuse it without writing what it just read back to flash.
+bool install(const String& name, const char* html, size_t len, String& err) {
   Slot* slot = find(name);
   if (slot == nullptr) {
     slot = freeSlot();
@@ -130,6 +100,152 @@ bool put(const String& name, const char* html, size_t len, String& err) {
   return true;
 }
 
+// Best effort on purpose: a page that is served until the next reboot is worth
+// more than a page refused because the filesystem is unhappy, and the /p index
+// says which of the two the board is doing.
+void persist(const String& name, const char* html, size_t len) {
+  char key[PAGE_NAME_MAX + kStorePrefixLen + 1];
+  if (!storeName(name, key, sizeof(key))) return;
+  const storage_status_t st = StorageService::instance().put(key, html, len);
+  if (st != STORAGE_OK) {
+    Serial.printf("[pages] %s stays in RAM only: %s\n", name.c_str(), storage_status_name(st));
+  }
+}
+
+void forget(const String& name) {
+  char key[PAGE_NAME_MAX + kStorePrefixLen + 1];
+  if (!storeName(name, key, sizeof(key))) return;
+  if (!StorageService::instance().mounted()) return;
+  const storage_status_t st = StorageService::instance().erase(key);
+  if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
+    Serial.printf("[pages] could not delete %s from flash: %s\n", name.c_str(),
+                  storage_status_name(st));
+  }
+}
+
+}  // namespace
+
+void begin() {
+  for (Slot& slot : gSlots) release(slot);
+  gUsed = 0;
+  Serial.printf("[pages] registry ready: %u slots, %u KB cap\n", static_cast<unsigned>(PAGE_SLOTS),
+                static_cast<unsigned>(PAGE_POOL_BYTES / 1024));
+}
+
+size_t clear() {
+  size_t gone = 0;
+  for (Slot& slot : gSlots) {
+    if (slot.html == nullptr) continue;
+    forget(slot.name);
+    release(slot);
+    ++gone;
+  }
+  gUsed = 0;
+  return gone;
+}
+
+void restore() {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+
+  char listing[1024];
+  size_t listed = 0;
+  const storage_status_t st = store.list(listing, sizeof(listing), &listed);
+  if (st != STORAGE_OK) {
+    Serial.printf("[pages] could not list the store: %s\n", storage_status_name(st));
+    return;
+  }
+
+  // One transient PSRAM buffer for the whole loop rather than one per page: the
+  // read side wants a STORAGE_VALUE_MAX-sized destination and the point of the
+  // exercise is not to pay 48 KB of internal heap per page.
+  char* scratch = allocPage(PAGE_MAX_BYTES + 1);
+  if (scratch == nullptr) {
+    Serial.println("[pages] no room to read pages back; they stay on flash");
+    return;
+  }
+
+  size_t loaded = 0;
+  size_t skipped = 0;
+  size_t pos = 0;
+  while (pos < listed) {
+    const size_t end = [&] {
+      size_t i = pos;
+      while (i < listed && listing[i] != '\n') ++i;
+      return i;
+    }();
+    const size_t lineLen = end - pos;
+    // A power cut between the temp write and the rename in storage_put leaves
+    // "page.<name>.tmp" behind. It is not a page, and loading it would show up
+    // in /p as a phantom, so it is skipped here and overwritten by the next
+    // write of that name.
+    const bool isTemp = lineLen >= 4 && strncmp(listing + end - 4, ".tmp", 4) == 0;
+    if (lineLen > kStorePrefixLen && !isTemp &&
+        strncmp(listing + pos, kStorePrefix, kStorePrefixLen) == 0) {
+      String name(listing + pos + kStorePrefixLen, end - pos - kStorePrefixLen);
+      size_t got = 0;
+      String err;
+      const storage_status_t rd = store.get(listing + pos, scratch, PAGE_MAX_BYTES, &got);
+      if (rd == STORAGE_OK && got > 0 && validName(name) && install(name, scratch, got, err)) {
+        ++loaded;
+      } else {
+        // Left on flash on purpose: an entry this build cannot hold is a
+        // versioning problem, and erasing it would destroy the only copy.
+        ++skipped;
+        Serial.printf("[pages] %s stays on flash (%s)\n", name.c_str(),
+                      rd == STORAGE_OK ? err.c_str() : storage_status_name(rd));
+      }
+    }
+    pos = end + 1;
+  }
+
+  free(scratch);
+  Serial.printf("[pages] restored %u from flash, %u skipped, %u KB in RAM\n",
+                static_cast<unsigned>(loaded), static_cast<unsigned>(skipped),
+                static_cast<unsigned>(gUsed / 1024));
+}
+
+bool persistent() { return StorageService::instance().mounted(); }
+
+
+bool validName(const String& name) {
+  if (name.length() == 0 || name.length() >= PAGE_NAME_MAX) return false;
+  for (size_t i = 0; i < name.length(); ++i) {
+    const char c = name[i];
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.';
+    if (!ok) return false;
+  }
+  return name != "." && name != "..";
+}
+
+bool put(const String& name, const String& html, String& err) {
+  return put(name, html.c_str(), html.length(), err);
+}
+
+bool put(const String& name, const char* html, size_t len, String& err) {
+  if (!validName(name)) {
+    err = "name must match [a-z0-9._-] and be shorter than " + String(PAGE_NAME_MAX - 1);
+    return false;
+  }
+  if (html == nullptr || len == 0) {
+    err = "html is empty";
+    return false;
+  }
+  if (len > PAGE_MAX_BYTES) {
+    err = "page is " + String(static_cast<unsigned>(len)) + " B, limit is " +
+          String(PAGE_MAX_BYTES) + " B";
+    return false;
+  }
+
+  // Into RAM first: if the document does not fit a slot there is nothing worth
+  // writing to flash, and pushing it first would leave a page on disk that this
+  // boot cannot serve.
+  if (!install(name, html, len, err)) return false;
+  persist(name, html, len);
+  return true;
+}
+
 bool get(const String& name, String& html) {
   Slot* slot = find(name);
   if (slot == nullptr) return false;
@@ -143,6 +259,7 @@ bool remove(const String& name) {
   if (slot == nullptr) return false;
   gUsed -= slot->len;
   release(*slot);
+  forget(name);
   return true;
 }
 
@@ -210,8 +327,13 @@ String listHtml() {
            "</style><main><h1>板载网页</h1>"
            "<p class=sub>要断电不丢，把它们提交到 "
            "<a style='color:var(--acc)' href=\"" SITE_ORIGIN "/cloud\">网页仓库</a>。</p>"
-           "<p class=sub>agent 用 <code>page_write</code> 发布到 PSRAM 的页面，重启即清空；"
-           "点开就是真页面，链接都是 www.iflytek.com 的形状。</p><ul>");
+           "<p class=sub>agent 用 <code>page_write</code> 发布的页面落在 LittleFS 上，重启后自动读回内存；删一条就同时删掉文件。"
+           "点开就是真页面，链接都是 www.iflytek.com 的形状。</p>");
+  if (!persistent()) {
+    out += F("<p class=sub>本版没有文件系统，页面只在本次开机有效。</p>");
+  }
+  out += F("<ul>");
+
   bool any = false;
   for (const Slot& slot : gSlots) {
     if (slot.html == nullptr) continue;
