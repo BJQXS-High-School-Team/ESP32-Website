@@ -229,8 +229,14 @@ String PortalPages::capture(const String& host, const String& path, const String
   return html;
 }
 
+// 首页和 /api/log 各要一份事件快照：原来两个函数各自持有一块
+// CaptureEvent[CAPTURE_LOG_CAPACITY]（每块 15,360 B 静态 RAM，两块就是 30 KB）。
+// 它们都只在 HTTP 任务里、渲染自己的那份输出时被调用，不会互相调用，所以共
+// 用一块就够——省下的 15 KB 正是 TLS 握手最需要的那种"连续内部内存"。
+static CaptureEvent gEvents[CAPTURE_LOG_CAPACITY];
+
 String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const String& ssid) {
-  static CaptureEvent events[CAPTURE_LOG_CAPACITY];
+  CaptureEvent* events = gEvents;
   const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
   const CaptureStats stats = log.stats();
 
@@ -336,7 +342,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
 }
 
 String PortalPages::logJson(const CaptureLog& log) {
-  static CaptureEvent events[CAPTURE_LOG_CAPACITY];
+  CaptureEvent* events = gEvents;
   const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
   const CaptureStats stats = log.stats();
 

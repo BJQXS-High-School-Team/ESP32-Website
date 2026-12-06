@@ -21,7 +21,10 @@ extern "C" {
 //
 // 名字沿用 storage_core 的规则（≤48 字节），这样导出/导入可以和存储层一一对应。
 #define BK_MAGIC "iflytek-backup/1"
-#define BK_MAX_ENTRIES 64
+// 一块板子上现在有 69 个可备份对象（48 个同步对象 + 页面 + 会话 + 工作区 + 知识库 + 工作流），
+// 64 这个数字不是"够大"，是"刚好不够"：满了以后多出来的只会被记成 left out，而用户
+// 看到的是一份"看起来完整"的包。上限要比现实高一个量级才有意义。
+#define BK_MAX_ENTRIES 128
 #define BK_NAME_MAX 48
 #define BK_VALUE_MAX (64 * 1024)
 #define BK_EXPORT_MAX (192 * 1024)

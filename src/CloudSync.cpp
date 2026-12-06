@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "BackupStore.h"
+#include "AiClient.h"
 #include "Cloud.h"
 #include "Config.h"
 #include "PsramString.h"
@@ -237,6 +238,22 @@ bool ready() { return Cloud::apiConfigured() && SyncStore::ready(); }
 
 bool run(Stats* out, char* why, size_t whyCap) {
   if (out != nullptr) *out = Stats();
+  // 一次 HTTPS 请求要在内部 RAM 里开一个 mbedtls 会话（实测：47 个对象一轮
+  // 同步把 heap 低水位从 57 KB 压到 19 KB）。剩下的内存不够时宁可这一轮不动，
+  // 也不要在握手途中失败——失败会在表里留下"这一条动过"的假记录，下一轮就
+  // 变成冲突。
+  if (ESP.getFreeHeap() < 45000) {
+    setWhy(why, whyCap, "内存不够了（一个 HTTPS 请求要 ~38 KB），这次不同步");
+    publish(Tally(), 0, false, why, out);
+    return false;
+  }
+  // 模型回合正在跑的时候同步：两条 TLS 会话同时要内存，工作区也可能正被改写。
+  // 等它结束只要几秒，猜错了要付一次冲突。
+  if (AiClient::runBusy()) {
+    setWhy(why, whyCap, "模型正在跑，等这一轮结束再同步");
+    publish(Tally(), 0, false, why, out);
+    return false;
+  }
   gLastAt = nowEpochish();
   Tally t;
 

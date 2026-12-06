@@ -35,6 +35,20 @@ PsramString gBundle[2];
 uint8_t gBundleNext = 0;
 PsramString gUpload;   // 上传中的包
 
+// 捕获日志会把"同一个 kind+host+peer"的连续条目合并成一行（CaptureLog.cpp 的
+// CAPTURE_DEDUPE_MS 逻辑）。备份导出时每条 left out 都是同一个 host/peer，于是十几条
+// 原因被压成一条、最后还被 summary 覆盖——诊断信息就此消失。让对象名做 peer，
+// 每一行就都能留下来。
+void logObject(const char* name, const char* fmt, ...) {
+  if (gLog == nullptr) return;
+  char buf[160];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  gLog->add(CAP_HTTP, String("backup"), String(name), 0, String(buf), 0);
+}
+
 void logLine(const char* fmt, ...) {
   if (gLog == nullptr) return;
   char buf[160];
@@ -165,7 +179,21 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
     return nullptr;
   }
 
-  bk_archive_t archive;
+  // 128 条记录的档案约 9 KB：HTTP 任务栈只有 20 KB，而且这里还要放 16 KB 的读缓冲。
+  bk_archive_t* archivePtr = static_cast<bk_archive_t*>(
+      heap_caps_malloc(sizeof(bk_archive_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (archivePtr == nullptr) archivePtr = static_cast<bk_archive_t*>(malloc(sizeof(bk_archive_t)));
+  if (archivePtr == nullptr) {
+    free(listing);
+    free(body);
+    setWhy(why, whyCap, "内存不够放下这份清单");
+    return nullptr;
+  }
+  bk_archive_t& archive = *archivePtr;
+  struct ArchiveGuard {
+    bk_archive_t* ptr;
+    ~ArchiveGuard() { free(ptr); }
+  } guard{archivePtr};
   bk_init(&archive);
   archive.created = nowEpoch();
   std::snprintf(archive.board, sizeof(archive.board), "%s", "esp32-s3");
@@ -181,21 +209,27 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
     const size_t nameLen = std::strlen(name);
     if (nameLen == 0 || !backupable(name, nameLen)) continue;
     size_t got = 0;
-    if (StorageService::instance().get(name, body, BK_VALUE_MAX, &got) != STORAGE_OK ||
-        got > BK_VALUE_MAX) {
+    const storage_status_t read = StorageService::instance().get(name, body, BK_VALUE_MAX, &got);
+    if (read == STORAGE_ERR_NOT_FOUND) {
+      // 列名单和读正文之间被删掉了（工作区回收、同步墓碑、探针删项目都会这样）。
+      // 这不是"这一份备份漏了东西"，是"这个东西已经不存在了"——混在一起数会
+      // 让一个正常的导出看起来像残缺的导出。
+      continue;
+    }
+    if (read != STORAGE_OK || got > BK_VALUE_MAX) {
       ++skipped;
-      logLine("left out %s (unreadable or over %u B)", name, static_cast<unsigned>(BK_VALUE_MAX));
+      logObject(name, "left out (unreadable or over %u B)", static_cast<unsigned>(BK_VALUE_MAX));
       continue;
     }
     if (bodies.length() + got > kBundleMax) {
       ++skipped;  // 装不下了，剩下的都算没进这份包
-      logLine("left out %s (%u B over budget)", name, static_cast<unsigned>(got));
+      logObject(name, "left out (%u B over budget)", static_cast<unsigned>(got));
       continue;
     }
     bk_status_t add = BK_OK;
     if (!bk_entry_add(&archive, name, nameLen, static_cast<uint32_t>(got), bk_hash(body, got), 0, &add)) {
       ++skipped;
-      logLine("left out %s (name or table refused it: %s)", name, bk_status_name(add));
+      logObject(name, "left out (name or table refused it: %s)", bk_status_name(add));
       continue;
     }
     offs[archive.count - 1] = static_cast<uint32_t>(bodies.length());
@@ -284,7 +318,23 @@ bool apply(bool dryRun, size_t* added, size_t* overwritten, size_t* skipped, siz
   }
 
   // 校验在锁外做：parsing 不碰 flash，失败时一个字都没写过。
-  bk_archive_t archive;
+  // 128 条记录的档案加 128 条计划约 16 KB：HTTP 任务栈只有 20 KB，放栈上会撞栈底。
+  bk_archive_t* archivePtr = static_cast<bk_archive_t*>(
+      heap_caps_malloc(sizeof(bk_archive_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (archivePtr == nullptr) archivePtr = static_cast<bk_archive_t*>(malloc(sizeof(bk_archive_t)));
+  if (archivePtr == nullptr) {
+    setWhy(why, whyCap, "内存不够放下这份包");
+    return false;
+  }
+  struct ApplyGuard {
+    bk_archive_t* archive;
+    void* steps;
+    ~ApplyGuard() {
+      free(archive);
+      free(steps);
+    }
+  } guard{archivePtr, nullptr};
+  bk_archive_t& archive = *archivePtr;
   char parseWhy[BK_WHY_MAX];
   parseWhy[0] = '\0';
   const bk_status_t parsed = bk_parse(gUpload.data(), gUpload.length(), &archive, parseWhy, sizeof(parseWhy));
@@ -314,7 +364,13 @@ bool apply(bool dryRun, size_t* added, size_t* overwritten, size_t* skipped, siz
     size_t len;
     bk_action_t action;
   };
-  Step steps[BK_MAX_ENTRIES];
+  Step* steps = static_cast<Step*>(malloc(sizeof(Step) * BK_MAX_ENTRIES));
+  if (steps == nullptr) {
+    free(body);
+    setWhy(why, whyCap, "内存不够排这份计划");
+    return false;
+  }
+  guard.steps = steps;
   size_t stepCount = 0;
 
   for (uint16_t i = 0; i < archive.count; ++i) {
