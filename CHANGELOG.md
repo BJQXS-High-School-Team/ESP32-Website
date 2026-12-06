@@ -3,6 +3,51 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 2（系统服务）
+
+### 新增
+- `partitions_ota.csv`：16 MB 分区表。nvs 0x9000/0x4000、phy_init 0xd000/0x1000、otadata 0xe000/0x2000 **保持历史偏移不动**（改 phy_init 要重新校准 PHY，改 nvs 要丢 AP 密码，换来的只是 4 KiB）；app0 0x20000/0x400000、app1 0x420000/0x400000（各 4 MiB，对实测 1.84 MB / 1.76 MB 是 2 倍余量）、littlefs 0x820000/0x700000、coredump 0xf20000/0x60000，尾部留 0x80000。分区名是 `littlefs` 但 subtype 必须写 `spiffs`（分区表格式里只有这个 fs subtype），所以 `StorageService` 显式传 label。
+- `protocol/storage_core.{h,c}` + `include/StorageService.h` + `src/StorageService.cpp`：LittleFS 之上的纯 C 策略层。记录格式 `u32 LE 长度 | payload | u32 LE CRC32`；设置项 `.tmp`+rename 原子替换；流式日志超 512 KB 丢最旧；名字走白名单（名字来自 HTTP 路径与 JSON key，窄字符集让文件系统名永远不用转义）。
+- `src/ChatStore.cpp` 落盘：聊天记录追加进 `/log/chat.log`，重启时按环形重放最近 `CHAT_CAPACITY` 条并续上 id。记录用显式偏移而不是 struct——`{u32,u32,u8,u8}` 的 `sizeof()` 是 12（尾部 2 字节填充），会把未初始化的栈字节写进每一条 flash 记录。
+- `protocol/sched_core.{h,c}` + `src/AiClient.cpp` 改造：有界票据表 + 同 id 幂等 + 90 s 预算超时 + 2/4/8…60 s 退避 + 动态内存准入。取代了原来的 `AI_MAX_RUNS` 计数加 250 ms 自旋：没有队列时等待者无法被告知位置，而且每个等待者都占着同一片最大连续堆里的 12 KB 栈，等于等待者自己把门顶住了。
+- `protocol/eventbus_core.{h,c}` + `include/EventBus.h` + `include/EventServer.h` + `src/EventBus.cpp` + `src/EventServer.cpp`：定长订阅表 6 槽 + 24 条已编码事件环形；`/api/events` SSE，带 `Last-Event-ID` 续传与 `restart` 音信。发布点四个：链路状态、聊天、AI 调度、存储挂载。
+- `protocol/http_stats_core.{h,c}`：64 样本环形 + 最近秩百分位。用 P95 而不是均值——二十个请求里一个 900 ms 的尾巴会让均值变成 49 ms 而 P95 仍然是 5 ms，而用户感受到的正是那条尾巴。
+- `protocol/monitor_core.{h,c}` + `include/SystemMonitor.h` + `src/SystemMonitor.cpp` + `include/MonitorPage.h` + `src/MonitorPage.cpp` + `/api/monitor` + `/monitor` 页：60 样本 × 1 Hz 定长环形 3,616 B（编译期断言 ≤ 4 KiB），对齐 GOAL §20 的 27 项指标，八项带火花线。
+
+### 变更
+- `HttpPortal`：单 socket 最多复用 16 个请求（复用空闲 200 ms、首请求 1200 ms）。三种情况强制 close：客户端要求、body 超出 1536 B 请求缓冲（残留字节会挡在下一个请求行前面）、处理器接管了 socket（AI 流 / 事件流 / 中继）。
+- 三个页面的 `setInterval` 全部退役，改为 `/api/events` 事件到达后调各自原有的 refresh。SSE 在这里是**门铃不是数据通道**：按 payload 直接渲染会让板子在每次变化时序列化全量状态。
+- `/api/status` 增加 `storage` / `sched` / `events` / `http` 四组；配置页增加文件系统与页面延迟两行；新增 `/monitor`。
+
+### 修复
+- `storage_core`：`storage_get` 对"长度恰好等于调用者缓冲区"的值返回 `STORAGE_ERR_TOO_LARGE`，导致按精确大小申请缓冲的调用者永远读不出东西。改为读满后再探一个字节来区分"正好"和"更长"。
+- `sched_core`：`sched_tick` 原本在同一 tick 里既判超时又回收 DONE 票据，持有者读到的永远是 `UNUSED`，永远不知道自己为什么丢了槽位。回收循环现在跑在超时判定之前，DONE 票据存活恰好一个 tick。
+- `sched_core`：`uint16_t ticket = (uint16_t)s->next_ticket++` 在判零**之前**就截断了，第 65536 次准入发出票据号 0（"无票据"），此后所有查找失败。改成先取 u32 再判。
+- `eventbus_core`：`oldest_seq` 只在首次发布时设置、从不前进，于是 `eventbus_can_resume()` 会声称一个客户端还能补齐，而它需要的事件早被覆盖。现在在覆盖分支里同步推进。
+- `monitor_core`：`monitor_series()` 返回的是**最旧**的 N 条而不是最新 N 条，会让每条曲线的左端冻结在开机时刻。
+- `src/ChatStore.cpp` 存在二次编码导致的乱码：匿名被写成 `鍖垮悕`，三处注释里的破折号写成 `鈥?`（GBK 解码后重新按 UTF-8 编码）。逐字节定位后修正；全仓扫描 `鍖 鎴 娴 缃 鏄 鈥 锛 銆 …` 已无残留。
+- `src/main.cpp`：`EventBus` / `SystemMonitor` / `StorageService` / `C5Netif` 的初始化顺序按依赖排好；`gChat.restore()` 移到 `StorageService::begin()` 之后（之前 `gChat.begin()` 只分配互斥量）。
+
+### 尺寸（4 MiB app 槽，实测）
+| env | RAM | Flash |
+|---|---|---|
+| `esp32-s3-n16r8` | 157,432 B（48.0%） | 1,921,949 B（45.8%） |
+| `esp32-s3-napt` | 146,484 B（44.7%） | 1,794,921 B（42.8%） |
+
+Phase 2 期间 RAM 从 132,400 B 涨到 157,432 B（+25 KB），构成：netif 6 × 1520 B 接收槽、事件环形 3.9 KB、监控环形 3.6 KB、聊天重放缓冲 13 KB（`restore()` 内的 `static`，不动循环任务 8 KB 栈）。Flash 从 1,796,397 B 涨到 1,921,949 B（+6.7%），主要是三张页面与两组 JSON。
+
+### 测试（实测）
+- `cmd /c "tests\host\run_tests.bat"` → 10 套全 PASS：`proto_codec` / `proto_stream` / `c5link_core` / `proto_data` / `storage_core`（24 例）/ `sched_core`（160 条断言）/ `eventbus_core`（87 条断言）/ `http_stats_core`（34 条）/ `monitor_core`（62 条）/ `parse`。
+- 页面 JS 全部过 `node --check`，并在假 DOM 上跑过 `render()` / `apply()` 验证三态渲染（文件系统"本版无文件系统 / 挂载失败 / 6.89 MB 可用"、监控"不可用 / 214 KB / 12分"）。
+
+### 未验证（Phase 2）
+- **1 Hz 采样 24 h 内存增长 < 4 KB：结构上不可能增长（定长环形，插入只覆盖槽位），但没有长跑实测。**
+- **三项监控指标显示"不可用"**：S3 core0/core1 与 C5 CPU 需要 FreeRTOS 运行时统计，本 SDK 未编译该选项且 `libfreertos.a` 里没有 `uxTaskGetSystemState`（nm 查证）。崩溃日志（panic 写 coredump 分区，尚无读取端）与 C5 SRAM 同样未接。
+- **`PageStore` 仍是 PSRAM 易失表**，工作区尚未落盘，2.1 的"页面与工作区落盘"只完成了会话那一半。
+- **路由注册化与并发连接上限未做**（2.2 的另一半），现状仍是 if 链。
+- 2.6（Token 鉴权 / 角色隔离 / 配额）未开始。
+- 从 1.3 起的所有射频相关行为仍**没有在任何实物上跑过**。
+
 ## 未发布 — V2.0 Phase 1（双 SoC 基础）
 
 ### 新增

@@ -96,11 +96,11 @@ GOAL §23 的目标结构不要求在第一天全部落地。迁移节奏：
 
 | 服务 | 取代 | 关键契约 |
 |---|---|---|
-| `HttpServer` | `HttpPortal`/`TlsPortal` 的裸 socket 循环 | 路由表注册式（不再是一个 849 行的 `resolve()` 巨函数）；**keep-alive**（现状是 `Connection: close` 一刀切）；chunked + SSE 一等公民；每连接 1 个 worker slot，全局上限 `HTTP_MAX_CONN` |
-| `StorageService` | 无（`PageStore` 是 PSRAM 易失页表） | 见 L0；页面/工作区/会话/检查点/skills 统一走它 |
-| `TaskScheduler` | `AI_MAX_RUNS` 一个全局计数 | 有界队列 + 优先级 + 配额 + 动态内存准入 + 超时 + 重试退避 + 检查点；**并发度由内存准入决定，不是固定起线程**（GOAL §8.4） |
-| `EventBus` | 无（到处轮询全局） | 定长订阅表，`publish(topic, id, data, len)` 拷贝进发布者栈上的小 buf；禁止在中断里发 |
-| `SystemMonitor` | `/api/status` 若干字段 | 有界环形缓冲（60 s × 1 Hz + 事件点），对齐 GOAL §20 的 27 项指标 |
+| `HttpServer` | `HttpPortal`/`TlsPortal` 的裸 socket 循环 | **keep-alive 已落地**（2.2，`6ae0946`：单 socket 最多 16 个请求，复用空闲 200 ms、首请求 1200 ms；客户端要求、body 超出 1536 B 缓冲、处理器接管 socket 三种情况强制 close）；chunked + SSE 一等公民；路由表注册式与 `HTTP_MAX_CONN` **仍开放**——现状仍是一个 if 链，改它要动全部路由且无实物可验，故意后推 |
+| `StorageService` | 无（`PageStore` 是 PSRAM 易失页表） | **已落地**（2.1，`971831a`）：LittleFS（`littlefs` 分区 7 MiB）+ 纯 C 策略层 `storage_core`（`.tmp`+rename 原子替换、写一半断掉能回退到最后一条完整记录、环形日志超 512 KB 丢最旧、CRC 错拒读）；真实消费者目前只有聊天记录（`8614e4d`），`PageStore` 与 Skills 尚未接 |
+| `TaskScheduler` | `AI_MAX_RUNS` 一个全局计数 | **已落地**（2.3，`c7a8489`，`sched_core` 19 例 160 断言）：有界票据表 + 同 id 幂等占位 + 90 s 预算超时 + 2/4/8…60 s 退避 + 动态内存准入；**并发度由内存准入决定，不是固定起线程**（GOAL §8.4）；单用户配额不在调度器里（无用户维度），归 2.6 |
+| `EventBus` | 无（三个页面各开一个 `setInterval` 轮询） | **已落地**（2.4，`5da5630`，87 条断言）：定长订阅表 6 槽 + 24 条编码事件环形；慢订阅者被告知落后（`restart`）而不是被静默重放；`publish` 拷贝进环形，**禁止在中断里发、禁止在 sink 里再发**；`/api/events` 带 `Last-Event-ID` 续传 |
+| `SystemMonitor` | `/api/status` 若干字段 | **已落地**（2.5，`ec925ac`，62 条断言）：60 样本 × 1 Hz 定长环形 3,616 B（编译期断言 ≤ 4 KiB），对齐 GOAL §20 的 27 项；三项（S3 core0/core1、C5 CPU）**如实显示不可用**——本 SDK 未编译 FreeRTOS 运行时统计且 `libfreertos.a` 里没有 `uxTaskGetSystemState`；崩溃日志与 C5 SRAM 同样未接 |
 | `UserService` | 无（单用户演示） | 令牌 + 角色 + 配额；**API Key 永不出设备、永不进日志/前端**（GOAL §16） |
 | `ConfigService` | `Config.h` 全编译期常量 | 编译期默认值 + NVS 运行期覆盖，两级读写，带版本号与迁移函数 |
 | `UpstreamRouter` | 无 | 按目标域名/端口/解析结果选择出口：`S3_STA` 或 `C5_STA`；策略表来自配置；失败自动降级到另一条并记录原因 |
@@ -285,6 +285,31 @@ C5 的 RX 回调运行在 Wi-Fi 任务上下文里，驱动给的缓冲区只在
 输入路径上还有一条 6 槽队列和一个独立任务（`c5netif`，4 KB，优先级 4）。原因和链路本身无关：如果在 SDIO 泵里直接注入，lwIP 的整条接收路径（含 TCP 唤醒）就落在链路心跳的关键路径上。
 
 **地址是假的，且故意假得显眼。** netif 的 `ip/mask/gw` 是 `192.0.2.1/255.255.255.252/192.0.2.1`（RFC 5737 文档段，不可能和 AP 客户端网段撞），MAC 是 `02:C5:00:00:00:01`（本地管理位置位）。真正的地址在 C5 的 station 上。这些值只为了让 lwIP 有个可打印的东西、让抓包能一眼看出这一跳。
+
+---
+
+### 3.8 系统服务（Phase 2 落地，记录的是代码不是计划）
+
+四件事在这一阶段落地，共同点是"策略放纯 C、适配器留在 Arduino 侧"：策略层能被 PC 上的 host 测试逐条打，适配器只负责搬字节和加锁。四套测试共 24 + 19 + 19 + 15 个用例，全部在 `tests/host` 里。
+
+**存储（2.1，`protocol/storage_core.*` + `src/StorageService.cpp`）。** 落盘格式是 `u32 LE 长度 | payload | u32 LE CRC32`，每读一条都验 CRC：断电中断的写入只能是"尾部不完整"，不可能是"中间篡改"，所以 `scan_end()` 从尾部回退到最后一条完整记录就够了。设置项写 `/cfg/<name>.tmp` 再 rename（原子替换）；流式日志写 `/log/<stream>.log`，超 512 KB 时**丢最旧**——追加式日志无法通过重写变短，只能这样压缩。名字白名单（
+`STORAGE_NAME_MAX 48`、禁 `/ \ ..` 与控制字符）不是为了安全，是因为名字来自 HTTP 路径和 JSON key，窄字符集意味着文件系统名永远不需要转义。
+
+`STORAGE_FLASH_ENABLED`：napt env 不编译文件系统。原因实测过——`framework-arduinoespressif32` 的 `LittleFS.cpp` 整份包在 `#ifdef CONFIG_LITTLEFS_PAGE_SIZE` 里，而该宏由 `esp_littlefs` 组件提供，4.4.7 的 `framework-espidf` 没有这个组件，于是 `libLittleFS.a` 里一个符号都没有。那个 env 的唯一职责是验证 lwIP NAPT，为它维护一份文件系统组件不划算；它拿到同一个 `storage_core`，但 transport 为空，每个调用都返回 `STORAGE_ERR_NOT_MOUNTED`——与策略层已经被测过的行为一致，不假装持久化。
+
+**调度（2.3，`protocol/sched_core.*`）。** 票据表 6 槽 / 票据号 8 个 / 退避表 8 条。三个决定值得记住：
+
+1. 同 id 幂等占位。浏览器重试一个请求时应该回到自己的位置，而不是排第二次队。
+2. 超时后的退避按 id 记，**且比票据活得久**。票据在持有者读走结论后就被回收，而同一个会话可能几分钟后才回来。
+3. `sched_tick` 里回收 DONE 的循环必须跑在超时判定**之前**。反过来写的话，持有者在同一 tick 里既被判超时又被回收，读到的永远是 `UNUSED`，它永远不知道自己为什么丢了槽位。
+
+**事件（2.4，`protocol/eventbus_core.*` + `EventServer`）。** 环形里存的是**已编码事件**，所有订阅者共用一份，所以内存不随打开的标签页增长；慢订阅者被告知"你落后了"（`restart`）而不是被静默重放。两条禁令写在头文件里：sink 回调里不许再 publish（派发循环正让环形保持稳定），中断里不许 publish（适配器要拿锁）。
+
+SSE 到这里是**门铃而不是数据通道**：事件只说"这个主题变了，顺便带上那个小事实"，页面收到后调它本来就有的那个 refresh。按 payload 直接渲染会让板子在每次变化时序列化全量状态，那正是轮询已经在付的代价。好处是漏事件也不影响正确性——page 的 fetch 本来就是全量快照——`restart` 只是让它别等下一次变化。
+
+**监控（2.5，`protocol/monitor_core.*` + `SystemMonitor` + `MonitorPage`）。** 60 样本 × 1 Hz 定长环形 3,616 B，编译期用负数数组长度断言 ≤ 4 KiB（ROADMAP 2.5 的预算）。两个细节：`monitor_due()` 卡顿后**只前进一个周期、不补采**，否则一次 OTA 或一次阻塞写之后，环形里会塞满 60 份"现在的过去"，看起来像一分钟历史其实不是；数值进 int16 时**饱和而不是回绕**，400 KB 回绕成负数会被当成一次测量读出去。
+
+三项指标（S3 core0/core1、C5 CPU）**如实显示"不可用"**：CPU 份额需要 FreeRTOS 运行时统计，而本 SDK 的 `sdkconfig` 是 `# CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS is not set`、`# CONFIG_FREERTOS_USE_TRACE_FACILITY is not set`，`libfreertos.a` 里也没有 `uxTaskGetSystemState`（用 nm 查的，不是猜的）。只有 `uxTaskGetStackHighWaterMark` 可用，所以任务栈余量是真实数字。一个会编出合理 12% 的监控页，比一个承认自己看不见的监控页更糟——前者的可信度是假的，而监控页存在的全部意义就是"它说有问题时你信"。
 
 ---
 
