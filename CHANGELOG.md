@@ -3,6 +3,46 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 3.7（Skills：把提示词做成可开关的索引）（e786da9）
+
+### 新增
+
+- `protocol/skills_core.{h,c}`：纯 C 的技能策略层——开关状态、关键词打分、512 字节的索引块、以及"关掉的技能本来会不会命中"的计数。
+- `include/SkillService.h` + `src/SkillService.cpp`：7 条技能正文（`page-publish` 板上发布、`web-development` 网页制作、`device-ops` 设备排障、`study-assistant` 学习助手、`document-analysis` 长文分析、`scientific-visualization` 科研图表、`web-research` 联网核实），开关落在 LittleFS 的 `skills` 值里（`v1|<mask>`）。
+- `skill_load` 工具（工具数 13 → 14）：按 id 取一条技能正文，最多 2400 字节。
+- `GET/PUT /api/skills`：列表、带 `?q=` 时同时返回将要注入的块，以及切换开关。
+- `/skills` 管理页（`include/SkillsPage.h` + `src/SkillsPage.cpp`）：目录 + 开关 + **预览框**——输入一句问题，直接看到会注入什么。
+
+### 变更
+
+- 系统提示不再整段塞技能正文，只放命中的名字与一句摘要（约 70 字节/条，最多 3 条），正文由 `skill_load` 现取。
+- `harness_core` 的工具表扩到 14 位，`skill_load` 对普通用户和管理员都开放（只读）。
+- 导航栏的管理员区多了「技能 提示词开关」；`/skills` 与 `/api/skills` 都归管理员（一个开关会改变所有账号的 agent 拿到的提示）。
+
+### 修复
+
+- `tools/sk_page_test.js` 第一次跑出三个失败，其中一个是我自己的页面问题：预览框的点击处理没有 `return` 那条 promise，于是调用方（包括测试）无法知道它何时结束；`preview()` 与开关的 click handler 现在都返回 promise。
+- `navHtml()` 只在 `PortalPages.cpp` 内部可见，`/skills` 因此改用页面自己的面包屑，而不是把 helper 导出成公共接口。
+
+### 实测
+
+- `GET /api/skills` → 7 条全部启用，正文 360–602 字节。
+- `GET /api/skills?q=帮我用html做一个页面并发布` → 命中 `web-development` 与 `page-publish`；无关问题 → 空块。
+- 关掉 `web-development` 后同一问题只列出 `page-publish`；硬复位并重新登录后仍是关闭态。
+- 一次真实 agent 运行（37.8 s）：第一轮 reasoning 直接引用索引，接着 `skill_load({"id":"web-development"})`、`skill_load({"id":"page-publish"})`，然后 `page_write` 写出 491 字节页面、`page_list` 确认，最后回答给出 `/p/demo-skill` 链接；`curl` 取回 200/491 字节。
+- 主机侧 15 套测试全绿，新增 `PASS skills_core (79 checks)`；`harness_core` 因工具数变化更新为 122 checks。
+
+### 尺寸
+
+- `esp32-s3-n16r8`：RAM 163,208 B / 327,680（49.8%），Flash 2,071,801 B / 4,194,304（49.4%）。
+- `esp32-s3-napt`：RAM 152,052 B（46.4%），Flash 1,906,637 B（45.5%）。
+
+### 未验证
+
+- `/skills` 页只在假 DOM 里跑过，没有在真浏览器里点过。
+- GOAL §12 要求的工作区级/Agent 级技能、在线编辑正文、导入导出都没有做：正文是编译进去的，掩码是全局的。
+- 关键词判分没有和"整段塞进去"做过 A/B，只是从字节数上说明索引更省。
+
 ## 未发布 — V2.0 Phase 3.6（配额与费用预算真的挡住了）
 
 ### 新增
