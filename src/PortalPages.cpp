@@ -135,6 +135,11 @@ String navHtml(int active) {
     out += F("<a href=\"");
     out += SITE_ORIGIN;
     out += F("/skills\">技能 <small>提示词开关</small></a>");
+    // The studio is the only place a person can edit an app without asking the
+    // agent, so it sits with the other admin tools rather than in the tab bar.
+    out += F(" &middot; <a href=\"");
+    out += SITE_ORIGIN;
+    out += F("/studio\">工作台 <small>改应用</small></a>");
   }
   out += F("<a href=\"");
   out += SITE_ORIGIN;

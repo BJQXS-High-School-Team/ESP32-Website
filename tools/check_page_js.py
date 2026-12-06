@@ -18,6 +18,7 @@ RAW = {
     'config': ('src/ConfigPage.cpp', 'HTML'),
     'accounts': ('src/AccountsPage.cpp', 'PAGE'),
     'skills': ('src/SkillsPage.cpp', 'PAGE'),
+    'studio': ('src/StudioPage.cpp', 'PAGE'),
     'monitor': ('src/MonitorPage.cpp', 'HTML'),
     'agent': ('src/AgentPage.cpp', None),
 }

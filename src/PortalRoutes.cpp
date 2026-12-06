@@ -44,6 +44,7 @@
 #include "SkillService.h"
 #include "SkillsPage.h"
 #include "UiRuntime.h"
+#include "StudioPage.h"
 #include "WorkspaceStore.h"
 #include "UserService.h"
 #include "WebProxy.h"
@@ -683,7 +684,7 @@ String formValue(const String& body, const char* key) {
 // both (lowercase project names, path segments of [A-Za-z0-9._-], no ".."), so
 // this function only has to split the string. Anything that is not a real file
 // in a real project ends at the store's own refusal.
-void serveWorkspaceFile(const String& rest, Response& out) {
+void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   const int slash = rest.indexOf('/');
   const String name = slash < 0 ? rest : rest.substring(0, slash);
   String rel = slash < 0 ? String() : rest.substring(slash + 1);
@@ -705,8 +706,11 @@ void serveWorkspaceFile(const String& rest, Response& out) {
   }
   PsramString fileBody;
   char why[WS_WHY_MAX] = {0};
-  bool drafted = false;
-  if (!WorkspaceStore::readPublished(index, rel, &fileBody, &drafted, why, sizeof(why))) {
+  bool drafted = draft;
+  const bool served = draft ? WorkspaceStore::readFile(index, rel, &fileBody, why, sizeof(why))
+                            : WorkspaceStore::readPublished(index, rel, &fileBody, &drafted, why,
+                                                            sizeof(why));
+  if (!served) {
     out.code = 404;
     out.reason = "Not Found";
     out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
@@ -806,7 +810,11 @@ void resolve(const String& method, const String& path, const String& query, cons
   // Published workspace apps. /a/<project>/<path> reads straight out of the
   // workspace, so there is no second copy to keep in sync with the first.
   if (path == "/a" || path.startsWith("/a/")) {
-    serveWorkspaceFile(path.startsWith("/a/") ? path.substring(3) : String(), out);
+    // ?draft=1 发当前文件（工作台的预览框要看到正在改的东西）；要登录，因为
+    // 那是还没发布的内容。
+    const bool wantDraft = formValue(query, "draft") == "1";
+    serveWorkspaceFile(path.startsWith("/a/") ? path.substring(3) : String(),
+                       wantDraft && UserService::currentUser() >= 0, out);
     return;
   }
   // The shelf: pages that live on the relay host, so a power cut does not lose
@@ -1349,7 +1357,13 @@ void resolve(const String& method, const String& path, const String& query, cons
   // The catalog with its on/off bits, plus a preview: `?q=<question>` returns the
   // exact index block the agent would inject, which is the only way to see the
   // ranking without reading a transcript.
-  if (path == "/skills" || path == "/skills/") {
+  // 工作台是唯一一个"改文件"的界面，所以它自己也要在管理门内（见 adminOnlyPath）。
+  if (path == "/studio" || path == "/studio/") {
+    out.body = StudioPage::html(apIp);
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
+    if (path == "/skills" || path == "/skills/") {
     out.body = SkillsPage::html(apIp);
     cacheFor(out, CACHE_PAGE_S);
     return;
