@@ -94,6 +94,14 @@ typedef struct {
   // Bytes available for new writes, and the size of an existing file.
   size_t (*free_bytes)(void* ctx);
   int (*size)(void* ctx, const char* path, size_t* out);
+  // Size of a handle that is already open. Optional: when it is set,
+  // storage_get() opens the file once instead of stat-then-open. On
+  // LittleFS each of those is a flash metadata read costing tens of
+  // milliseconds, and the board was paying three per object (exists,
+  // stat, open) -- which is how a 47-object sync status turned into
+  // fifteen seconds. When it is NULL the older two-call path is used,
+  // so a transport that cannot size an open handle still works.
+  int (*size_of)(void* ctx, int handle, size_t* out);
   // Names of the files inside a directory, one per line, NUL terminated.
   // Returns the count, or negative on failure. Needed because the transport
   // is otherwise path-addressed and nothing would know a setting exists.

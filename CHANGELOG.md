@@ -3,6 +3,66 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 7.2（先修那些"一秒能答却要等十四秒"的地方）
+
+这一轮没有新功能，只有三个已经量出来的慢点。每个慢点都先测量、再改、再用同一把尺子量一遍。
+
+### 一、`/api/sync`：14.41 s → 0.22 s
+
+状态页每次请求都在做 `scanLocked()`——把 47 个可同步对象逐个读出来算 FNV 哈希，只为回答一个问题。而这个答案是 `export`/`import` 需要的，不是"现在有几条记录"需要的。
+
+改成 `statusJson(bool scan = false)`，`GET /api/sync` 默认不扫，`?scan=1` 才扫；返回里多一个 `"scanned": true/false`，因为**一个不说自己扫没扫的状态页会让人以为哈希是新的**。没扫也不写盘：写一遍等于把"我什么都不知道"记成答案。
+
+### 二、`/api/status`：1.27 s → 0.06 s
+
+先做了个决定性实验：把 `usedBytes()`/`freeBytes()` 换成常量 0，构建上板，`/api/status` 立刻从 1.27/1.41 s 掉到 0.06/0.08 s。所以这 1.3 秒全在 `LittleFS.usedBytes()` 的元数据遍历上（约 600 ms 一次，而 `usedBytes()` 内部又调了一次 `freeBytes()`，等于两遍）。
+
+`StorageService` 现在把 `free/used` 缓存 30 秒，过期或 `invalidateUsage()` 后重算；`fs_free_bytes()` 直接读缓存——它原来挂在**每一次 `storage_put` 的空间检查**上，写一个 200 字节的值要付一次 1.2 s 的全盘遍历，而真正写不下时 `storage_core` 自己会回 `ERR_NO_SPACE`，这个预检从来不需要精确。
+
+### 三、每次读值：三次文件系统调用 → 一次
+
+`storage_get()` 的老路径是 `size()` 问长度 → `exists()` 判存在 → `open_read()` 真读。加上 `storage_transport_t` 的可选字段 `int (*size_of)(void* ctx, int handle, size_t* out);`：给了它，就只 open 一次，用句柄量大小；没给就走老路（主机测试里两条路径都覆盖）。
+
+`fs_size()` 也顺手去掉了 `LittleFS.exists()`——open 失败就是同一个答案。
+
+### 四、导出：13.60 s → 5.53 s
+
+`exportBundle()` 先 `scanLocked()`（读一遍所有正文算哈希），然后逐条 `readBlob()` 再读一遍。同一个字节读了两次，47 个对象 × 2 次 × ~140 ms ≈ 13 秒。
+
+现在扫描时把装得下的正文留在 `PsramString` 里（`BodyCache`，上限就是导出包自己的 16 KB 预算），导出直接拿指针和长度；超出预算的对象才再读一次。包格式一个字节都没变。
+
+### 实测（S3 `192.168.1.53`，`tools/route_timing.py`，每条跑两次）
+
+| 路由 | 修前 | 修后 |
+| --- | --- | --- |
+| `/api/status` | 1.27 / 1.41 s | 0.05 / 0.06 s |
+| `/api/sync` | 14.41 / 14.39 s | 0.22 / 0.25 s |
+| `/api/sync?scan=1` | 14.41 / 14.39 s（就是重扫，只是当时没接线） | 5.45 / 5.53 s（32 个对象） |
+| `/api/sync/export` | 13.60 / 13.38 s | 5.53 / 5.62 s |
+| `/api/backup/export` | 9.12 / 9.48 s | 7.37 / 7.06 s |
+| `/api/workspace` | 0.07 / 0.16 s | 0.04 / 0.27 s |
+| `/api/kb` | 0.15 s | 0.09 / 0.21 s |
+| `/api/apps` | 0.20 s | 0.05 / 0.09 s |
+
+导出之后仍然是一份完整的包：`tools/sync_audit.py` → `bundle 6524 bytes, marker at 2483, claimed 4033 = actual 4033, leftover 0`；`tools/sync_conflict.py` 仍然 `conflicts 5 → 6` 且同一份包第二次导入 `conflicts:0`。
+
+导出现在和一次扫描一样贵（5.5 s vs 5.5 s）——这就是"只读一遍"的证明：`GET /api/sync/export` 的 5.53 s 里，哈希和正文字节来自同一次遍历。
+
+### 修复
+
+- `protocol/storage_core.h/.c`：新增可选 `size_of` 钩子，`storage_get()` 在它存在时走单次打开路径（超 `cap` 仍回 `TOO_LARGE`，且不写调用方缓冲）。
+- `include/StorageService.h` / `src/StorageService.cpp`：`free/used` 30 秒缓存 + `invalidateUsage()`；`fs_size()` 去掉 `exists()`；`fs_free_bytes()` 读缓存。
+- `include/SyncStore.h` / `src/SyncStore.cpp`：`statusJson(bool scan)`；`BodyCache` 让扫描把正文交给导出。
+- `src/PortalRoutes.cpp`：`/api/sync` 读 `?scan=1`；`/api/status` 的 `usedBytes()` 走缓存。
+- `tests/host/storage_core_test.cpp`：`MemFs` 数 `open_calls`/`stat_calls`，新增 `test_get_opens_once`（`open_calls == 1 && stat_calls == 0`，且老路径 `stat_calls == 1` 仍然工作）。
+- 新增保留工具 `tools/route_timing.py`：一条命令量完所有重路由，输出 run1/run2。
+
+### 未验证
+
+- ❌ 还剩 `/api/backup/export` 7 秒。它的天花板是"每个对象一次 LittleFS 打开 ≈ 140 ms"（47 个对象），再往下只能在存储层做索引——那是另一个工程，先如实记着。
+- ❌ 30 秒缓存意味着刚写完一个大文件，`/api/status` 里的剩余空间最多晚 30 秒才对。
+- ❌ 没有在断电/写满的边界上验证过缓存与真实剩余量的一致性。
+
 ## 未发布 — V2.0 Phase 7.0（回归先跑起来，顺手修掉吞换行）
 
 Phase 7 的第一件事不是优化，是**先有一张能证明"没有变坏"的网**：`tools/regress.py` 一次过扫全部对外面（46 项，含登录门、管理员 403、工作区/应用数据/知识库/同步/工作流/备份/应用管理的完整回路、七个页面），跑在真板子上。

@@ -52,6 +52,10 @@ struct MemFs {
   int append_calls = 0;
   int fail_write_at = -1;
   int write_calls = 0;
+  // Counted so a test can prove how many filesystem round trips a read
+  // costs. On LittleFS each one is a flash metadata read.
+  int open_calls = 0;
+  int stat_calls = 0;
 
   int find(const char* path) const {
     for (int i = 0; i < 32; ++i) {
@@ -76,6 +80,7 @@ struct MemFs {
 
 int fs_open_read(void* ctx, const char* path) {
   MemFs* fs = (MemFs*)ctx;
+  ++fs->open_calls;
   const int slot = fs->find(path);
   if (slot < 0) return -1;
   for (int h = 0; h < 8; ++h) {
@@ -165,9 +170,17 @@ size_t fs_free_bytes(void* ctx) { return ((MemFs*)ctx)->free_left; }
 
 int fs_size(void* ctx, const char* path, size_t* out) {
   MemFs* fs = (MemFs*)ctx;
+  ++fs->stat_calls;
   const int slot = fs->find(path);
   if (slot < 0) return -1;
   *out = fs->files[slot].size();
+  return 0;
+}
+
+int fs_size_of(void* ctx, int handle, size_t* out) {
+  MemFs* fs = (MemFs*)ctx;
+  if (handle < 0 || handle >= 8 || fs->handles[handle] < 0) return -1;
+  *out = fs->files[fs->handles[handle]].size();
   return 0;
 }
 
@@ -208,6 +221,7 @@ storage_transport_t make_transport(MemFs* fs) {
   t.rename = fs_rename;
   t.free_bytes = fs_free_bytes;
   t.size = fs_size;
+  t.size_of = fs_size_of;
   t.list_names = fs_list_names;
   t.ctx = fs;
   return t;
@@ -219,8 +233,11 @@ struct Fixture {
   MemFs fs;
   storage_transport_t transport;
   storage_core_t* core = nullptr;
-  Fixture() {
+  // canSizeOpenHandle=false models a transport that only offers stat(path),
+  // which is the older two-call read path.
+  explicit Fixture(bool canSizeOpenHandle = true) {
     transport = make_transport(&fs);
+    if (!canSizeOpenHandle) transport.size_of = nullptr;
     core = storage_core_new(&transport);
     storage_core_set_mounted(core, true);
   }
@@ -344,6 +361,39 @@ void test_get_missing_and_oversize() {
   CHECK_EQ(storage_get(f.core, "big", out, 8, &len), STORAGE_ERR_TOO_LARGE);
   CHECK_EQ(storage_get(f.core, "big", out, 16, &len), STORAGE_OK);
   CHECK_EQ(len, 16);
+}
+
+// A read must cost one open and zero stats. The board's sync status page walked
+// 47 objects and every object paid exists+stat+open, which on LittleFS is three
+// flash metadata reads; that is where the fifteen seconds went.
+void test_get_opens_once() {
+  Fixture f;
+  CHECK_EQ(storage_put(f.core, "one", "abcdef", 6), STORAGE_OK);
+  char out[16];
+  size_t len = 0;
+  f.fs.open_calls = 0;
+  f.fs.stat_calls = 0;
+  CHECK_EQ(storage_get(f.core, "one", out, sizeof(out), &len), STORAGE_OK);
+  CHECK_EQ(len, 6);
+  CHECK_EQ(f.fs.open_calls, 1);
+  CHECK_EQ(f.fs.stat_calls, 0);
+  // Oversize is still refused, and still without touching the caller's buffer.
+  f.fs.open_calls = 0;
+  std::memset(out, 'z', sizeof(out));
+  CHECK_EQ(storage_get(f.core, "one", out, 3, &len), STORAGE_ERR_TOO_LARGE);
+  CHECK_EQ(f.fs.open_calls, 1);
+  CHECK_EQ(out[0], 'z');
+  CHECK_EQ(len, 0);
+  // A missing name is still NOT_FOUND, not IO.
+  CHECK_EQ(storage_get(f.core, "gone", out, sizeof(out), &len),
+           STORAGE_ERR_NOT_FOUND);
+  // And the older two-call path still works for transports without size_of.
+  Fixture g(false);
+  CHECK_EQ(storage_put(g.core, "one", "abcdef", 6), STORAGE_OK);
+  g.fs.stat_calls = 0;
+  CHECK_EQ(storage_get(g.core, "one", out, sizeof(out), &len), STORAGE_OK);
+  CHECK_EQ(len, 6);
+  CHECK_EQ(g.fs.stat_calls, 1);
 }
 
 void test_value_too_large_rejected_on_write() {
@@ -623,6 +673,7 @@ int main() {
   test_put_overwrites_atomically();
   test_put_atomic_survives_crash_before_rename();
   test_get_missing_and_oversize();
+  test_get_opens_once();
   test_value_too_large_rejected_on_write();
   test_erase();
   test_invalid_names_rejected_everywhere();

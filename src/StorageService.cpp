@@ -99,11 +99,11 @@ int fs_rename(void*, const char* src, const char* dst) {
 }
 
 size_t fs_free_bytes(void*) {
-  // totalBytes() - usedBytes() is what LittleFS reports; the partition size is
-  // fixed by the partition table so total is cheap.
-  const size_t total = LittleFS.totalBytes();
-  const size_t used = LittleFS.usedBytes();
-  return total > used ? total - used : 0;
+  // StorageService::freeBytes() is the cached one. Going to LittleFS here meant
+  // every put paid a full metadata walk (~1.2 s) just to decide whether there
+  // was room -- and a write that does not fit still fails inside storage_core
+  // with ERR_NO_SPACE, so the check never had to be exact.
+  return StorageService::instance().freeBytes();
 }
 
 int fs_size(void*, const char* path, size_t* out) {
@@ -231,6 +231,7 @@ bool StorageService::begin(CaptureLog* log) {
   }
   total_ = LittleFS.totalBytes();
   mounted_ = true;
+  invalidateUsage();
   storage_core_set_mounted(core_, true);
   logLine("mounted %u KB total, %u KB free", (unsigned)(total_ / 1024),
           (unsigned)(freeBytes() / 1024));
@@ -264,28 +265,44 @@ void StorageService::end() {
 #endif
 }
 
-size_t StorageService::freeBytes() const {
+// Long enough that a status page, a write and a monitor sample share one walk;
+// short enough that a page which just wrote a file and re-reads the number is
+// not visibly wrong.
+static constexpr uint32_t kUsageTtlMs = 30000;
+
+void StorageService::refreshUsage() const {
 #if !STORAGE_FLASH_ENABLED
-  return 0;
+  usage_free_ = 0;
+  usage_used_ = 0;
 #else
-  if (!mounted_) return 0;
-  const size_t total = LittleFS.totalBytes();
-  const size_t used = LittleFS.usedBytes();
-  return total > used ? total - used : 0;
+  if (!mounted_) {
+    usage_free_ = 0;
+    usage_used_ = 0;
+  } else {
+    const size_t total = LittleFS.totalBytes();
+    const size_t used = LittleFS.usedBytes();
+    usage_used_ = used;
+    usage_free_ = total > used ? total - used : 0;
+  }
 #endif
+  usage_at_ = millis();
+  usage_valid_ = true;
+}
+
+size_t StorageService::freeBytes() const {
+  if (!usage_valid_ || (uint32_t)(millis() - usage_at_) >= kUsageTtlMs) {
+    refreshUsage();
+  }
+  return usage_free_;
 }
 
 size_t StorageService::totalBytes() const { return mounted_ ? total_ : 0; }
 
 size_t StorageService::usedBytes() const {
-#if !STORAGE_FLASH_ENABLED
-  return 0;
-#else
-  if (!mounted_) return 0;
-  const size_t total = LittleFS.totalBytes();
-  const size_t free = freeBytes();
-  return total > free ? total - free : 0;
-#endif
+  if (!usage_valid_ || (uint32_t)(millis() - usage_at_) >= kUsageTtlMs) {
+    refreshUsage();
+  }
+  return usage_used_;
 }
 
 // One macro per forwarder rather than eight copies of lock/unlock: the locking

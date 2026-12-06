@@ -108,6 +108,41 @@ bool conflictName(const char* key, uint32_t mtime, char* out, size_t cap) {
   return true;
 }
 
+// scanLocked() 为了算哈希已经把每个可同步对象的正文读过一遍了，而导出紧接着
+// 又要读同样的字节。在这块板子上多读一次就是多一次文件系统往返（一个对象约
+// 140 ms，47 个对象就是 13 秒），所以扫描时把装得下的正文顺手留下。
+//
+// 只留 kBundleBodyMax 那么点：导出包本来就只有这么大，超过预算的那些对象在导出
+// 时再读一遍——少见，而且总比让一次扫描吃掉几百 KB PSRAM 好。
+struct BodyCache {
+  PsramString text;
+  uint32_t off[SYNC_MAX_RECORDS];
+  uint32_t len[SYNC_MAX_RECORDS];
+  bool have[SYNC_MAX_RECORDS];
+  bool armed;
+};
+
+BodyCache gBodies = {{}, {0}, {0}, {false}, false};
+
+void resetBodiesLocked() {
+  gBodies.text.clear();
+  memset(gBodies.off, 0, sizeof(gBodies.off));
+  memset(gBodies.len, 0, sizeof(gBodies.len));
+  memset(gBodies.have, 0, sizeof(gBodies.have));
+}
+
+void keepBodyLocked(int index, const PsramString& body) {
+  if (index < 0 || index >= SYNC_MAX_RECORDS) return;
+  if (gBodies.have[index]) return;
+  if (gBodies.text.length() + body.length() > SyncStore::kBundleBodyMax + 1024) return;
+  if (!gBodies.text.reserve(SyncStore::kBundleBodyMax + 2048)) return;
+  const uint32_t off = static_cast<uint32_t>(gBodies.text.length());
+  if (!gBodies.text.append(body.c_str(), body.length())) return;
+  gBodies.off[index] = off;
+  gBodies.len[index] = static_cast<uint32_t>(body.length());
+  gBodies.have[index] = true;
+}
+
 // 读一个 storage 值到 PSRAM。storage_get 没有"先问大小"的接口，超了只回
 // TOO_LARGE 且长度留 0，所以一次按 64 KB 要（PSRAM 里不心疼）。
 bool readBlob(const char* name, PsramString* out) {
@@ -199,7 +234,10 @@ void scanLocked() {
           r->local_mtime = nowEpoch();
         }
         if (r >= gState.items && r < gState.items + SYNC_MAX_RECORDS) {
-          seen[r - gState.items] = true;
+          const int index = static_cast<int>(r - gState.items);
+          seen[index] = true;
+          // 导出要用同一份字节，别让它再读一次（见 BodyCache）。
+          if (gBodies.armed) keepBodyLocked(index, body);
         }
       }
     }
@@ -280,11 +318,11 @@ bool syncable(const char* name, size_t len) {
   return false;
 }
 
-String statusJson() {
+String statusJson(bool scan) {
   Lock lock;
   if (!lock.held) return F("{\"ok\":false,\"message\":\"同步表忙\"}");
   loadLocked();
-  scanLocked();
+  if (scan) scanLocked();
 
   uint32_t bytes = 0;
   int live = 0;
@@ -316,11 +354,13 @@ String statusJson() {
   // 否则一份被改名留档的旧副本就永远看不见了。
   out += F(",\"conflicts\":");
   out += static_cast<unsigned>(countArchivesLocked());
+  out += F(",\"scanned\":");
+  out += scan ? "true" : "false";
   out += F(",\"server\":\"none\"");
   out += F("}");
 
-  // 顺手把扫描结果落盘：下次开机不用重新判断"谁改过"。
-  saveLocked();
+  // 只有真扫过才值得落盘：没扫就写一遍，等于把"我什么都不知道"记成答案。
+  if (scan) saveLocked();
   return out;
 }
 
@@ -335,7 +375,10 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
     return false;
   }
   loadLocked();
+  resetBodiesLocked();
+  gBodies.armed = true;
   scanLocked();
+  gBodies.armed = false;
 
   // 两段式，顺序和直觉相反：先把正文装好，再按"真正装进去的那些"写状态头。
   //
@@ -368,22 +411,39 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
       continue;
     }
 
-    PsramString body;
-    if (!readBlob(r->key, &body) || body.length() != r->bytes) {
+    // 扫描时已经读过的正文直接用；装不下的那种才再读一次。
+    PsramString fresh;
+    const char* body = nullptr;
+    size_t bodyLen = 0;
+    const int index = static_cast<int>(r - gState.items);
+    if (index >= 0 && index < SYNC_MAX_RECORDS && gBodies.have[index]) {
+      body = gBodies.text.c_str() + gBodies.off[index];
+      bodyLen = gBodies.len[index];
+    } else {
+      if (!readBlob(r->key, &fresh)) {
+        logLine("%s unreadable while exporting - left out", r->key);
+        ++skipped;
+        continue;
+      }
+      body = fresh.c_str();
+      bodyLen = fresh.length();
+    }
+    if (bodyLen != r->bytes) {
       // 扫过之后被删/被改：如实少带这一条，不要带一段空正文冒充原文。
-      logLine("%s unreadable or changed while exporting - left out", r->key);
+      logLine("%s changed while exporting (%u != %u) - left out", r->key,
+              (unsigned)bodyLen, (unsigned)r->bytes);
       ++skipped;
       continue;
     }
-    if (bodyBytes + body.length() > kBundleBodyMax || !bodies.append(body.c_str(), body.length())) {
+    if (bodyBytes + bodyLen > kBundleBodyMax || !bodies.append(body, bodyLen)) {
       ++skipped;
       continue;
     }
     sync_record_t* slot = &pick.items[pick.count];
     *slot = *r;
-    slot->bytes = static_cast<uint32_t>(body.length());
+    slot->bytes = static_cast<uint32_t>(bodyLen);
     ++pick.count;
-    bodyBytes += body.length();
+    bodyBytes += bodyLen;
     ++count;
   }
 

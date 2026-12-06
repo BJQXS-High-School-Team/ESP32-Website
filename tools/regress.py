@@ -201,13 +201,15 @@ def run():
     st, _, data = raw('GET', '/a/%s/missing.html' % project)
     check(st == 404, 'a missing app file is 404', str(st))
 
-    # app data: the token is only reachable through a served page
+    # app data: the token only exists on the serving path. /api/workspace/file
+    # returns the file as stored -- the placeholder is substituted while a page
+    # is being served, so this has to go through /a/ to see what an app sees.
     admin.call('PUT', '/api/workspace/file',
                {'project': project, 'path': 'tok.html',
                 'text': '<p id="t">__APP_TOKEN__</p>'})
-    st, _, data = admin.call('GET', '/api/workspace/file?name=%s&path=tok.html&draft=1' % project)
+    st, _, data = admin.call('GET', '/a/%s/tok.html?draft=1' % project)
     token = ''
-    text = (js(data) or {}).get('text') or ''
+    text = data.decode('utf-8', 'replace')
     if 'id="t">' in text:
         token = text.split('id="t">', 1)[1].split('<', 1)[0]
     check(len(token) == 16, 'the app token is injected into a served page', token[:20])

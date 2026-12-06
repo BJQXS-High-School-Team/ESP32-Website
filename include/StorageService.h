@@ -54,10 +54,20 @@ class StorageService {
   // the portal can say "not supported here" instead of "broken".
   bool available() const { return STORAGE_FLASH_ENABLED != 0; }
   // Bytes the partition reports free, and its total size. Zero when unmounted.
+  //
+  // LittleFS answers this by walking its metadata, which measured 1.24 s on
+  // this board: /api/status spent almost all of its 1.3 s in these two
+  // numbers, and storage_core's pre-write space check paid the same walk on
+  // every single put. The figure is cached for kUsageTtlMs instead. It moves
+  // by kilobytes over minutes, and a stale free-space readout is worth far
+  // more than a template that takes a second to render.
   size_t freeBytes() const;
   size_t totalBytes() const;
   // Bytes the filesystem has used, i.e. total - free.
   size_t usedBytes() const;
+  // Forces the next freeBytes()/usedBytes() to ask LittleFS again. Called
+  // on mount; available for operations that knowingly move a lot of data.
+  void invalidateUsage() { usage_valid_ = false; }
 
   // Thin forwarders. They acquire the mutex, call storage_core, release it.
   storage_status_t put(const char* name, const void* data, size_t len);
@@ -88,9 +98,16 @@ class StorageService {
   // showing a stale free-space figure.
   void publishState(bool mounted);
 
+  // Refresh the cached usage when it is missing or older than the TTL.
+  void refreshUsage() const;
+
   storage_core_t* core_ = nullptr;
   bool mounted_ = false;
   void* mutex_ = nullptr;  // SemaphoreHandle_t
   CaptureLog* log_ = nullptr;
   size_t total_ = 0;
+  mutable size_t usage_free_ = 0;
+  mutable size_t usage_used_ = 0;
+  mutable uint32_t usage_at_ = 0;
+  mutable bool usage_valid_ = false;
 };

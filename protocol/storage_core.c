@@ -174,7 +174,9 @@ storage_status_t storage_get(storage_core_t* core, const char* name, void* out,
     return STORAGE_ERR_INVALID_NAME;
   }
   char sz_path[PATH_MAX_LEN];
-  if (core->io.size != NULL) {
+  // Only a transport that cannot size an open handle needs the separate
+  // stat, and on LittleFS that stat is a second open/close.
+  if (core->io.size_of == NULL && core->io.size != NULL) {
     // Ask for the size first: a 64 KiB value cannot be read into a 4 KiB
     // buffer, and discovering that after the read has already written past
     // the end is too late.
@@ -188,6 +190,19 @@ storage_status_t storage_get(storage_core_t* core, const char* name, void* out,
   }
   const int handle = core->io.open_read(core->io.ctx, path);
   if (handle < 0) return STORAGE_ERR_NOT_FOUND;
+  if (core->io.size_of != NULL) {
+    size_t size = 0;
+    if (core->io.size_of(core->io.ctx, handle, &size) != 0) {
+      core->io.close(core->io.ctx, handle);
+      return STORAGE_ERR_IO;
+    }
+    // Same refusal the stat path gives: a value bigger than the caller's
+    // buffer is never half-copied into it.
+    if (size > cap) {
+      core->io.close(core->io.ctx, handle);
+      return STORAGE_ERR_TOO_LARGE;
+    }
+  }
   size_t total = 0;
   uint8_t probe = 0;
   for (;;) {

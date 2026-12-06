@@ -38,7 +38,12 @@ bool ready();
 bool syncable(const char* name, size_t len);
 
 // {"ok":true,"ready":true,"records":N,"bytes":B,"queued":Q,"lastSync":T,...}
-String statusJson();
+// scan=false reports the table as it stands and touches no files. That is
+// the whole point: a status endpoint that re-hashes every syncable object
+// took 14.7 s on this board (47 objects, three flash metadata reads each)
+// and nobody could tell a slow board from a wedged one. Deciding "who
+// changed" belongs to export/import, where the answer gets used.
+String statusJson(bool scan = false);
 
 // 把可同步对象导出成一份包（文本：状态头 + "#BODIES\n" + 按记录顺序的正文）。
 // records = 实际带上的条数，leftOut = 因为正文预算没带上的条数。
