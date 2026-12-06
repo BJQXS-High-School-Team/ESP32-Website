@@ -72,3 +72,5 @@ tools/hdr.txt
 tools/ota.bin
 tools/page_config.html
 tools/cfg.html
+# long-run samples are measurements, not sources
+tools/stability.csv
