@@ -86,8 +86,19 @@ String jsonString(const String& text) {
     if (c == '"' || c == '\\') {
       out += '\\';
       out += c;
+    } else if (c == '\n') {
+      out += F("\\n");
+    } else if (c == '\r') {
+      out += F("\\r");
+    } else if (c == '\t') {
+      out += F("\\t");
     } else if (static_cast<unsigned char>(c) < 0x20) {
-      out += ' ';
+      // Anything else below 0x20 has to survive as an escape, not as a space:
+      // a file read back through here goes straight into the editor textarea,
+      // and "line one line two" is a different file than "line one\nline two".
+      char buf[8];
+      snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(c)));
+      out += buf;
     } else {
       out += c;
     }

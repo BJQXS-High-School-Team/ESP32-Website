@@ -3,6 +3,18 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 7.0（回归先跑起来，顺手修掉吞换行）
+
+Phase 7 的第一件事不是优化，是**先有一张能证明"没有变坏"的网**：`tools/regress.py` 一次过扫全部对外面（46 项，含登录门、管理员 403、工作区/应用数据/知识库/同步/工作流/备份/应用管理的完整回路、七个页面），跑在真板子上。
+
+它第一次跑就抓到一个会丢数据的缺陷：`src/PortalRoutes.cpp:81 jsonString()` 把任何小于 0x20 的字节换成空格，于是 `GET /api/workspace/file` 读出来的正文里换行和制表符全变成空格。工作室页面把那串 JSON 直接塞进 `textarea`，"读出来再保存"就等于把整个文件压平。现在 `\n`/`\r`/`\t` 各自转义，其余控制字符输出 `\u00XX`。
+
+- 顺手核对了另外两处转义：`src/PortalPages.cpp:178 PortalPages::jsonEscape`（聊天 SSE 用）与 `src/AppManager.cpp:43 jsonEscape` 本来就是对的，所以聊天与错误记录从来没这个问题；只有 `PortalRoutes` 这个本地实现是错的。
+- `tools/nl_probe.py`：`plain / trail / inner / twice / tab / html` 六种正文往返全部字节一致，原始 JSON 是 `"text":"line one\nline two\n"`。
+- `.gitattributes`：`.sh`/`.py`/`.sql`/`.service`/`.conf` 钉成 LF（这些要上 Linux 服务器，`core.autocrlf` 会把 `install.sh` 变成 `$'\r': command not found`），`.bat` 钉成 CRLF（`tests/host` 按 CRLF 断言）。
+
+**❌ 还没做**：`/api/sync` 仍要 14.7 秒、`/api/status` 1.4 秒（LittleFS 每次元数据调用 55–75 ms，47 个对象每个开两次）；诊断用的临时插桩已撤，修法在 7.2。
+
 ## 未发布 — V2.0 Phase 6.7（云后端：板子外面的那一半真的开机了）
 
 用户把 Phase 6 的范围明确成「`esp32.zuoqirun.top` 上的操作」，于是本仓库多了一个 `cloud/`：一个用 Python 标准库写的服务，systemd 跑在 `127.0.0.1:8094`，nginx 的 `^~ /api/v1/` 反代出去。板子仍然是那台会思考的设备；服务器只是抽屉。
