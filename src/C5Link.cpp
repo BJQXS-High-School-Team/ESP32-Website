@@ -28,6 +28,8 @@ extern "C" {
 #include "../../vendor/essl/include/esp_serial_slave_link/essl_sdio.h"
 }
 
+#include "EventBus.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -72,7 +74,16 @@ int c5linkBridgeSend(void* ctx, const uint8_t* frame, size_t len) {
     return static_cast<C5Link*>(ctx)->rawSend(frame, len);
 }
 void c5linkBridgeReset(void* ctx) { static_cast<C5Link*>(ctx)->rawReset(); }
-void c5linkBridgeState(void*, c5link_state_t, c5link_state_t) {}
+void c5linkBridgeState(void*, c5link_state_t from, c5link_state_t to) {
+    // The link is the one thing on this board whose state changes without any
+    // request causing it, so it is what the event bus is really for: the page
+    // learns about a dropped uplink the moment it happens instead of up to five
+    // seconds later when its timer fires.
+    char payload[64];
+    snprintf(payload, sizeof(payload), "{\"from\":\"%s\",\"to\":\"%s\"}",
+             c5link_state_name(from), c5link_state_name(to));
+    EventBus::publish(EVENT_TOPIC_LINK, payload, strlen(payload));
+}
 void c5linkBridgeEvent(void* ctx, const c5link_event_t* ev) {
     static_cast<C5Link*>(ctx)->handleEvent(ev);
 }

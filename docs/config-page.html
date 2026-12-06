@@ -475,7 +475,30 @@ window.fetch = function (url) {
   });
 
   refresh();
-  setInterval(function () { if (!busy) refresh(); }, 5000);
+  // This page shows live counters from four different subsystems (link, storage,
+  // scheduler, captures), so it is the one most obviously served by a doorbell.
+  // Events say "a number on this page moved"; refresh() re-reads /api/status,
+  // which stays the single source of truth.
+  //
+  // The timer is kept as a slow backstop: a phone that suspends the tab stops
+  // delivering events, and coming back to a page whose numbers are five minutes
+  // stale is worse than one extra request.
+  if (window.EventSource) {
+    var es = new EventSource('/api/events');
+    var pending = false;
+    es.addEventListener('storage', schedule);
+    es.addEventListener('link', schedule);
+    es.addEventListener('sched', schedule);
+    es.addEventListener('restart', function () { busy = false; refresh(); });
+    function schedule() {
+      // Coalesce: a burst (link down then up, storage remount) must not become
+      // three /api/status fetches in a row.
+      if (pending) return;
+      pending = true;
+      setTimeout(function () { pending = false; if (!busy) refresh(); }, 300);
+    }
+  }
+  setInterval(function () { if (!busy) refresh(); }, 15000);
 })();
 </script>
 </body>

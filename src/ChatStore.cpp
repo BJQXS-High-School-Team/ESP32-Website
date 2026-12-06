@@ -3,6 +3,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "EventBus.h"
 #include "PortalPages.h"  // jsonEscape()
 #include "StorageService.h"
 
@@ -135,7 +136,7 @@ bool appendRecord(const ChatMessage& msg) {
 // `k` lands at `out[k % max]`, so once `*filled_out > max` the oldest entry sits
 // at `*filled_out % max`. That is exactly the layout ChatStore's own ring uses
 // (oldest at `next_` once full), which is what lets restore() memcpy the buffer
-// in instead of rotating it 鈥?and rotating in place would have needed a second
+// in instead of rotating it — and rotating in place would have needed a second
 // ChatMessage[48] on the caller's stack, 13 KB that the 8 KB Arduino loop task
 // cannot spare.
 size_t replayNewest(ChatMessage* out, size_t max, size_t* filled_out, uint32_t* max_id) {
@@ -236,7 +237,7 @@ void ChatStore::restore() {
   // The replay buffer lives on this task's stack for the duration of the call:
   // 13 KB. restore() runs from setup() on the Arduino loop task, whose stack is
   // CONFIG_ARDUINO_LOOP_STACK_SIZE (8 KB by default), so this MUST NOT be a
-  // local array. 48 * (4+4+4+1+17+241) = ~13 KB 鈥?it has to be static.
+  // local array. 48 * (4+4+4+1+17+241) = ~13 KB — it has to be static.
   static ChatMessage replay[CHAT_CAPACITY];
   uint32_t max_id = 0;
   size_t filled = 0;
@@ -262,7 +263,7 @@ uint32_t ChatStore::add(const String& name, const String& text) {
   const String body = tidy(text, CHAT_TEXT_MAX);
   if (body.length() == 0) return 0;
   String who = tidy(name, CHAT_NAME_MAX);
-  if (who.length() == 0) who = F("鍖垮悕");
+  if (who.length() == 0) who = F("匿名");
 
   if (mutex_ == nullptr) begin();
   if (xSemaphoreTake(mutex_, pdMS_TO_TICKS(200)) != pdTRUE) return 0;
@@ -279,6 +280,7 @@ uint32_t ChatStore::add(const String& name, const String& text) {
   if (used_ < CHAT_CAPACITY) ++used_;
 
   const uint32_t id = slot.id;
+  const uint32_t count = used_;
   ChatMessage written = slot;  // copy out before the lock is released
   xSemaphoreGive(mutex_);
 #if CHAT_PERSIST
@@ -289,6 +291,16 @@ uint32_t ChatStore::add(const String& name, const String& text) {
 #else
   (void)written;
 #endif
+  // Doorbell, not a feed: the page already knows how to fetch the room, so the
+  // event carries only the newest id. That is enough for a reader to tell
+  // "nothing new" from "catch up", and it keeps a busy room from serialising the
+  // whole transcript once per message.
+  {
+    char payload[48];
+    snprintf(payload, sizeof(payload), "{\"total\":%lu,\"count\":%lu}",
+             static_cast<unsigned long>(id), static_cast<unsigned long>(count));
+    EventBus::publish(EVENT_TOPIC_CHAT, payload, strlen(payload));
+  }
   return id;
 }
 
@@ -346,13 +358,18 @@ void ChatStore::clear() {
   used_ = 0;
   next_ = 0;
   xSemaphoreGive(mutex_);
+  // Wiping the room is the one change no reader can infer from the newest id: the
+  // counter goes backwards, so a page that only re-reads on "new message" would
+  // sit on a transcript that no longer exists.
+  const char* payload = "{\"total\":0,\"cleared\":true}";
+  EventBus::publish(EVENT_TOPIC_CHAT, payload, strlen(payload));
 }
 
 String ChatStore::json(uint32_t sinceId) const {
   // Built while holding the lock, straight out of the ring. The previous version
   // snapshotted into a `static ChatMessage buffer[48]` first, which was wrong
   // twice over: 13 KB of permanently allocated RAM for a transient buffer, and a
-  // shared scratch area written by whichever task called it last 鈥?the plain
+  // shared scratch area written by whichever task called it last — the plain
   // portal runs on one task and the TLS portal on another, so two concurrent
   // GETs could interleave their snapshots into the same array.
   if (mutex_ == nullptr) return String(F("{\"total\":0,\"persistent\":false,\"messages\":[]}"));

@@ -29,6 +29,8 @@
 #include "PortalPages.h"
 #include "RelayGateway.h"
 #include "StorageService.h"
+#include "EventBus.h"
+#include "EventServer.h"
 #include "WebProxy.h"
 
 namespace {
@@ -71,7 +73,7 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   // Big enough for the whole document including the c5link and storage blocks:
   // one allocation up front beats a dozen reallocs fragmenting the heap the
   // portals share.
-  json.reserve(1400);
+  json.reserve(1600);
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
   json += F(",\"ap\":{\"ssid\":\"");
@@ -245,6 +247,23 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += String(AiClient::runCount());
     json += F(",\"waiting\":");
     json += String(AiClient::runQueueDepth());
+    json += '}';
+  }
+  // The event bus, so a stuck tab is visible from another one. `evicted` climbing
+  // means a page is not keeping up; `overflow` means a seventh tab was refused.
+  {
+    EventBus::Stats ev{};
+    EventBus::stats(&ev);
+    json += F(",\"events\":{\"streams\":");
+    json += String(EventServer::activeStreams());
+    json += F(",\"published\":");
+    json += String(static_cast<unsigned long>(ev.published));
+    json += F(",\"evicted\":");
+    json += String(static_cast<unsigned long>(ev.evicted));
+    json += F(",\"overflow\":");
+    json += String(static_cast<unsigned long>(ev.sub_overflow));
+    json += F(",\"subscriber_drops\":");
+    json += String(static_cast<unsigned>(ev.dropped_by_subscriber));
     json += '}';
   }
   json += '}';

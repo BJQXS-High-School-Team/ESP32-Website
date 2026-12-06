@@ -5,6 +5,7 @@
 
 #include "CaptureLog.h"
 #include "Config.h"
+#include "EventBus.h"
 
 #if STORAGE_FLASH_ENABLED
 
@@ -163,6 +164,14 @@ void StorageService::logLine(const char* fmt, ...) {
   log_->add(CAP_HTTP, String("storage"), String("littlefs"), 0, String(buf), 0);
 }
 
+void StorageService::publishState(bool mounted) {
+  char payload[96];
+  snprintf(payload, sizeof(payload), "{\"mounted\":%s,\"total\":%lu,\"free\":%lu}",
+           mounted ? "true" : "false", static_cast<unsigned long>(total_),
+           static_cast<unsigned long>(freeBytes()));
+  EventBus::publish(EVENT_TOPIC_STORAGE, payload, strlen(payload));
+}
+
 bool StorageService::ensureDirs() {
 #if !STORAGE_FLASH_ENABLED
   return false;
@@ -210,6 +219,10 @@ bool StorageService::begin(CaptureLog* log) {
   storage_core_set_mounted(core_, true);
   logLine("mounted %u KB total, %u KB free", (unsigned)(total_ / 1024),
           (unsigned)(freeBytes() / 1024));
+  // The setup page shows free space. Without this it learned the number only when
+  // its five-second timer came round, which is up to five seconds of a page
+  // claiming a filesystem that is not there yet.
+  publishState(true);
   return true;
 #endif
 }

@@ -11,6 +11,7 @@
 #include "PortalPages.h"
 
 #include "sched_core.h"
+#include "EventBus.h"
 
 namespace {
 
@@ -212,6 +213,17 @@ void forgetTicket() {
     }
   }
 }
+
+// Announces a queue transition. `why` is a short tag the page may ignore; the
+// numbers are the payload that matters.
+void publishSched(const char* why) {
+  if (!gSchedReady) return;
+  char payload[80];
+  snprintf(payload, sizeof(payload), "{\"why\":\"%s\",\"running\":%d,\"waiting\":%d}", why,
+           static_cast<int>(sched_running_count(&gSched)),
+           static_cast<int>(sched_waiting(&gSched)));
+  EventBus::publish(EVENT_TOPIC_AI, payload, strlen(payload));
+}
 }  // namespace
 
 bool runBegin() {
@@ -220,6 +232,7 @@ bool runBegin() {
   const sched_take_t got = sched_take(&gSched, "", millis(), &ticket);
   if (got == SCHED_TAKE_OK) {
     rememberTicket(ticket);
+    publishSched("start");
     return true;
   }
   // Parked in line instead: the caller that cannot wait releases it immediately
@@ -247,13 +260,21 @@ bool runBeginWait(uint32_t ms) {
   if (got == SCHED_TAKE_INVALID) return false;
   if (got == SCHED_TAKE_FULL) return false;
   if (ticket != 0) rememberTicket(ticket);
-  if (got == SCHED_TAKE_OK) return true;
+  if (got == SCHED_TAKE_OK) {
+    publishSched("start");
+    return true;
+  }
+
+  publishSched("queue");
 
   for (;;) {
     if (static_cast<int32_t>(millis() - deadline) >= 0) break;
     vTaskDelay(pdMS_TO_TICKS(250));
     sched_tick(&gSched, millis());
-    if (sched_running(&gSched, ticket)) return true;
+    if (sched_running(&gSched, ticket)) {
+      publishSched("start");
+      return true;
+    }
     if (sched_state(&gSched, ticket) == SCHED_UNUSED) break;
   }
 
@@ -268,6 +289,9 @@ void runEnd() {
   if (ticket == 0) return;
   sched_release(&gSched, ticket, SCHED_REASON_DONE, millis());
   forgetTicket();
+  // A slot freeing up is the one thing a waiting page cannot see any other way:
+  // its own request is parked in a task, so nothing it sends can report progress.
+  publishSched("done");
 }
 
 bool runBusy() { return runCount() > 0; }

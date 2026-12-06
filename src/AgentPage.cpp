@@ -282,7 +282,14 @@ const char kScript[] =
     "el('wipe').onclick=function(){if(!confirm('清掉板子上这轮对话？所有客户端都会清空'))return;"
     "fetch('/api/agent/reset'+q(),{method:'POST'}).then(function(){log.querySelectorAll('.turn,.bubble,.say').forEach(function(n){n.remove()});"
     "turns=[];refreshState(false)}).catch(function(){})};"
-    "refreshState(true);setInterval(function(){refreshState(false)},2000);"
+    "refreshState(true);"
+    // The run's progress arrives on its own SSE stream (/api/agent), so the timer
+    // here was only ever watching for another client's turns and for the run
+    // ending. An event does that job the moment it happens.
+    "if(window.EventSource){var es=new EventSource('/api/events');"
+    "es.addEventListener('agent',function(){refreshState(false)});"
+    "es.addEventListener('restart',function(){refreshState(true)});"
+    "}else{setInterval(function(){refreshState(false)},3000)}"
     "q.focus()})();</script></body></html>";
 
 }  // namespace

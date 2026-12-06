@@ -11,6 +11,7 @@
 #include "AgentSession.h"
 #include "AgentServer.h"
 #include "AiServer.h"
+#include "EventServer.h"
 #include "PortalPages.h"
 #include "PortalRoutes.h"
 #include "Cloud.h"
@@ -467,6 +468,23 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   }
   if (path == "/cloud/save" && strcmp(method, "POST") == 0) {
     handleCloudSave(client, request, static_cast<size_t>(length), query);
+    return;
+  }
+
+  if (path == "/api/events") {
+    // A stream outlives the request, so it cannot go through the buffered
+    // router: the socket is handed to a task that keeps writing until the tab
+    // closes. Handled here rather than in route() because Last-Event-ID is a
+    // request header and route() only sees the parsed body.
+    const String lastId = headerValue(request, "Last-Event-ID");
+    WiFiClient* owned = new WiFiClient(client);
+    if (!EventServer::streamAsync(owned, lastId)) {
+      delete owned;
+      sendResponse(client, 503, "Service Unavailable", "application/json",
+                   "{\"ok\":false,\"message\":\"事件流已达上限（4 条）\"}");
+      return;
+    }
+    detached_ = true;
     return;
   }
 

@@ -8,6 +8,7 @@
 #include "C5Netif.h"
 #include "CaptureLog.h"
 #include "ChatStore.h"
+#include "EventBus.h"
 #include "Config.h"
 #include "ConfigPage.h"
 #include "CaptureDns.h"
@@ -159,6 +160,12 @@ void setup() {
   ImageStore::begin();
   AgentSession::begin();
   DuelRoom::begin();
+  // The event bus comes up before anything that might publish to it. Its whole
+  // job is to replace the per-page polling timers with one SSE stream, so a
+  // publisher that fires before the bus exists is an event nobody can hear.
+  if (!EventBus::begin()) {
+    Serial.println("[events] bus unavailable - pages fall back to polling");
+  }
   // The proxy's prefetch worker lives in its own task so the portal never waits
   // for a background fetch.
   WebProxy::begin();

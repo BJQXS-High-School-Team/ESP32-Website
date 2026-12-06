@@ -230,7 +230,33 @@ a.inline:hover{text-decoration:underline}
   });
 
   poll(true);
-  setInterval(function(){poll(false);},1200);
+  // One stream per tab instead of a request every 1.2 s. The event carries the
+  // newest id; the fetch that follows is the same snapshot the timer used to
+  // make, so nothing about rendering changed — only when it happens.
+  //
+  // EventSource reconnects by itself and sends Last-Event-ID, so a phone that
+  // slept through a message catches up on wake. `restart` means the board has
+  // forgotten what we missed: re-read from zero rather than diff.
+  if(window.EventSource){
+    var es=new EventSource('/api/events');
+    es.addEventListener('chat',function(){ poll(false); });
+    es.addEventListener('restart',function(){
+      // The board has forgotten what we missed, and the cleared room is the case
+      // that matters: its newest id goes *backwards*, so replaying from 0 into a
+      // log that still shows the old messages would double every bubble. Drop the
+      // bubbles (keeping the empty-state hint and the jump button) and re-read.
+      var nodes=log.querySelectorAll('.msg');
+      for(var i=0;i<nodes.length;i++) log.removeChild(nodes[i]);
+      if(empty&&!empty.parentNode) log.insertBefore(empty,jump);
+      lastId=0; seen=0; stick=true; jump.classList.remove('show');
+      poll(true);
+    });
+    es.onerror=function(){ setState(false,'事件流断开，正在重连'); };
+    es.onopen=function(){ setState(true,'已连接'); };
+  }else{
+    // No EventSource (ancient browser): keep the timer rather than a dead page.
+    setInterval(function(){poll(false);},1500);
+  }
   field.focus();
 })();
 </script>

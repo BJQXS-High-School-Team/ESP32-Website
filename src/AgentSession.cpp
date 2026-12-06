@@ -4,6 +4,7 @@
 
 #include "AgentLoop.h"
 #include "Config.h"
+#include "EventBus.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
 #include "PsramString.h"
@@ -104,6 +105,14 @@ void resetSlot(Slot& slot) {
   slot.ok = true;
 }
 
+// Doorbell for the agent page. `id` is the session the event belongs to, so a
+// browser watching a different thread can ignore it instead of refetching.
+void announce(const char* id, const char* what) {
+  char payload[128];
+  snprintf(payload, sizeof(payload), "{\"session\":\"%s\",\"what\":\"%s\"}", id, what);
+  EventBus::publish(EVENT_TOPIC_AGENT, payload, strlen(payload));
+}
+
 }  // namespace
 
 namespace AgentSession {
@@ -129,6 +138,7 @@ void startRun(const String& id, const String& prompt) {
   Serial.printf("[agent] session %s start (%u B prompt, %u B history)\n", slot.id.c_str(),
                 static_cast<unsigned>(prompt.length()),
                 static_cast<unsigned>(slot.messages.length()));
+  announce(slot.id.c_str(), "start");
 }
 
 void noteStep(const String& id, int step) {
@@ -152,6 +162,10 @@ void endRun(const String& id, bool ok) {
     appendMessage(*slot, "assistant", slot->answer.c_str(), slot->answer.length());
   }
   slot->answer.clear();
+  // The streamed answer arrives over /api/agent's own SSE, but a SECOND browser
+  // only ever saw that run through its timer. One frame per turn boundary is
+  // enough: the page calls /api/agent/state either way.
+  announce(slot->id.c_str(), ok ? "end" : "failed");
 }
 
 String stateJson(const String& id) {

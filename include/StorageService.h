@@ -84,6 +84,9 @@ class StorageService {
   // either could not be made and does not exist already.
   bool ensureDirs();
   void logLine(const char* fmt, ...);
+  // Announces the mount state on the event bus so an open setup page stops
+  // showing a stale free-space figure.
+  void publishState(bool mounted);
 
   storage_core_t* core_ = nullptr;
   bool mounted_ = false;
