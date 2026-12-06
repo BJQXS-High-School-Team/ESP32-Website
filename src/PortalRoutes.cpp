@@ -684,6 +684,17 @@ String formValue(const String& body, const char* key) {
 // both (lowercase project names, path segments of [A-Za-z0-9._-], no ".."), so
 // this function only has to split the string. Anything that is not a real file
 // in a real project ends at the store's own refusal.
+// A published app or an agent page is MODEL-WRITTEN CODE served from the same
+// host as the portal. Without a sandbox it runs with the visitor's session
+// cookie in reach, so one bad line in a generated page could POST /api/wipe on
+// behalf of whoever opened it. CSP `sandbox` hands the document an opaque
+// origin: its own script still runs, but `document.cookie`, `localStorage` and
+// same-origin `fetch('/api/...')` no longer address this board. An app that
+// needs data gets it through the token'd per-app store, not through the portal.
+const char* kSandboxCsp =
+    "Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups "
+    "allow-modals allow-downloads\r\n";
+
 void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   const int slash = rest.indexOf('/');
   const String name = slash < 0 ? rest : rest.substring(0, slash);
@@ -725,6 +736,7 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   out.contentType = ws_content_type(rel.c_str(), rel.length());
   // A workspace app is editable at any second, exactly like an agent page.
   out.extraHeader = "X-Agent-App: 1\r\n";
+  out.extraHeader += kSandboxCsp;
   out.body = String(fileBody.c_str(), static_cast<unsigned int>(fileBody.length()));
   cacheFor(out, CACHE_EPHEMERAL_S);
 }
@@ -792,6 +804,7 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (PageStore::get(path.substring(3), html)) {
       out.contentType = "text/html; charset=utf-8";
       out.extraHeader = "X-Agent-Page: 1\r\n";
+      out.extraHeader += kSandboxCsp;
       out.body = html;
       // The agent can rewrite this page at any moment; a minute of caching still
       // kills the repeat-visit latency without hiding an edit for long.

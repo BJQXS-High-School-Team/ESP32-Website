@@ -3,6 +3,30 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 5.5（应用沙箱：模型写的页面不再拿着访问者的身份说话）
+
+**新增**
+- `/a/<项目>/…` 和 `/p/<页面>` 的响应都带
+  `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
+  文档因此拿到**不透明源**：自己的脚本照跑，但 `document.cookie`、`localStorage`、
+  `fetch('/api/…')` 都不再指向这块板子。
+
+**为什么必须这么改**
+- 发布出去的应用和 Agent 写的页面，都是**模型生成的代码**，和门户同源。
+  以前任何一个生成页面里的一行 `fetch('/api/wipe', {method:'POST'})`，
+  只要管理员开着这个页面，就会带着管理员的会话执行。沙箱把这句话变成跨源请求，
+  而没有 CORS 应答的跨源请求，浏览器连响应体都不给页面看。
+
+**实测（A/B，同一个探针应用，headless Chrome 渲染后读 DOM）**
+- 去掉响应头：`LEAK 401 {"ok":false,"need_login":true,…}`——应用脚本真的读到了门户的 JSON 应答。
+- 加上响应头：`BLOCKED TypeError | cookie threw SecurityError ; ls threw SecurityError`。
+- 探针应用本身留在板上（`/a/probe/`），下次回归直接重跑 `tools/sandbox_render.py`。
+
+**未验证 / 已知缺口**
+- 应用现在**完全拿不到**门户接口，包括它自己的数据——所以要 5.5 的按应用配额存储。
+- 沙箱页在 `iframe` 里（工作台预览）同样是不透明源，预览能看、不能和父页面通信。
+- 只验过 headless Chrome；没有在手机上验过，也没有验过带 service worker 的应用。
+
 ## 未发布 — V2.0 Phase 5.4（发布真的冻结 + 应用工作台）
 
 **新增**
