@@ -334,6 +334,9 @@
 // 正文，而导出的正文预算见 SyncStore::kBundleBodyMax（16 KB）。这里留 40 KB：
 // 够一份满额包，又不到一次 TLS 握手的量级。
 #define SYNC_HTTP_BODY_MAX (40 * 1024)
+// 一条工作流的提示词最多 2 KB（WF_PROMPT_MAX）。8 KB 留足 JSON 包装和
+// 未来字段的空间，又不至于让一次 POST 把 HTTP 任务栈吃掉。
+#define WF_HTTP_BODY_MAX (8 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET

@@ -334,23 +334,14 @@ void wf_mark_run(wf_item_t* it, uint32_t started, uint32_t ended, bool ok, uint1
   it->last_run = ended;
   if (ok) {
     it->fails = 0;
-    it->next_run = it->enabled ? wf_next_after(it, ended, tz) : 0;
-    return;
-  }
-  if (it->fails < 200) {
+  } else if (it->fails < 200) {
     ++it->fails;
   }
-  // 60, 120, 240, 480, 960, 1920, then the 1 h ceiling. A workflow that keeps
-  // failing must cost the bucket tokens, not the box's whole day.
-  uint32_t shift = (it->fails > 1) ? (uint32_t)(it->fails - 1) : 0;
-  if (shift > 6) {
-    shift = 6;
-  }
-  uint32_t back = WF_BACKOFF_BASE_S << shift;
-  if (back > WF_BACKOFF_MAX_S) {
-    back = WF_BACKOFF_MAX_S;
-  }
-  it->next_run = it->enabled ? (ended + back) : 0;
+  // A failed run waits for its next scheduled slot, never for a backoff: a daily
+  // job that retried a minute after one failure would bill a whole night of model
+  // calls, and a manual job must never start by itself. The retry ladder lives in
+  // the sync queue, where a retry genuinely is the feature.
+  it->next_run = it->enabled ? wf_next_after(it, ended, tz) : 0;
 }
 
 // ---------------------------------------------------------------------------

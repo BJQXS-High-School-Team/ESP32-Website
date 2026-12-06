@@ -22,9 +22,14 @@ namespace AgentLoop {
 // fetchOnly restricts the catalog to fetch_url and the budget to
 // AI_CHAT_TOOL_STEPS: that is the "let the answer look things up" mode the /ai
 // page turns on with its 联网抓取 checkbox. The /agent page uses the full set.
+// `asUser` is for a run with no HTTP request behind it (a workflow, 6.3b): the
+// loop otherwise reads the account from a global that the last authenticated
+// request left behind, which would let a schedule inherit an admin. The default
+// means "whoever the request authenticated"; -1 means "no account", and then the
+// loop installs the user role's tool mask.
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
-         bool useImage = false, const String& sessionId = String());
+         bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN);
 
 // Control surface, reachable while a run is streaming because the run lives in
 // its own task and the portal stays free to serve /api/agent/stop. With several

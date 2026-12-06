@@ -25,6 +25,7 @@
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
 #include "SyncStore.h"
+#include "WorkflowStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -245,6 +246,10 @@ void setup() {
     Serial.println("[sync] no filesystem - the sync table stays in RAM");
   }
 
+  // Phase 6.3: the workflow table. Loading it is one storage read; the runs
+  // themselves only start from loop(), so a slow schedule cannot delay the boot.
+  WorkflowStore::begin(&gLog);
+
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in
   // between. Bringing it up before the portals means a failure shows up in the
@@ -297,5 +302,9 @@ void loop() {
     vTaskDelay(pdMS_TO_TICKS(200));
     ESP.restart();
   }
+  // Phase 6.3: the only place a schedule is allowed to start. tick() returns
+  // immediately unless something is due and no run owns the agent loop, so the
+  // 10 ms loop below stays a 10 ms loop.
+  WorkflowStore::tick();
   vTaskDelay(pdMS_TO_TICKS(10));
 }

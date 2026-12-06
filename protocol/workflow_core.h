@@ -4,6 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// C++ callers link against these symbols too (the host test compiles both files
+// with g++, where the mangling already matches and hides the problem; the
+// firmware compiles the .c with gcc, so without this guard every call is an
+// undefined reference at link time).
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Workflows: a saved instruction plus a trigger, so the board can do something
 // unattended instead of only answering when someone is looking at it.
 //
@@ -44,7 +52,7 @@
 #define WF_EVERY_MIN_MIN 5
 #define WF_EVERY_MIN_MAX 1440
 #define WF_DAY_MIN_MAX 1439
-#define WF_BACKOFF_BASE_S 60u
+#define WF_BACKOFF_BASE_S 60u  // 只给同步队列用；工作流失败不再退避（见 wf_mark_run）
 #define WF_BACKOFF_MAX_S 3600u
 #define WF_INDEX_MAX (4 * 1024)
 
@@ -136,3 +144,7 @@ size_t wf_collect_answer(const char* sse, size_t len, char* out, size_t cap, cha
 // them cannot shift anything else.
 size_t wf_serialize(const wf_state_t* s, char* out, size_t cap);
 wf_status_t wf_parse(wf_state_t* s, const char* text, size_t len, char* why, size_t why_cap);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif

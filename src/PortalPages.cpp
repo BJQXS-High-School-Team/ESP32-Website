@@ -140,6 +140,9 @@ String navHtml(int active) {
     out += F(" &middot; <a href=\"");
     out += SITE_ORIGIN;
     out += F("/studio\">工作台 <small>改应用</small></a>");
+    out += F(" &middot; <a href=\"");
+    out += SITE_ORIGIN;
+    out += F("/workflows\">工作流 <small>定时任务</small></a>");
   }
   out += F("<a href=\"");
   out += SITE_ORIGIN;

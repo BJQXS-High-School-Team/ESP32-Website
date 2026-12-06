@@ -209,18 +209,36 @@ static void test_mark_run() {
 
   wf_mark_run(it, 1030, 1060, false, 0, "上游没有响应", 0);
   checkEq(it->fails, 1, "one failure");
-  checkEq(it->next_run, 1120, "and it waits 60 seconds");
+  checkEq(it->next_run, 1360, "a failure waits for the next five-minute slot, not a backoff");
   checkStr(run_why(it, 1), "上游没有响应", "the reason is kept");
   checkEq(it->runs[(it->run_head + WF_RUNS_MAX - 1) % WF_RUNS_MAX].ok, 0, "marked as a failure");
 
-  const uint32_t want[] = {0, 0, 120, 240, 480, 960, 1920, 3600};
-  uint32_t at = 1120;
+  uint32_t at = 1360;
   for (int i = 2; i <= 7; ++i) {
     wf_mark_run(it, at, at, false, 0, "又失败", 0);
     checkEq(it->fails, i, "failure count grows");
-    checkEq(it->next_run - at, want[i], "backoff doubles and then caps at an hour");
+    checkEq(it->next_run - at, 300, "every failure keeps the same five-minute cadence");
     at = it->next_run;
   }
+
+  // 手动的工作流失败之后绝不该自己再跑
+  wf_state_t m;
+  wf_init(&m);
+  wf_create(&m, "manual-one", "", WF_MANUAL, 0, 0, 500, 0);
+  wf_item_t* mi = wf_find(&m, "manual-one");
+  wf_mark_run(mi, 500, 520, false, 0, "挂了", 0);
+  checkEq(mi->next_run, 0, "a failed manual workflow waits for a human");
+
+  // 每日的失败之后还是明天那个点
+  wf_state_t d;
+  wf_init(&d);
+  wf_create(&d, "daily-one", "", WF_DAILY, 0, 480, 1796548000, 0);
+  wf_item_t* di = wf_find(&d, "daily-one");
+  const uint32_t before = di->next_run;
+  wf_mark_run(di, 1796548000, 1796548100, false, 0, "挂了", 0);
+  checkEq(di->next_run, before, "a failed daily workflow waits for the same tomorrow slot");
+  check(di->next_run > 1796548100u + 3600u,
+        "and certainly does not come back within the hour");
   // 成功一次就回到零
   wf_mark_run(it, at, at + 5, true, 7, "", 0);
   checkEq(it->fails, 0, "one success resets everything");

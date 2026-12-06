@@ -82,6 +82,12 @@ class C5Link {
 
   bool started() const { return started_; }
   BeginResult lastResult() const { return last_result_; }
+  // Bring-up probe: put the reset line in `mode` ("high", "low", "float" or
+  // "pulse"), then run ONE card init at 1 MHz on a single data line and report what
+  // answered. Answers the only question the bus cannot answer about itself - whether
+  // the coprocessor is running - without a meter on the bench. Never call it while
+  // the link is up.
+  String probe(const String& mode);
   c5link_state_t state() const { return c5link_state(&core_); }
   const char* stateName() const { return c5link_state_name(state()); }
   bool ready() const { return c5link_is_ready(&core_); }
@@ -114,6 +120,11 @@ class C5Link {
   uint8_t peerVersion() const { return core_.peer_version; }
   bool versionOk() const { return core_.version_ok; }
   uint32_t resets() const { return resets_; }
+  // The clock and width that actually latched a card, 0 until one did. On jumper
+  // wires this is a measurement, not a constant: /api/status reports it so the
+  // next person knows what this particular lash-up can do.
+  int sdioKhz() const { return sdio_khz_; }
+  int sdioWidth() const { return sdio_width_; }
   uint32_t downlinkDropped() const { return downlink_dropped_; }
   uint16_t rttUs() const { return core_.rtt_us; }
 
@@ -147,6 +158,15 @@ class C5Link {
   uint32_t resets_ = 0;
   uint32_t downlink_dropped_ = 0;
   uint32_t next_retry_ms_ = 0;
+  // Grows with every failed ladder so an unwired bus stops monopolising the
+  // SDMMC controller (and the watchdog window) every five seconds.
+  uint32_t retry_ms_ = 60000;
+  // Consecutive failed ladders. After kLadderTries the retry timer stops: an
+  // absent coprocessor is a wiring question, and each attempt risks a reboot.
+  uint8_t ladder_fails_ = 0;
+  volatile bool probing_ = false;
+  int sdio_khz_ = 0;
+  int sdio_width_ = 0;
   // Start at a value no BeginResult can equal, so the very first failure is
   // always logged; every identical retry after it is counted, not printed.
   int logged_result_ = -1;
@@ -161,5 +181,6 @@ class C5Link {
 
   void logLine(const char* fmt, ...);
   BeginResult tryStart();
+  String senseBus(const char* mode = "up");
   bool rawSendEncoded(uint8_t type, const void* payload, size_t payload_len);
 };

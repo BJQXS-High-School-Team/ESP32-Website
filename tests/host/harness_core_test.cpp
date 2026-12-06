@@ -28,7 +28,7 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 27, "tool count");
+  checkEq(HARNESS_TOOL_COUNT, 29, "tool count");
   checkEq((long)harness_mask_all(), (long)((1u << HARNESS_TOOL_COUNT) - 1u), "one bit per tool");
 
   const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
@@ -41,7 +41,8 @@ static void test_masks() {
                        (1u << HARNESS_TOOL_FILE_WRITE) | (1u << HARNESS_TOOL_FILE_PATCH) |
                        (1u << HARNESS_TOOL_APP_PUBLISH) |
                        (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
-                       (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE));
+                       (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE) |
+                       (1u << HARNESS_TOOL_WORKFLOW_CREATE));
   checkEq((long)admin, (long)harness_mask_all(), "admin gets everything");
   checkEq((long)user, (long)(harness_mask_all() & ~destructive),
           "user loses the tools that change stored bytes");
@@ -61,6 +62,10 @@ static void test_masks() {
   // 知识库：读是所有人的，写是管理员的（写进去的每一篇都会改变别人得到的答案）。
   checkTrue(harness_allowed(user, HARNESS_TOOL_KB_SEARCH), "user may search the knowledge base");
   checkTrue(harness_allowed(user, HARNESS_TOOL_KB_LIST), "user may list it");
+  checkTrue(harness_allowed(user, HARNESS_TOOL_WORKFLOW_LIST),
+            "user may see when the board will act");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_WORKFLOW_CREATE),
+            "user may not create a schedule");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_ADD), "user may not add a document");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_REMOVE), "user may not delete a document");
   checkTrue(harness_allowed(admin, HARNESS_TOOL_KB_REMOVE), "admin may delete a document");
@@ -75,7 +80,9 @@ static void test_names() {
   checkStr(harness_tool_name(HARNESS_TOOL_DEVICE_STATUS), "device_status", "first tool name");
   checkStr(harness_tool_name(HARNESS_TOOL_FETCH_URL), "fetch_url", "fetch tool name");
   checkStr(harness_tool_name(HARNESS_TOOL_SKILL_LOAD), "skill_load", "skill tool name");
-  checkStr(harness_tool_name(HARNESS_TOOL_UI_RENDER), "ui_render", "last tool name");
+  checkStr(harness_tool_name(HARNESS_TOOL_UI_RENDER), "ui_render", "ui tool name");
+  checkStr(harness_tool_name(HARNESS_TOOL_WORKFLOW_LIST), "workflow_list",
+           "last tool name");
   checkStr(harness_tool_name((harness_tool_t)99), "?", "out-of-range name");
 
   // Every name round-trips, and the lookup is bounded rather than NUL-terminated.

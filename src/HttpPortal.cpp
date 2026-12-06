@@ -259,10 +259,10 @@ bool adminOnlyPath(const String& path) {
          path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit") ||
          // A skill switch changes the prompt every account's agent runs against,
          // so it is an admin setting even though it destroys nothing.
-         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/api/kb" ||
+         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/workflows" || path.startsWith("/workflows/") || path == "/api/kb" ||
          // The sync table moves every account's data, so it is admin-only until
          // there is a per-account scope (the same reason /api/kb is here).
-         path == "/api/sync" || path.startsWith("/api/sync/") ||
+         path == "/api/sync" || path.startsWith("/api/sync/") || path == "/api/workflows" || path.startsWith("/api/workflows/") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
          path == "/api/ai/base" || path == "/api/ai/ping" ||
@@ -821,6 +821,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     bodyCap = SYNC_HTTP_BODY_MAX;
   } else if (workspaceCall) {
     bodyCap = WS_HTTP_BODY_MAX;
+  } else if (path.startsWith("/api/workflows")) {
+    // 一条提示词最多 2 KB，加 JSON 包装也远小于这个数；默认的 512 字节会把
+    // 提示词截断成半个 JSON，而截断后的解析失败和"提示词是空的"长得一样。
+    bodyCap = WF_HTTP_BODY_MAX;
   } else if (aiCall || agentCall) {
     bodyCap = AI_CHAT_BODY_MAX;
   }

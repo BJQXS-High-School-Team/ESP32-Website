@@ -45,9 +45,12 @@
 #include "SkillsPage.h"
 #include "UiRuntime.h"
 #include "StudioPage.h"
+#include "WorkflowsPage.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
 #include "SyncStore.h"
+#include "WorkflowStore.h"
+#include "workflow_core.h"
 #include "appdata_core.h"
 #include "UserService.h"
 #include "WebProxy.h"
@@ -451,6 +454,10 @@ namespace PortalRoutes {
 // Anything it does not understand comes back empty, which the callers treat as
 // "no value supplied" and refuse.
 String jsonField(const String& body, const char* key);
+// Numbers are not strings: jsonField() above returns empty for {"at":480}, and
+// a schedule that silently became midnight is worse than a 400, because nothing
+// ever tells the user it is not what they asked for.
+long jsonNumber(const String& body, const char* key, long fallback);
 String formValue(const String& body, const char* key);
 String bodyValue(const String& body, const char* key);
 String pickValue(const String& body, const char* first, const char* second);
@@ -466,6 +473,42 @@ String pickValue(const String& body, const char* first, const char* second) {
   const String value = bodyValue(body, first);
   if (value.length() > 0) return value;
   return bodyValue(body, second);
+}
+
+long jsonNumber(const String& body, const char* key, long fallback) {
+  const String needle = String('"') + key + '"';
+  int at = body.indexOf(needle);
+  if (at < 0) return fallback;
+  at = body.indexOf(':', at + needle.length());
+  if (at < 0) return fallback;
+  ++at;
+  while (at < static_cast<int>(body.length()) && (body[at] == ' ' || body[at] == '\t')) ++at;
+  if (at >= static_cast<int>(body.length())) return fallback;
+  const char first = body[at];
+  if (first != '-' && (first < '0' || first > '9')) {
+    // A quoted number ("480") is a different mistake; accept it so a page that
+    // sends strings does not need a second code path.
+    if (first == '"') {
+      const String text = jsonField(body, key);
+      if (text.length() == 0) return fallback;
+      return text.toInt();
+    }
+    return fallback;
+  }
+  long value = 0;
+  bool negative = false;
+  if (first == '-') {
+    negative = true;
+    ++at;
+  }
+  int digits = 0;
+  while (at < static_cast<int>(body.length()) && body[at] >= '0' && body[at] <= '9') {
+    if (value < 200000000L) value = value * 10 + (body[at] - '0');
+    ++at;
+    ++digits;
+  }
+  if (digits == 0) return fallback;
+  return negative ? -value : value;
 }
 
 String bodyValue(const String& body, const char* key) {
@@ -1381,7 +1424,12 @@ void resolve(const String& method, const String& path, const String& query, cons
   // exact index block the agent would inject, which is the only way to see the
   // ranking without reading a transcript.
   // 工作台是唯一一个"改文件"的界面，所以它自己也要在管理门内（见 adminOnlyPath）。
-  if (path == "/studio" || path == "/studio/") {
+  if (path == "/workflows" || path == "/workflows/") {
+      out.body = WorkflowsPage::html(apIp);
+      cacheFor(out, CACHE_PAGE_S);
+      return;
+    }
+    if (path == "/studio" || path == "/studio/") {
     out.body = StudioPage::html(apIp);
     cacheFor(out, CACHE_PAGE_S);
     return;
@@ -1949,7 +1997,129 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
 
-  if (path == "/api/audit") {
+  if (path == "/api/workflows" || path.startsWith("/api/workflows/")) {
+    out.maxAge = 0;
+    out.contentType = "application/json; charset=utf-8";
+    if (UserService::currentUser() < 0) {
+      out.code = 401;
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      return;
+    }
+
+    if (path == "/api/workflows" && method.equalsIgnoreCase("GET")) {
+      out.body = WorkflowStore::listJson();
+      return;
+    }
+
+    // Create. A trigger the board does not implement is refused here rather than
+    // stored as "manual": a schedule that quietly became manual is worse than an
+    // error, because nothing will ever tell the user it never ran.
+    if (path == "/api/workflows" && (post || method.equalsIgnoreCase("PUT"))) {
+      const String name = pickValue(body, "name", "wf");
+      const String title = bodyValue(body, "title");
+      String triggerText = pickValue(body, "trigger", "when");
+      if (triggerText.length() == 0) triggerText = "manual";
+      const wf_trigger_t trigger = wf_trigger_from(triggerText.c_str(), triggerText.length());
+      char why[WF_WHY_MAX] = {0};
+      if (trigger == WF_TRIGGER_COUNT) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"trigger 只能是 manual、every 或 daily\"}");
+        return;
+      }
+      const uint16_t every = static_cast<uint16_t>(
+          jsonNumber(body, "every", jsonNumber(body, "minutes", 0)));
+      const uint16_t at = static_cast<uint16_t>(
+          jsonNumber(body, "at", jsonNumber(body, "minute", 0)));
+      const String prompt = bodyValue(body, "prompt");
+      if (!WorkflowStore::create(name, title, static_cast<uint8_t>(trigger), every, at, prompt, why,
+                                 sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(String(why)) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"name\":")) + jsonQuote(name) + F(",\"page\":") +
+                 jsonQuote(WorkflowStore::pageName(name)) + F("}");
+      return;
+    }
+
+    if (path == "/api/workflows/run" && post) {
+      const String name = pickValue(body, "name", "wf");
+      char why[WF_WHY_MAX] = {0};
+      if (!WorkflowStore::runNow(name, why, sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(String(why)) + F("}");
+        return;
+      }
+      out.body = F("{\"ok\":true,\"queued\":true,\"note\":\"一秒内开始跑，结果写成页面\"}");
+      return;
+    }
+
+    if ((method.equalsIgnoreCase("PATCH") || method.equalsIgnoreCase("PUT") || post) &&
+        path != "/api/workflows") {
+      out.code = 405;
+      out.body = F("{\"ok\":false,\"message\":\"只有 /api/workflows 和 /api/workflows/run\"}");
+      return;
+    }
+
+    // Enable/disable rides on PUT with a body: the name is in the body, not the
+    // path, because a workflow name is user text and does not belong in a URL
+    // segment that the router would have to unescape.
+    if (path == "/api/workflows" && method.equalsIgnoreCase("PATCH")) {
+      const String name = pickValue(body, "name", "wf");
+      const String on = pickValue(body, "enabled", "on");
+      const bool enabled = on == "true" || on == "1" || on == "on";
+      char why[WF_WHY_MAX] = {0};
+      if (!WorkflowStore::setEnabled(name, enabled, why, sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(String(why)) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"enabled\":")) + (enabled ? "true" : "false") + F("}");
+      return;
+    }
+
+    if (path == "/api/workflows" && method.equalsIgnoreCase("DELETE")) {
+      String name = formValue(query, "name");
+      if (name.length() == 0) name = pickValue(body, "name", "wf");
+      char why[WF_WHY_MAX] = {0};
+      if (!WorkflowStore::remove(name, why, sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(String(why)) + F("}");
+        return;
+      }
+      out.body = F("{\"ok\":true}");
+      return;
+    }
+
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET/POST/PATCH/DELETE /api/workflows、POST /api/workflows/run\"}");
+    return;
+  }
+
+  // Bring-up probe for the SDIO link. Admin-only and deliberately read-mostly: it
+// pulses one pin and reports what CMD5 answered, which is the one measurement that
+// tells "wiring" apart from "coprocessor held in reset".
+if (path == "/api/c5/probe") {
+  if (UserService::currentUser() < 0) {
+    out.code = 401;
+    out.body = F("{\"ok\":false,\"need_login\":true}");
+    out.maxAge = 0;
+    return;
+  }
+  const String mode = formValue(query, "mode");
+  if (C5Link::instance().started()) {
+    out.code = 409;
+    out.body = F("{\"ok\":false,\"message\":\"链路已经起来了，先别探\"}");
+    out.maxAge = 0;
+    return;
+  }
+  out.body = String(F("{\"ok\":true,\"result\":")) + C5Link::instance().probe(mode) + "}";
+  out.contentType = "application/json; charset=utf-8";
+  out.maxAge = 0;
+  return;
+}
+
+if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
     return;
   }

@@ -1,4 +1,5 @@
 #include "C5Link.h"
+#include "AiClient.h"
 
 #include <driver/gpio.h>
 #include <driver/sdmmc_host.h>
@@ -52,14 +53,33 @@ extern "C" {
 
 namespace {
 
-// 40 MHz is the SDIO "high speed" ceiling and also the speed the C5 slave
-// advertises; anything above it needs tuning per board and per wire length, so
-// the Phase 1.8 sweep starts here rather than assuming it.
-constexpr int kSdioFreqKhz = 40000;
+// The clock ladder, low to high. 40 MHz is the SDIO "high speed" ceiling and what
+// the C5 slave advertises, but this board's link runs over dupont wires: at 40 MHz
+// one round trip no longer fits inside a clock period and the card never leaves
+// identification. So start at 1 MHz - which any two grounded pins will do - and
+// climb until a rung fails, keeping the last one that worked.
+//
+// The first rung also runs 1-bit: if the link cannot manage 1 MHz on a single data
+// line, the fault is wiring or reset order, not speed or width, and the log says
+// that instead of blaming the clock.
+// 400 kHz is the host driver's floor and the right first rung for two bare dev
+// boards joined by dupont wires: nothing rings at 400 kHz, and the slave samples
+// on a slow edge, so a link that cannot answer here has a wiring fault, not a
+// timing one. 1 MHz is where the benchmark used to start.
+constexpr int kSdioLadderKhz[] = {400, 1000, 4000, 10000, 20000, 40000};
+constexpr size_t kSdioLadderCount = sizeof(kSdioLadderKhz) / sizeof(kSdioLadderKhz[0]);
 // Time the C5 needs from reset release to its first SDIO transaction. Its
 // bootloader runs before app_main, so this is boot time, not link time.
 constexpr uint32_t kResetHoldMs = 20;
 constexpr uint32_t kBootWaitMs = 1200;
+// Three ticks is enough to catch a C5 that was slow to boot; more than that is
+// just poking a bus that is not connected.
+constexpr uint8_t kLadderTries = 3;
+
+// Off by default, and that is a measured decision rather than caution: on this bench
+// every rung times out, and a timed-out rung starves IDLE0 long enough for the task
+// watchdog to reboot the board. /api/c5/probe still runs the whole ladder on demand.
+constexpr bool kAutoProbe = false;
 
 // essl_send_packet() splits anything larger than the slave's receive buffer
 // into several packets itself, so sends just need a bounded wait.
@@ -135,92 +155,288 @@ void C5Link::begin(CaptureLog* log) {
         logLine("sdio host up, waiting for the C5");
     } else {
         // No C5 (or no wiring): the retry timer lets a board that was powered up
-        // without the coprocessor recover once the part is fitted, instead of
-        // needing a reflash or a manual reboot.
-        next_retry_ms_ = nowMs() + 5000;
+        // without the coprocessor recover once the part is fitted, without needing a
+        // reflash. The interval doubles because a bus that timed out once will time
+        // out again a second later, and after kLadderTries the timer stops: an absent
+        // coprocessor is a wiring question, and a person who has just changed the
+        // wiring runs /api/c5/probe anyway.
+        ++ladder_fails_;
+        next_retry_ms_ = nowMs() + retry_ms_;
+        if (retry_ms_ < 600000) {
+            retry_ms_ *= 2;
+            if (retry_ms_ > 600000) retry_ms_ = 600000;
+        }
+        if (ladder_fails_ >= kLadderTries) {
+            next_retry_ms_ = nowMs() + 0x7FFFFFFFu;  // stop; a reboot or a probe resumes
+            logLine("sdio: %u ladders failed, giving up until reboot or /api/c5/probe",
+                    static_cast<unsigned>(ladder_fails_));
+        }
         // Log the first failure and any change of result code, not every retry:
         // an unwired bench retries forever, and 6 s of "tool result" noise buries
         // the agent lines the capture is being taken for. The counters in
         // /api/status still show it is still trying.
         if (last_result_ != logged_result_) {
             logged_result_ = last_result_;
-            logLine("sdio host failed (%u), retry in 5 s", static_cast<unsigned>(last_result_));
+            logLine("sdio host failed (%u), retry in %u s", static_cast<unsigned>(last_result_),
+                    static_cast<unsigned>(retry_ms_ / 1000));
         } else {
             ++quiet_retries_;
         }
     }
 }
 
+// Read the six link lines as inputs and report them. With a pull-UP, a line that
+// reads 0 is being held low by the other end (a slave holding CMD, or a wire shorted
+// to ground). With a pull-DOWN, a line that still reads 1 has a pull-up behind it -
+// i.e. the coprocessor's SDIO block is alive and pulling its own side up. That second
+// reading is the one that tells "no wire" from "coprocessor not running", which no
+// amount of speeding up or slowing down the clock can answer.
+String C5Link::senseBus(const char* mode) {
+    static const int pins[] = {PIN_SDIO_CLK, PIN_SDIO_CMD, PIN_SDIO_D0,
+                               PIN_SDIO_D1,  PIN_SDIO_D2,  PIN_SDIO_D3};
+    const bool down = (mode != nullptr) && (strcmp(mode, "down") == 0);
+    char levels[8];
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        pinMode(static_cast<uint8_t>(pins[i]), down ? INPUT_PULLDOWN : INPUT_PULLUP);
+        levels[i] = digitalRead(static_cast<uint8_t>(pins[i])) ? '1' : '0';
+    }
+    levels[sizeof(pins) / sizeof(pins[0])] = '\0';
+    logLine("bus sense (%s) CLK CMD D0 D1 D2 D3 = %s", down ? "pull-down" : "pull-up",
+            levels);
+    Serial.printf("[c5] bus sense (%s) CLK=%c CMD=%c D0=%c D1=%c D2=%c D3=%c\n",
+                  down ? "down" : "up", levels[0], levels[1], levels[2], levels[3],
+                  levels[4], levels[5]);
+    // Leave the lines undriven afterwards: the sense is diagnostic, and a pull-down
+    // left behind on CMD makes the next card init answer garbage instead of nothing.
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        pinMode(static_cast<uint8_t>(pins[i]), INPUT);
+    }
+    return String(levels);
+}
+
 C5Link::BeginResult C5Link::tryStart() {
+    // One reset for the whole ladder: the C5's bootloader has to finish before the
+    // first command, and it does not care how many host attempts follow.
+    bool released = false;
+
+    for (size_t rung = 0; rung < kSdioLadderCount; ++rung) {
+        const int khz = kSdioLadderKhz[rung];
+        const int width = (rung == 0) ? 1 : 4;
+
+        sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+        host.flags = (width == 1) ? SDMMC_HOST_FLAG_1BIT : SDMMC_HOST_FLAG_4BIT;
+        host.max_freq_khz = khz;
+        host.slot = SDMMC_HOST_SLOT_1;
+
+        sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+        slot.clk = static_cast<gpio_num_t>(PIN_SDIO_CLK);
+        slot.cmd = static_cast<gpio_num_t>(PIN_SDIO_CMD);
+        slot.d0 = static_cast<gpio_num_t>(PIN_SDIO_D0);
+        slot.d1 = static_cast<gpio_num_t>(PIN_SDIO_D1);
+        slot.d2 = static_cast<gpio_num_t>(PIN_SDIO_D2);
+        slot.d3 = static_cast<gpio_num_t>(PIN_SDIO_D3);
+        slot.width = width;
+        // Pull-ups ON. SDIO expects CMD and DAT to idle high, and this link runs over
+        // dupont wires with no external resistors: with the host's weak internal
+        // pull-ups disabled (what this used to do) nothing holds the bus high and the
+        // slave's answer has nothing to pull against. 45 kOhm in parallel with any
+        // pull-ups the slave has is not a conflict, it is margin.
+        slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+        esp_err_t err = host.init();
+        if (err != ESP_OK) {
+            // sdmmc_host_init_slot() cannot succeed before the host controller
+            // exists, and IDF deliberately does not call host.init() for you: the
+            // driver struct carries the function pointer so the caller sequences
+            // the two calls. Skipping it made every attempt answer
+            // ESP_ERR_INVALID_STATE and the link never opened at all.
+            logLine("sdmmc_host_init: %s", esp_err_to_name(err));
+            return kHostInitFailed;
+        }
+
+        err = sdmmc_host_init_slot(host.slot, &slot);
+        if (err != ESP_OK) {
+            logLine("sdmmc_host_init_slot @%d kHz: %s", khz, esp_err_to_name(err));
+            host.deinit();
+            return kHostInitFailed;
+        }
+
+        if (!released) {
+            released = true;
+            if (PIN_C5_RESET >= 0) {
+                delay(kResetHoldMs);
+                digitalWrite(PIN_C5_RESET, HIGH);
+                delay(kBootWaitMs);
+            }
+            // One sense per ladder, with pull-ups: the pull-down reading belongs to
+            // the probe, where it can be compared with the C5 held in reset.
+            senseBus("up");
+        }
+
+        sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
+        if (card == nullptr) {
+            host.deinit();
+            return kCardInitFailed;
+        }
+        err = sdmmc_card_init(&host, card);
+        if (err != ESP_OK) {
+            // A failed rung is information, not a verdict: log the clock, the width
+            // and the IDF sentence, then try the next speed up.
+            logLine("sdmmc_card_init @%d kHz %d-bit: %s", khz, width, esp_err_to_name(err));
+            Serial.printf("[c5] sdmmc_card_init @%d kHz %d-bit: %s\n", khz, width,
+                          esp_err_to_name(err));
+            free(card);
+            host.deinit();
+            continue;
+        }
+
+        essl_sdio_config_t cfg{};
+        cfg.card = card;
+        cfg.recv_buffer_size = C5_SDIO_RECV_BUF;
+        essl_handle_t handle = nullptr;
+        err = essl_sdio_init_dev(&handle, &cfg);
+        if (err != ESP_OK) {
+            logLine("essl_sdio_init_dev @%d kHz: %s", khz, esp_err_to_name(err));
+            free(card);
+            host.deinit();
+            return kEsslInitFailed;
+        }
+        essl_ = handle;
+        card_ = card;
+        sdio_khz_ = khz;
+        sdio_width_ = width;
+        logLine("sdio link up: %d kHz, %d-bit", khz, width);
+        Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
+        return kOk;
+    }
+
+    // Every rung failed. The host is already deinitialised by the loop, so all
+    // that is left is the code the retry timer keys on.
+    return kCardInitFailed;
+}
+
+String C5Link::probe(const String& mode) {
+    String out;
+    out.reserve(160);
+    out += "{\"mode\":\"";
+    out += mode;
+    out += "\",";
+
+    // The retry loop starts a fresh ladder every few seconds; two ladders on one
+    // host controller is how the first version of this probe answered
+    // ESP_ERR_INVALID_STATE instead of a measurement.
+    probing_ = true;
+
+    if (PIN_C5_RESET >= 0) {
+        if (mode == "high") {
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, HIGH);
+        } else if (mode == "low") {
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, LOW);
+        } else if (mode == "float") {
+            // High-Z: let the carrier board's own pull resistor decide. If the C5
+            // starts talking in this mode, the S3 was the thing holding it down.
+            pinMode(PIN_C5_RESET, INPUT);
+        } else if (mode == "pulse") {
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, LOW);
+            delay(kResetHoldMs);
+            digitalWrite(PIN_C5_RESET, HIGH);
+        } else {
+            out += "\"error\":\"mode 只能是 high、low、float 或 pulse\"}";
+            probing_ = false;
+            probing_ = false;
+        return out;
+        }
+        delay(kBootWaitMs);
+    }
+
+    // Both pull directions, in the answer rather than on a serial cable: a line that
+    // reads high with the S3 pulling down has a pull-up behind it, and whether that
+    // pull-up belongs to the coprocessor is decided by running this probe twice - once
+    // with the C5 held in reset (mode=low) and once with it running (mode=high).
+    const String up = senseBus("up");
+    const String down = senseBus("down");
+    out += "\"up\":\"";
+    out += up;
+    out += "\",\"down\":\"";
+    out += down;
+    out += "\",";
+    // What these six characters can and cannot say. The slave pulls D3 up while it
+    // sits in SD mode - that is how a card announces SD rather than SPI - so D3 high
+    // proves the C5 is alive AND that this one wire reaches it. CMD and D0-D2 carry
+    // no pull-up on the slave side (the SD spec puts those on the host), so reading
+    // them low proves nothing about their wires: they read low on a perfect bench
+    // too. CLK is a pure input on the slave and can never be sensed this way. The
+    // only wiring verdict that means anything is whether sdmmc_card_init answers.
+    out += "\"wired\":\"";
+    for (int i = 1; i < 6; ++i) {
+        out += (i < static_cast<int>(down.length()) && down[i] == '1') ? '1' : '0';
+    }
+    const bool d3_high = down.length() > 5 && down[5] == '1';
+    out += "\",\"c5\":\"";
+    out += d3_high ? "alive" : "silent";
+    out += "\",\"verdict\":\"";
+    if (!d3_high) {
+        out += F("D3 都没有上拉：C5 没跑起来，或者复位线没松开，或者 D3 这根没接到 C5 的 GPIO13");
+    } else {
+        out += F("C5 活着，D3 这根通（SD 模式下从机会把 D3 拉高）。CMD 和 D0-D2 在从机侧没有上拉，"
+                 "读低不能说明没接；CLK 是纯输入，探不到。接线对不对只能看下面的 init");
+    }
+    out += "\",";
+    // One rung only, at the driver floor and on a single data line: CLK, CMD and D0
+    // plus a shared ground is the smallest link that can work, and 400 kHz the
+    // slowest clock it can be asked for. A longer ladder would print one sentence
+    // six times.
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.flags = SDMMC_HOST_FLAG_4BIT;
-    host.max_freq_khz = kSdioFreqKhz;
+    host.flags = SDMMC_HOST_FLAG_1BIT;
+    host.max_freq_khz = 400;
     host.slot = SDMMC_HOST_SLOT_1;
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.clk = static_cast<gpio_num_t>(PIN_SDIO_CLK);
     slot.cmd = static_cast<gpio_num_t>(PIN_SDIO_CMD);
     slot.d0 = static_cast<gpio_num_t>(PIN_SDIO_D0);
-    slot.d1 = static_cast<gpio_num_t>(PIN_SDIO_D1);
-    slot.d2 = static_cast<gpio_num_t>(PIN_SDIO_D2);
-    slot.d3 = static_cast<gpio_num_t>(PIN_SDIO_D3);
-    slot.width = 4;
-    // The C5 drives its side; the S3 must not fight it with a pull-up that the
-    // SDIO slave's own driver already provides.
-    slot.flags = 0;
+    slot.width = 1;
+    slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
     esp_err_t err = host.init();
     if (err != ESP_OK) {
-        // sdmmc_host_init_slot() cannot succeed before the host controller
-        // exists, and IDF deliberately does not call host.init() for you: the
-        // driver struct carries the function pointer so the caller sequences
-        // the two calls. Skipping it made every attempt answer
-        // ESP_ERR_INVALID_STATE and the link never opened at all.
-        logLine("sdmmc_host_init: %s", esp_err_to_name(err));
-        return kHostInitFailed;
+        out += "\"host\":\"";
+        out += esp_err_to_name(err);
+        out += "\"}";
+        probing_ = false;
+        return out;
     }
-
     err = sdmmc_host_init_slot(host.slot, &slot);
     if (err != ESP_OK) {
-        logLine("sdmmc_host_init_slot: %s", esp_err_to_name(err));
         host.deinit();
-        return kHostInitFailed;
-    }
-
-    // Release the C5 and let its bootloader finish before the first command.
-    if (PIN_C5_RESET >= 0) {
-        delay(kResetHoldMs);
-        digitalWrite(PIN_C5_RESET, HIGH);
-        delay(kBootWaitMs);
+        out += "\"slot\":\"";
+        out += esp_err_to_name(err);
+        out += "\"}";
+        probing_ = false;
+        return out;
     }
 
     sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
     if (card == nullptr) {
         host.deinit();
-        return kCardInitFailed;
+        out += "\"card\":\"no memory\"}";
+        probing_ = false;
+        return out;
     }
     err = sdmmc_card_init(&host, card);
-    if (err != ESP_OK) {
-        logLine("sdmmc_card_init: %s", esp_err_to_name(err));
-        free(card);
-        host.deinit();
-        return kCardInitFailed;
-    }
+    free(card);
+    host.deinit();
 
-    essl_sdio_config_t cfg{};
-    cfg.card = card;
-    cfg.recv_buffer_size = C5_SDIO_RECV_BUF;
-    essl_handle_t handle = nullptr;
-    err = essl_sdio_init_dev(&handle, &cfg);
-    if (err != ESP_OK) {
-        logLine("essl_sdio_init_dev: %s", esp_err_to_name(err));
-        free(card);
-        host.deinit();
-        return kEsslInitFailed;
-    }
-    essl_ = handle;
-    card_ = card;
-    return kOk;
+    out += "\"init\":\"";
+    out += esp_err_to_name(err);
+    out += "\",\"ok\":";
+    out += (err == ESP_OK) ? "true" : "false";
+    out += "}";
+    Serial.printf("[c5] probe %s -> %s\n", mode.c_str(), esp_err_to_name(err));
+    return out;
 }
 
 void C5Link::end() {
@@ -245,7 +461,14 @@ void C5Link::poll() {
     const uint32_t now = nowMs();
 
     if (!started_) {
-        if ((int32_t)(now - next_retry_ms_) >= 0) begin(log_);
+        // A probe owns the host controller while it runs; starting a ladder in the
+        // middle of one is how two callers ended up fighting over sdmmc_host_init.
+                   // Never start a ladder while a turn is running: the attempt holds the SDMMC
+           // controller for seconds at a time, and a broken bus that retries by itself
+           // must not be able to make the assistant slower or unreachable.
+           if (!probing_ && kAutoProbe && (int32_t)(now - next_retry_ms_) >= 0 && !AiClient::runBusy()) {
+               begin(log_);
+           }
         return;
     }
 

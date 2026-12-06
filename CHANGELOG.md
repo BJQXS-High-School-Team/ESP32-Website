@@ -3,6 +3,47 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.3b（工作流落地：到点自己跑，结果是一页能打开的正文）
+
+### 新增
+
+- `include/WorkflowStore.h` + `src/WorkflowStore.cpp`：索引存 `wfstate`、正文存 `wfp<名字>`；`loop()` 里 `tick()` 每秒查一次到期项，`AiClient::runBusy()` 或已有运行在跑时跳过；每次运行在自己的 12 KB 任务里，跑完把正文写成 `/p/wf-<名字>` 页面，并在索引里留一条运行记录（时间/耗时/字节/是否成功/原因）。
+- `/api/workflows`：GET 列表、POST 建、PATCH 启停、DELETE 删、POST `/api/workflows/run` 立即跑。仅管理员。
+- `/workflows` 管理页（`src/WorkflowsPage.cpp`）：列表带触发描述、下次时间、最近三次运行与失败原因，按钮「立即运行 / 停用 / 看结果 / 删除」，下面新建表单（每 N 分钟或每天固定时刻）。导航加入口。
+- 两个工具：`workflow_list`（只读，两种角色都有）、`workflow_create`（仅管理员）。`HARNESS_TOOL_COUNT` 27 → 29。
+- `GET /api/c5/probe?mode=high|low|float|pulse`：总线电平判读 + 单级 1-bit `sdmmc_card_init`，结论用中文直说哪几根能确定通。
+
+### 变更
+
+- 工作流运行**复用 `AgentServer::stream()`**，不再直接调 `AgentLoop::run`：同一条 `/api/agent` 入口，顺带获得 run 票、SSE 分帧与运行记账；拒绝也以 err 帧返回，`wf_collect_answer()` 能读。
+- `AgentLoop::run()` 新增 `asUser` 参数：定时运行背后没有 HTTP 请求，`UserService::currentUser()` 是上一次请求留下的全局状态，直接读会让工作流继承一个管理员身份。任务入口显式设 `-1`。
+- `writeAll()` 改成每次最多写 1 KB：一次 11 KB 的写要挤过 mbedtls 记录和 lwIP 发送缓冲，塞不下就整段阻塞到 socket 超时。
+- SDIO 时钟改成阶梯 400 kHz → 1M → 4M → 10M → 20M → 40M，第一级 1-bit，主机内部上拉打开；失败退避 60 s 起倍增；**自动探测默认关闭**，改由 `/api/c5/probe` 显式触发。
+- `wf_mark_run()` 失败不再退避：`next_run` 回到原计划（daily 等明天、manual 等人），重试阶梯留给同步队列。
+
+### 修复
+
+- `writeAll()` 单次大写的阻塞（见上）：改前串口是 `[agent] short write 0/11390 (connected=0 …)` 与 21 s 超时，改后 `[agent] stream done text=6`。
+- `jsonField()` 只认带引号的字符串，`{"at":480}` 被静默存成 0——每天 08:00 变成 00:00。新增 `jsonNumber()`。
+- `stampText()` 用 `localtime_r` 处理已经是本地时间的 `time()`，每个时间戳晚 8 小时。
+- `WorkflowStore::create()` 从未写 `prompt_bytes`，索引里一直显示 0 B。
+- FreeRTOS 任务函数 `return` 会落到 `prvTaskExitError`（串口 `IllegalInstruction`，`addr2line` 指到 `taskRun` 的收尾）——改为 `vTaskDelete(nullptr)`。
+- `src/C5Link.cpp` 的探针结论原先写错因果：把 D3 的高电平当成「只有 D3 接了线」。SD 模式下从机主动拉高 D3 表示选用 SD 而非 SPI，所以那一句改成「D3 通、C5 在跑」，并明确 CMD/D0–D2 的上拉在主机侧、读低不能证明没接。
+
+### 实测
+
+- `daily-mem`（每天 08:00）：`POST /api/workflows/run` → 15 s 后索引里 `ok=True bytes=222`，`GET /p/wf-daily-mem` → `200 text/html; charset=utf-8` 657 B，正文是模型真的回答；失败记录如实写 `上游没有响应（连接或读取超时）`。
+- 管理面：admin `/workflows` 200（10,055 B），bob `/workflows` 403、`/api/workflows` 403 `需要管理员`；匿名 `/p/wf-daily-mem` 303 到登录。
+- 宿主：`PASS workflow_core (160 checks)`、`PASS harness_core (144 checks)`，21 套全绿。
+- SDIO：400 kHz/1-bit 仍 `ESP_ERR_TIMEOUT`；`down=000001` 证明 C5 在跑且 D3 通；关掉自动探测后单次启动 170 s 内 **0 次** `task_wdt` 重启（此前每轮阶梯都会重启）。
+
+### 未验证
+
+- 没有在真实浏览器里点过 `/workflows`（只有 fake-DOM 与 HTTP 层验证）。
+- 工作流只在单账号下跑通，`wfstate` 是全局一份，没有按账号隔离。
+- 工作流的产出页在登录门后，不能像 `/a/` 那样公开分享。
+- SDIO 链路本身仍未建立：需要逐根核对 CMD/CLK/D0（S3 15/14/2 ↔ C5 10/9/8）。
+
 ## 未发布 — V2.0 Phase 6.3a（工作流：把"定时做一件事"写成一张能回放的索引）
 
 **新增**

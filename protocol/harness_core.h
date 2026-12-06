@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 27
+#define HARNESS_TOOL_COUNT 29
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -87,6 +87,10 @@ typedef enum {
   HARNESS_TOOL_KB_REMOVE = 24,
   HARNESS_TOOL_KB_SEARCH = 25,
   HARNESS_TOOL_KB_LIST = 26,
+  // A schedule acts while nobody is watching, so creating one is not the
+  // same permission as reading the list.
+  HARNESS_TOOL_WORKFLOW_CREATE = 27,
+  HARNESS_TOOL_WORKFLOW_LIST = 28,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.

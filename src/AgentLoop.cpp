@@ -109,15 +109,32 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
   size_t sent = 0;
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
+  int tries = 0;
+  // 1 KB per call: a write that big fits in one TLS record and in one lwIP send
+  // buffer, so it either goes out or fails at once instead of blocking for the
+  // socket timeout halfway through an eleven-kilobyte body.
+  constexpr size_t kChunk = 1024;
   while (sent < total) {
-    const size_t n = client.write(bytes + sent, total - sent);
+    const size_t offer = total - sent > kChunk ? kChunk : total - sent;
+    const size_t n = client.write(bytes + sent, offer);
+    if (n == 0 && tries < 4) {
+      // A zero write means the peer is not taking bytes. Printing the socket
+      // state on the FIRST attempts says whether the session died before the
+      // first byte or the window simply filled.
+      Serial.printf("[agent] write %u/%u n=0 connected=%d err=%d\n",
+                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
+                    client.connected() ? 1 : 0, static_cast<int>(client.getWriteError()));
+      ++tries;
+    }
     if (n > 0) {
       sent += n;
       continue;
     }
     if (millis() - started > deadlineMs) {
-      Serial.printf("[agent] short write %u/%u\n", static_cast<unsigned>(sent),
-                    static_cast<unsigned>(total));
+      Serial.printf("[agent] short write %u/%u (connected=%d available=%d err=%d)\n",
+                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
+                    client.connected() ? 1 : 0, client.available(),
+                    static_cast<int>(client.getWriteError()));
       return false;
     }
     delay(5);
@@ -454,7 +471,7 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
-         const String& sessionId) {
+         const String& sessionId, int asUser) {
   // One control block per run, on this run's own stack: stopping or pausing a
   // session must not touch the other client's stream.
   RunCtx ctx;
@@ -499,7 +516,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // once here, from the task body that already authenticated the cookie, and
   // installed on the dispatcher for the whole run - so a tool call cannot pick a
   // different identity than the request that started it.
-  const int runUser = UserService::currentUser();
+  const int runUser = (asUser == INT32_MIN) ? UserService::currentUser() : asUser;
   if (runUser >= 0) {
     const auth_role_t role = UserService::role(runUser);
     AgentTools::setAllowMask(harness_default_mask(static_cast<int>(role)));

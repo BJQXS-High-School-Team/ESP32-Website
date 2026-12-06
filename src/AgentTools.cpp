@@ -21,6 +21,7 @@
 #include "WorkspaceStore.h"
 #include "UserService.h"
 #include "KnowledgeStore.h"
+#include "WorkflowStore.h"
 
 namespace AgentTools {
 namespace {
@@ -119,6 +120,12 @@ const ToolSpec kTools[] = {
   {"kb_remove",
    "Delete a document and every chunk of it from the knowledge base. Ask the user first.",
    R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false})"},
+     {"workflow_list",
+      "List the workflows the board will run on its own, with their next run time and their last results.",
+      R"({"type":"object","properties":{},"additionalProperties":false})"},
+     {"workflow_create",
+      "Schedule a prompt to run unattended and publish its answer as a page. trigger is manual, every (with every = minutes) or daily (with at = minutes after local midnight). Tell the user the page it writes.",
+      R"({"type":"object","properties":{"name":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"trigger":{"type":"string"},"every":{"type":"integer"},"at":{"type":"integer"}},"required":["name","prompt"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1158,6 +1165,55 @@ void appendRefusal(PsramString& out, const char* what) {
   out += F("\"}");
 }
 
+// A schedule the model sets for itself. Every run publishes its answer as a page,
+// so this creates work whose result the user can read afterwards.
+void toolWorkflowCreate(const char* args, size_t argsLen, PsramString& out) {
+  PsramString name;
+  PsramString title;
+  PsramString text;
+  PsramString trigger;
+  argText(args, argsLen, "\"name\"", name);
+  argText(args, argsLen, "\"title\"", title);
+  argText(args, argsLen, "\"prompt\"", text);
+  argText(args, argsLen, "\"trigger\"", trigger);
+  const int every = argInt(args, argsLen, "\"every\"", 0);
+  const int at = argInt(args, argsLen, "\"at\"", 0);
+  uint8_t trig = WF_MANUAL;
+  if (trigger.length() == 0 || nameIs(trigger.c_str(), trigger.length(), "manual")) {
+    trig = WF_MANUAL;
+  } else if (nameIs(trigger.c_str(), trigger.length(), "every")) {
+    trig = WF_EVERY;
+  } else if (nameIs(trigger.c_str(), trigger.length(), "daily")) {
+    trig = WF_DAILY;
+  } else {
+    out += F("{\"error\":\"trigger 只能是 manual、every 或 daily\"}");
+    return;
+  }
+  if (text.length() == 0) {
+    out += F("{\"error\":\"要带 prompt：这是每次要问模型的话\"}");
+    return;
+  }
+  char why[WF_WHY_MAX] = {0};
+  if (!WorkflowStore::create(String(name.c_str()), String(title.c_str()), trig,
+                             static_cast<uint16_t>(every), static_cast<uint16_t>(at),
+                             String(text.c_str()), why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  const String page = WorkflowStore::pageName(String(name.c_str()));
+  // The name and the page both passed the core's name rule ([a-z0-9-]), so they go
+  // into the JSON as-is: there is no quote in them to escape.
+  out += F("{\"ok\":true,\"name\":\"");
+  out += name;
+  out += F("\",\"page\":\"");
+  out += page;
+  out += F("\",\"hint\":\"到点会自己跑，结果写在 /p/");
+  out += page;
+  out += F("\"}");
+}
+
+void toolWorkflowList(PsramString& out) { out += WorkflowStore::listJson(); }
+
 void toolWorkspaceList(PsramString& out) {
   out += F("{\"persistent\":");
   out += WorkspaceStore::persistent() ? F("true") : F("false");
@@ -1596,6 +1652,10 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolKbList(args, argsLen, out);
   } else if (nameIs(name, nameLen, "kb_remove")) {
     toolKbRemove(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "workflow_list")) {
+    toolWorkflowList(out);
+  } else if (nameIs(name, nameLen, "workflow_create")) {
+    toolWorkflowCreate(args, argsLen, out);
   } else if (nameIs(name, nameLen, "workspace_list")) {
     toolWorkspaceList(out);
   } else if (nameIs(name, nameLen, "workspace_create")) {
