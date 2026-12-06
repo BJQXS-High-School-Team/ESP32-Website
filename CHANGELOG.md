@@ -3,6 +3,40 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.3a（工作流：把"定时做一件事"写成一张能回放的索引）
+
+**新增**
+- `protocol/workflow_core.{h,c}`：8 条工作流 × 每条约 8 次运行记录，触发只有 `manual` / `every`（5..1440 分钟）/ `daily`（本地墙钟某分钟）。API：`wf_create` / `wf_set_trigger` / `wf_set_enabled` / `wf_remove` / `wf_next_after` / `wf_due` / `wf_mark_run` / `wf_collect_answer` / `wf_serialize` / `wf_parse`。
+- `tests/host/workflow_core_test.cpp`：157 条断言，宿主第 21 套（`run_tests.bat wf`）。
+
+**为什么是这三种触发**
+cron 解析器和任务图都超出这块板子的正当范围。用户真正会要的是"每天 8 点提醒我不要忘"，而这句话就是一个墙钟分钟加一句提示词。
+
+**时区**
+`wf_next_after()` 的 DAILY 分支先把时间搬进本地时区再算（`local = now + tz; local - day + target`）。在 UTC 里算会让 08:00 变成 CST 的 00:00——一个看起来对、实际差八小时的 bug，检查代码时不会露出来。
+
+**失败要退避，但不能退到用户以为它停了**
+`wf_mark_run()` 失败时 `back = 60 << min(fails-1, 6)`，封顶 3600 秒；成功时 `fails = 0` 并重新按计划排。禁用时 `next_run = 0`，重新启用从"现在"算起，否则一开机就补跑一周的错过的任务。
+
+**产出必须能看**
+`wf_collect_answer()` 从 SSE 流里只取 `"t":"text"` 帧的 `"d"` 负载，解 `\n \t \r \b \f \" \\ \/` 与 `\uXXXX`（代理对合成 4 字节 UTF-8，孤立代理给 `?`），遇到 `"t":"err"` 立刻停下并把原因带回。只写日志行的定时任务不值一跑。
+
+**代价**
+索引里只存 `prompt_bytes`，不存正文：8 条 2 KB 的提示词就是 16 KB 静态 RAM。这块板子刚为同类问题付过代价（6.1 的 `gIndex[4]` 花了 11 KB，把 agent 的 TLS 握手饿死，堆只剩 68 736 B）。
+
+**修复（都是我自己写出来的）**
+- `unescape_into()` 的调用把指针加了一次偏移、又把 `used` 当自己的游标传进去，于是越界写入，测试进程在打印任何一行之前就以 `0xC0000005` 死掉。
+- `wf_split` 对 R 行也用 11 个字段的上限，而"最后一个字段吃到行尾"的规则永远不会触发，于是每一行都多出一个空字段，解析器拒绝了自己写出的索引。
+- `goto bad` 跨过了 `lines`/`seen_wf`/`seen_runs` 的初始化（g++ 按 C++ 编译这个 .c）。
+- `if (run->elapsed_s > 65535u)` 是 `-Werror=type-limits`：`uint16_t` 永远超不过。改成先用 `uint32_t` 收窄。
+
+**实测**
+- `PASS workflow_core (157 checks)`；`ALL HOST TESTS PASSED (21 suite(s)`。
+- `esp32-s3-n16r8` RAM 184 428 B（56.3%）/ Flash 2 244 377 B（53.5%）；`esp32-s3-napt` RAM 173 260 B（52.9%）/ Flash 2 055 905 B（49.0%）。
+
+**未验证**
+- ❌ 还没接到板上：没有 store、没有 `/api/workflows`、`loop()` 里没有 tick、没有页面，所以"定时真的跑了一次"这句话现在还不能说。
+
 ## 未发布 — V2.0 Phase 6.2b（同步落地：一次导出是一次完整的真话）
 
 **新增**
