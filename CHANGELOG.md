@@ -3,6 +3,20 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 7.3（并发：一个人跑，第二个人拿到的是理由）
+
+**并发在这块板子上是两层，不是一层**：① 账号级配额 `UserService::beginRun()` 在 `/api/ai`/`/api/agent` 分支里先判（`AUTH_DEFAULT_CONCURRENT 1`），超出直接 `429`，因为"预算用完"不是队列能等的东西；② 全局模型调用由 `AiClient` 调度（`AI_MAX_RUNS 1`、`AI_QUEUE_WAIT_MS 180000`），排队时给浏览器发一个 `queue` SSE 帧，`/api/status` 的 `sched.running/waiting` 就是调度器自己的计数。
+
+**抓到一个真崩溃**：两个账号同时发 agent 请求时，板子 free heap 掉到 17.9 KB，core 0 的 `http` 任务在 `HttpPortal::serveOne()` 的调用行上跳飞——`Guru Meditation Error: Core 0 panic'ed (InstrFetchProhibited)`, PC `0xfffffffd`，`addr2line` 指回 `src/HttpPortal.cpp:853`。这不是"拒绝得不好看"，是返回地址被踩烂后的重启。根因是第二个流即使用户还没轮到也要先开一个 12 KB 任务停车，轮到它时还要再要一份 ~38 KB 的握手堆，而第一个流正握着同样的一份。
+
+**修法**：`AI_STREAM_MIN_FREE_HEAP 90000`（`include/Config.h`），在 `src/HttpPortal.cpp` 里把 socket 交给任务之前判一次：`AiClient::runBusy() && ESP.getFreeHeap() < AI_STREAM_MIN_FREE_HEAP` 就 `429` + 「模型正在跑，而且内存不够再排一个人：等这一轮结束再发」，并且把 `beginRun()` 刚拿到的票 `UserService::endRun()` 还回去（不还就会把账号配额锁死）。
+
+**实测**（`tools/concurrency_check.py`，12 项全 PASS，日志 `tools/concurrency_check.log`）：`max running=1`（上限 1）、第二个账号 `429` 带原因、同一个账号第二个回合 `429` 带原因、被放行的回合 23.3 s 拿到 849 字正文、空闲后工作流触发一次 `ok=True bytes=6`、采样期间 `uptime` 131→154 **没有重启**、`/api/status` 在板子满载时 0 次失败、堆最低 8,012 B。
+
+**顺带记下的行为**：一个账号只保留一个会话（`protocol/auth_core.c` 的 `auth_login()` 先释放同账号旧会话），所以同一账号在两个浏览器里登录，先登录的那个立刻 401——这条写进了 `docs/ROUTES.md` 的登录行，因为它每次都会让人以为"会话丢了"。
+
+**❌ 没做到的**：没有真正的并行（1 个是实测结论，不是常量巧合）；排队路径只在 ≥90 KB 空闲时可达，现实中第二个人拿到的是拒绝而不是队号；8 KB 的低水位说明没有余量，再省不出 10 KB 就还是这个结论；`sched.waiting` 在几轮实测里从未 >0，排队分支只有单元测试覆盖。
+
 ## 未发布 — V2.0 Phase 7.7（文档：先把"有哪些门"写清楚）
 
 三份文件：`docs/ROUTES.md`、`docs/README.md`、`README.md` 头部。

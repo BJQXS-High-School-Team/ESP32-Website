@@ -369,6 +369,12 @@
 #define AI_AGENT_HISTORY_TURNS 24
 #define AI_AGENT_HISTORY_BYTES (56 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
 #define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
+// A run that is already streaming holds ~38 KB of heap for its handshake, and a
+// second request that only parks in the queue still costs a 12 KB task. Below
+// this much free heap the second stream is refused with a sentence instead of
+// parked: on 2026-12-06 parking it drove the board to 17.9 KB free and the http
+// task died with a smashed return address.
+#define AI_STREAM_MIN_FREE_HEAP 90000
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
   "往板载事件日志里留一行 note、搜索和抓取网页、创建或修改网页（/p/<名字>，每次写入都会" \

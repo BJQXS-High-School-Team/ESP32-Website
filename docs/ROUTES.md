@@ -47,7 +47,7 @@
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
 | `/api/session` | GET | 当前身份：`{ok,user,role,setup}`，未登录 401 |
-| `/api/login` | POST | `{"user","pass"}` → `Set-Cookie: sid`；错密码 401 |
+| `/api/login` | POST | `{"user","pass"}` → `Set-Cookie: sid`；错密码 401；**一个账号只保留一个会话**（`protocol/auth_core.c` 的 `auth_login()` 会先释放同账号的旧会话，新登录踢掉旧的，所以第二次登录后旧 cookie 立刻 401） |
 | `/api/setup` | POST | 首次开机建管理员；已有账号时 403 |
 | `/api/logout` | POST | 作废当前令牌 |
 | `/api/users` | GET/POST/PATCH/DELETE | 账号表（管理员） |

@@ -924,6 +924,19 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
         return;
       }
     }
+    // A second stream is not free even while it waits: it takes another 12 KB of
+    // task stack for the parked request, and when its turn comes it needs its own
+    // ~38 KB handshake on top of the one the first run is holding. Measured on
+    // 2026-12-06: two sessions plus a workflow trigger drove free heap to 17.9 KB
+    // and the http task died with InstrFetchProhibited (a smashed return address,
+    // not a clean refusal). So the queue only exists when there is room for it.
+    if (AiClient::runBusy() && ESP.getFreeHeap() < AI_STREAM_MIN_FREE_HEAP) {
+      UserService::endRun();
+      sendResponse(client, 429, "Too Many Requests", "application/json",
+                   "{\"ok\":false,\"message\":\"模型正在跑，而且内存不够再排一个人：等这一轮结束再发\"}",
+                   "Cache-Control: no-store\r\n");
+      return;
+    }
     // Hand the socket to a task: a long answer must not freeze the portal, and
     // the page's 停止 button needs /api/agent/stop to still be reachable.
     WiFiClient* owned = new WiFiClient(client);
