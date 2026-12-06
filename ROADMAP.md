@@ -109,9 +109,16 @@
 
 ---
 
-## Phase 5 — Artifacts 与 App Studio  `[ ]`
+## Phase 5 — Artifacts 与 App Studio  `[~]`
 
 `workspace_*` / `file_*` / snapshot / rollback / publish 工具族；iframe 沙箱（无同源、无 Key、无系统接口）；文件树 + 编辑器 + 实时预览 + 版本管理；配额与隔离测试。
+
+| 步骤 | 内容 | 状态 | 依赖 |
+| --- | --- | --- | --- |
+| 5.1 `[~]` | 工作区纯逻辑（项目/文件/版本/发布指针） | **`protocol/workspace_core.{h,c}` 落地 ✅**：4 个项目 × 24 个文件 × 6 个版本，全部固定数组——一块跑一周的板子不该在发布应用时问堆要内存；**Patch 用"把这段原文换成那段"而不是 diff ✅**（模型写的 diff 差一行就整段错位，而替换只有两种失败：找不到、找到不止一处，两种都能说清楚。命中多处一律拒绝——悄悄改第一处看起来像成功，实际改错了地方）；**同一内容不算改动 ✅**（`ws_file_put` 比对字节和 hash，相同则 `changed=false` 且不动 `mtime`/`updated`，否则每次"重写一样的文件"都会刷新版本时间，历史就失去意义）；**版本记形状不记内容 ✅**（`files` + `bytes` + 标签 + 时间；正文另存，否则一份 20 KB 的应用配 6 个版本就是 120 KB）；**线上那份不会被顶掉 ✅**（版本表满时只淘汰最早的一份**未发布**版本，全被发布指针挡着就返回 `WS_ERR_FULL`——把线上应用悄悄下线，比拒绝一次保存糟糕得多）；**索引可回放且能识别半截写入 ✅**（`ws1|<行数>` + 每行一个记录，标题/标签放在行尾所以里面带 `|` 也不会切错字段；行数对不上就整份拒绝并清空，主机侧用例把"掉一整行"和"切在行中间"两种都覆盖了）；**主机侧 224 条断言全 PASS ✅**（新增第 17 套 `tests/host/workspace_core_test.cpp`，`run_tests.bat ws`）；**❌ 还没落盘**（`WorkspaceStore` 未写，文件正文怎么分块进 `storage_core` 的 48 字节名/64 KB 值是 5.2 的事） | — |
+| 5.2 `[~]` | 落盘适配 `WorkspaceStore` | 未开始：索引走 `storage_core` 的一个值，文件正文按内容分块（`STORAGE_NAME_MAX` 48 字节 / `STORAGE_VALUE_MAX` 64 KB 是硬约束），同样要能识别断电写一半 | 5.1 |
+| 5.3 | 工具族与 `/a/` 预览 | 未开始：`workspace_create/list`、`file_list/read/write/patch/search`、`workspace_snapshot/rollback`、`app_preview/publish/unpublish`；`/a/<project>/<path>` 用 `ws_content_type()` 的 MIME 发，未知扩展名一律 `application/octet-stream`（猜错的类型会让浏览器在同源下解析它） | 5.2 |
+| 5.4 | App Studio 页面与沙箱隔离 | 未开始：文件树 + 编辑器 + 实时预览 + 版本/发布；iframe 沙箱无同源、无 Key、无系统接口，另给独立的按配额应用数据存储 | 5.3 |
 
 ---
 
