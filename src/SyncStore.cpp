@@ -1,5 +1,7 @@
 #include "SyncStore.h"
 
+#include <mbedtls/sha256.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -10,7 +12,20 @@ namespace {
 
 SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
-sync_state_t gState;
+// 96 条记录约 7.7 KB。放在 .bss 里就是直接从堆里拿走 7.7 KB——TLS 握手要
+// 60 KB 连续堆，这笔钱不能出在内部 RAM 上。PSRAM 分配失败才退回 malloc。
+sync_state_t* syncState() {
+  static sync_state_t* table = nullptr;
+  if (table == nullptr) {
+    table = static_cast<sync_state_t*>(
+        heap_caps_malloc(sizeof(sync_state_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (table == nullptr) table = static_cast<sync_state_t*>(malloc(sizeof(sync_state_t)));
+    if (table != nullptr) sync_init(table);
+  }
+  return table;
+}
+
+#define gState (*syncState())
 sync_queue_t gQueue;
 bool gReady = false;
 bool gLoaded = false;
@@ -54,11 +69,16 @@ void setWhy(char* why, size_t cap, const char* text) {
   why[take] = '\0';
 }
 
+// 云端用 sha256 认"这份字节和那份字节是不是同一份"，所以板子也必须用同一个
+// 函数：两边各算各的、算法不同的话，一次成功的同步会被下一轮读成"两边都改过"，
+// 然后永远冲突下去。sha256 的 32 字节再折成 32 位（FNV-1a over the digest），
+// 因为记录行里的 hash 字段是 32 位的；折叠不会让"同一份字节"变成两个值。
 uint32_t hashOf(const char* data, size_t len) {
-  // FNV-1a。空正文的 hash 不是 0（0 表示"没有这一条"），所以用 offset basis。
-  uint32_t h = 2166136261u;
-  for (size_t i = 0; i < len; ++i) {
-    h ^= static_cast<uint8_t>(data[i]);
+  unsigned char digest[32];
+  mbedtls_sha256(reinterpret_cast<const unsigned char*>(data), len, digest, 0);
+  uint32_t h = 2166136261u;  // 0 表示"没有这一条"，所以不用 0 当种子
+  for (int i = 0; i < 32; ++i) {
+    h ^= digest[i];
     h *= 16777619u;
   }
   return h;
@@ -472,6 +492,116 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
   if (records != nullptr) *records = count;
   if (leftOut != nullptr) *leftOut = skipped;
   return true;
+}
+
+// ---- 云端那一半 -----------------------------------------------------------
+namespace {
+// 四条 note* 共用的收尾：把某条记录改成"两边一样"，然后落盘。
+bool settleLocked(const char* key, size_t keyLen, uint32_t hash, uint32_t version, uint32_t mtime,
+                  uint32_t bytes, bool localDeleted, bool remoteDeleted) {
+  sync_record_t* r = sync_find(&gState, key, keyLen);
+  if (r == NULL) {
+    if (sync_upsert(&gState, key, keyLen, &r) != SYNC_OK) return false;
+  }
+  r->local_hash = localDeleted ? 0 : hash;
+  r->remote_hash = remoteDeleted ? 0 : hash;
+  // base_hash 就是"两边都同意的那一版"：同步完成之后它必须跟着走，否则下一次
+  // 会把一次成功的写入记成冲突。
+  r->base_hash = (localDeleted || remoteDeleted) ? 0 : hash;
+  r->remote_version = version;
+  r->local_mtime = localDeleted ? r->local_mtime : mtime;
+  r->remote_mtime = mtime;
+  r->bytes = remoteDeleted ? 0 : bytes;
+  r->local_deleted = localDeleted;
+  r->remote_deleted = remoteDeleted;
+  gState.last_sync = nowEpoch();
+  saveLocked();
+  return true;
+}
+}  // namespace
+
+bool rescan() {
+  if (!gReady) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  scanLocked();
+  saveLocked();
+  return true;
+}
+
+const sync_state_t* snapshot() {
+  if (!gReady) return NULL;
+  Lock lock;
+  if (!lock.held) return NULL;
+  loadLocked();
+  return &gState;
+}
+
+bool readObject(const char* key, PsramString* out) {
+  if (!gReady || key == NULL || out == NULL) return false;
+  if (!syncable(key, strlen(key))) return false;
+  return readBlob(key, out);
+}
+
+bool eraseObject(const char* key) {
+  if (!gReady || key == NULL) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  StorageService::instance().erase(key);
+  sync_record_t* r = sync_find(&gState, key, strlen(key));
+  if (r != NULL) {
+    r->local_hash = 0;
+    r->local_deleted = true;
+    r->bytes = 0;
+    r->local_mtime = nowEpoch();
+  }
+  saveLocked();
+  return true;
+}
+
+bool notePulled(const char* key, const char* data, size_t len, uint32_t hash, int32_t version,
+                uint32_t mtime) {
+  if (!gReady || key == NULL || data == NULL) return false;
+  const size_t keyLen = strlen(key);
+  if (!syncable(key, keyLen)) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  if (StorageService::instance().put(key, data, len) != STORAGE_OK) return false;
+  return settleLocked(key, keyLen, hash, (uint32_t)(version < 0 ? 0 : version), mtime,
+                      (uint32_t)len, false, false);
+}
+
+bool notePushed(const char* key, uint32_t hash, uint32_t bytes, int32_t version, uint32_t mtime) {
+  if (!gReady || key == NULL) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  return settleLocked(key, strlen(key), hash, (uint32_t)(version < 0 ? 0 : version), mtime, bytes,
+                      false, false);
+}
+
+bool noteRemoteDeleted(const char* key, int32_t version, uint32_t mtime) {
+  if (!gReady || key == NULL) return false;
+  const size_t keyLen = strlen(key);
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  // 云端说这条没了：本地那份也没了意义。删掉正文，留墓碑，这样下一次同步不会
+  // 把本地这份"看起来还在的东西"当成新改动又推上去。
+  StorageService::instance().erase(key);
+  return settleLocked(key, keyLen, 0, (uint32_t)(version < 0 ? 0 : version), mtime, 0, true, true);
+}
+
+bool notePushedDeleted(const char* key, int32_t version, uint32_t mtime) {
+  if (!gReady || key == NULL) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadLocked();
+  return settleLocked(key, strlen(key), 0, (uint32_t)(version < 0 ? 0 : version), mtime, 0, true,
+                      true);
 }
 
 bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflicts, size_t* queued,

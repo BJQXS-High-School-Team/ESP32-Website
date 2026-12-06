@@ -15,6 +15,10 @@
 #define SECRET_BOARD_KEY ""
 #endif
 
+#ifndef SECRET_CLOUD_DEVICE_TOKEN
+#define SECRET_CLOUD_DEVICE_TOKEN ""
+#endif
+
 namespace {
 String gErr;
 String keyHeader() { return String(SECRET_BOARD_KEY); }
@@ -22,7 +26,7 @@ String keyHeader() { return String(SECRET_BOARD_KEY); }
 // One request, one connection. The relay answers in well under a second, so the
 // keep-alive we would save is not worth the extra ~40 KB of a warm TLS session.
 bool request(const char* method, const String& path, const char* body, size_t len, PsramString& resp,
-             int& status, String& err) {
+             int& status, String& err, const char* auth = nullptr, const char* ctype = nullptr) {
   status = 0;
   err = "";
   WiFiClientSecure client;
@@ -38,11 +42,26 @@ bool request(const char* method, const String& path, const char* body, size_t le
   head += method;
   head += ' ';
   head += path;
-  head += F(" HTTP/1.1\r\nHost: " CLOUD_HOST "\r\nX-Board-Key: ");
-  head += keyHeader();
-  head += F("\r\nAccept: */*\r\nAccept-Encoding: identity\r\nUser-Agent: ESP32-TRACE/1.0\r\nConnection: close\r\n");
+  head += F(" HTTP/1.1\r\nHost: " CLOUD_HOST "\r\n");
+  // 页面中继用共享的 X-Board-Key（那份 key 编译在每一块板子里，只够读公开页面）；
+  // 同步/备份用按设备签发的令牌，可以在服务器上单独吊销，不牵连别人。
+  if (auth != nullptr && auth[0] != '\0') {
+    head += F("X-Device-Token: ");
+    head += auth;
+    head += F("\r\n");
+  } else {
+    head += F("X-Board-Key: ");
+    head += keyHeader();
+    head += F("\r\n");
+  }
+  // 注意：这一行开头不能有 "\r\n" —— 那会提前结束头部，后面的 Content-Length
+  // 会被当成正文的一部分，服务器收到的是一个"声明里没有正文"的请求（实测
+  // 云端因此一直回 400 正文是空的）。
+  head += F("Accept: */*\r\nAccept-Encoding: identity\r\nUser-Agent: ESP32-TRACE/1.0\r\nConnection: close\r\n");
   if (len > 0 || strcmp(method, "PUT") == 0) {
-    head += F("Content-Type: text/html; charset=utf-8\r\nContent-Length: ");
+    head += F("Content-Type: ");
+    head += (ctype != nullptr && ctype[0] != '\0') ? ctype : "text/html; charset=utf-8";
+    head += F("\r\nContent-Length: ");
     head += String(static_cast<unsigned>(len));
     head += F("\r\n");
   }
@@ -339,5 +358,44 @@ bool fwReport(const String& version, bool ok, const String& message, String& err
     return false;
   }
   return true;
+}
+// ---- device-token calls to the cloud API -----------------------------------
+//
+// 一个请求一个连接：云端的回答通常在几百毫秒内，省下的 keep-alive 抵不上一个
+// 热 TLS 会话占的约 40 KB。
+namespace {
+String deviceToken() { return String(SECRET_CLOUD_DEVICE_TOKEN); }
+
+bool apiRequest(const char* method, const String& path, const char* body, size_t len,
+                PsramString& out, int& status, String& err) {
+  out.clear();
+  status = 0;
+  if (deviceToken().length() < 32) {
+    err = F("没配设备令牌（include/Secrets.h 里的 SECRET_CLOUD_DEVICE_TOKEN）");
+    return false;
+  }
+  return request(method, path, body, len, out, status, err, SECRET_CLOUD_DEVICE_TOKEN,
+                 "application/octet-stream");
+}
+}  // namespace
+
+bool apiConfigured() { return deviceToken().length() >= 32; }
+
+bool apiGet(const String& path, PsramString& out, int& status, String& err) {
+  return apiRequest("GET", path, nullptr, 0, out, status, err);
+}
+
+bool apiPut(const String& path, const char* body, size_t len, PsramString& out, int& status,
+            String& err) {
+  return apiRequest("PUT", path, body, len, out, status, err);
+}
+
+bool apiPost(const String& path, const char* body, size_t len, PsramString& out, int& status,
+             String& err) {
+  return apiRequest("POST", path, body, len, out, status, err);
+}
+
+bool apiDelete(const String& path, PsramString& out, int& status, String& err) {
+  return apiRequest("DELETE", path, nullptr, 0, out, status, err);
 }
 }  // namespace Cloud

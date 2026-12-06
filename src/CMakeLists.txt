@@ -53,6 +53,7 @@ ${PROTOCOL_DIR}/auth_core.c ${PROTOCOL_DIR}/provider_core.c
   ${PROTOCOL_DIR}/appdata_core.c
   ${PROTOCOL_DIR}/kb_core.c
   ${PROTOCOL_DIR}/sync_core.c
+${PROTOCOL_DIR}/cloudlink_core.c
   ${PROTOCOL_DIR}/workflow_core.c
   ${PROTOCOL_DIR}/appmgr_core.c
   ${PROTOCOL_DIR}/backup_core.c

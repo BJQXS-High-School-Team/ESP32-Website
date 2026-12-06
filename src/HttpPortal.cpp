@@ -264,7 +264,7 @@ bool adminOnlyPath(const String& path) {
         || (path.startsWith("/api/apps") && !path.startsWith("/api/apps/error")) || path == "/api/kb" ||
          // The sync table moves every account's data, so it is admin-only until
          // there is a per-account scope (the same reason /api/kb is here).
-         path == "/api/sync" || path.startsWith("/api/sync/") || path == "/api/workflows" || path.startsWith("/api/workflows/") ||
+         path == "/api/sync" || path.startsWith("/api/sync/") || path == "/api/cloud" || path.startsWith("/api/cloud/") || path == "/api/workflows" || path.startsWith("/api/workflows/") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
          path == "/api/ai/base" || path == "/api/ai/ping" ||

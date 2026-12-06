@@ -384,6 +384,38 @@ static void test_export_and_round_trip() {
     checkEq(b->bytes, 4096, "the byte count survived");
   }
   checkEq(back.last_sync, 1700000000u, "the sync time survived");
+
+  // 云端版本号：随记录落盘，因为下一次 PUT 要拿它当 base
+  std::memset(&s, 0, sizeof(s));
+  sync_init(&s);
+  sync_upsert(&s, "cloudy", 6, &r);
+  r->local_hash = 0x44u;
+  r->remote_hash = 0x44u;
+  r->remote_version = 17;
+  const size_t lenv = sync_serialize(&s, nullptr, buf, sizeof(buf));
+  check(lenv > 0, "a record with a cloud version serializes");
+  sync_state_t backv;
+  checkEq(sync_parse(buf, lenv, &backv, nullptr, why, sizeof(why)), SYNC_OK,
+          "and parses back");
+  const sync_record_t* bv = sync_find_const(&backv, "cloudy", 6);
+  check(bv != nullptr, "the versioned record is found");
+  if (bv != nullptr) checkEq(bv->remote_version, 17, "the cloud version survived");
+
+  // 旧文件（9 个字段，没有版本号）必须还能读：读成 0，不是拒绝
+  {
+    const char* legacy =
+        "S1|1|0|1700000000|64\n"
+        "R|old|1|2|1|10|11|64|00\n";
+    sync_state_t backl;
+    checkEq(sync_parse(legacy, std::strlen(legacy), &backl, nullptr, why, sizeof(why)), SYNC_OK,
+            "a file written before the version field still parses");
+    const sync_record_t* bl = sync_find_const(&backl, "old", 3);
+    check(bl != nullptr, "its record is there");
+    if (bl != nullptr) {
+      checkEq(bl->remote_version, 0, "the missing version reads as zero");
+      checkEq(bl->local_hash, 1u, "and the rest of the line is intact");
+    }
+  }
   checkEq(back.total_bytes, 4096, "the total survived");
 
   // 墓碑

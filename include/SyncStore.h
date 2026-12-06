@@ -51,6 +51,25 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
 
 // 把一份包应用进来。applied = 写到本地的条数，conflicts = 留档的条数，
 // queued = 排进离线队列等下一份包带走的条数，skipped = 什么都不用做的条数。
+// ---- 云端那一半（Phase 6.8）用的接口 --------------------------------------
+//
+// 分工：云端的决定（谁该动、谁冲突）由 protocol/cloudlink_core 与 sync_core 的
+// 决定表算，这里只负责"改本地、记结果"。四个 note* 都是原子的：先动存储，再改
+// 表，最后落盘；任何一步失败都返回 false，而且不会留下半条记录——下一次同步
+// 会重新算出来，而不是基于一个编出来的状态继续。
+// 同步之前先把本地重算一遍：表里的 local_hash 只有 scan 过才准，而新写的
+// 对象根本还没进表。同步一次就是一次扫描——这是唯一能发现"本地多了一条"的
+// 地方（导出/备份那条路只在被调用时顺带扫）。
+bool rescan();
+const sync_state_t* snapshot();
+bool readObject(const char* key, PsramString* out);
+bool eraseObject(const char* key);
+bool notePulled(const char* key, const char* data, size_t len, uint32_t hash, int32_t version,
+                uint32_t mtime);
+bool notePushed(const char* key, uint32_t hash, uint32_t bytes, int32_t version, uint32_t mtime);
+bool noteRemoteDeleted(const char* key, int32_t version, uint32_t mtime);
+bool notePushedDeleted(const char* key, int32_t version, uint32_t mtime);
+
 bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflicts, size_t* queued,
                   size_t* skipped, char* why, size_t whyCap);
 

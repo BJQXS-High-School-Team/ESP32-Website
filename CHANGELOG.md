@@ -3,6 +3,39 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.8（板子侧云客户端：本地优先的东西，现在真能出去）
+
+云后端 6.7 上线之后，板子这一侧一直是空的——同步表算得出"谁该动"，但没人去动。这次补上：`src/CloudSync.cpp` 跑一轮完整的同步，`/api/cloud`、`/api/cloud/sync`、`/api/cloud/backup` 三条路由，凭据是按设备签发的 `X-Device-Token`（不是页面中继那把共享 `X-Board-Key`）。
+
+**新增**
+- `protocol/cloudlink_core.{h,c}` + 宿主测试：云端清单的解析、决定表的适配（`cl_plan()` 只是把云端那半边摊进 `sync_record_t`，真正的规则仍然只有 `sync_decide()` 一份）、配额的解析、键的 URL 编码。
+- `src/CloudSync.cpp`：`run()` / `pushBackup()` / `statusJson()`；`include/CloudSync.h`。
+- `Cloud::apiGet/apiPut/apiPost/apiDelete`：带 `X-Device-Token` 的一组客户端调用；原来那组继续用 `X-Board-Key` 取公开页面。
+- `SyncStore` 增加云端要用的几个动作：`snapshot()`、`readObject()`、`eraseObject()`、`notePulled()`、`notePushed()`、`noteRemoteDeleted()`、`notePushedDeleted()`、`rescan()`，共用私有 `settleLocked()` 一次把 `local_hash/remote_hash/base_hash/remote_version/remote_mtime/bytes/墓碑` 写对——`base_hash` 不跟着走，一次成功的写入会被下一轮记成冲突。
+- `sync_record_t` 加 `remote_version`（序列化第 10 字段；9 字段的旧索引按 0 读，不拒绝）。
+
+**三个真缺陷（都是上板才发现的）**
+1. **新对象永远推不上去**：`run()` 直接读表，而刚写的对象还没进表——这一轮既不会推它，也不会把它记成"云端多了一条"。加 `SyncStore::rescan()`（`load → scan → save`），每次同步前重算。
+2. **表装不下**：`SYNC_MAX_RECORDS` 是 32，板上实测已有 47 个可同步对象，超出的永远进不了表（表现是 `pushed:0, skipped:32` 这种"看着在跑其实什么都没发生"）。两侧容量都提到 96（`SYNC_MAX_RECORDS`、`CL_REMOTE_MAX`），表与云端清单搬进 PSRAM，静态 RAM 185,132 → **183,076 B**。
+3. **头部里多了一个空行**：`Cloud::request()` 拼头部时开头带了 `\r\n`，头部提前结束，`Content-Type`/`Content-Length` 全落进正文——**所有带正文的请求**（PUT 对象、POST 备份）都被服务器读成"空正文"。定位方式是串口插桩 `[cloudreq] wrote 239/239` 对服务器日志 `400 正文是空的`：板子确实发了，服务器确实没看到，问题只能在头部结构。同类还有两处：`jsonString()` 只转义不加引号（`"why":云端回了 400` 不是合法 JSON）、备份 id 字段读的是 `backup_id` 而云端回 `id`。
+
+**实测**（`tools/cloudsync_check.py`，一次跑六个场景，`CLOUDSYNC OK`）
+- 新文件 → `pushed:2`（正文 + 清单）；云上按内容寻址多一个 `wsb<8hex>`，内容逐字节相同。
+- 改文件 → 旧正文在本地被回收，同步把它当"本地删了"报上去，云端留墓碑（**删除是一等动作**，否则下次同步会"好心"恢复删掉的数据）。
+- 云端改一条已弃用的正文对象 → 板子 `pulled:1`，本地记录的哈希 == 我按 `sha256`+FNV 折叠算出来的值、字节数一致；这条同时证明**墓碑让位给更新的远端修改**（不是 `DELETE_REMOTE`）。
+- 应用数据两边都改同一个键 → 冲突加一、云端与本地的内容**都没被覆盖**（`cloud-two` / `local-two` 各自还在）。
+- 本地删文件 → 云端对象变墓碑、墓碑 `GET` 回 200 + 0 字节。
+- 备份 → `backupId:8`，云端 `GET /api/v1/backups/8` 回的是 `iflytek-backup/1` 原字节（服务器不解包不改包）。
+- 宿主 `PASS sync_core (301 checks)`、`PASS cloudlink_core (248 checks)`，24 套全绿；`esp32-s3-n16r8` RAM 183,076 B (55.9%) / Flash 2,346,541 B (55.9%)。
+- 每次同步前 `rescan()` 要重读全部对象，约 5–6 秒（LittleFS 每次元数据调用 55–75 ms，Phase 7.2 记过账）。
+
+**未验证 / 明确的缺口**
+- ❌ 冲突没有解决界面：只记计数，谁也不覆盖，等人来定（这是设计选择，不是遗漏，但界面确实还没有）。
+- ❌ 同步是手动点一下，没有定时；`/backup` 页也还没加"推到云端"按钮（现在只能打 API）。
+- ❌ 同步表是全局的，没有按账号分域；三条路由都只有管理员能碰。
+- ❌ 离线表现只验过"服务在",没验过"服务挂着"（服务器停掉之后板子应当继续当本地设备用）。
+- ❌ 版本历史（云端留 8 条）板子侧没有入口，`/api/v1/versions` 还没被封到板上路由。
+
 ## 未发布 — V2.0 Phase 7.2（先修那些"一秒能答却要等十四秒"的地方）
 
 这一轮没有新功能，只有三个已经量出来的慢点。每个慢点都先测量、再改、再用同一把尺子量一遍。

@@ -24,7 +24,9 @@
 extern "C" {
 #endif
 
-#define SYNC_MAX_RECORDS 32
+// 96 而不是 32：一张表得装得下"云端和我自己都有多少东西"。32 条时实测
+// 板子上已经有 47 个可同步对象，多出来的那些永远进不了表，也就永远推不上去。
+#define SYNC_MAX_RECORDS 96
 #define SYNC_NAME_MAX 48      // 一条记录在同步层的名字（sess0 / wskb / page.demo）
 #define SYNC_QUEUE_MAX 16
 #define SYNC_WHY_MAX 96
@@ -67,6 +69,10 @@ typedef struct {
   uint32_t bytes;
   bool local_deleted;    // 本地墓碑（内容已删，只留这个记号）
   bool remote_deleted;   // 远端墓碑
+  // 云端这一条的版本号，0 = 还没在云端见过它。下一次 PUT/DELETE 要用它当
+  // `base`：云端拒绝基于过期版本的写入，没有这个数字，板子就得为了问一个
+  // 它其实已经见过的号码再下载一次。
+  int32_t remote_version;
 } sync_record_t;
 
 typedef struct {

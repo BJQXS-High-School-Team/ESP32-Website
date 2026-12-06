@@ -453,11 +453,11 @@ size_t sync_serialize(const sync_state_t* s, const sync_queue_t* q, char* out, s
   for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
     const sync_record_t* r = &s->items[i];
     if (!r->used) continue;
-    snprintf(line, sizeof(line), "R|%s|%lu|%lu|%lu|%lu|%lu|%lu|%d%d\n", r->key,
+    snprintf(line, sizeof(line), "R|%s|%lu|%lu|%lu|%lu|%lu|%lu|%d%d|%ld\n", r->key,
              (unsigned long)r->local_hash, (unsigned long)r->remote_hash,
              (unsigned long)r->base_hash, (unsigned long)r->local_mtime,
              (unsigned long)r->remote_mtime, (unsigned long)r->bytes, r->local_deleted ? 1 : 0,
-             r->remote_deleted ? 1 : 0);
+             r->remote_deleted ? 1 : 0, (long)r->remote_version);
     ob_put(&o, line);
   }
   if (q != NULL) {
@@ -554,7 +554,9 @@ sync_status_t sync_parse(const char* text, size_t len, sync_state_t* s, sync_que
         s->total_bytes = (uint32_t)total_bytes;
         header = true;
       } else if (line[f[0].at] == 'R') {
-        if (!header || n != 9) {
+        // 9 个字段是加 remote_version 之前写的旧文件，读成 0 就是了；11 个以上
+        // 说明这份文件来自更未来的版本，拒绝比猜安全。
+        if (!header || (n != 9 && n != 10)) {
           set_why(why, why_cap, "记录行字段数不对");
           goto bad;
         }
@@ -581,6 +583,14 @@ sync_status_t sync_parse(const char* text, size_t len, sync_state_t* s, sync_que
         r->bytes = (uint32_t)by;
         r->local_deleted = line[f[8].at] == '1';
         r->remote_deleted = line[f[8].at + 1] == '1';
+        if (n == 10) {
+          unsigned long rv = 0;
+          if (!span_num(line, f[9], &rv)) {
+            set_why(why, why_cap, "记录行里的版本号读不出来");
+            goto bad;
+          }
+          r->remote_version = (int32_t)rv;
+        }
         ++seen_records;
       } else if (line[f[0].at] == 'Q' && q != NULL) {
         if (!header || n != 6) {

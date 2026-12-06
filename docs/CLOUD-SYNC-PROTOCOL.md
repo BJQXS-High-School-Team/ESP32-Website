@@ -124,12 +124,15 @@ DELETE /api/v1/accounts {"name"}             删号，连带对象、版本、�
 
 `/api/v1/export` 用 tar 而不是 base64 塞进 JSON：正文本来就是字节，base64 会把 47 MB 变成 63 MB，而这个包是要被人下载到手里的。
 
-## 9. 板子这一侧要做什么（还没做）
+## 9. 板子这一侧（6.8 已落地）
 
-1. `protocol/sync_core.h` 的 `sync_record_t` 要加一个 `remote_version`，序列化行加第 9 个字段（旧索引没有这个字段时按 0 读，不拒绝——现场已有板子在跑）。
-2. `Cloud::sync*()`：`GET /api/v1/sync` → `sync_decide()` → 逐个 `GET`/`PUT`/`DELETE`，把 `version` 记回记录里。
-3. `/api/cloud/sync` 一条路由 + `/backup` 页上一个"同步到云"按钮；`/api/cloud/push-backup` 推当前备份包。
-4. 所有失败都要能在 `/api/log?stream=http` 里看出来，并且**离线不是错误**：拿不到云就继续当本地设备用，下次再同步。
+1. `protocol/sync_core.h` 的 `sync_record_t` 加了 `remote_version`，序列化行是第 10 个字段；旧索引只有 9 个字段时按 0 读、不拒绝（现场已有板子在跑）。云端版本号必须记在本地：下一次 `PUT`/`DELETE` 要拿它当 `base`，否则为问一个已经见过的号码再下载一次。
+2. `src/CloudSync.cpp`：`GET /api/v1/sync` → `cl_plan()`（内部是唯一那张 `sync_decide()` 表）→ 逐个 `GET`/`PUT`/`DELETE`，把 `version` 记回记录里；云端有、本地表里没有的对象单独补一轮（那是别的设备写的）。
+3. `/api/cloud`（状态）、`/api/cloud/sync`（跑一轮）、`/api/cloud/backup`（推当前备份包）；三条都是管理员限定。
+4. 失败都写进 `/api/log?stream=http`（`host=cloud`），并且**离线不是错误**：拿不到云就继续当本地设备用，下次再同步——`/api/cloud` 里 `last.ok=false` 只是陈述，不影响本地任何功能。
+5. **哈希必须和云端同一个口径**：`src/SyncStore.cpp` 的 `hashOf()` 是 `sha256` 的 32 字节再走一遍 FNV-1a 折成 32 位，`protocol/cloudlink_core.c` 的 `cl_parse_list()` 把云端的 64 位十六进制摘要按同一规则折叠。算法不一致会让一次成功的同步被下一轮读成"两边都改过"，变成永久冲突。
+
+还没做的：冲突没有解决界面——现在冲突只记在计数里（`/api/cloud` 与 `/api/sync` 都能看到），谁都不覆盖，等一个能同时看到两边内容的人来决定。
 
 ## 10. 不做什么（明确的边界）
 

@@ -52,6 +52,7 @@
 #include "appmgr_core.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "CloudSync.h"
 #include "SyncStore.h"
 #include "BackupStore.h"
 #include "backup_core.h"
@@ -2068,6 +2069,70 @@ void resolve(const String& method, const String& path, const String& query, cons
 
     out.code = 405;
     out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/backup、GET /api/backup/export、PUT /api/backup/upload?ofs=、POST /api/backup/apply[?dry=1]、DELETE /api/backup/upload\"}");
+    return;
+  }
+  if (path == "/api/cloud" || path.startsWith("/api/cloud/")) {
+    out.maxAge = 0;
+    out.contentType = "application/json; charset=utf-8";
+
+    if (path == "/api/cloud" && method.equalsIgnoreCase("GET")) {
+      out.body = CloudSync::statusJson();
+      return;
+    }
+
+    if (path == "/api/cloud/sync" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      CloudSync::Stats stats;
+      char why[96] = {0};
+      const bool ok = CloudSync::run(&stats, why, sizeof(why));
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"pushed\":");
+      out.body += String(stats.pushed);
+      out.body += F(",\"pulled\":");
+      out.body += String(stats.pulled);
+      out.body += F(",\"deleted\":");
+      out.body += String(stats.deleted);
+      out.body += F(",\"skipped\":");
+      out.body += String(stats.skipped);
+      out.body += F(",\"conflicts\":");
+      out.body += String(stats.conflicts);
+      out.body += F(",\"objects\":");
+      out.body += String(stats.objects);
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
+    if (path == "/api/cloud/backup" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      char why[96] = {0};
+      size_t bytes = 0;
+      int backupId = 0;
+      const bool ok = CloudSync::pushBackup(why, sizeof(why), &bytes, &backupId);
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(bytes));
+      out.body += F(",\"backupId\":");
+      out.body += String(backupId);
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup\"}");
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {

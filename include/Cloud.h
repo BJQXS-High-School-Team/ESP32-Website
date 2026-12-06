@@ -38,4 +38,18 @@ bool fwReport(const String& version, bool ok, const String& message, String& err
 
 // GET /api/search?q=…&n=…  →  the relay's JSON answer, untouched.
 bool search(const String& query, int count, PsramString& out, String& err);
+
+// ---- the cloud API (/api/v1/…), authenticated by a device token -------------
+//
+// 上面那一组用共享的 X-Board-Key：那份 key 编译在每一块板子里、只够读公开页面。
+// 同步和备份动的是一块板子自己的数据，所以走按设备签发的令牌：能单独吊销，
+// 丢了一块板子不必让所有板子换 key。令牌在 include/Secrets.h 的
+// SECRET_CLOUD_DEVICE_TOKEN（那台服务器上 `main.py device-add` 打印过它）。
+bool apiConfigured();
+bool apiGet(const String& path, PsramString& out, int& status, String& err);
+bool apiPut(const String& path, const char* body, size_t len, PsramString& out, int& status,
+            String& err);
+bool apiPost(const String& path, const char* body, size_t len, PsramString& out, int& status,
+             String& err);
+bool apiDelete(const String& path, PsramString& out, int& status, String& err);
 }  // namespace Cloud

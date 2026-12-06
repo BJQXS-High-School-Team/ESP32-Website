@@ -24,6 +24,7 @@
 #include "SkillService.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "CloudSync.h"
 #include "SyncStore.h"
 #include "WorkflowStore.h"
 #include "AppManager.h"
@@ -247,6 +248,9 @@ void setup() {
   if (!SyncStore::begin(&gLog)) {
     Serial.println("[sync] no filesystem - the sync table stays in RAM");
   }
+  // Phase 6.8: the board's half of the cloud. begin() only remembers the log
+  // pointer - the token lives in Secrets.h and is checked per request.
+  CloudSync::begin(&gLog);
 
   // Phase 6.3: the workflow table. Loading it is one storage read; the runs
   // themselves only start from loop(), so a slow schedule cannot delay the boot.
