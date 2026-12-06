@@ -50,6 +50,11 @@ extern "C" {
 #define UI_MAX_DEPTH 6
 #define UI_DOC_MAX_BYTES (32 * 1024)
 #define UI_STRING_MAX 512
+
+// A chart carries its whole series inside ONE prop string ("1,2,3,..."), so the
+// per-string cap cannot be 512 there: that is four numbers. This is still a hard
+// bound, and the document cap below is what actually keeps the payload small.
+#define UI_SERIES_MAX 8192
 #define UI_PROPS_MAX 16
 #define UI_CHILDREN_MAX 32
 #define UI_ARRAY_MAX 16
@@ -89,6 +94,8 @@ typedef enum {
   UI_SEGMENTED,
   UI_FORM,
   UI_DATEPICKER,
+  UI_CHART,
+  UI_MATH,
   UI_COMPONENT_COUNT
 } ui_component_t;
 

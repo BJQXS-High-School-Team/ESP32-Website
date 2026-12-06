@@ -86,15 +86,20 @@ void test_limits_default() {
 }
 
 void test_components() {
-  checkEq(UI_COMPONENT_COUNT, 25, "twenty-five components");
+  checkEq(UI_COMPONENT_COUNT, 27, "twenty-seven components");
   checkStr(ui_component_name(UI_CARD), "card", "first name");
-  checkStr(ui_component_name(UI_DATEPICKER), "datepicker", "last name");
+  checkStr(ui_component_name(UI_DATEPICKER), "datepicker", "last datepicker");
+  checkStr(ui_component_name(UI_CHART), "chart", "chart name");
+  checkStr(ui_component_name(UI_MATH), "math", "math name");
+  checkStr(ui_component_name(static_cast<ui_component_t>(UI_COMPONENT_COUNT - 1)), "math", "last name");
   checkStr(ui_component_name(UI_COMPONENT_COUNT), "?", "name out of range");
   checkStr(ui_component_name((ui_component_t)-3), "?", "negative name");
   checkEq(ui_component_kind(UI_CARD), UI_KIND_CONTAINER, "card is a container");
   checkEq(ui_component_kind(UI_TEXT), UI_KIND_TEXT, "text is text");
   checkEq(ui_component_kind(UI_TABLE), UI_KIND_DATA, "table is data");
   checkEq(ui_component_kind(UI_CHECKBOX), UI_KIND_INPUT, "checkbox is input");
+  checkEq(ui_component_kind(UI_CHART), UI_KIND_DATA, "chart is data");
+  checkEq(ui_component_kind(UI_MATH), UI_KIND_TEXT, "math is text");
   check(ui_component_is_container(UI_FORM), "form is a container");
   check(!ui_component_is_container(UI_BUTTON), "button is not a container");
 
@@ -106,6 +111,8 @@ void test_components() {
   checkEq(ui_component_lookup("radio_group", 11), UI_RADIOGROUP, "lookup snake");
   checkEq(ui_component_lookup("CodeBlock", 9), UI_CODEBLOCK, "lookup codeblock");
   checkEq(ui_component_lookup("DATEPICKER", 10), UI_DATEPICKER, "lookup upper");
+  checkEq(ui_component_lookup("Chart", 5), UI_CHART, "lookup chart");
+  checkEq(ui_component_lookup("math", 4), UI_MATH, "lookup math");
   checkEq(ui_component_lookup("cards", 5), -1, "lookup plural refused");
   checkEq(ui_component_lookup("car", 3), -1, "lookup prefix refused");
   checkEq(ui_component_lookup("", 0), -1, "lookup empty");
@@ -458,6 +465,76 @@ void test_markdown() {
   checkStr(render("{\"title\":\"只有标题\"}"), "# 只有标题\n\n", "title without a root");
 }
 
+void test_chart_and_math() {
+  // 4.5: a chart is data, so the document only carries the numbers and the
+  // server-side fallback carries the SHAPE. Two thousand numbers in a Markdown
+  // answer would bury the sentence the reader asked for.
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"type\":\"line\",\"series\":\"1,2,3,4\"}}}",
+              "chart accepted");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"type\":\"line\","
+                  "\"series\":\"1,2,3,4\"}}}"),
+           "- chart: line \xc2\xb7 4 \xe7\x82\xb9 \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 1 - 4\n",
+           "chart becomes a one-line summary");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"series\":\"7\"}}}"),
+           "- chart: line \xc2\xb7 1 \xe7\x82\xb9 \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 7 - 7\n",
+           "chart defaults to line");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"type\":\"bar\","
+                  "\"series\":\"1.5, 2.25, -3\"}}}"),
+           "- chart: bar \xc2\xb7 3 \xe7\x82\xb9 \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 -3 - 2.25\n",
+           "decimals survive and the range is signed");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"series\":\"\"}}}"),
+           "- chart: line \xc2\xb7 0 \xe7\x82\xb9\n", "an empty series says zero points");
+  // Junk stops the count instead of being skipped: a series that is half text is
+  // a series the model got wrong, and reporting a bigger number would hide that.
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"series\":\"1,2,oops,4\"}}}"),
+           "- chart: line \xc2\xb7 2 \xe7\x82\xb9 \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 1 - 2\n",
+           "junk ends the series");
+
+  // The per-string cap cannot apply to a series: 600 numbers is data, while 600
+  // bytes of label is a run-on caption and stays refused.
+  std::string many = "\"1";
+  for (int i = 0; i < 600; ++i) many += ",1";
+  many += "\"";
+  const std::string chartOk = "{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"series\":" + many + "}}}";
+  checkAccept(chartOk.c_str(), "a long series is data, not a label");
+  std::string huge = "\"1";
+  for (int i = 0; i < 4200; ++i) huge += ",1";
+  huge += "\"";
+  const std::string chartHuge = "{\"v\":1,\"root\":{\"t\":\"chart\",\"props\":{\"series\":" + huge + "}}}";
+  checkReject(chartHuge.c_str(), UI_ERR_STRING, "a series past the data cap is refused");
+  std::string longLabel = "\"";
+  longLabel.append(600, 'x');
+  longLabel += "\"";
+  const std::string labelDoc = "{\"v\":1,\"root\":{\"t\":\"text\",\"props\":{\"text\":" + longLabel + "}}}";
+  checkReject(labelDoc.c_str(), UI_ERR_STRING, "a long text is still refused");
+
+  // math: a formula has no Markdown rendering, and a code span is the form that
+  // survives every viewer while keeping the source the model wrote.
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"math\",\"props\":{\"expr\":\"E=mc^2\"}}}", "math accepted");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"math\",\"props\":{\"expr\":\"E=mc^2\"}}}"),
+           "`E=mc^2`\n\n", "math renders as a code span");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"math\",\"props\":{\"text\":\"a+b\"}}}"),
+           "`a+b`\n\n", "math falls back to text");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"math\",\"props\":{\"value\":\"x\"}}}"),
+           "`x`\n\n", "math falls back to value");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"math\"}}"),
+           "`(\xe7\xa9\xba\xe5\x85\xac\xe5\xbc\x8f)`\n\n", "empty math says so");
+  // A backtick inside the formula would end the span early.
+  const std::string tick = render("{\"v\":1,\"root\":{\"t\":\"math\",\"props\":{\"expr\":\"a`b\"}}}");
+  checkStr(tick, "a`b\n\n", "a backtick inside a formula drops the decoration");
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"card\",\"children\":["
+                  "{\"t\":\"chart\",\"props\":{\"series\":\"1,2\"}},"
+                  "{\"t\":\"math\",\"props\":{\"expr\":\"y=x\"}},"
+                  "{\"t\":\"text\",\"props\":{\"text\":\"after\"}}]}}"),
+           "- chart: line \xc2\xb7 2 \xe7\x82\xb9 \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 1 - 2\n"
+           "\n"
+           "`y=x`\n\n"
+           "\n"
+           "after\n\n"
+           "\n",
+           "chart and math keep document order");
+}
+
 void test_error_texts() {
   const ui_error_t all[] = {UI_OK,        UI_ERR_SYNTAX, UI_ERR_SIZE,   UI_ERR_ROOT,
                             UI_ERR_VERSION, UI_ERR_COMPONENT, UI_ERR_NODE_KEY, UI_ERR_PROP,
@@ -498,6 +575,7 @@ int main() {
   test_nodes_and_children();
   test_ids();
   test_expressions();
+  test_chart_and_math();
   test_markdown();
   test_error_texts();
   test_null_safety();

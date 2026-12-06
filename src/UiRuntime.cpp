@@ -71,8 +71,8 @@ var CSS=[
 ].join('');
 
 var KINDS={card:'c',column:'c',row:'c',grid:'c',tabs:'c',accordion:'c',timeline:'c',form:'c',
-  title:'t',text:'t',markdown:'t',codeblock:'t',
-  table:'d',metric:'d',progress:'d',badge:'d',
+  title:'t',text:'t',markdown:'t',codeblock:'t',math:'t',
+  table:'d',metric:'d',progress:'d',badge:'d',chart:'d',
   button:'i',slider:'i',input:'i',textarea:'i',select:'i',checkbox:'i',radiogroup:'i',segmented:'i',datepicker:'i'};
 
 function key(s){return String(s==null?'':s).toLowerCase().replace(/[-_\s]/g,'');}
@@ -654,6 +654,437 @@ function container(t,node,p,ctx,depth,host){
 
 // <details> needs a summary string, and a title child already says it.
 
+// ---------------------------------------------------------------------------
+// 4.5 charts and formulas.
+//
+// A chart is the one component whose cost is not paid once per document but once
+// per POINT, and a live panel that rebuilds two thousand line segments every
+// frame is a slideshow. So the curve lives on an offscreen bitmap: pushing a
+// point shifts that bitmap one column left and strokes one segment, which costs
+// the same whether the window holds 20 points or 2000. A full repaint happens
+// only when something a bitmap cannot survive changes -- size, range, chart
+// type, or a replace instead of an append.
+//
+// A formula has no canvas at all: it is parsed into elements (sup/sub/fraction
+// boxes), so nothing the model writes is ever executed or assigned as HTML.
+// ---------------------------------------------------------------------------
+
+var CHART_POINTS=2000;   // hard cap per series, the same number the board allows
+var CHART_WINDOW=200;    // points a push() keeps on screen by default
+
+function parseSeries(v){
+  var out=[];
+  if(typeof v==='number'){out.push(v);return out;}
+  if(typeof v!=='string')return out;
+  var parts=v.split(/[,\s]+/);
+  for(var i=0;i<parts.length&&out.length<CHART_POINTS;i++){
+    if(!parts[i])continue;
+    var n=Number(parts[i]);
+    if(!isFinite(n))break;   // junk ends the series, exactly as on the board
+    out.push(n);
+  }
+  return out;
+}
+
+function chartCss(){
+  styles();
+  if(document.getElementById('uir-chart-css'))return;
+  var s=mk('style');
+  s.id='uir-chart-css';
+  s.textContent=[
+    '.uir-chart{position:relative;margin:8px 0;background:rgba(0,0,0,.18);border:1px solid var(--uir-line);border-radius:10px;padding:6px;box-sizing:border-box}',
+    '.uir-chart canvas{display:block;width:100%;height:100%}',
+    '.uir-chart .uir-cap{position:absolute;left:10px;top:6px;font-size:11.5px;color:var(--uir-dim)}',
+    '.uir-math{font-family:Georgia,"Times New Roman",serif;font-size:15px;line-height:1.6;padding:4px 0}',
+    '.uir-math .uir-frac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;margin:0 2px}',
+    '.uir-math .uir-num{border-bottom:1px solid currentColor;padding:0 3px}',
+    '.uir-math .uir-den{padding:0 3px}',
+    '.uir-math .uir-sqrt-t{border-top:1px solid currentColor;padding-left:2px}',
+    '.uir-math .uir-big{font-size:1.35em;vertical-align:-.1em}'
+  ].join('');
+  (document.head||document.documentElement).appendChild(s);
+}
+
+function chartLayout(st){
+  var wrap=st.wrap,cv=st.cv;
+  var cssW=Math.max(120,(wrap.clientWidth||st.fallbackW||320));
+  var cssH=Math.max(60,(wrap.clientHeight||st.fallbackH||160));
+  var dpr=Math.max(1,Math.min(3,(window.devicePixelRatio||1)));
+  var wantW=Math.round(cssW*dpr),wantH=Math.round(cssH*dpr);
+  if(cv.width!==wantW||cv.height!==wantH){
+    cv.width=wantW;cv.height=wantH;
+    st.painted=0;                       // a resized bitmap has nothing left to keep
+  }
+  st.w=cv.width;st.h=cv.height;st.dpr=dpr;
+  st.padL=Math.round(32*dpr);st.padR=Math.round(6*dpr);
+  st.padT=Math.round(8*dpr);st.padB=Math.round(16*dpr);
+  var win=st.win||CHART_WINDOW;
+  var avail=Math.max(2,st.w-st.padL-st.padR);
+  st.col=Math.max(1,Math.floor(avail/Math.max(1,win-1)));
+  st.plotW=st.col*(win-1);
+  if(!st.plot){st.plot=document.createElement('canvas');st.p2=st.plot.getContext('2d');}
+  if(!st.scratch){st.scratch=document.createElement('canvas');st.s2=st.scratch.getContext('2d');}
+  if(st.plot.width!==st.w||st.plot.height!==st.h){
+    st.plot.width=st.w;st.plot.height=st.h;
+    st.scratch.width=st.w;st.scratch.height=st.h;
+    st.painted=0;
+  }
+}
+
+function chartX(st,i){return st.padL+i*st.col;}
+function chartY(st,v){
+  var span=st.hi-st.lo;
+  if(!isFinite(span)||span===0)span=1;
+  var t=(v-st.lo)/span;
+  return st.padT+(1-t)*(st.h-st.padT-st.padB);
+}
+
+function chartGrid(st){
+  var p=st.p2;
+  p.clearRect(0,0,st.w,st.h);
+  p.strokeStyle='rgba(255,255,255,.09)';
+  p.lineWidth=Math.max(1,Math.round(st.dpr*0.6));
+  for(var k=0;k<=3;k++){
+    var y=st.padT+(st.h-st.padT-st.padB)*k/3;
+    p.beginPath();p.moveTo(st.padL,y);p.lineTo(st.padL+st.plotW,y);p.stroke();
+  }
+}
+
+function chartStroke(st,from,to){
+  var p=st.p2,d=st.data;
+  if(to<=from)return;
+  from=Math.max(0,from);
+  if(st.type==='bar'){
+    var bw=Math.max(1,Math.floor(st.col*0.62));
+    var zero=chartY(st,Math.max(st.lo,Math.min(st.hi,0)));
+    for(var i=from;i<to;i++){
+      var x=chartX(st,i),y=chartY(st,d[i]);
+      p.fillStyle='rgba(88,166,255,.85)';
+      p.fillRect(x-Math.floor(bw/2),Math.min(y,zero),bw,Math.max(1,Math.abs(zero-y)));
+    }
+    return;
+  }
+  p.strokeStyle='rgba(88,166,255,.95)';
+  p.lineWidth=Math.max(1,Math.round(st.dpr*1.4));
+  p.lineJoin='round';p.lineCap='round';
+  if(st.type==='scatter'){
+    for(var j=from;j<to;j++){
+      p.beginPath();
+      p.arc(chartX(st,j),chartY(st,d[j]),Math.max(1.2,st.dpr*1.3),0,Math.PI*2);
+      p.fillStyle='rgba(88,166,255,.95)';p.fill();
+    }
+    return;
+  }
+  var start=Math.max(0,from-1);
+  p.beginPath();
+  for(var k=start;k<to;k++){
+    var xx=chartX(st,k),yy=chartY(st,d[k]);
+    if(k===start)p.moveTo(xx,yy);else p.lineTo(xx,yy);
+  }
+  if(st.type==='area'&&to>start){
+    var base=st.h-st.padB;
+    p.lineTo(chartX(st,to-1),base);
+    p.lineTo(chartX(st,start),base);
+    p.closePath();
+    p.fillStyle='rgba(88,166,255,.18)';
+    p.fill();
+    p.beginPath();
+    for(var m=start;m<to;m++){
+      var mx=chartX(st,m),my=chartY(st,d[m]);
+      if(m===start)p.moveTo(mx,my);else p.lineTo(mx,my);
+    }
+  }
+  p.stroke();
+}
+
+function chartBlit(st){
+  var c2=st.c2;
+  c2.clearRect(0,0,st.w,st.h);
+  c2.drawImage(st.plot,0,0);
+  c2.fillStyle='rgba(255,255,255,.55)';
+  c2.font=Math.round(st.dpr*10)+'px system-ui,sans-serif';
+  c2.textAlign='right';c2.textBaseline='middle';
+  c2.fillText(String(st.hi),st.padL-Math.round(st.dpr*3),st.padT);
+  c2.fillText(String(st.lo),st.padL-Math.round(st.dpr*3),st.h-st.padB);
+  c2.textAlign='left';
+}
+
+// Full repaint: the price is one pass over the window, and it is only paid when
+// the shape of the picture changed, not when a number arrived.
+function chartDraw(st){
+  var win=st.win||CHART_WINDOW;
+  if(st.data.length>win)st.data=st.data.slice(st.data.length-win);
+  st.win=win;
+  var r=chartRangeOf(st);
+  st.lo=r[0];st.hi=r[1];
+  chartGrid(st);
+  chartStroke(st,0,st.data.length);
+  st.painted=st.data.length;
+  st.draws=(st.draws||0)+1;
+  chartBlit(st);
+}
+
+function chartRangeOf(st){
+  var a=Infinity,b=-Infinity;
+  for(var i=0;i<st.data.length;i++){if(st.data[i]<a)a=st.data[i];if(st.data[i]>b)b=st.data[i];}
+  if(st.fixedLo!=null&&isFinite(st.fixedLo))a=st.fixedLo;
+  if(st.fixedHi!=null&&isFinite(st.fixedHi))b=st.fixedHi;
+  if(!isFinite(a)||!isFinite(b)){a=0;b=1;}
+  if(a===b){a=a-1;b=b+1;}
+  return [a,b];
+}
+
+function chartSet(st,list,type){
+  if(type)st.type=type;
+  st.data=list.slice(0,st.win||CHART_WINDOW);
+  st.painted=0;
+  chartDraw(st);
+}
+
+// One point. Shifts the bitmap one column and strokes one segment: the work does
+// not grow with the window size, which is the whole reason a 2000-point monitor
+// stays fluid.
+function chartPush(st,v){
+  if(!st||!st.p2||!isFinite(v))return false;
+  var win=st.win||CHART_WINDOW;
+  st.data.push(v);
+  if(st.data.length>win)st.data.shift();
+  // The bitmap holds `painted` points. After an append it holds one fewer than the
+  // data (the window full case: same count), and both are exactly what shifting by
+  // one column fixes. Anything else means the picture changed shape.
+  var fresh=(st.painted===st.data.length||st.painted===st.data.length-1);
+  if(!fresh||st.data.length<2||v<st.lo||v>st.hi){
+    chartDraw(st);
+    return true;
+  }
+  var p=st.p2;
+  st.s2.clearRect(0,0,st.w,st.h);
+  st.s2.drawImage(st.plot,0,0);
+  p.clearRect(0,0,st.w,st.h);
+  p.drawImage(st.scratch,-st.col,0);
+  p.save();
+  p.beginPath();
+  p.rect(st.w-st.col,0,st.col,st.h);
+  p.clip();
+  chartStroke(st,st.data.length-1,st.data.length);
+  p.restore();
+  p.clearRect(st.w-st.col,0,st.col,st.h);
+  chartStroke(st,st.data.length-1,st.data.length);
+  chartBlit(st);
+  return true;
+}
+
+function chartEl(node,ctx,host){
+  chartCss();
+  var p=props(node);
+  var type=key(p.type||'line');
+  var cssH=Math.max(60,Math.min(480,num(p.height,160)));
+  var st=node.__uirChart;
+  if(!st){
+    var wrap=mk('div','uir-chart');
+    var cv=mk('canvas');
+    wrap.appendChild(cv);
+    st=node.__uirChart={cv:cv,wrap:wrap,c2:null,p2:null,s2:null,type:'',data:[],painted:0,
+      draws:0,lo:0,hi:0,w:0,h:0,col:1,plotW:1,win:Math.max(2,Math.min(CHART_POINTS,num(p.window,CHART_WINDOW))),
+      fixedLo:isFinite(Number(p.min))&&p.min!=null?Number(p.min):null,
+      fixedHi:isFinite(Number(p.max))&&p.max!=null?Number(p.max):null,label:null};
+    st.fallbackW=num(p.width,320);
+    st.fallbackH=cssH;
+  }
+  st.wrap.style.height=cssH+'px';
+  var c2=st.cv.getContext?st.cv.getContext('2d'):null;
+  if(!c2){
+    // No canvas at all (a text browser, or a test double): say how many points
+    // there are instead of showing an empty box.
+    var d0=parseSeries(p.series);
+    return put(mk('div','uir-text'),'图表（'+d0.length+' 点）');
+  }
+  st.c2=c2;
+  if(!st.label){
+    st.label=put(mk('div','uir-cap'),p.label||'');
+    st.wrap.appendChild(st.label);
+  }
+  chartLayout(st);
+  var data=parseSeries(p.series);
+  var sum=0;
+  for(var i=0;i<data.length;i++)sum+=data[i];
+  var same=st.type===type&&st.data.length===data.length&&st.sum===sum&&st.painted>0;
+  st.type=type;
+  if(!same){
+    st.sum=sum;
+    chartSet(st,data,type);
+  }else{
+    chartBlit(st);
+  }
+  return st.wrap;
+}
+
+function chartHandle(st){
+  return {
+    push:function(v){chartPush(st,Number(v));return st.data.slice();},
+    set:function(list){chartSet(st,list&&list.length!==undefined?Array.prototype.slice.call(list):parseSeries(list),st.type);return st.data.slice();},
+    data:function(){return st.data.slice();},
+    type:function(){return st.type;},
+    size:function(){return {w:st.w,h:st.h,col:st.col,points:st.data.length,lo:st.lo,hi:st.hi,draws:st.draws||0};}
+  };
+}
+
+// --- formulas -------------------------------------------------------------
+var MATH_SYM={alpha:'\u03b1',beta:'\u03b2',gamma:'\u03b3',delta:'\u03b4',epsilon:'\u03b5',
+  zeta:'\u03b6',eta:'\u03b7',theta:'\u03b8',iota:'\u03b9',kappa:'\u03ba',lambda:'\u03bb',
+  mu:'\u03bc',nu:'\u03bd',xi:'\u03be',pi:'\u03c0',rho:'\u03c1',sigma:'\u03c3',tau:'\u03c4',
+  phi:'\u03c6',chi:'\u03c7',psi:'\u03c8',omega:'\u03c9',Gamma:'\u0393',Delta:'\u0394',
+  Theta:'\u0398',Lambda:'\u039b',Pi:'\u03a0',Sigma:'\u03a3',Phi:'\u03a6',Psi:'\u03a8',
+  Omega:'\u03a9',infty:'\u221e',times:'\u00d7',cdot:'\u00b7',pm:'\u00b1',mp:'\u2213',
+  le:'\u2264',leq:'\u2264',ge:'\u2265',geq:'\u2265',ne:'\u2260',neq:'\u2260',
+  approx:'\u2248',equiv:'\u2261',to:'\u2192',rightarrow:'\u2192',leftarrow:'\u2190',
+  sum:'\u2211',prod:'\u220f',int:'\u222b',partial:'\u2202',nabla:'\u2207',deg:'\u00b0',
+  quad:'\u2003',qquad:'\u2003\u2003',space:' '};
+
+function mathText(parent,txt){
+  if(txt==='')return null;
+  var node=document.createTextNode(txt);
+  parent.appendChild(node);
+  return node;
+}
+
+// Reads one argument: a {...} group, a \command, or a single character.
+function mathArg(src,i,depth){
+  if(i>=src.length)return {frag:null,next:i};
+  if(src[i]==='{'){
+    var frag=document.createDocumentFragment();
+    var j=mathSeq(src,i+1,frag,depth+1);
+    return {frag:frag,next:src[j]==='}'?j+1:j};
+  }
+  if(src[i]==='\\'){
+    var frag2=document.createDocumentFragment();
+    var k=mathSeq(src,i,frag2,depth+1);
+    return {frag:frag2,next:k};
+  }
+  var f3=document.createDocumentFragment();
+  mathText(f3,src[i]);
+  return {frag:f3,next:i+1};
+}
+
+function mathSeq(src,i,parent,depth){
+  if(depth>12)return src.length;          // a deep nest is a typo, not a formula
+  while(i<src.length){
+    var ch=src[i];
+    if(ch==='}')return i;
+    if(ch==='{'){
+      i=mathSeq(src,i+1,parent,depth+1);
+      if(src[i]==='}')i++;
+      continue;
+    }
+    if(ch==='^'||ch==='_'){
+      var tag=ch==='^'?'sup':'sub';
+      var arg=mathArg(src,i+1,depth+1);
+      var holder=document.createElement(tag);
+      if(arg.frag)holder.appendChild(arg.frag);
+      var last=parent.lastChild;
+      if(last&&last.nodeType===3){
+        var box=document.createElement('span');
+        parent.replaceChild(box,last);
+        box.appendChild(last);
+        box.appendChild(holder);
+      }else if(last){
+        last.appendChild(holder);
+      }else{
+        parent.appendChild(holder);
+      }
+      i=arg.next;
+      continue;
+    }
+    if(ch!=='\\'){
+      mathText(parent,ch);
+      i++;
+      continue;
+    }
+    // A command.
+    var j=i+1,name='';
+    while(j<src.length&&/[A-Za-z]/.test(src[j])){name+=src[j];j++;}
+    if(!name){
+      var esc=src[j]||'';
+      mathText(parent,esc==='\\'?' ':(esc||'\\'));
+      i=j+(esc?1:0);
+      continue;
+    }
+    if(name==='frac'){
+      var a=mathArg(src,j,depth+1);
+      var b=mathArg(src,a.next,depth+1);
+      var frac=document.createElement('span');
+      frac.className='uir-frac';
+      var numBox=document.createElement('span');
+      numBox.className='uir-num';
+      if(a.frag)numBox.appendChild(a.frag);
+      var denBox=document.createElement('span');
+      denBox.className='uir-den';
+      if(b.frag)denBox.appendChild(b.frag);
+      frac.appendChild(numBox);frac.appendChild(denBox);
+      parent.appendChild(frac);
+      i=b.next;
+      continue;
+    }
+    if(name==='sqrt'){
+      var s=mathArg(src,j,depth+1);
+      var root=document.createElement('span');
+      root.appendChild(document.createTextNode('\u221a'));
+      var under=document.createElement('span');
+      under.className='uir-sqrt-t';
+      if(s.frag)under.appendChild(s.frag);
+      root.appendChild(under);
+      parent.appendChild(root);
+      i=s.next;
+      continue;
+    }
+    if(name==='text'||name==='mathrm'||name==='mathbf'||name==='operatorname'){
+      var t=mathArg(src,j,depth+1);
+      var plain=document.createElement('span');
+      if(t.frag){
+        plain.appendChild(t.frag);
+        plain.textContent=plain.textContent;   // flatten: these are not math
+      }
+      parent.appendChild(plain);
+      i=t.next;
+      continue;
+    }
+    if(name==='left'||name==='right'){
+      mathText(parent,src[j]||'');
+      i=j+(src[j]?1:0);
+      continue;
+    }
+    if(MATH_SYM[name]!==undefined){
+      var big=(name==='sum'||name==='prod'||name==='int');
+      if(big){
+        var span=document.createElement('span');
+        span.className='uir-big';
+        span.textContent=MATH_SYM[name];
+        parent.appendChild(span);
+      }else{
+        mathText(parent,MATH_SYM[name]);
+      }
+      i=j;
+      continue;
+    }
+    // Unknown command: show it. Dropping it would turn a formula the model got
+    // slightly wrong into a formula that silently means something else.
+    mathText(parent,'\\'+name);
+    i=j;
+  }
+  return i;
+}
+
+function mathEl(p){
+  chartCss();
+  var src=String(p.expr!=null?p.expr:(p.text!=null?p.text:(p.value!=null?p.value:'')));
+  var box=mk('div','uir-math');
+  if(!src){
+    return put(box,'(空公式)');
+  }
+  mathSeq(src,0,box,0);
+  return box;
+}
+
 function build(node,ctx,depth,host){
   if(!node||typeof node!=='object'||arr(node))throw fail('节点不是对象');
   if(depth>CAP_DEPTH)throw fail('层级超过 '+CAP_DEPTH+' 层');
@@ -672,6 +1103,7 @@ function build(node,ctx,depth,host){
     return el;
   }
   if(kind==='t'){
+    if(t==='math')return mathEl(p);
     if(t==='title'){var h=put(mk('div','uir-title'),p.text);node.__uirTitle=say(p.text);node.__uirIsTitle=true;return h;}
     if(t==='text')return put(mk('div','uir-text'),p.text);
     if(t==='markdown')return md(p.text,host);
@@ -682,6 +1114,7 @@ function build(node,ctx,depth,host){
     return pre;
   }
   if(kind==='d'){
+    if(t==='chart')return chartEl(node,ctx,host);
     if(t==='metric')return metric(p);
     if(t==='progress')return progress(p);
     if(t==='badge')return badge(p);
@@ -756,6 +1189,24 @@ function mount(doc,host,state){
     ctl.wrap=null;
     return ctl;
   };
+  // A live chart is reachable from the page: `ctl.chart('cpu').push(42)` costs one
+  // column of pixels, not one document repaint. Selection is by id, by index, or
+  // by nothing at all (the first chart in the document).
+  ctl.chart=function(sel){
+    var list=[];
+    (function walk(node){
+      if(!node||typeof node!=='object'||arr(node))return;
+      if(key(node.t)==='chart')list.push(node);
+      var kids=arr(node.children);
+      if(kids)for(var i=0;i<kids.length;i++)walk(kids[i]);
+    })(doc&&doc.root);
+    var pick=null;
+    if(sel===undefined||sel===null||sel==='')pick=list[0]||null;
+    else if(typeof sel==='number')pick=list[sel]||null;
+    else for(var i=0;i<list.length;i++){if(String(list[i].id||'')===String(sel)){pick=list[i];break;}}
+    if(!pick||!pick.__uirChart||!pick.__uirChart.c2)return null;
+    return chartHandle(pick.__uirChart);
+  };
   ctl.paint=function(){
     var focusKey=host.__uirFocusKey;
     var out=paint(doc,host,ctl.hasState?ctl.state:undefined,function(name,value){ctl.set(name,value);});
@@ -800,7 +1251,7 @@ function fromText(text,host,state){
 }
 
 window.UIRender={render:render,fromText:fromText,mount:mount,evalExpr:evalExpr,version:1,
-  caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH,expr:EXPR_MAX};}};
+  caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH,expr:EXPR_MAX,points:CHART_POINTS};}};
 })();
 )JS";
 

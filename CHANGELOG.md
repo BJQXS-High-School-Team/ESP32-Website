@@ -3,6 +3,29 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 4.5（图表与数学：一个点只画一段）
+
+### 新增
+- `protocol/ui_core.{h,c}`：组件表 25 → 27，新增 `chart`（数据类）与 `math`（文本类）。`series`/`labels` 两个 prop 单独放宽到 `UI_SERIES_MAX`（8192 字节）——一条曲线整串装在一个 prop 里，512 字节只够四个数。
+- Markdown 回退：`- chart: line · 8 点 · 范围 82 - 99`、`\`E=mc^2\``；点数是整数（曾被 `put_milli` 印成 `0.002 点`，因为这个 bug 把点数和带小数的数据分开走）。
+- `UiRuntime` 里的图表：离屏位图 + 一列平移 + 只补画最后一段；`ctl.chart()` 返回 `{push,set,data,type,size}`，`size()` 里的 `draws` 是整幅重画的次数。
+- `UiRuntime` 里的数学：`math` 组件、一套 LaTeX 子集（`\frac` `\sqrt` `^` `_` 希腊字母/运算符查表），未知命令原样显示。
+
+### 变更
+- `chartPush` 的"要不要整幅重画"判据：位图里存的是 `painted` 个点，追加之后它比数据少一个，这正是平移一列能处理的情形；写成 `painted !== data.length` 会让每一次追加都整幅重画（假 DOM 抓到，测试从 192 → 234 条）。
+- 新增 `tools/fps_bench.py`（抽板子发出的 `ui.js`，在 headless Chrome 里量 2000 点的首帧、增量、整幅重画）与 `tools/check_ui45.py`（把上板后的 `ui.js` 交给 Chrome，画同一份文档）。
+
+### 实测
+- 假 DOM：`UI RENDER DOM OK 234 checks`；宿主套件 `ALL HOST TESTS PASSED (16 suite(s)`，`ui_core` 192 → 215 checks。
+- 性能（headless Chrome，`--disable-gpu`，360×260 CSS px，dpr=1）：2000 点首帧 7.9 ms，增量追加一次端到端 p95 0.2 ms，强制整幅重画 p95 0.4 ms；60 FPS 预算 16.7 ms。
+- 上板：`/ui.js` 49,753 B，`ui_render` 对含 `chart`+`math` 的文档答 `{"ok":true,"schema":1,"nodes":4,"depth":2,"bytes":327}`；`tools/check_ui45.py` 用板子发出的字节在 Chrome 里画出 8 点曲线 + 分数 + 指标，`UI45 OK`。
+- 尺寸：`esp32-s3-n16r8` RAM 163,208 B (49.8%) / Flash 2,143,793 B (51.1%)；`esp32-s3-napt` RAM 152,052 B (46.4%) / Flash 1,976,937 B (47.1%)。
+
+### 未验证
+- 手机浏览器没跑过：上面的帧时间是本机桌面版 Chrome 的软件栅格，不是目标设备。
+- 图表只认 `series` 里的一串数，没有多系列、没有坐标轴刻度、没有 tooltip；`labels` 收下了但没画。
+- `math` 是子集，不是 LaTeX：矩阵、多行对齐、`\begin{}` 都不认。
+
 ## 未发布 — V2.0 Phase 4.4（状态与事件：值从状态来，动作回 Agent）
 
 ### 新增

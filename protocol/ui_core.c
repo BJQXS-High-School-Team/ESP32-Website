@@ -28,7 +28,8 @@ static const comp_row_t kComps[UI_COMPONENT_COUNT] = {
     {"textarea", UI_KIND_INPUT},     {"select", UI_KIND_INPUT},
     {"checkbox", UI_KIND_INPUT},     {"radiogroup", UI_KIND_INPUT},
     {"segmented", UI_KIND_INPUT},    {"form", UI_KIND_CONTAINER},
-    {"datepicker", UI_KIND_INPUT},
+    {"datepicker", UI_KIND_INPUT},  {"chart", UI_KIND_DATA},
+    {"math", UI_KIND_TEXT},
 };
 
 static char lower_skip(char c) {
@@ -568,7 +569,7 @@ static bool read_field_string(cur_t* c, vctx_t* v, size_t* off, size_t* len, ui_
   return true;
 }
 
-static bool validate_prop_value(cur_t* c, vctx_t* v) {
+static bool validate_prop_value(cur_t* c, vctx_t* v, const char* key, size_t key_len) {
   skip_ws(c);
   if (c->i >= c->len) return fail(v, UI_ERR_SYNTAX, "props 值缺失", NULL, 0);
   const char ch = c->s[c->i];
@@ -583,8 +584,13 @@ static bool validate_prop_value(cur_t* c, vctx_t* v) {
     size_t n = 0;
     if (!read_string(c, &off, &n)) return fail(v, UI_ERR_SYNTAX, "字符串没有闭合", NULL, 0);
     ++v->strings;
-    if (n > v->lim->max_string) {
-      return fail(v, UI_ERR_STRING, "字符串太长", c->s + off, n > 32 ? 32 : n);
+    size_t cap = v->lim->max_string;
+    // A series is data, not a label: "1,2,3" repeated two thousand times is one
+    // value and must not be held to the same 512 bytes as a caption.
+    if (name_eq(key, key_len, "series") || name_eq(key, key_len, "labels")) cap = UI_SERIES_MAX;
+    if (n > cap) {
+      return fail(v, UI_ERR_STRING, cap == v->lim->max_string ? "字符串太长" : "数据太长（series 最多 8192 字节）",
+                  c->s + off, n > 32 ? 32 : n);
     }
     return true;
   }
@@ -665,7 +671,7 @@ static bool validate_props(cur_t* c, vctx_t* v) {
     if (++count > v->lim->max_props) return fail(v, UI_ERR_PROP, "props 键太多", NULL, 0);
     skip_ws(c);
     if (!eat(c, ':')) return fail(v, UI_ERR_SYNTAX, "props 缺少冒号", NULL, 0);
-    if (!validate_prop_value(c, v)) return false;
+    if (!validate_prop_value(c, v, c->s + off, n)) return false;
     skip_ws(c);
     if (eat(c, ',')) continue;
     if (eat(c, '}')) return true;
@@ -1119,6 +1125,185 @@ static void render_text_like(cur_t* src, out_t* o, bool have_props, size_t props
   put_str(o, suffix);
 }
 
+// A count, printed as a plain integer. Half of "0.002 点" was a real bug: the
+// point count went through put_milli and read as two thousandths.
+static void put_count(out_t* o, unsigned long n) {
+  char digits[20];
+  int dn = 0;
+  if (n == 0) digits[dn++] = '0';
+  while (n > 0) {
+    digits[dn++] = (char)('0' + (n % 10u));
+    n /= 10u;
+  }
+  char buf[20];
+  int n2 = 0;
+  while (dn > 0) buf[n2++] = digits[--dn];
+  put_bytes(o, buf, (size_t)n2);
+}
+
+// Thousandths, because a chart series is parsed as fixed point: the board only
+// needs a range and a count for the fallback, and float formatting would drag in
+// a printf variant this file does not otherwise use.
+static void put_milli(out_t* o, long milli) {
+  if (milli < 0) {
+    put_char(o, '-');
+    milli = -milli;
+  }
+  char buf[24];
+  int n = 0;
+  unsigned long whole = (unsigned long)(milli / 1000);
+  const unsigned long frac = (unsigned long)(milli % 1000);
+  char digits[20];
+  int dn = 0;
+  if (whole == 0) {
+    digits[dn++] = '0';
+  }
+  while (whole > 0) {
+    digits[dn++] = (char)('0' + (whole % 10u));
+    whole /= 10u;
+  }
+  while (dn > 0) buf[n++] = digits[--dn];
+  if (frac != 0) {
+    buf[n++] = '.';
+    buf[n++] = (char)('0' + (frac / 100u));
+    unsigned long rest = frac % 100u;
+    if (rest != 0) {
+      buf[n++] = (char)('0' + (rest / 10u));
+      rest %= 10u;
+      if (rest != 0) buf[n++] = (char)('0' + rest);
+    }
+  }
+  put_bytes(o, buf, (size_t)n);
+}
+
+// One number out of "1,2,3" or "1 2.5 -3". Returns false when the next thing is
+// not a number, which the caller reads as "stop counting".
+static bool parse_series_value(const char* s, size_t len, size_t* i, long* out) {
+  size_t p = *i;
+  bool neg = false;
+  if (p < len && (s[p] == '-' || s[p] == '+')) {
+    neg = (s[p] == '-');
+    ++p;
+  }
+  if (p >= len || !is_digit(s[p])) return false;
+  long whole = 0;
+  while (p < len && is_digit(s[p])) {
+    if (whole < 100000000L) whole = whole * 10 + (long)(s[p] - '0');
+    ++p;
+  }
+  long frac = 0;
+  long scale = 1;
+  if (p < len && s[p] == '.') {
+    ++p;
+    while (p < len && is_digit(s[p]) && scale < 1000) {
+      frac = frac * 10 + (long)(s[p] - '0');
+      scale *= 10;
+      ++p;
+    }
+    while (p < len && is_digit(s[p])) ++p;  // beyond a thousandth decides nothing here
+  }
+  const long value = whole * 1000 + (frac * 1000) / scale;
+  *out = neg ? -value : value;
+  *i = p;
+  return true;
+}
+
+// A chart has no Markdown equivalent, and printing two thousand numbers would
+// bury the answer. What a reader needs from the fallback is the shape: which
+// kind of chart, how many points, and the range they cover.
+static void render_chart_summary(cur_t* src, out_t* o, bool have_props, size_t props_at) {
+  const char* type_raw = NULL;
+  size_t type_len = 0;
+  const char* series = NULL;
+  size_t series_len = 0;
+  if (have_props) {
+    cur_t p;
+    cur_init(&p, src->s, src->len);
+    p.i = props_at;
+    if (!find_string_prop(&p, "type", &type_raw, &type_len)) type_raw = NULL;
+    cur_t q;
+    cur_init(&q, src->s, src->len);
+    q.i = props_at;
+    if (!find_string_prop(&q, "series", &series, &series_len)) series = NULL;
+  }
+  put_str(o, "- chart: ");
+  if (type_raw != NULL) {
+    char label[24];
+    const size_t n = unescape_into(type_raw, type_len, label, sizeof(label));
+    if (n != SIZE_MAX && n > 0 && n < sizeof(label)) {
+      label[n] = '\0';
+      put_str(o, label);
+    } else {
+      put_str(o, "line");
+    }
+  } else {
+    put_str(o, "line");
+  }
+  size_t points = 0;
+  long lo = 0;
+  long hi = 0;
+  if (series != NULL) {
+    size_t i = 0;
+    while (i < series_len) {
+      const char ch = series[i];
+      if (ch == ',' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+        ++i;
+        continue;
+      }
+      long v = 0;
+      if (!parse_series_value(series, series_len, &i, &v)) break;
+      if (points == 0 || v < lo) lo = v;
+      if (points == 0 || v > hi) hi = v;
+      ++points;
+    }
+  }
+  put_str(o, " \xc2\xb7 ");
+  put_count(o, (unsigned long)points);
+  put_str(o, " \xe7\x82\xb9");
+  if (points > 0) {
+    put_str(o, " \xc2\xb7 \xe8\x8c\x83\xe5\x9b\xb4 ");
+    put_milli(o, lo);
+    put_str(o, " - ");
+    put_milli(o, hi);
+  }
+  put_char(o, '\n');
+}
+
+// A formula has no Markdown rendering either. A code span is the one form that
+// stays correct in every viewer and keeps the source the model wrote, so a
+// reader can copy it back into the next question.
+static void render_math(cur_t* src, out_t* o, bool have_props, size_t props_at) {
+  const char* raw = NULL;
+  size_t raw_len = 0;
+  bool found = false;
+  if (have_props) {
+    static const char* const keys[] = {"expr", "text", "value"};
+    for (size_t k = 0; k < 3 && !found; ++k) {
+      cur_t p;
+      cur_init(&p, src->s, src->len);
+      p.i = props_at;
+      found = find_string_prop(&p, keys[k], &raw, &raw_len);
+    }
+  }
+  if (!found) {
+    put_str(o, "`(\xe7\xa9\xba\xe5\x85\xac\xe5\xbc\x8f)`\n\n");
+    return;
+  }
+  // A backtick inside the formula would end the span early; drop the decoration
+  // rather than print a broken span.
+  bool tick = false;
+  for (size_t i = 0; i < raw_len; ++i) {
+    if (raw[i] == '`') {
+      tick = true;
+      break;
+    }
+  }
+  if (!tick) put_char(o, '`');
+  put_json_string(o, raw, raw_len);
+  if (!tick) put_char(o, '`');
+  put_str(o, "\n\n");
+}
+
 static void render_node(cur_t* c, out_t* o, int depth) {
   if (depth > 64) return;
   skip_ws(c);
@@ -1192,6 +1377,12 @@ static void render_node(cur_t* c, out_t* o, int depth) {
         break;
       case UI_CODEBLOCK:
         render_text_like(c, o, have_props, props_at, "\n```\n", "\n```\n\n");
+        break;
+      case UI_MATH:
+        render_math(c, o, have_props, props_at);
+        break;
+      case UI_CHART:
+        render_chart_summary(c, o, have_props, props_at);
         break;
       case UI_METRIC:
       case UI_PROGRESS:

@@ -12,6 +12,25 @@ if (start < 0 || end < 0) throw new Error('kScript literal not found');
 const js = src.slice(start + 5, end);
 
 // ---- fake DOM -----------------------------------------------------------
+// A recording 2D context: enough of the surface for the chart code to run, and
+// every call kept so a test can say WHICH work happened (one stroke for one new
+// point) rather than only that something was drawn.
+let NO_CANVAS = false;
+const CANVASES = [];
+function makeCanvasCtx(canvas) {
+  const ops = [];
+  const st = { ops, canvas, fillStyle: '', strokeStyle: '', lineWidth: 1, lineJoin: '',
+    lineCap: '', font: '', textAlign: '', textBaseline: '', globalCompositeOperation: 'source-over' };
+  ['clearRect', 'fillRect', 'strokeRect', 'beginPath', 'moveTo', 'lineTo', 'stroke', 'fill', 'arc',
+    'save', 'restore', 'clip', 'closePath', 'drawImage', 'fillText', 'translate', 'scale',
+    'setTransform', 'rect'].forEach((k) => {
+    st[k] = function () { ops.push([k].concat(Array.prototype.slice.call(arguments))); };
+  });
+  st.measureText = (t) => ({ width: String(t).length * 6 });
+  st.count = (k) => ops.filter((o) => o[0] === k).length;
+  return st;
+}
+
 let nextId = 1;
 function makeNode(tag) {
   const n = {
@@ -64,6 +83,16 @@ function makeNode(tag) {
       n.childNodes.length = 0;
     },
   };
+  if (String(tag).toLowerCase() === 'canvas') {
+    CANVASES.push(n);
+    n.width = 0;
+    n.height = 0;
+    n.getContext = (kind) => {
+      if (NO_CANVAS || kind !== '2d') return null;
+      n.__ctx = n.__ctx || makeCanvasCtx(n);
+      return n.__ctx;
+    };
+  }
   return n;
 }
 
@@ -383,6 +412,149 @@ const badMountHost = host();
 const badCtl = UIRender.mount(doc({ t: 'text', props: { text: 'A' }, when: 'state.a +' }), badMountHost, {});
 check(badCtl.error.indexOf('when') >= 0, 'a broken when is reported by mount');
 check(badMountHost.querySelectorAll('div').length === 0, 'a refused mount draws nothing');
+
+
+// ---- charts and formulas (4.5) ------------------------------------------
+function chartDoc(props) {
+  return doc({ t: 'card', children: [
+    { t: 'chart', id: 'cpu', props: Object.assign({ label: 'CPU', series: '1,2,3' }, props || {}) }
+  ] });
+}
+function canvasIn(n) {
+  const hit = n.querySelectorAll('canvas');
+  return hit.length ? hit[0] : null;
+}
+function opsAll(name) {
+  let n = 0;
+  for (const cv of CANVASES) if (cv.__ctx && cv.__ctx.count) n += cv.__ctx.count(name);
+  return n;
+}
+function pathsAll() { return opsAll('moveTo') + opsAll('lineTo'); }
+
+{
+  CANVASES.length = 0;
+  const r = render(chartDoc({}));
+  check(!r.why, 'a chart renders: ' + r.why);
+  check(!!canvasIn(r.h), 'a chart is a canvas, not a text block');
+  check(opsAll('stroke') > 0, 'the curve is stroked');
+  check(pathsAll() >= 3, 'three points move the pen: ' + pathsAll());
+  check(opsAll('fillText') === 2, 'min and max are labelled');
+  check(opsAll('drawImage') >= 1, 'the drawn bitmap reaches the visible canvas');
+  check(textOf(r.h).indexOf('CPU') >= 0, 'the caption is shown');
+}
+
+{
+  // A replace is a full paint; an append is not. The difference is the whole
+  // point of 4.5, so it is counted in operations, not in milliseconds.
+  CANVASES.length = 0;
+  const h = host();
+  const ctl = UIRender.mount(chartDoc({ window: 50 }), h, {});
+  const ch = ctl.chart('cpu');
+  check(!!ch, 'ctl.chart finds the chart by id');
+  const before = ch.size();
+  check(before.points === 3, 'the series arrives with the document');
+  check(before.lo === 1 && before.hi === 3, 'the range follows the data');
+
+  const draws0 = ch.size().draws;
+  const blits0 = opsAll('drawImage');
+  const clips0 = opsAll('clip');
+  ch.push(2.5);
+  check(ch.data().length === 4, 'push appends a point');
+  check(ch.size().draws === draws0, 'an in-range push does not repaint the plot');
+  check(opsAll('clip') === clips0 + 1, 'an in-range push clips to the new column');
+  check(opsAll('drawImage') >= blits0 + 2, 'an in-range push shifts the bitmap instead of redrawing');
+  check(pathsAll() > 0, 'the shifted bitmap still has a path');
+  check(ch.size().points === 4, 'the handle reports the new size');
+}
+
+{
+  // A rolling window: the bitmap shift is what keeps this O(1) in points.
+  CANVASES.length = 0;
+  const ctl = UIRender.mount(chartDoc({ window: 5 }), host(), {});
+  const ch = ctl.chart('cpu');
+  for (let i = 0; i < 10; i++) ch.push(10 + i);
+  const d = ch.data();
+  check(d.length === 5, 'the window keeps five points');
+  check(d[4] === 19, 'the window holds the newest point');
+  check(d[0] === 15, 'the window dropped the oldest');
+}
+
+{
+  // A point outside a fixed range changes every y, so it must repaint.
+  const ctl = UIRender.mount(chartDoc({ min: 0, max: 10 }), host(), {});
+  const ch = ctl.chart('cpu');
+  const draws0 = ch.size().draws;
+  ch.push(5);
+  check(ch.size().draws === draws0, 'a point inside the range does not repaint');
+  ch.push(99);
+  check(ch.size().hi === 10, 'a fixed max is respected');
+  check(ch.size().draws === draws0 + 1, 'a point past the range repaints the plot');
+}
+
+{
+  // Types differ by the marks they leave, which is how a reader tells them apart.
+  CANVASES.length = 0;
+  render(chartDoc({ type: 'bar', series: '1,2,3' }));
+  check(opsAll('fillRect') >= 3, 'bars are filled rectangles');
+  CANVASES.length = 0;
+  render(chartDoc({ type: 'scatter', series: '1,2,3' }));
+  check(opsAll('arc') >= 3, 'a scatter is dots');
+  CANVASES.length = 0;
+  render(chartDoc({ type: 'area', series: '1,2,3' }));
+  check(opsAll('fill') >= 1, 'an area is filled under the line');
+}
+
+{
+  // No canvas at all (a text browser, or an old client): say how many points
+  // there are instead of leaving an empty box.
+  NO_CANVAS = true;
+  const r = render(chartDoc({}));
+  NO_CANVAS = false;
+  check(!r.why, 'a chart without canvas still renders');
+  check(textOf(r.h).indexOf('3') >= 0 && textOf(r.h).indexOf('点') >= 0,
+    'the text fallback counts the points: ' + textOf(r.h));
+}
+
+{
+  const math = (p) => textOf(render(doc({ t: 'math', props: p })).h);
+  check(math({ expr: 'E=mc^2' }) === 'E=mc2', 'a power keeps base and exponent: ' + math({ expr: 'E=mc^2' }));
+  check(math({ expr: '\\alpha' }) === 'α', 'a greek command becomes a letter');
+  check(math({ expr: '\\times' }) === '×', 'an operator command becomes a sign');
+  check(math({ expr: '\\foo{x}' }) === '\\foox', 'an unknown command is shown, not dropped');
+  check(math({ text: 'a+b' }) === 'a+b', 'math falls back to text');
+  check(math({ value: 'x' }) === 'x', 'math falls back to value');
+  check(math({}) === '(空公式)', 'empty math says so: ' + math({}));
+
+  const fracHost = render(doc({ t: 'math', props: { expr: '\\frac{a}{b}' } })).h;
+  const findClass = (n, cls) => {
+    if (n.className === cls) return n;
+    for (const c of n.childNodes) {
+      if (c.nodeType === 1) { const hit = findClass(c, cls); if (hit) return hit; }
+    }
+    return null;
+  };
+  const fracEl = findClass(fracHost, 'uir-frac');
+  check(!!fracEl, 'a fraction becomes a box');
+  check(fracEl && fracEl.childNodes.length === 2, 'the fraction has a numerator and a denominator');
+  check(fracEl && fracEl.textContent === 'ab', 'both parts survive');
+
+  const supHost = render(doc({ t: 'math', props: { expr: 'x^2' } })).h;
+  check(textOf(supHost) === 'x2', 'a power reads base then exponent: ' + textOf(supHost));
+  const findTag = (n, tag) => {
+    if (n.tagName === tag) return true;
+    for (const c of n.childNodes) if (c.nodeType === 1 && findTag(c, tag)) return true;
+    return false;
+  };
+  check(findTag(supHost, 'SUP'), 'a power uses <sup>');
+
+  const rootHost = render(doc({ t: 'math', props: { expr: '\\sqrt{x}' } })).h;
+  check(textOf(rootHost).indexOf('√') === 0, 'a root starts with the radical sign');
+
+  // A formula is never HTML: the same hostile string a text node refuses.
+  const hostile = render(doc({ t: 'math', props: { expr: '<img src=x onerror=alert(1)>' } })).h;
+  check(hostile.querySelectorAll('IMG').length === 0, 'a formula cannot create elements from text');
+  check(textOf(hostile).indexOf('<img') === 0, 'the hostile formula is shown verbatim');
+}
 
 console.log((failures === 0 ? 'UI RENDER DOM OK ' : 'UI RENDER DOM FAILED ') + checks + ' checks');
 process.exit(failures === 0 ? 0 : 1);
