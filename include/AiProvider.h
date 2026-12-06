@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "provider_core.h"
+
 // Model providers the board can talk to. Both speak the OpenAI-compatible
 // /chat/completions shape, so one client serves both: only the host, the path,
 // the model whitelist and the key differ.
@@ -22,6 +24,27 @@ struct Info {
   const char* model;   // default model id
   bool official;       // true: key read from SECRET_DEEPSEEK_API_KEY / NVS "keyds"
 };
+
+// What a request is actually dialled against. The compiled defaults live in the
+// provider table; an admin can override the base URL on the setup page, and both
+// cases are read through this one struct so no caller has to know which it got.
+struct Endpoint {
+  String host;
+  uint16_t port;
+  bool tls;     // false for a plain-http base URL, i.e. a gateway on the LAN
+  String path;  // request path; always ends in /chat/completions
+  bool custom;  // true when a stored base URL produced this endpoint
+};
+
+Endpoint endpoint(const Info& provider);
+
+// The stored override, or "" when the provider runs on its compiled default.
+String baseUrl(const Info& provider);
+// Stores or (empty url) clears the override. Refuses anything that would not
+// parse, so a typo is rejected at the form instead of at the first run.
+bool setBaseUrl(const String& id, const String& url, String* err);
+// [{"id":"deepseek","base":"https://gw.local/v1","custom":true}]
+String baseUrlJson();
 
 size_t count();
 const Info& at(size_t index);

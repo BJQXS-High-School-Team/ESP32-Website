@@ -3,6 +3,40 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 3.1（ProviderEngine）+ 首次上板（`5e4fa85` `c9f1784`）
+
+### 新增
+- `protocol/provider_core.{h,c}`：11 类错误分类（网络/鉴权/欠费/限速/额度/上下文/模型/请求/服务端/未知），按「调用方该做什么」分类而不是按状态码；`Retry-After` 解析（只认秒数，不认 HTTP 日期——板子没有可信时钟）；退避 1 s 起翻倍封顶 60 s，最多 4 次，且受本次运行总超时约束，避免 4 次重试把调度槽占成 4 倍时长。`provider_parse_url()` 把 base URL 拆成 host/port/path/tls，拒绝带用户名密码的 URL（能藏凭据的地址就能把凭据写进日志）。
+- 自定义 base URL：NVS 字段 `base_cc`/`base_ds`（NVS key 上限 15 字符，所以用两字母后缀而不是 provider id）、`POST /api/ai/base`（空串=恢复内置）、`GET /api/status.ai.base`、设置页输入框 + 「恢复内置」+「测试连接」。
+- `POST /api/ai/ping`：DNS→TCP→TLS 三段分别计时，只测传输层，不发请求、不消耗 token、不把 key 发出去。
+- `tests/host/provider_core_test.cpp`：223 项断言（第 12 套），含 FIPS SHA 无关的错误分类、退避上限、URL 拆分边界（63 字符 host 可用、64 拒绝而不是截断）。
+
+### 变更
+- `AiClient::stream()` / `AgentLoop::streamOnce()` 的连接从固定 `WiFiClientSecure` 改为按 URL 选传输：`https` 走 TLS，`http` 走明文（局域网网关的常见形态）。两者都是 `Client`，所以请求构造只有一份。`Host:` 头在非默认端口时带端口，这是 HTTP/1.1 的要求，也是自定义网关的常态。
+- 失败时不再只把服务端原文丢给用户：先给中文处置建议，再附 `· 服务端原文：<前 120 字符>`，串口里保留完整 500 字节和分类名。
+
+### 修复（只有真板子能看到的五个）
+- **S3 根本进不了 app**：PlatformIO 的 app 偏移取自板卡清单（`builder/main.py:305` 的 `board.get("upload.offset_address", "0x10000")`）而不是分区表，镜像被写到 `0x10000`，而 `app0` 在 `0x20000`，`0x20000` 读回来是 `magic 0x3b` 的垃圾，bootloader 每秒复位约 30 次。`boards/esp32-s3-n16r8.json` 加 `"offset_address": "0x20000"`。
+- **LittleFS 挂上但列目录永远 `io`**：`opendir("/cfg")` 走的是 VFS，文件系统注册在 `/littlefs`；Arduino 的 base path 只作用于 `open/exists/remove/rename`，不作用于 POSIX 调用。现在 `kMountPoint` 一处定义，`begin()` 与列目录共用。
+- **建不了管理员**：`createFirstAdmin()`/`addUser()` 传 `"0"` 当占位摘要，过不了 64 位 hex 校验，账号被判 INVALID，于是好密码也被回「用户名或密码不符合要求」。改为静态全零摘要。
+- **SDIO 主机从没初始化**：`tryStart()` 没先调 `host.init()` 就调 `sdmmc_host_init_slot()`。
+- **上电约 8 秒必崩**：回栈是 `sntp_send_request → pbuf_free → sys_mutex_lock → assert(queue.c:1549)`，根因在三层之外——`netifOutput()` 在 lwIP tcpip 线程（栈 2560 B）上开了 `uint8_t frame[1518]`；而 `netif_set_default()` 让板子自己的 NTP/DNS 走这条路才让它可达。帧缓冲改为文件级，并去掉 `netif_set_default()`——谁走 C5 是 NAPT/`UpstreamRouter` 的路由决定。
+
+### 实测（真板）
+- C5（COM9，ESP32-C5，`14:c1:9f:89:fb:b0`）启动到 `I sdio_link: slave up: 4-bit, CLK=9 CMD=10 D0=8 D1=7 D2=14 D3=13`；控制台改 UART0（板子是 CH340 桥），镜像按 **4 MB** 目标构建——开发板报 16 MB，按 16 MB 构建会在实验台上跑却在真硬件上烧坏。
+- S3（COM8，`e0:72:a1:a9:68:2c`）启动到 `[boot] ready`；LittleFS 挂载 7,340,032 B；`/config` 24,450 B / 261 ms；`/monitor /chat /accounts /p /agent` 全 200；keep-alive 复用确认（curl 第二次请求 `num_connects=0`，服务端 `reused:1`）；60 s soak 零 assert。
+- `/api/ai/ping` 实测 `api.deepseek.com`：DNS 16 ms、连接 143 ms、TLS 完成；`/api/ai` 与 `/api/agent` 都真实返回内容（`data: {"t":"text","d":"你好"}`、`data: {"t":"step","d":"1"}`），证明 `Client` 化改造没有破坏流式路径。
+
+### 尺寸（4 MiB app 分区，实测）
+| env | RAM | Flash |
+| --- | --- | --- |
+| `esp32-s3-n16r8` | 49.3%（161,544 B） | 47.4%（1,989,045 B） |
+| `esp32-s3-napt` | 45.4% 量级 | 43.9% 量级 |
+
+### 未验证
+- **SDIO 数据面**：S3 侧停在 `sdmmc_card_init()` 失败（错误码 3），C5 侧从机已起；两块板之间的 12 根线是否已连、是否连对，只能看实物，因此 Phase 1.4 及之后（`ping`/`iperf`/30 分钟心跳、三射频、failover、GPIO42、时钟扫描）全部未做。
+- `http.reused` 曾在一次批量 curl 里为 0，是每次 curl 都是新连接所致；单独用 `--next` 复核为 1，但只有 curl 一个客户端。
+
 ## 未发布 — V2.0 Phase 2.1（补）：页面落盘
 
 ### 新增

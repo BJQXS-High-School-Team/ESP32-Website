@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include <Preferences.h>
+#include <WiFiClientSecure.h>
 
 #include "Config.h"
 #if C5LINK_ENABLED
@@ -261,6 +262,8 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += AiKey::source();
   json += F("\",\"providers\":");
   json += AiProvider::listJson();
+  json += F(",\"base\":");
+  json += AiProvider::baseUrlJson();
   json += F("},\"cloud\":{\"host\":\"");
   json += jsonString(String(CLOUD_HOST));
   json += F("\",\"ready\":");
@@ -437,6 +440,90 @@ namespace PortalRoutes {
 // board writes itself, and a real parser is a lot of code to add for two fields.
 // Anything it does not understand comes back empty, which the callers treat as
 // "no value supplied" and refuse.
+String jsonField(const String& body, const char* key);
+String formValue(const String& body, const char* key);
+
+String jsonQuote(const String& text) { return String(char(34)) + jsonString(text) + char(34); }
+
+// A body can arrive as JSON (/api/* from the page's fetch) or as a form post
+// (the older inputs). Accepting both here keeps each route from repeating the
+// same two-line fallback, and keeps one place wrong if the shape ever changes.
+String bodyValue(const String& body, const char* key) {
+  String value = jsonField(body, key);
+  if (value.length() == 0) value = formValue(body, key);
+  return value;
+}
+
+// Connectivity is a question about the transport, not about the key: does the
+// host resolve, does something accept the connection, does TLS complete. Asking
+// it separately is what lets an operator tell "wrong URL" from "wrong key"
+// without reading a serial console. No request is sent, so no tokens are spent
+// and no key leaves the board.
+String pingProviderJson(const String& id) {
+  const AiProvider::Info& provider = AiProvider::find(id);
+  const AiProvider::Endpoint ep = AiProvider::endpoint(provider);
+
+  IPAddress ip;
+  const uint32_t started = millis();
+  const bool resolved = WiFi.hostByName(ep.host.c_str(), ip) == 1;
+  const uint32_t dnsMs = millis() - started;
+
+  bool connected = false;
+  uint32_t connectMs = 0;
+  if (resolved) {
+    const uint32_t dialStart = millis();
+    if (ep.tls) {
+      WiFiClientSecure secure;
+      // Same trade the chat path makes: there is no RTC, so there is no clock to
+      // check a certificate against. The probe answers "is it reachable", not
+      // "is it the right server".
+      secure.setInsecure();
+      secure.setHandshakeTimeout(10);
+      connected = secure.connect(ip, ep.port);
+      secure.stop();
+    } else {
+      WiFiClient plain;
+      plain.setTimeout(5000);
+      connected = plain.connect(ip, ep.port);
+      plain.stop();
+    }
+    connectMs = millis() - dialStart;
+  }
+
+  String json;
+  json.reserve(360);
+  json += F("{\"ok\":");
+  json += (resolved && connected) ? F("true") : F("false");
+  json += F(",\"provider\":");
+  json += jsonQuote(String(provider.id));
+  json += F(",\"host\":");
+  json += jsonQuote(ep.host);
+  json += F(",\"port\":");
+  json += String(ep.port);
+  json += F(",\"tls\":");
+  json += ep.tls ? F("true") : F("false");
+  json += F(",\"custom\":");
+  json += ep.custom ? F("true") : F("false");
+  json += F(",\"path\":");
+  json += jsonQuote(ep.path);
+  json += F(",\"dns_ms\":");
+  json += String(dnsMs);
+  json += F(",\"connect_ms\":");
+  json += String(connectMs);
+  json += F(",\"message\":");
+  if (!resolved) {
+    json += jsonQuote(String("DNS 解析不了 ") + ep.host + "，检查拼写和上游 WiFi");
+  } else if (!connected) {
+    json += jsonQuote(String("能解析但连不上 ") + ep.host + ":" + String(ep.port) +
+                       "，检查端口、防火墙，以及 http/https 是否写对");
+  } else {
+    json += jsonQuote(String("通了：") + ep.host + ":" + String(ep.port) +
+                       (ep.tls ? "（TLS 握手完成）" : "（明文 HTTP）"));
+  }
+  json += '}';
+  return json;
+}
+
 String jsonField(const String& body, const char* key) {
   const String needle = String('"') + key + '"';
   int at = body.indexOf(needle);
@@ -1164,6 +1251,38 @@ void resolve(const String& method, const String& path, const String& query, cons
     Serial.printf("[cfg] ap renamed to \"%s\" pass=%s\n", net->apSsid().c_str(),
                   secret.length() > 0 ? "(set)" : "(open)");
     setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/ai/base") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const String providerId = bodyValue(body, "provider");
+    const String url = bodyValue(body, "url");
+    String err;
+    if (!AiProvider::setBaseUrl(providerId, url, &err)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, String("{\"ok\":false,\"message\":") + jsonQuote(err) + '}');
+      return;
+    }
+    Serial.printf("[cfg] base url %s: %s\n", AiProvider::find(providerId).id,
+                  url.length() > 0 ? url.c_str() : "(default)");
+    setJson(out, String("{\"ok\":true,\"base\":") +
+                    jsonQuote(AiProvider::baseUrl(AiProvider::find(providerId))) + '}');
+    return;
+  }
+  if (path == "/api/ai/ping") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    setJson(out, pingProviderJson(bodyValue(body, "provider")));
     return;
   }
   if (path == "/api/aikey") {

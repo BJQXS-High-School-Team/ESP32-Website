@@ -254,7 +254,10 @@ bool adminOnlyPath(const String& path) {
          path == "/api/wifi/forget" || path == "/api/ap" || path == "/api/scan" ||
          // Accounts are the one thing an admin manages ABOUT other people, so
          // the page, the user table and the audit tail all belong here.
-         path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit");
+         path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit") ||
+         // Where the board sends every prompt is as sensitive as the key it
+         // sends with it: a base URL is a place a token can be made to go.
+         path == "/api/ai/base" || path == "/api/ai/ping";
 }
 
 

@@ -116,7 +116,7 @@ bool scanJsonString(const String& blob, const char* key, String& out) {
 }
 
 // Reads one CRLF-terminated line; returns false on idle timeout / disconnect.
-bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
+bool readLine(Client& client, String& line, uint32_t idleMs) {
   line = "";
   const uint32_t deadline = millis() + idleMs;
   while (true) {
@@ -420,10 +420,21 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   // One socket reused across attempts: a failed try is closed before the next
   // connect, because a half-read response cannot be resumed.
-  WiFiClientSecure client;
-  client.setInsecure();  // no RTC on the board, so no certificate validation
-  client.setTimeout(AI_READ_TIMEOUT_MS);
-  client.setHandshakeTimeout(15);
+  const AiProvider::Endpoint endpoint = AiProvider::endpoint(provider);
+
+  // The transport follows the URL: a base URL may be plain http (a gateway on
+  // the LAN), and dialling TLS at a plain port fails with an mbedTLS error that
+  // says nothing about the actual mistake. Both types derive from Client, so the
+  // request below is identical either way.
+  WiFiClientSecure secure;
+  WiFiClient plain;
+  Client* client = &plain;
+  if (endpoint.tls) {
+    secure.setInsecure();  // no RTC on the board, so no certificate validation
+    secure.setHandshakeTimeout(15);
+    client = &secure;
+  }
+  client->setTimeout(AI_READ_TIMEOUT_MS);
 
   const uint32_t started = millis();
   String line;
@@ -438,38 +449,44 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     uint32_t retryAfterMs = 0;
     bool hasRetryAfter = false;
 
-    if (!client.connect(provider.host, provider.port)) {
+    if (!client->connect(endpoint.host.c_str(), endpoint.port)) {
       // Status 0 is the classification's word for "nothing came back".
       failure = provider_error_classify(0, nullptr, 0);
-      Serial.printf("[ai] connect %s:%u failed (attempt %d, %s)\n", provider.host,
-                    provider.port, attempt, provider_error_name(failure));
+      Serial.printf("[ai] connect %s:%u failed (attempt %d, %s)\n", endpoint.host.c_str(),
+                    endpoint.port, attempt, provider_error_name(failure));
     } else {
       String head;
       head.reserve(320);
       head += F("POST ");
-      head += provider.path;
+      head += endpoint.path;
       head += F(" HTTP/1.1\r\nHost: ");
-      head += provider.host;
+      head += endpoint.host;
+      // A gateway on a non-standard port is the common case for a custom base
+      // URL, and HTTP/1.1 says the Host header carries the port.
+      if ((endpoint.tls && endpoint.port != 443) || (!endpoint.tls && endpoint.port != 80)) {
+        head += ':';
+        head += String(endpoint.port);
+      }
       head += F("\r\nAuthorization: Bearer ");
       head += apiKey;
       head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
       head += F("Content-Length: ");
       head += String(payload.length());
       head += F("\r\nConnection: close\r\n\r\n");
-      client.print(head);
-      client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-      client.flush();
+      client->print(head);
+      client->write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+      client->flush();
 
-      if (!readLine(client, line, AI_READ_TIMEOUT_MS)) {
+      if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) {
         failure = provider_error_classify(0, nullptr, 0);
-        Serial.printf("[ai] no status line from %s (attempt %d)\n", provider.host, attempt);
+        Serial.printf("[ai] no status line from %s (attempt %d)\n", endpoint.host.c_str(), attempt);
       } else {
         const int firstSpace = line.indexOf(' ');
         if (firstSpace > 0) status = line.substring(firstSpace + 1, firstSpace + 4).toInt();
 
         // Headers. Retry-After is the only one worth keeping: a provider that
         // says how long to wait knows better than our doubling does.
-        while (readLine(client, line, AI_READ_TIMEOUT_MS)) {
+        while (readLine(*client, line, AI_READ_TIMEOUT_MS)) {
           if (line.length() == 0) break;
           if (line.startsWith(F("Retry-After:"))) {
             String value = line.substring(12);
@@ -483,7 +500,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
         // the text.
         failure = provider_error_classify(status, nullptr, 0);
         if (failure != PROV_OK) {
-          while (readLine(client, line, 2500) && detail.length() < 500) {
+          while (readLine(*client, line, 2500) && detail.length() < 500) {
             detail += line;
             detail += ' ';
           }
@@ -496,7 +513,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       }
     }
 
-    client.stop();
+    client->stop();
 
     // A retry only makes sense while nothing has reached the browser and while
     // the run still has budget: the same total timeout covers every attempt, or
@@ -538,7 +555,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       emitEvent(sink, "err", "上游超时，已断开");
       break;
     }
-    if (!readLine(client, line, AI_READ_TIMEOUT_MS)) break;
+    if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) break;
     if (!sink.alive()) {
       Serial.println("[ai] browser hung up, stopping");
       break;
@@ -577,7 +594,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   }
 
   emitEvent(sink, "end", "");
-  client.stop();
+  client->stop();
   // One record per completed run feeds the monitor page: latency, time to first
   // token, and an estimate of output tokens from the characters delivered. No
   // provider used here promises a usage block, so the page labels it an estimate

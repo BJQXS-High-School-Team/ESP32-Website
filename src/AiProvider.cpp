@@ -34,6 +34,13 @@ const char* const kModelsOfficial[] = {"deepseek-chat", "deepseek-reasoner"};
 const char* const kNs = "aikey";
 const char* const kOfficialField = "keyds";
 
+// NVS caps a key at 15 characters, and Preferences enforces that at runtime
+// rather than at compile time - "base_commandcode" is 16 and would simply never
+// store. Two-letter tags keep the field recognisable in `nvs dump` and legal.
+const char* baseField(const AiProvider::Info& provider) {
+  return provider.official ? "base_ds" : "base_cc";
+}
+
 String trimCopy(const String& text) {
   size_t start = 0;
   size_t end = text.length();
@@ -52,6 +59,14 @@ String storedOfficial() {
   Preferences prefs;
   if (!prefs.begin(kNs, true)) return String();
   const String stored = prefs.getString(kOfficialField, "");
+  prefs.end();
+  return trimCopy(stored);
+}
+
+String storedBase(const AiProvider::Info& provider) {
+  Preferences prefs;
+  if (!prefs.begin(kNs, true)) return String();
+  const String stored = prefs.getString(baseField(provider), "");
   prefs.end();
   return trimCopy(stored);
 }
@@ -93,6 +108,87 @@ String key(const Info& provider) {
 }
 
 bool ready(const Info& provider) { return key(provider).length() >= 16; }
+
+String baseUrl(const Info& provider) { return storedBase(provider); }
+
+Endpoint endpoint(const Info& provider) {
+  Endpoint out;
+  out.custom = false;
+
+  const String stored = storedBase(provider);
+  provider_endpoint_t parsed;
+  if (stored.length() > 0 && provider_parse_url(stored.c_str(), &parsed)) {
+    out.host = parsed.host;
+    out.port = parsed.port;
+    out.tls = parsed.tls;
+    out.path = parsed.path;
+    out.custom = true;
+  } else {
+    out.host = provider.host;
+    out.port = provider.port;
+    out.tls = true;
+    out.path = provider.path;
+  }
+
+  // The saved value is a BASE, and most gateways document "/v1"; the request path
+  // is the completion endpoint. Normalising here means provider_endpoint() stays
+  // the only place that knows the endpoint shape, for both the compiled default
+  // and the override.
+  while (out.path.endsWith("/")) out.path.remove(out.path.length() - 1);
+  if (!out.path.endsWith("/chat/completions")) out.path += "/chat/completions";
+  return out;
+}
+
+bool setBaseUrl(const String& id, const String& url, String* err) {
+  const Info& provider = find(id);
+  const String trimmed = trimCopy(url);
+
+  Preferences prefs;
+  if (!prefs.begin(kNs, false)) {
+    if (err != nullptr) *err = "配置区打不开";
+    return false;
+  }
+
+  bool ok = true;
+  if (trimmed.length() == 0) {
+    // Clearing is how a provider goes back to its compiled default; leaving a
+    // stale override behind after "restore default" is how a device ends up
+    // dialling a host nobody remembers setting.
+    prefs.remove(baseField(provider));
+  } else {
+    provider_endpoint_t parsed;
+    if (!provider_base_url_ok(trimmed.c_str())) {
+      ok = false;
+      if (err != nullptr) *err = "base URL 要写成 https://主机[:端口][/路径]，不能有空格";
+    } else if (!provider_parse_url(trimmed.c_str(), &parsed)) {
+      ok = false;
+      if (err != nullptr) *err = "base URL 解析不了：主机名要合法，不能带用户名密码，端口 1-65535";
+    } else {
+      prefs.putString(baseField(provider), trimmed);
+    }
+  }
+  prefs.end();
+  return ok;
+}
+
+String baseUrlJson() {
+  String json;
+  json.reserve(200);
+  json += '[';
+  for (size_t i = 0; i < kProviderCount; ++i) {
+    if (i > 0) json += ',';
+    const String stored = storedBase(kProviders[i]);
+    json += F("{\"id\":");
+    json += jsonString(String(kProviders[i].id));
+    json += F(",\"base\":");
+    json += jsonString(stored);
+    json += F(",\"custom\":");
+    json += stored.length() > 0 ? F("true") : F("false");
+    json += '}';
+  }
+  json += ']';
+  return json;
+}
 
 const char* keySource(const Info& provider) {
   if (!provider.official) return AiKey::source();

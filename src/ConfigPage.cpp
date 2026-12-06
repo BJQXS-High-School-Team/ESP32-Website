@@ -181,6 +181,26 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     </div>
   </div>
   <div class="row" style="margin-top:12px">
+    <div class="f1">
+      <label for="aibase">自定义 base URL（可留空用内置地址）</label>
+      <input id="aibase" type="text" placeholder="https://网关/v1 或 http://192.168.1.10:8080/v1" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="f1">
+      <label for="aibaseProvider">作用在哪个 provider</label>
+      <select id="aibaseProvider">
+        <option value="commandcode">Command Code</option>
+        <option value="deepseek">DeepSeek</option>
+      </select>
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="btn" id="saveBase">保存地址</button>
+    <button class="btn" id="clearBase">恢复内置</button>
+    <button class="btn" id="pingBase">测试连接</button>
+    <span class="hint" style="margin:0 0 11px 4px">当前：<span class="mono" id="baseState">-</span></span>
+  </div>
+
+  <div class="row" style="margin-top:12px">
     <button class="btn p" id="saveKey">保存 key</button>
     <button class="btn" id="clearKey">清除</button>
     <span class="hint" style="margin:0 0 11px 4px">当前：<span class="mono" id="keyState">-</span></span>
@@ -233,6 +253,26 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
       return r.json();
     });
   }
+
+  // api() turns a non-2xx into "HTTP 400" and throws the device's own message
+  // away. For the base URL the message IS the answer ("端口 1-65535"), so this
+  // variant parses the body first and only then decides whether it failed.
+  function postJson(path, payload) {
+    return fetch(origin + path, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.text().then(function (text) {
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+        if (!r.ok) throw new Error((data && data.message) || ('HTTP ' + r.status));
+        return data || {};
+      });
+    });
+  }
+
 
   function fmtUptime(sec) {
     sec = Math.max(0, Math.floor(sec));
@@ -340,6 +380,13 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     }
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';
+    var overrides = [];
+    var bases = ai.base || [];
+    for (var bi = 0; bi < bases.length; bi++) {
+      if (bases[bi].custom) overrides.push(bases[bi].id);
+    }
+    $('baseState').textContent = overrides.length ? (overrides.join('、') + ' 用自定义地址') : '都用内置地址';
+
     if (!busy && sta.saved && $('ssid').value === '') $('ssid').value = sta.saved;
     // Absent on a build without C5LINK_ENABLED: the block itself is stripped from
     // the page then, and so is the key in the JSON.
@@ -437,6 +484,44 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
       toast('清除失败：' + e.message, true);
     });
   });
+
+  $('saveBase').addEventListener('click', function () {
+    var url = $('aibase').value.trim();
+    postJson('/api/ai/base', { provider: $('aibaseProvider').value, url: url }).then(function () {
+      toast(url ? '地址已保存，下次请求就走它' : '已恢复内置地址');
+      $('aibase').value = '';
+      refresh();
+    }).catch(function (e) {
+      toast(e.message, true);
+    });
+  });
+
+  // Clearing is the same call with an empty url: the device treats "" as "forget
+  // the override", which is the only way back to the compiled default.
+  $('clearBase').addEventListener('click', function () {
+    postJson('/api/ai/base', { provider: $('aibaseProvider').value, url: '' }).then(function () {
+      toast('已恢复内置地址');
+      refresh();
+    }).catch(function (e) {
+      toast(e.message, true);
+    });
+  });
+
+  $('pingBase').addEventListener('click', function () {
+    var btn = this;
+    btn.disabled = true;
+    var label = btn.textContent;
+    btn.textContent = '测试中…';
+    postJson('/api/ai/ping', { provider: $('aibaseProvider').value }).then(function (d) {
+      toast(d.message + '（DNS ' + d.dns_ms + ' ms，连接 ' + d.connect_ms + ' ms）', !d.ok);
+    }).catch(function (e) {
+      toast(e.message, true);
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = label;
+    });
+  });
+
 
   $('forget').addEventListener('click', function () {
     api('/api/wifi/forget', { method: 'POST' }).then(function () {

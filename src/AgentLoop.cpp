@@ -72,7 +72,7 @@ void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.
 // Lines are short (a chunk size, a header), so a normal String is fine here.
-bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
+bool readLine(Client& client, String& line, uint32_t idleMs) {
   line = "";
   const uint32_t started = millis();
   while (millis() - started < idleMs) {
@@ -92,11 +92,11 @@ bool readLine(WiFiClientSecure& client, String& line, uint32_t idleMs) {
   return false;
 }
 
-// `print()` on WiFiClientSecure hands the whole string to mbedTLS in one call
+// `print()` on a TLS client hands the whole string to mbedTLS in one call
 // and silently drops whatever the socket refused. Loop until every byte is
 // accepted, otherwise the server waits for the rest of the body and the
 // connection dies without an answer.
-bool writeAll(WiFiClientSecure& client, const char* data, size_t total, uint32_t deadlineMs) {
+bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineMs) {
   size_t sent = 0;
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
@@ -122,7 +122,7 @@ bool writeAll(WiFiClientSecure& client, const char* data, size_t total, uint32_t
 // internal heap, where a long reasoning paragraph used to hurt.
 class BodyReader {
  public:
-  BodyReader(WiFiClientSecure& client, bool chunked, uint32_t idleMs, RunCtx* ctx = nullptr)
+  BodyReader(Client& client, bool chunked, uint32_t idleMs, RunCtx* ctx = nullptr)
       : client_(client), chunked_(chunked), idleMs_(idleMs), ctx_(ctx) {}
 
   bool readLine(PsramString& line) {
@@ -193,7 +193,7 @@ class BodyReader {
     }
   }
 
-  WiFiClientSecure& client_;
+  Client& client_;
   bool chunked_;
   uint32_t idleMs_;
   RunCtx* ctx_;
@@ -230,19 +230,28 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   const String apiKey = AiProvider::key(provider);
   if (apiKey.length() < 16) return false;
 
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(AI_AGENT_READ_TIMEOUT_MS);
-  client.setHandshakeTimeout(15);
-  Serial.printf("[agent] dial %s:%u heap=%u int=%u psram=%u\n", provider.host, provider.port,
+  const AiProvider::Endpoint endpoint = AiProvider::endpoint(provider);
+
+  // Same rule as the chat client: the URL decides the transport, so a gateway on
+  // the LAN can be plain http.
+  WiFiClientSecure secure;
+  WiFiClient plain;
+  Client* client = &plain;
+  if (endpoint.tls) {
+    secure.setInsecure();
+    secure.setHandshakeTimeout(15);
+    client = &secure;
+  }
+  client->setTimeout(AI_AGENT_READ_TIMEOUT_MS);
+  Serial.printf("[agent] dial %s:%u heap=%u int=%u psram=%u\n", endpoint.host.c_str(), endpoint.port,
                 ESP.getFreeHeap(),
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   const uint32_t dialStart = millis();
-  if (!client.connect(provider.host, provider.port)) {
+  if (!client->connect(endpoint.host.c_str(), endpoint.port)) {
     Serial.printf("[agent] connect %s:%u failed in %ums int=%u\
 ",
-                  provider.host, provider.port, static_cast<unsigned>(millis() - dialStart),
+                  endpoint.host.c_str(), endpoint.port, static_cast<unsigned>(millis() - dialStart),
                   heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return false;
   }
@@ -253,32 +262,36 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   String head;
   head.reserve(320);
   head += F("POST ");
-  head += provider.path;
+  head += endpoint.path;
   head += F(" HTTP/1.1\r\nHost: ");
-  head += provider.host;
+  head += endpoint.host;
+  if ((endpoint.tls && endpoint.port != 443) || (!endpoint.tls && endpoint.port != 80)) {
+    head += ':';
+    head += String(endpoint.port);
+  }
   head += F("\r\nAuthorization: Bearer ");
   head += apiKey;
   head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
   head += F("Content-Length: ");
   head += String(payload.length());
   head += F("\r\nConnection: close\r\n\r\n");
-  if (!writeAll(client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) ||
-      !writeAll(client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS)) {
-    client.stop();
+  if (!writeAll(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) ||
+      !writeAll(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS)) {
+    client->stop();
     return false;
   }
-  client.flush();
+  client->flush();
 
   String line;
-  if (!readLine(client, line, AI_AGENT_READ_TIMEOUT_MS)) {
-    client.stop();
+  if (!readLine(*client, line, AI_AGENT_READ_TIMEOUT_MS)) {
+    client->stop();
     return false;
   }
   const int firstSpace = line.indexOf(' ');
   if (firstSpace > 0) status = line.substring(firstSpace + 1, firstSpace + 4).toInt();
 
   bool chunked = false;
-  while (readLine(client, line, AI_AGENT_READ_TIMEOUT_MS)) {
+  while (readLine(*client, line, AI_AGENT_READ_TIMEOUT_MS)) {
     if (line.length() == 0) break;
     String lower = line;
     lower.toLowerCase();
@@ -288,12 +301,12 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   if (status != 200) {
     PsramString detail;
     PsramString bodyLine;
-    BodyReader reader(client, chunked, 2500);
+    BodyReader reader(*client, chunked, 2500);
     while (reader.readLine(bodyLine) && detail.length() < 600) {
       detail += bodyLine;
       detail += ' ';
     }
-    client.stop();
+    client->stop();
     if (detail.length() > 240) detail.truncate(240);
     String text = detail.toString();
     text.replace("\n", " ");
@@ -303,7 +316,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     return false;
   }
 
-  BodyReader reader(client, chunked, AI_AGENT_READ_TIMEOUT_MS, &ctx);
+  BodyReader reader(*client, chunked, AI_AGENT_READ_TIMEOUT_MS, &ctx);
   PsramString sse;
   bool sawDone = false;
   while (reader.readLine(sse)) {
@@ -374,7 +387,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
       if (reason.startsWith("length")) cutByLength = true;
     }
   }
-  client.stop();
+  client->stop();
   Serial.printf("[agent] stream %s text=%u think=%u calls=%u\n", sawDone ? "done" : "ended",
                 static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
                 static_cast<unsigned>(callCount));
