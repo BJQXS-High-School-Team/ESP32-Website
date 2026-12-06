@@ -43,7 +43,7 @@ function mk(tag) {
 }
 
 const ids = ['status', 'expInfo', 'msg1', 'msg2', 'file', 'upload', 'preview',
-             'apply', 'export', 'bar', 'plan'];
+             'apply', 'export', 'bar', 'plan', 'push', 'msg3', 'pushInfo'];
 const nodes = {};
 ids.forEach(k => { nodes[k] = mk(k === 'file' ? 'input' : 'div'); });
 
@@ -57,6 +57,8 @@ const EXPORT_TEXT = 'iflytek-backup/1\ncreated 1796556910\nboard esp32-s3\nentri
 let exportHeaders = { 'X-Backup-Entries': '2', 'X-Backup-Left-Out': '0' };
 const uploaded = [];
 const applied = [];
+const pushed = [];
+let pushFails = false;
 let applyBody = null;
 let confirmAnswer = true;
 let blobText = null, downloaded = null;
@@ -101,6 +103,16 @@ const ctx = {
       const n = applied.length + 1;
       applied.push(dry ? 'dry' : 'real');
       return Promise.resolve(rep({ ok: true, dry, added: 1, overwritten: n, skipped: 39, refused: 0 }));
+    }
+    if (url === '/api/cloud/backup') {
+      pushed.push(method);
+      if (pushFails) {
+        return Promise.resolve({
+          ok: false, status: 502,
+          text: () => Promise.resolve(JSON.stringify({ ok: false, message: '没配设备令牌（include/Secrets.h 里的 SECRET_CLOUD_DEVICE_TOKEN）' })),
+        });
+      }
+      return Promise.resolve(rep({ ok: true, bytes: 9694, backupId: 12 }));
     }
     return Promise.resolve(rep({ ok: true }));
   },
@@ -190,6 +202,22 @@ function tallies(n) {
   check(applied.length === 1 && applied[0] === 'real', 'confirm applies for real');
   check(nodes.msg2._text.indexOf('恢复完成') >= 0, 'apply says it finished');
   check(nodes.apply.disabled === true, 'apply is disabled afterwards so it cannot double-write');
+
+  // ---- pushing the package to the server: one button, and the number comes back
+  await new Promise(r => { nodes.push.listeners.click[0](); setTimeout(r, 10); });
+  check(pushed.length === 1 && pushed[0] === 'POST', 'push posts to the cloud endpoint');
+  check(nodes.msg3._text.indexOf('云端已收下') >= 0, 'push says the server took it');
+  check(nodes.msg3._text.indexOf('12') >= 0, 'push reports the backup id');
+  check(nodes.pushInfo._text.indexOf('KB') > 0, 'push reports how big the package was');
+  check(nodes.push.disabled === false, 'push is usable again afterwards');
+
+  // a server that does not want it has to be heard, not swallowed
+  pushFails = true;
+  nodes.msg3.textContent = '';
+  await new Promise(r => { nodes.push.listeners.click[0](); setTimeout(r, 10); });
+  check(nodes.msg3.className.indexOf('bad') > 0, 'a refused push reads as a failure');
+  check(nodes.msg3._text.indexOf('设备令牌') >= 0, 'the reason the server gave is shown');
+  check(nodes.push.disabled === false, 'a failed push does not leave the button stuck');
 
   console.log((failures === 0 ? 'BACKUP DOM OK ' + checks + ' checks'
                               : 'BACKUP DOM FAILED (' + failures + ' of ' + checks + ')'));

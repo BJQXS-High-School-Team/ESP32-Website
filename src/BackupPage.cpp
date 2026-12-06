@@ -69,6 +69,13 @@ input[type=file]{font-size:13px;color:var(--dim)}
   <div class="msg" id="msg2"></div>
 </div>
 
+<div class="card">
+  <h2>推到云端</h2>
+  <p class="sub" style="margin:0 0 10px">把这份备份整包送到 esp32.zuoqirun.top （服务器只存包，不解包）。需要设备令牌；没配好时这里会说清缺什么。</p>
+  <div class="row"><button class="go" id="push">推到云端</button><span class="kv" id="pushInfo"></span></div>
+  <div class="msg" id="msg3"></div>
+</div>
+
 <p class="foot">备份文件是这个板子的全部可搬走的东西，但没有密钥：账号密码、上游 API Key 不在里面。恢复之后索引会被重新读一遍，不需要重启。</p>
 </div>
 <script>
@@ -78,7 +85,9 @@ input[type=file]{font-size:13px;color:var(--dim)}
       fileEl=document.getElementById('file'), upBtn=document.getElementById('upload'),
       preBtn=document.getElementById('preview'), applyBtn=document.getElementById('apply'),
       expBtn=document.getElementById('export'), bar=document.getElementById('bar'),
-      barFill=bar.firstChild, planEl=document.getElementById('plan');
+      barFill=bar.firstChild, planEl=document.getElementById('plan'),
+      pushBtn=document.getElementById('push'), msg3=document.getElementById('msg3'),
+      pushInfo=document.getElementById('pushInfo');
   var pending = null;   // 选中的文件，等上传
 
   function say(el, text, ok){
@@ -200,6 +209,21 @@ input[type=file]{font-size:13px;color:var(--dim)}
       })
       .catch(function(e){ say(msg2, e.message, false); applyBtn.disabled = false; });
   }
+
+
+  // A backup that never leaves this board is not a backup. The poster goes to
+  // /api/cloud/backup, which uploads the same package the download button builds.
+  pushBtn.addEventListener("click", function(){
+    pushBtn.disabled = true;
+    say(msg3, "正在推到云端（整包上传，可能十几秒）", true);
+    pushInfo.textContent = "";
+    api("POST", "/api/cloud/backup", {}).then(function(d){
+      say(msg3, "云端已收下" + (d.backupId ? "（编号 " + d.backupId + "）" : ""), true);
+      pushInfo.textContent = size(d.bytes || 0);
+    }).catch(function(e){
+      say(msg3, e.message, false);
+    }).then(function(){ pushBtn.disabled = false; });
+  });
 
   fileEl.addEventListener('change', function(){
     var f = fileEl.files && fileEl.files[0];
