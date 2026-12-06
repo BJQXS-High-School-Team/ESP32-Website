@@ -290,7 +290,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
         var body=fence?part.slice(fence[0].length):part;
         if(lang==='ui'&&window.UIRender){
           var box=el('div','ui-doc');
-          var why=window.UIRender.fromText(body,box);
+          var why=mountUi(box,body);
           if(!why){frag.appendChild(box);return;}
           var pre2=el('pre'), code2=el('code',null,body);
           pre2.appendChild(code2); frag.appendChild(pre2);
@@ -363,10 +363,54 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     if(busy) return;
     var text=field.value.trim();
     if(!text) return;
+    field.value=''; field.style.height='46px';
+    sendText(text);
+  }
+
+  // 4.4: a rendered panel is live. Its controls keep state, its `when` follows
+  // that state, and an action comes back to the Agent as the next message —
+  // a button in an answer that does nothing is worse than a bullet list.
+  function uiHash(text){
+    var h=5381;
+    for(var i=0;i<text.length;i++) h=((h*33)^text.charCodeAt(i))>>>0;
+    return h.toString(36);
+  }
+
+  function mountUi(box,body){
+    var doc;
+    try{ doc=JSON.parse(body); }
+    catch(e){ return '这段 UI 不是合法 JSON：'+((e&&e.message)||'解析失败'); }
+    // State is keyed by the conversation and the document, so re-opening a
+    // history turn brings back the slider the reader had moved, and two
+    // different answers never share a name.
+    var key='uir:'+(sessionId||sid||'')+':'+uiHash(body);
+    var saved={};
+    try{ saved=JSON.parse(localStorage.getItem(key)||'{}')||{}; }catch(e){ saved={}; }
+    var ctl=window.UIRender.mount(doc,box,saved);
+    if(ctl.error) return ctl.error;
+    ctl.onSet=function(state){
+      try{ localStorage.setItem(key,JSON.stringify(state)); }catch(e){}
+    };
+    box.addEventListener('uir-action',function(ev){
+      var d=(ev&&ev.detail)||{};
+      if(d.action) sendText(String(d.action));
+    });
+    box.addEventListener('uir-submit',function(ev){
+      var d=(ev&&ev.detail)||{};
+      var state={};
+      for(var k in ctl.state){
+        if(Object.prototype.hasOwnProperty.call(ctl.state,k)) state[k]=ctl.state[k];
+      }
+      sendText((d.action?String(d.action):'表单提交')+'：'+JSON.stringify(state));
+    });
+    return null;
+  }
+
+  function sendText(text){
+    if(busy||!text) return;
     var prompt=text;
     turns.push({role:'user',text:text});
     addTurn('user',text);
-    field.value=''; field.style.height='46px';
 
     var out=addTurn('bot','');
     var caret=el('span','caret');

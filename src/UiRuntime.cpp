@@ -92,6 +92,55 @@ function props(node){
   return (p&&typeof p==='object'&&!arr(p))?p:{};
 }
 
+// 4.4 bindings. A prop written as {"bind":"tab"} is a reference to state, not a
+// value: it is detected once (so the document keeps its own text) and resolved
+// on every paint (so a re-render shows the new value). Anything that is not
+// exactly that shape stays a plain value — a model that writes {"bnd":...} gets
+// the object rendered verbatim, which is visible, instead of a silent nothing.
+var BIND_NAME=/^[a-z][a-z0-9_]*$/;
+function bindName(v){
+  if(!v||typeof v!=='object'||arr(v))return null;
+  if(!Object.prototype.hasOwnProperty.call(v,'bind'))return null;
+  return (typeof v.bind==='string'&&BIND_NAME.test(v.bind))?v.bind:null;
+}
+
+function detectBinds(node){
+  var p=props(node),keys=Object.keys(p);
+  for(var i=0;i<keys.length;i++){
+    var name=bindName(p[keys[i]]);
+    if(!name)continue;
+    if(!node.__uirBind)node.__uirBind={};
+    node.__uirBind[keys[i]]=name;
+  }
+}
+
+// Writes state into the props of every bound node. A name the state does not
+// have resolves to null rather than to the literal string "${name}": null is
+// what "no value" looks like in every component here.
+function resolveBinds(node,ctx){
+  if(!node||typeof node!=='object'||arr(node))return;
+  if(node.__uirBind){
+    var p=props(node);
+    for(var k in node.__uirBind){
+      if(!Object.prototype.hasOwnProperty.call(node.__uirBind,k))continue;
+      var v=ctx.hasState?exprState(ctx.state,node.__uirBind[k]):undefined;
+      p[k]=(v===undefined?null:v);
+    }
+  }
+  var list=arr(node.children);
+  if(list)for(var i=0;i<list.length;i++)resolveBinds(list[i],ctx);
+}
+
+// What a component does when a bound control moves: the state is the truth, so
+// write it first and let the caller re-render; the event still fires for pages
+// that would rather listen than re-render.
+function writeBind(node,ctx,value){
+  var name=node.__uirBind&&node.__uirBind.value;
+  if(!name||!ctx||!ctx.set)return false;
+  ctx.set(name,value);
+  return true;
+}
+
 // A deliberately tiny markdown: paragraphs, lists, **bold**, `code`. The page
 // already has a fuller renderer for answers; this one only ever sees the inside
 // of a markdown component, where anything fancier would be a second dialect.
@@ -368,7 +417,7 @@ function options(p){
   });
 }
 
-function fieldIn(t,node,p,host){
+function fieldIn(t,node,p,ctx,host){
   var box=mk('div','uir-field');
   if(p.label)box.appendChild(put(mk('label'),p.label));
   var ctl;
@@ -381,12 +430,13 @@ function fieldIn(t,node,p,host){
   }
   if(p.placeholder)ctl.placeholder=p.placeholder;
   if(p.value!=null)ctl.value=say(p.value);
-  ctl.addEventListener('input',function(){signal(host,'uir-change',{id:node.id||'',value:ctl.value});});
+  ctl.addEventListener('input',function(){writeBind(node,ctx,ctl.value);signal(host,'uir-change',{id:node.id||'',value:ctl.value});});
+  markFocus(ctl,node,host);
   box.appendChild(ctl);
   return box;
 }
 
-function field(t,node,p,host){
+function field(t,node,p,ctx,host){
   if(t==='button'){
     var b=put(mk('button','uir-btn'),p.text==null?p.label:p.text);
     b.type='button';
@@ -403,7 +453,8 @@ function field(t,node,p,host){
     out.style.cssText='font-size:12px;color:var(--uir-dim)';
     function show(){out.textContent=r.value+(p.unit?' '+p.unit:'');}
     show();
-    r.addEventListener('input',function(){show();signal(host,'uir-change',{id:node.id||'',value:Number(r.value)});});
+    r.addEventListener('input',function(){show();writeBind(node,ctx,Number(r.value));signal(host,'uir-change',{id:node.id||'',value:Number(r.value)});});
+    markFocus(r,node,host);
     box.appendChild(r);box.appendChild(out);
     return box;
   }
@@ -415,7 +466,8 @@ function field(t,node,p,host){
       var opt=mk('option');opt.value=o.value;opt.textContent=o.label;sel.appendChild(opt);
     });
     if(p.value!=null)sel.value=say(p.value);
-    sel.addEventListener('change',function(){signal(host,'uir-change',{id:node.id||'',value:sel.value});});
+    sel.addEventListener('change',function(){writeBind(node,ctx,sel.value);signal(host,'uir-change',{id:node.id||'',value:sel.value});});
+    markFocus(sel,node,host);
     sbox.appendChild(sel);
     return sbox;
   }
@@ -427,7 +479,8 @@ function field(t,node,p,host){
     var cb=mk('input');
     cb.type='checkbox';
     if(p.value===true||p.value==='true')cb.checked=true;
-    cb.addEventListener('change',function(){signal(host,'uir-change',{id:node.id||'',value:cb.checked});});
+    cb.addEventListener('change',function(){writeBind(node,ctx,cb.checked);signal(host,'uir-change',{id:node.id||'',value:cb.checked});});
+    markFocus(cb,node,host);
     lab.appendChild(cb);
     lab.appendChild(put(mk('span'),p.label==null?p.text:p.label));
     return lab;
@@ -442,7 +495,7 @@ function field(t,node,p,host){
       var radio=mk('input');
       radio.type='radio';radio.name=name;radio.value=o.value;
       if(p.value!=null?say(p.value)===o.value:(i===0))radio.checked=true;
-      radio.addEventListener('change',function(){signal(host,'uir-change',{id:node.id||'',value:radio.value});});
+      radio.addEventListener('change',function(){writeBind(node,ctx,radio.value);signal(host,'uir-change',{id:node.id||'',value:radio.value});});
       line.appendChild(radio);
       line.appendChild(put(mk('span'),o.label));
       rbox.appendChild(line);
@@ -460,6 +513,7 @@ function field(t,node,p,host){
         var all=seg.querySelectorAll('button');
         for(var k=0;k<all.length;k++)all[k].setAttribute('aria-pressed','false');
         btn.setAttribute('aria-pressed','true');
+        writeBind(node,ctx,o.value);
         signal(host,'uir-change',{id:node.id||'',value:o.value});
       });
       seg.appendChild(btn);
@@ -472,11 +526,34 @@ function field(t,node,p,host){
     var d=mk('input','uir-in');
     d.type='date';
     if(p.value!=null)d.value=say(p.value);
-    d.addEventListener('change',function(){signal(host,'uir-change',{id:node.id||'',value:d.value});});
+    d.addEventListener('change',function(){writeBind(node,ctx,d.value);signal(host,'uir-change',{id:node.id||'',value:d.value});});
+    markFocus(d,node,host);
     dbox.appendChild(d);
     return dbox;
   }
-  return fieldIn(t,node,p,host);
+  return fieldIn(t,node,p,ctx,host);
+}
+
+// Re-rendering a panel throws away whatever had the caret. The page already
+// redraws for a state change, so a slider that loses focus mid-drag is not a
+// theoretical problem: the key is recorded on focus and restored after paint.
+function markFocus(el,node,host){
+  var k=node.id||('k'+(host.__uirSeq=(host.__uirSeq||0)+1));
+  el.__uirKey=k;
+  el.setAttribute('data-uir-key',k);
+  el.addEventListener('focus',function(){host.__uirFocusKey=k;});
+  return el;
+}
+
+function findByKey(root,key){
+  if(!root||!root.children)return null;
+  for(var i=0;i<root.children.length;i++){
+    var el=root.children[i];
+    if(el&&el.__uirKey===key)return el;
+    var hit=findByKey(el,key);
+    if(hit)return hit;
+  }
+  return null;
 }
 
 function container(t,node,p,ctx,depth,host){
@@ -610,7 +687,7 @@ function build(node,ctx,depth,host){
     if(t==='badge')return badge(p);
     return table(p);
   }
-  return field(t,node,p,host);
+  return field(t,node,p,ctx,host);
 }
 
 // Fills the title/time bookkeeping used by accordion and timeline without a
@@ -627,26 +704,92 @@ function annotate(node){
     try{node.__uirWhen=exprCompile(node.when);}
     catch(e){throw fail('when 表达式不合法：'+((e&&e.uir)||'看不懂'));}
   }
+  // Bindings are detected here, once: `resolveBinds` overwrites the prop with
+  // the current value on every paint, so re-detecting afterwards would only ever
+  // see a plain value and quietly drop the reference.
+  detectBinds(node);
   var list=arr(node.children);
   if(list)for(var i=0;i<list.length;i++)annotate(list[i]);
 }
 
-function render(doc,host,state){
-  styles();
+// One paint: a detached panel, or the reason there is none. Nothing is touched
+// on the page until the whole document has built, so a refusal leaves the code
+// block the page is already showing in place.
+function paint(doc,host,state,setState){
   var wrap=mk('div','uir');
   wrap.setAttribute('data-uir','1');
   try{
     if(!doc||typeof doc!=='object'||arr(doc))throw fail('文档不是对象');
     if(num(doc.v,0)!==1)throw fail('这张页面不认识 schema v'+say(doc.v));
     if(!doc.root)throw fail('文档缺少 root');
-    annotate(doc.root);
-    var built=build(doc.root,{nodes:0,state:state||{},hasState:state!==undefined},1,host);
+    // setState is how a control reaches the controller: the paint context is the
+    // only thing a component sees, so the writer has to travel in it.
+    var ctx={nodes:0,state:state||{},hasState:state!==undefined,set:setState};
+    resolveBinds(doc.root,ctx);
+    var built=build(doc.root,ctx,1,host);
     if(built)wrap.appendChild(built);
   }catch(e){
-    return (e&&e.uir)?e.uir:'渲染失败';
+    return {why:(e&&e.uir)?e.uir:'渲染失败'};
   }
-  host.appendChild(wrap);
-  return null;
+  return {wrap:wrap};
+}
+
+// The state-aware handle. `render` stays what it was — a one-shot that cannot
+// react — and mount is what 4.4 needs: a panel whose controls write into state,
+// whose `when` follows state, and which repaints from the document it was given
+// rather than from the DOM it produced.
+function mount(doc,host,state){
+  styles();
+  var ctl={doc:doc,state:state||{},hasState:state!==undefined,host:host,wrap:null,error:''};
+  ctl.get=function(name){return exprState(ctl.state,name);};
+  ctl.set=function(name,value){
+    if(typeof name!=='string'||!BIND_NAME.test(name))return ctl;
+    ctl.state[name]=value;
+    ctl.paint();
+    // The page owns persistence, not the runtime: this is the only hook it needs
+    // to save state after a control moves.
+    if(ctl.onSet)ctl.onSet(ctl.state,name,value);
+    return ctl;
+  };
+  ctl.unmount=function(){
+    if(ctl.wrap&&ctl.wrap.parentNode)ctl.wrap.parentNode.removeChild(ctl.wrap);
+    ctl.wrap=null;
+    return ctl;
+  };
+  ctl.paint=function(){
+    var focusKey=host.__uirFocusKey;
+    var out=paint(doc,host,ctl.hasState?ctl.state:undefined,function(name,value){ctl.set(name,value);});
+    if(out.why){
+      // A state value the document cannot survive (a when that now refers to a
+      // missing name, say) keeps the last good panel rather than blanking the
+      // page: the error is reported, the reader keeps something to look at.
+      ctl.error=out.why;
+      return ctl;
+    }
+    ctl.unmount();
+    ctl.error='';
+    ctl.wrap=out.wrap;
+    host.appendChild(ctl.wrap);
+    if(focusKey){
+      var back=findByKey(ctl.wrap,focusKey);
+      if(back&&back.focus)back.focus();
+    }
+    return ctl;
+  };
+  // Annotations (when compilation, binding detection) run once per mount: they
+  // are properties of the document, not of the state.
+  try{
+    if(doc&&typeof doc==='object'&&doc.root)annotate(doc.root);
+  }catch(e){
+    ctl.error=(e&&e.uir)?e.uir:'渲染失败';
+    return ctl;
+  }
+  return ctl.paint();
+}
+
+function render(doc,host,state){
+  var ctl=mount(doc,host,state);
+  return ctl.error||null;
 }
 
 function fromText(text,host,state){
@@ -656,7 +799,7 @@ function fromText(text,host,state){
   return render(doc,host,state);
 }
 
-window.UIRender={render:render,fromText:fromText,evalExpr:evalExpr,version:1,
+window.UIRender={render:render,fromText:fromText,mount:mount,evalExpr:evalExpr,version:1,
   caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH,expr:EXPR_MAX};}};
 })();
 )JS";

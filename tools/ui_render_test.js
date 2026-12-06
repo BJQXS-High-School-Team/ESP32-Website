@@ -338,5 +338,51 @@ UIRender.render(doc({ t: 'timeline', children: [
 check(tlWhen.querySelectorAll('time').length === 1, 'a hidden timeline entry adds no time');
 check(textOf(tlWhen).indexOf('09:00') >= 0, 'the visible entry keeps its time');
 
+// ---- bindings and the mount controller (4.4) ----------------------------
+// A prop written as {bind:'name'} is a reference into state: it is read on every
+// paint and written back when the control moves. mount() is the handle that
+// makes that observable — render() stays a one-shot.
+const mountHost = host();
+const ctl = UIRender.mount(doc({ t: 'column', children: [
+  { t: 'slider', id: 'vol', props: { label: '\u97f3\u91cf', value: { bind: 'volume' }, min: 0, max: 10 } },
+  { t: 'text', props: { text: '\u9ad8' }, when: 'state.volume == 10' },
+  { t: 'text', props: { text: '\u4f4e' }, when: 'state.volume < 5' }] }), mountHost, { volume: 3 });
+check(ctl.error === '', 'mount paints without an error');
+check(mountHost.querySelectorAll('input')[0].value === 3, 'a bound value comes from state');
+check(textOf(mountHost).indexOf('\u4f4e') >= 0, 'when follows state on the first paint');
+check(textOf(mountHost).indexOf('\u9ad8') < 0, 'the false branch stayed out');
+
+ctl.set('volume', 10);
+check(textOf(mountHost).indexOf('\u9ad8') >= 0, 'setting state repaints the panel');
+check(mountHost.querySelectorAll('input')[0].value === 10, 'the control shows the new value');
+
+// A control writing back: the state is the truth, so the handler must call set().
+let writes = 0;
+mountHost.addEventListener('uir-change', () => { writes++; });
+const slider = mountHost.querySelectorAll('input')[0];
+slider.value = 7;
+slider.dispatchEvent({ type: 'input' });
+check(ctl.get('volume') === 7, 'moving a bound control writes state');
+check(writes === 1, 'the change event still fires for a page that would rather listen');
+
+// set() refuses to invent state names: only the documented shape gets in.
+ctl.set('Bad Name', 1);
+check(ctl.get('Bad Name') === undefined, 'set() refuses a name the grammar cannot address');
+
+// Typing into a text field persists across a repaint caused by another control.
+const formHost = host();
+const formCtl = UIRender.mount(doc({ t: 'column', children: [
+  { t: 'input', id: 'note', props: { label: '\u5907\u6ce8', value: { bind: 'note' } } },
+  { t: 'text', props: { text: 'x' }, when: 'state.volume == 1' }] }), formHost, { note: '', volume: 0 });
+formCtl.set('volume', 1);
+check(formHost.querySelectorAll('input')[0].value === '', 'a repaint keeps the field it was given');
+
+// A document whose `when` cannot be compiled is refused at mount, and the page
+// keeps whatever it was already showing.
+const badMountHost = host();
+const badCtl = UIRender.mount(doc({ t: 'text', props: { text: 'A' }, when: 'state.a +' }), badMountHost, {});
+check(badCtl.error.indexOf('when') >= 0, 'a broken when is reported by mount');
+check(badMountHost.querySelectorAll('div').length === 0, 'a refused mount draws nothing');
+
 console.log((failures === 0 ? 'UI RENDER DOM OK ' : 'UI RENDER DOM FAILED ') + checks + ' checks');
 process.exit(failures === 0 ? 0 : 1);

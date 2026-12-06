@@ -3,6 +3,37 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 4.4（状态与事件：值从状态来，动作回 Agent）
+
+### 新增
+- props 里多了一种值：`{"bind":"名字"}`。服务端 `protocol/ui_core.c` 只认这一个键，多一个键、键名拼错、名字大写、名字里有空格都会被拒，
+  理由分别是 `props 里的对象只能是 {"bind":"状态名"}`、`bind 对象只能有一个键`、`bind 的状态名不合法（小写字母开头，只能有 a-z0-9_）`；
+  Markdown 回退印成 `value=(绑定 volume)` 而不是一段 JSON——回退是用户最后真会读到的东西。
+- `UiRuntime` 的 `mount(doc, box, state)` 返回一个 `ctl`：`get/set/paint/unmount`，外加页面可覆盖的 `ctl.onSet(state, name, value)`。
+  `window.UIRender` 现在是 `{render, fromText, mount, evalExpr, version, caps}`。
+- 两个聊天页各有一个 `mountUi(box, body)`：`localStorage` 键 `uir:<会话 id>:<文档 hash>`，`uir-action` 变成一条用户消息发出去，
+  `uir-submit` 变成 动作名 + 状态快照。
+
+### 变更
+- 交互组件在派发 `uir-change` 之前先写状态（`writeBind`），所以"控件动了"和"状态变了"不会是两件事。
+- 重绘保留焦点：`markFocus` 打上 `data-uir-key`，`ctl.paint()` 之后按 key 找回同一个输入框，正在打字的内容不会因为一次重绘被清掉。
+- 坏 `when` 不再画半张页面：`mount` 把原因放进 `ctl.error`，并且不替换上一次画好的面板。
+
+### 实测
+- 假 DOM：`UI RENDER DOM OK 192 checks`（180 → 192），含绑定取值、`when` 随状态变、`ctl.set` 重绘后控件显示新值、
+  拖动绑定控件写回 state 且事件只发一次、`ctl.set('Bad Name',1)` 被拒、重绘不丢无关输入框里的字、坏 `when` 只报错不画。
+- host 套件：`PASS ui_core (192 checks)`、`PASS harness_core (124 checks)`，全套 `ALL HOST TESTS PASSED (16 suite(s)`。
+- 真机（192.168.1.53，`tools/agent_run.py`）：文档里 `"value": {"bind": "level"}` 加两个 `when` 文本，
+  `ui_render` 答 `{"ok":true,"schema":1,"nodes":4,"depth":2,"bytes":327}`，第二步把同一份 JSON 放进 ```ui 代码块，12.8 s。
+- `/ui.js` 上板 33,676 B（`ETag "645b8d4a"`，`application/javascript`），`mount`/`resolveBinds`/`writeBind`/`onSet` 都在；
+  `/ai` 33,606 B、`/agent` 17,314 B 都引了 `mountUi`。
+- 尺寸：`esp32-s3-n16r8` Flash 2,126,069 B（50.7% of 4 MB），`esp32-s3-napt` SUCCESS。
+
+### 未验证
+- 没在真实浏览器里点过任何控件，只有假 DOM 与线上字节。
+- 状态只有浏览器一份（`localStorage`），换设备或清缓存就回到默认值，服务端没有副本。
+- 两个页面各自实现 `mountUi`，没有共享的页面级库。
+
 ## 未发布 — V2.0 Phase 4.3（受限表达式：自己解析、自己求值、不借道 eval）
 
 ### 新增

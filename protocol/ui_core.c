@@ -588,6 +588,38 @@ static bool validate_prop_value(cur_t* c, vctx_t* v) {
     }
     return true;
   }
+  // 4.4: a binding is the one object a prop may hold. Exactly {"bind":"name"},
+  // one key, and the name follows the same rule the expression language uses,
+  // because it addresses the same thing. Any other object is refused rather than
+  // rendered as [object Object] — a model that writes {"bnd":...} would
+  // otherwise get a panel with a mystery word in it and no error.
+  if (ch == '{') {
+    ++c->i;
+    skip_ws(c);
+    size_t koff = 0;
+    size_t klen = 0;
+    if (!read_string(c, &koff, &klen)) return fail(v, UI_ERR_SYNTAX, "绑定对象缺少键", NULL, 0);
+    ++v->strings;
+    if (!name_eq(c->s + koff, klen, "bind")) {
+      return fail(v, UI_ERR_PROP, "props 里的对象只能是 {\"bind\":\"状态名\"}", c->s + koff,
+                  klen > 24 ? 24 : klen);
+    }
+    skip_ws(c);
+    if (!eat(c, ':')) return fail(v, UI_ERR_SYNTAX, "绑定缺少冒号", NULL, 0);
+    skip_ws(c);
+    if (!at(c, '"')) return fail(v, UI_ERR_PROP, "bind 的值要写成字符串", NULL, 0);
+    size_t voff = 0;
+    size_t vlen = 0;
+    if (!read_string(c, &voff, &vlen)) return fail(v, UI_ERR_SYNTAX, "字符串没有闭合", NULL, 0);
+    ++v->strings;
+    if (!prop_name_ok(c->s + voff, vlen)) {
+      return fail(v, UI_ERR_PROP, "bind 的状态名不合法（小写字母开头，只能有 a-z0-9_）", c->s + voff,
+                  vlen > 24 ? 24 : vlen);
+    }
+    skip_ws(c);
+    if (!eat(c, '}')) return fail(v, UI_ERR_PROP, "bind 对象只能有一个键", NULL, 0);
+    return true;
+  }
   if (ch == '[') {
     ++c->i;
     skip_ws(c);
@@ -1019,6 +1051,26 @@ static void render_props_inline(cur_t* c, out_t* o) {
         break;
       }
       t.i = a.i;
+      skip_value(&t, 0);
+    } else if (at(&t, '{')) {
+      // The fallback is what the reader actually ends up reading, so a bound
+      // control has to say it follows state: {"bind":"tab"} as raw JSON reads
+      // as a component that failed, not as "this tracks the tab".
+      cur_t bind;
+      cur_init(&bind, t.s, t.len);
+      bind.i = t.i;
+      const char* name = NULL;
+      size_t name_len = 0;
+      put_str(o, "=");
+      if (find_string_prop(&bind, "bind", &name, &name_len)) {
+        put_str(o, "(绑定 ");
+        put_json_string(o, name, name_len);
+        put_str(o, ")");
+      } else {
+        const size_t start = t.i;
+        if (!skip_value(&t, 0)) break;
+        put_bytes(o, t.s + start, t.i - start);
+      }
       skip_value(&t, 0);
     } else {
       put_str(o, "=");

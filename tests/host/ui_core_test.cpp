@@ -206,6 +206,20 @@ void test_props() {
   checkReject("{\"v\":1,\"root\":{\"t\":\"card\",\"props\":{\"a\":[true]}}}", UI_ERR_PROP,
               "array of bools as prop");
 
+  // 4.4 bindings: {"bind":"name"} is the only object a prop may hold.
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bind\":\"level\"}}}}",
+              "a bound prop");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bind\":\"Level\"}}}}",
+              UI_ERR_PROP, "bound name with an uppercase letter");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bnd\":\"level\"}}}}",
+              UI_ERR_PROP, "misspelled bind key");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bind\":\"a\",\"x\":1}}}}",
+              UI_ERR_PROP, "bind with a second key");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bind\":1}}}}", UI_ERR_PROP,
+              "bind with a number");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"value\":{\"bind\":\"a b\"}}}}",
+              UI_ERR_PROP, "bind name with a space");
+
   // 17 properties: one past the cap.
   std::string many = "{\"v\":1,\"root\":{\"t\":\"card\",\"props\":{";
   for (int i = 0; i < 17; ++i) {
@@ -411,6 +425,12 @@ void test_markdown() {
            "中文\n\n", "\\u escapes decoded");
   checkStr(render("{\"v\":1,\"root\":{\"t\":\"text\",\"props\":{\"text\":\"\\ud83d\\ude00\"}}}"),
            "??\n\n", "a surrogate pair degrades to question marks");
+
+  // A bound control in the fallback says what it follows. Printing the raw JSON
+  // would read as a component that failed rather than as one tied to state.
+  checkStr(render("{\"v\":1,\"root\":{\"t\":\"slider\",\"props\":{\"label\":\"音量\","
+                  "\"value\":{\"bind\":\"volume\"}}}}"),
+           "- slider: label=音量 · value=(绑定 volume)\n", "binding reads as a reference");
 
   // Containers contribute children only, and unknown components keep their props
   // (a refused document is exactly the case the fallback exists for).
