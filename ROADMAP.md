@@ -154,7 +154,7 @@
 | 7.3 | 有界并发 | [ ] | `AI_MAX_RUNS` 仍然只是常量上限，没有排队位置与拒绝原因的可观测性 |
 | 7.4 | 长时间稳定性 | [ ] | 采样脚本 + 在最终固件上真跑，文档只写实际时长 |
 | 7.5 | 断电恢复 | [ ] | 写入过程中断电的一致性（`backup` 已按"索引最后写"设计，但没有实测） |
-| 7.6 | 安全检查 | [ ] | 出 `docs/SECURITY-AUDIT.md`，能修的当轮修 |
+| 7.6 | 安全检查 | ✅ | [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md)：按攻击者排序的清单（同 Wi-Fi 旁听、拿到板子、第三方页面、应用作者、中转机、上游 MITM）。**本轮修两条**：(1) 密码哈希从单轮 salted SHA-256 改成 **4096 轮拉伸**（`auth_hash_stretched` + `AUTH_HASH_ROUNDS`），老记录在登录成功那一刻就地升级——实测登录 325/387/342 ms、约 65 µs/轮，离线成本乘 4096；顺手抓到"升级会作废刚发的 token"（表现为第一次登录成功后一刷新就掉线），升级后重新签发。(2) 每个响应加 `X-Content-Type-Options: nosniff`，HTML 加 `X-Frame-Options: SAMEORIGIN`，但跳过自带 CSP sandbox 的 `/a/`、`/p/`（否则工作台预览 iframe 被自己挡住）。**接受并写清理由**：明文 HTTP 会话可被旁听、`setInsecure()`、flash 里的 API key、SameSite 代替 CSRF token（前提是写操作永远不是 GET）、`/api/appdata` 的 `Allow-Origin: *`、无匿名健康探针。**没做**：渗透测试、在线爆破速率量化、CSP 绕过研究（文档第 5 节明说） |
 | 7.7 | 完整文档 | [ ] | README + docs 索引 + 路由表 |
 
 ---

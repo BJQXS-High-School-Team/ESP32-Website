@@ -101,6 +101,15 @@ void sendResponseData(WiFiClient& client, int code, const char* reason, const ch
   // assets) says so in extraHeader; everything else stays uncacheable.
   const bool ownCache = extraHeader != nullptr && strstr(extraHeader, "Cache-Control") != nullptr;
   if (!ownCache) client.print("Cache-Control: no-store\r\n");
+  // 浏览器猜类型是有代价的：一个被当成 HTML 解析的文本文件就是一段 XSS。
+  // 我们每个响应都显式写了 Content-Type，所以直接禁止嗅探。
+  client.print("X-Content-Type-Options: nosniff\r\n");
+  // 门户页面不允许被别的站点框起来（点劫持）。/a/ 与 /p/ 由应用沙箱的 CSP
+  // 自己管 framing，这里不管，否则工作台里的预览 iframe 会被自己挡住。
+  if (strstr(contentType, "text/html") != nullptr && strncmp(contentType, "text/html", 9) == 0 &&
+      extraHeader != nullptr && strstr(extraHeader, "Content-Security-Policy") == nullptr) {
+    client.print("X-Frame-Options: SAMEORIGIN\r\n");
+  }
   if (gKeepAlive) {
     client.print("Connection: keep-alive\r\n");
     client.print("Keep-Alive: timeout=5\r\n");

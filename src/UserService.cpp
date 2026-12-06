@@ -289,6 +289,22 @@ bool login(const String& name, const String& pass, String* token, char* why, siz
     logLine("login refused for '%s' (%s)", name.c_str(), auth_status_name(st));
     return false;
   }
+  // 这一份明文刚刚被验证过，正好是把它换成拉伸哈希的唯一时机：
+  // 老记录（单轮 SHA-256）在没有任何人重新设密码的情况下自动升级。
+  if (auth_hash_is_legacy(&gAuth, name.c_str(), pass.c_str())) {
+    char fresh[AUTH_SALT_HEX + 1];
+    randomHex(fresh, AUTH_SALT_HEX / 2);
+    if (auth_set_password(&gAuth, name.c_str(), fresh, pass.c_str(), nowMs()) == AUTH_OK) {
+      saveLocked();
+      // 换密码会作废该账号的所有会话——包括上一行刚发出去的这个。所以重新发一次：
+      // 升级不该让用户看到"第一次登录成功、一刷新就掉线"。
+      if (auth_login(&gAuth, name.c_str(), pass.c_str(), raw, sizeof(raw), nowMs(), issued) == AUTH_OK) {
+        logLine("upgraded '%s' to the stretched password hash", name.c_str());
+      } else {
+        logLine("upgraded the hash for '%s' but could not re-issue its token", name.c_str());
+      }
+    }
+  }
   if (token != nullptr) *token = String(issued);
   logLine("'%s' signed in", name.c_str());
   return true;

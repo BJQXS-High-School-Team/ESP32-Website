@@ -134,6 +134,18 @@ static void to_hex(const uint8_t* in, size_t len, char* out) {
   out[len * 2] = '\0';
 }
 
+void auth_hash_stretched(const char* salt, const char* plain, uint32_t rounds,
+                         char out[AUTH_HASH_HEX + 1]) {
+  if (out == NULL) return;
+  auth_hash(salt, plain, out);
+  if (rounds <= 1) return;
+  char next[AUTH_HASH_HEX + 1];
+  for (uint32_t i = 1; i < rounds; ++i) {
+    auth_hash(salt, out, next);
+    memcpy(out, next, AUTH_HASH_HEX + 1);
+  }
+}
+
 void auth_hash(const char* salt, const char* plain, char out[AUTH_HASH_HEX + 1]) {
   sha256_t s;
   uint8_t digest[32];
@@ -283,7 +295,8 @@ auth_status_t auth_set_password(auth_t* a, const char* name, const char* salt,
   if (index < 0) return AUTH_ERR_NO_USER;
   auth_user_t* u = &a->users[index];
   char hash[AUTH_HASH_HEX + 1];
-  auth_hash(salt, plain, hash);
+  // 新密码一律用拉伸版：老记录在下次登录成功时就地升级。
+  auth_hash_stretched(salt, plain, AUTH_HASH_ROUNDS, hash);
   memcpy(u->salt, salt, AUTH_SALT_HEX + 1);
   memcpy(u->hash, hash, AUTH_HASH_HEX + 1);
   u->failures = 0;
@@ -336,8 +349,14 @@ auth_status_t auth_login(auth_t* a, const char* name, const char* plain,
     return AUTH_ERR_LOCKED;
   }
   char hash[AUTH_HASH_HEX + 1];
-  auth_hash(u->salt, plain, hash);
-  if (!equal_ct(hash, u->hash, AUTH_HASH_HEX)) {
+  auth_hash_stretched(u->salt, plain, AUTH_HASH_ROUNDS, hash);
+  int good = equal_ct(hash, u->hash, AUTH_HASH_HEX);
+  if (!good) {
+    // 老记录（单轮）还要能登进来：升级不能把用户锁在门外。
+    auth_hash(u->salt, plain, hash);
+    good = equal_ct(hash, u->hash, AUTH_HASH_HEX);
+  }
+  if (!good) {
     u->failures++;
     a->failures++;
     if (u->failures >= AUTH_MAX_FAILURES) {
@@ -610,4 +629,14 @@ const char* auth_status_name(auth_status_t status) {
     case AUTH_ERR_BUSY: return "busy";
     default: return "?";
   }
+}
+
+int auth_hash_is_legacy(const auth_t* a, const char* name, const char* plain) {
+  if (a == NULL || name == NULL || plain == NULL) return 0;
+  const int index = auth_find_user(a, name);
+  if (index < 0) return 0;
+  const auth_user_t* u = &a->users[index];
+  char legacy[AUTH_HASH_HEX + 1];
+  auth_hash(u->salt, plain, legacy);
+  return equal_ct(legacy, u->hash, AUTH_HASH_HEX) != 0;
 }

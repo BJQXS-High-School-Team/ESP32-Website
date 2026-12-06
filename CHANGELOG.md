@@ -36,6 +36,44 @@
 - ❌ 离线表现只验过"服务在",没验过"服务挂着"（服务器停掉之后板子应当继续当本地设备用）。
 - ❌ 版本历史（云端留 8 条）板子侧没有入口，`/api/v1/versions` 还没被封到板上路由。
 
+## 未发布 — V2.0 Phase 7.6（安全：把"拆走 flash 能猜出什么"变少）
+
+`docs/SECURITY-AUDIT.md` 是这次的主交付：按攻击者排序（同 Wi-Fi 的人、拿到板子的人、
+第三方页面、应用作者、中转机、上游中间人），逐条写现状、代价和为什么这么选。
+
+**修了什么**
+- 密码哈希：`protocol/auth_core.c` 原来是一次 `SHA-256(salt || password)` —— 板子被
+  拿走、`read_flash` 读出 `/cfg/users`，16 条记录就是 16 个能直接喂显卡的哈希，
+  8 位密码是"几小时"的量级。新增 `auth_hash_stretched(salt, plain, rounds, out)`
+  （`digest = H(salt || digest)`，`AUTH_HASH_ROUNDS = 4096`），`auth_set_password()`
+  一律写拉伸版；老记录靠"先试拉伸、再试单轮"兼容，并在登录成功那一刻自动升级
+  （`auth_hash_is_legacy()`）。
+- 响应头：每个响应 `X-Content-Type-Options: nosniff`；HTML 再发
+  `X-Frame-Options: SAMEORIGIN`，但跳过带 `Content-Security-Policy: sandbox` 的
+  `/a/`、`/p/`——否则工作台的预览 iframe 会被自己的站点挡住。
+
+**修的时候踩出的坑**：`auth_set_password()` 会作废该账号的所有会话（改密码就该踢掉别人），
+于是"登录成功 → 升级 → 刚发的 token 立刻失效"，表现是第一次登录成功后一刷新就掉线。
+升级完重新签发一次 token，并把这条写进注释。
+
+**实测**（`tools/security_probe.py`，新工具）：登录 325 / 387 / 342 ms（含 HTTP 往返与首屏），
+哈希本身约 250–300 ms、约 65 µs/轮；`/` 的响应头里 `nosniff` 与 `SAMEORIGIN` 都在；
+升级日志行 `upgraded 'admin' to the stretched password hash` 出现过一次，之后不再出现
+（记录已经是拉伸版）。`PASS auth_core (174 checks)`（新增 12 项：单轮等于 rounds=1、
+两轮不同、确定性、盐仍然有效、老记录能登录、升级后同一密码仍可用、非 legacy 判定）。
+
+**接受并写清理由的**（不是修不动，是代价更大）
+- ❌ 板子只讲 HTTP，所以 cookie 没有 `Secure`；同 Wi-Fi 能旁听会话令牌。
+  要修先得让板子有 HTTPS（本地证书 + 可信 CA 导入），那是功能不是补丁。
+- ❌ `setInsecure()`：没有可靠时钟、没有 CA 根证书包（约 200 KB flash）、没有更新通道。
+- ❌ API key 明文在 flash：加密它也只是换个说法。
+- ❌ 没有 CSRF token：靠 `SameSite=Lax` + "写操作永远不是 GET"（这一条没有机器检查，
+  下次加路由要自己记得）。
+- ❌ `/api/appdata` 的 `Access-Control-Allow-Origin: *`：沙箱页面 origin 是 `null`。
+- ❌ 没有匿名健康探针（匿名 `/api/status` 是 401，`tools/regress.py` 把它当契约测）。
+
+**没做**：渗透测试、在线爆破速率量化、CSP 绕过研究——文档第 5 节逐条写明。
+
 ## 未发布 — V2.0 Phase 7.1（内存：15 KB 藏在两个函数的 static 里）
 
 先量再改。`/api/status` 的 `heap.min` 是开机以来的最小值，所以只能"复位 → 逐个施加操作"

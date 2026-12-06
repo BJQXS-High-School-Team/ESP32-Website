@@ -86,6 +86,42 @@ static void test_sha256_vectors() {
   check(std::strcmp(a, b) != 0, "salt changes the digest");
 }
 
+static void test_hash_stretching() {
+  char once[AUTH_HASH_HEX + 1];
+  char onceAgain[AUTH_HASH_HEX + 1];
+  char twice[AUTH_HASH_HEX + 1];
+  auth_hash("0011223344556677", "hunter2", once);
+  auth_hash_stretched("0011223344556677", "hunter2", 1, onceAgain);
+  check(std::strcmp(once, onceAgain) == 0, "one round is the plain hash");
+  auth_hash_stretched("0011223344556677", "hunter2", 2, twice);
+  check(std::strcmp(once, twice) != 0, "two rounds differ from one");
+  char again[AUTH_HASH_HEX + 1];
+  auth_hash_stretched("0011223344556677", "hunter2", 2, again);
+  check(std::strcmp(twice, again) == 0, "stretching is deterministic");
+  char otherSalt[AUTH_HASH_HEX + 1];
+  auth_hash_stretched("7766554433221100", "hunter2", 2, otherSalt);
+  check(std::strcmp(twice, otherSalt) != 0, "salt still matters after stretching");
+
+  // 老记录（单轮哈希）必须还能登进来，并且能被认出来以便就地升级。
+  auth_t a;
+  auth_init(&a);
+  char legacy[AUTH_HASH_HEX + 1];
+  auth_hash("0011223344556677", "oldpass", legacy);
+  checkInt(auth_add_user(&a, "old", "0011223344556677", legacy, AUTH_ROLE_ADMIN, 0), AUTH_OK,
+           "add a legacy record");
+  check(auth_hash_is_legacy(&a, "old", "oldpass") != 0, "a single-round record is legacy");
+  check(auth_hash_is_legacy(&a, "old", "wrong") == 0, "wrong password is not legacy");
+  check(auth_hash_is_legacy(&a, "missing", "oldpass") == 0, "missing user is not legacy");
+  const uint8_t raw[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+  char token[AUTH_TOKEN_HEX + 1];
+  checkInt(auth_login(&a, "old", "oldpass", raw, sizeof(raw), 10, token), AUTH_OK,
+           "a legacy hash still logs in");
+  checkInt(auth_set_password(&a, "old", "8899aabbccddeeff", "oldpass", 20), AUTH_OK, "upgrade");
+  check(auth_hash_is_legacy(&a, "old", "oldpass") == 0, "upgraded record is not legacy");
+  checkInt(auth_login(&a, "old", "oldpass", raw, sizeof(raw), 30, token), AUTH_OK,
+           "the same password still works after the upgrade");
+}
+
 static void test_token_from_bytes() {
   char tok[AUTH_TOKEN_HEX + 1];
   uint8_t raw[16];
@@ -441,6 +477,7 @@ int main() {
   // Unbuffered: a crashed test must still say which check it reached.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   test_sha256_vectors();
+  test_hash_stretching();
   test_token_from_bytes();
   test_users();
   test_login_and_check();

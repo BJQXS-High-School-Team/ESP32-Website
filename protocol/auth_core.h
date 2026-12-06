@@ -27,6 +27,12 @@ extern "C" {
 #define AUTH_NAME_MAX 24
 #define AUTH_SALT_HEX 16      // 8 random bytes, hex
 #define AUTH_HASH_HEX 64      // SHA-256, hex
+
+// 单轮 salted SHA-256 在 2009 年是够的，在 2026 年不是：一块板子被人拿走，
+// flash 里那 16 个用户记录就是 16 个可以直接跑字典的哈希。拉伸（PBKDF2 的
+// 简化形态：digest = H(salt || digest)，重复 N 次）把离线猜测的成本乘上 N，
+// 而登录只发生一次，人感觉不到。N 是在板上量过之后定的（见 docs/SECURITY-AUDIT.md）。
+#define AUTH_HASH_ROUNDS 4096
 #define AUTH_TOKEN_HEX 32     // 16 random bytes, hex
 #define AUTH_MAX_SESSIONS 6
 #define AUTH_AUDIT_EVENTS 24
@@ -239,6 +245,12 @@ const char* auth_status_name(auth_status_t status);
 // the device and the host test agree byte for byte; the host test pins it
 // against the published FIPS vectors instead of against itself.
 void auth_hash(const char* salt, const char* plain, char out[AUTH_HASH_HEX + 1]);
+// 拉伸版哈希。rounds <= 1 时就等于 auth_hash()，所以测试可以拿它和单轮结果对照。
+void auth_hash_stretched(const char* salt, const char* plain, uint32_t rounds,
+                         char out[AUTH_HASH_HEX + 1]);
+// 这条记录还是老的单轮哈希吗？（登录成功之后用它决定要不要就地升级）
+// 名字不存在、或者已经升级过，都返回 false。
+int auth_hash_is_legacy(const auth_t* a, const char* name, const char* plain);
 
 // Hex-encodes `raw` into AUTH_TOKEN_HEX+1 bytes. Returns AUTH_ERR_INVALID when
 // the input is shorter than AUTH_TOKEN_HEX/2.
