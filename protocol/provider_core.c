@@ -302,3 +302,76 @@ size_t provider_endpoint(const char* base, char* out, size_t cap) {
   out[need] = '\0';
   return need;
 }
+
+bool provider_parse_url(const char* url, provider_endpoint_t* out) {
+  if (url == NULL || out == NULL) return false;
+  if (!provider_base_url_ok(url)) return false;
+
+  memset(out, 0, sizeof(*out));
+
+  const char* rest = NULL;
+  if (strncmp(url, "https://", 8) == 0) {
+    out->tls = true;
+    rest = url + 8;
+  } else if (strncmp(url, "http://", 7) == 0) {
+    out->tls = false;
+    rest = url + 7;
+  } else {
+    return false;
+  }
+
+  // The authority ends at the first '/' or at the end of the string.
+  size_t auth_len = 0;
+  while (rest[auth_len] != '\0' && rest[auth_len] != '/') ++auth_len;
+  if (auth_len == 0) return false;
+
+  // Refuse userinfo. A base URL that can carry a credential is a base URL that
+  // can end up in a log line or a /api/status response with one in it.
+  for (size_t i = 0; i < auth_len; ++i) {
+    if (rest[i] == '@') return false;
+  }
+  // Bracketed IPv6 literals are not something a user pastes into this field, and
+  // accepting them here would mean the host compare below has to understand them.
+  if (rest[0] == '[') return false;
+
+  size_t host_len = auth_len;
+  const char* port_at = NULL;
+  for (size_t i = 0; i < auth_len; ++i) {
+    if (rest[i] == ':') {
+      port_at = rest + i;
+      host_len = i;
+      break;
+    }
+  }
+  if (host_len == 0 || host_len >= PROV_HOST_MAX) return false;
+
+  if (port_at != NULL) {
+    const size_t port_len = auth_len - host_len - 1u;
+    if (port_len == 0 || port_len > 5) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < port_len; ++i) {
+      if (port_at[1 + i] < '0' || port_at[1 + i] > '9') return false;
+      value = value * 10u + (uint32_t)(port_at[1 + i] - '0');
+    }
+    if (value == 0 || value > 65535u) return false;
+    out->port = (uint16_t)value;
+    out->has_explicit_port = true;
+  } else {
+    out->port = out->tls ? 443u : 80u;
+    out->has_explicit_port = false;
+  }
+
+  memcpy(out->host, rest, host_len);
+  out->host[host_len] = '\0';
+
+  const char* path = rest + auth_len;
+  if (*path == '\0') {
+    out->path[0] = '/';
+    out->path[1] = '\0';
+    return true;
+  }
+  const size_t path_len = strlen(path);
+  if (path_len + 1u > PROV_PATH_MAX) return false;
+  memcpy(out->path, path, path_len + 1u);
+  return true;
+}

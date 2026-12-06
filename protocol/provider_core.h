@@ -134,6 +134,27 @@ bool provider_base_url_ok(const char* base);
 // written length, or 0 when the result would not fit or the base is invalid.
 size_t provider_endpoint(const char* base, char* out, size_t cap);
 
+// A base URL is not usable until it is split again: the client connects with a
+// host and a port and sends a path, not a string. Splitting it here rather than
+// in the adapter is what lets the setup page validate a URL before it is stored,
+// so a typo is refused at the form instead of arriving later as a socket error.
+#define PROV_HOST_MAX 64u
+#define PROV_PATH_MAX 128u
+
+typedef struct {
+  char host[PROV_HOST_MAX];
+  char path[PROV_PATH_MAX];
+  uint16_t port;   // 80 / 443 when the URL does not say
+  bool tls;        // https
+  bool has_explicit_port;
+} provider_endpoint_t;
+
+// Splits an absolute URL. The path is everything after the host, always starting
+// with '/'; a URL with no path gets "/". A URL carrying userinfo ("user:pass@")
+// is refused: credentials belong in the key field, and a base URL that can hide
+// one is a way to leak one into a log.
+bool provider_parse_url(const char* url, provider_endpoint_t* out);
+
 #ifdef __cplusplus
 }
 #endif

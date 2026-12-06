@@ -312,6 +312,53 @@ static void test_endpoint() {
   CHECK_U32(provider_endpoint("https://h", out, need), 0u, "one byte short");
 }
 
+static void test_parse_url() {
+  provider_endpoint_t ep;
+
+  CHECK(provider_parse_url("https://api.deepseek.com", &ep));
+  CHECK(std::string(ep.host) == "api.deepseek.com");
+  CHECK(std::string(ep.path) == "/");
+  CHECK_U32(ep.port, 443u, "https default port");
+  CHECK(ep.tls);
+  CHECK(!ep.has_explicit_port);
+
+  CHECK(provider_parse_url("http://192.168.1.53:8080/v1", &ep));
+  CHECK(std::string(ep.host) == "192.168.1.53");
+  CHECK(std::string(ep.path) == "/v1");
+  CHECK_U32(ep.port, 8080u, "explicit port");
+  CHECK(!ep.tls);
+  CHECK(ep.has_explicit_port);
+
+  CHECK(provider_parse_url("https://gw.local:8443/v1/chat/completions", &ep));
+  CHECK_U32(ep.port, 8443u, "explicit tls port");
+  CHECK(std::string(ep.path) == "/v1/chat/completions");
+
+  // Trailing slash is a path, not an empty one.
+  CHECK(provider_parse_url("https://h/", &ep));
+  CHECK(std::string(ep.path) == "/");
+
+  // Refusals: a base URL must not be able to carry a credential, and the host
+  // and path have to fit the fixed buffers the adapter keeps.
+  CHECK(!provider_parse_url("https://user:pass@h/v1", &ep));
+  CHECK(!provider_parse_url("ftp://h/v1", &ep));
+  CHECK(!provider_parse_url("https://", &ep));
+  CHECK(!provider_parse_url("https://h:0/v1", &ep));
+  CHECK(!provider_parse_url("https://h:70000/v1", &ep));
+  CHECK(!provider_parse_url("https://h:/v1", &ep));
+  CHECK(!provider_parse_url("https://[::1]/v1", &ep));
+  CHECK(!provider_parse_url(nullptr, &ep));
+  CHECK(!provider_parse_url("https://h", nullptr));
+
+  // A 64-byte host is the last that fits; 65 is refused rather than truncated.
+  char big[128];
+  std::snprintf(big, sizeof(big), "https://%s", std::string(PROV_HOST_MAX - 1, 'a').c_str());
+  CHECK(provider_parse_url(big, &ep));
+  CHECK_U32(std::strlen(ep.host), PROV_HOST_MAX - 1, "longest usable host");
+
+  std::snprintf(big, sizeof(big), "https://%s", std::string(PROV_HOST_MAX, 'a').c_str());
+  CHECK(!provider_parse_url(big, &ep));
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 
@@ -327,6 +374,7 @@ int main() {
   test_models();
   test_base_url();
   test_endpoint();
+  test_parse_url();
 
   if (gFails == 0) {
     std::printf("PASS provider_core (%d checks)\n", gChecks);
