@@ -198,6 +198,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
     <tr><td>文件系统</td><td id="tFs">-</td></tr>
+    <tr><td>页面延迟 p50 / p95</td><td id="tHttp">-</td></tr>
 @@C5_ROWS@@
   </table>
 </div>
@@ -326,6 +327,16 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
       $('tFs').textContent = '挂载失败';
     } else {
       $('tFs').textContent = fmtBytes(fs.free) + ' 可用 / ' + fmtBytes(fs.total);
+    }
+    // Keep-alive is what makes this number readable: with a socket per request
+    // the p95 is dominated by the handshake, and `reused` is the count that
+    // shows whether that is still happening.
+    var ht = status.http || {};
+    if (!ht.requests) {
+      $('tHttp').textContent = '还没有请求';
+    } else {
+      $('tHttp').textContent = (ht.p50 || 0) + ' / ' + (ht.p95 || 0) + ' ms · ' +
+        (ht.requests || 0) + ' 次 · ' + (ht.conns || 0) + ' 连接';
     }
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';

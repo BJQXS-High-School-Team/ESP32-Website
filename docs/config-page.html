@@ -189,6 +189,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <tr><td>空闲堆 / 最低堆</td><td id="tHeap">-</td></tr>
     <tr><td>捕获 DNS / TLS / HTTP</td><td id="tCap">-</td></tr>
     <tr><td>文件系统</td><td id="tFs">-</td></tr>
+    <tr><td>页面延迟 p50 / p95</td><td id="tHttp">-</td></tr>
 
     <tr><td>协处理器版本</td><td id="c5Peer">-</td></tr>
     <tr><td>S3 ↔ C5 收发</td><td id="c5Frames">-</td></tr>
@@ -204,7 +205,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
 <div id="toast"></div>
 
 <script>
-var FIXTURE_STATUS = "{\n  \"firmware\": \"IFLYTEK TRACE 1.0\",\n  \"uptime\": 754,\n  \"ap\": {\"ssid\": \"IFLYTEK-DEMO\", \"ip\": \"192.168.4.1\", \"clients\": 2},\n  \"sta\": {\"state\": \"connected\", \"connected\": true, \"ssid\": \"HOME-WIFI-2G\",\n          \"ip\": \"192.168.1.42\", \"rssi\": -57, \"saved\": \"HOME-WIFI-2G\"},\n  \"heap\": {\"free\": 214328, \"min\": 198640},\n  \"captures\": {\"dns\": 42, \"tls\": 18, \"http\": 9, \"dot\": 0, \"bytes\": 18422},\n  \"ai\": {\"model\": \"deepseek/deepseek-v4.1-flash\", \"key\": \"****aB3d\", \"ready\": true},\n  \"c5link\": {\"started\": true, \"state\": \"ready\", \"ready\": true, \"degraded\": false,\n             \"resets\": 1, \"rtt_us\": 4200, \"peer_version\": 1, \"version_ok\": true,\n             \"tx_frames\": 1841, \"rx_frames\": 2093, \"tx_bytes\": 264118,\n             \"rx_bytes\": 903842, \"tx_dropped\": 2, \"rx_dropped\": 0,\n             \"crc_errors\": 0, \"downlink_dropped\": 3},\n  \"storage\": {\"available\": true, \"mounted\": true,\n              \"total\": 7340032, \"used\": 118784, \"free\": 7221248}\n}";
+var FIXTURE_STATUS = "{\n  \"firmware\": \"IFLYTEK TRACE 1.0\",\n  \"uptime\": 754,\n  \"ap\": {\"ssid\": \"IFLYTEK-DEMO\", \"ip\": \"192.168.4.1\", \"clients\": 2},\n  \"sta\": {\"state\": \"connected\", \"connected\": true, \"ssid\": \"HOME-WIFI-2G\",\n          \"ip\": \"192.168.1.42\", \"rssi\": -57, \"saved\": \"HOME-WIFI-2G\"},\n  \"heap\": {\"free\": 214328, \"min\": 198640},\n  \"captures\": {\"dns\": 42, \"tls\": 18, \"http\": 9, \"dot\": 0, \"bytes\": 18422},\n  \"ai\": {\"model\": \"deepseek/deepseek-v4.1-flash\", \"key\": \"****aB3d\", \"ready\": true},\n  \"c5link\": {\"started\": true, \"state\": \"ready\", \"ready\": true, \"degraded\": false,\n             \"resets\": 1, \"rtt_us\": 4200, \"peer_version\": 1, \"version_ok\": true,\n             \"tx_frames\": 1841, \"rx_frames\": 2093, \"tx_bytes\": 264118,\n             \"rx_bytes\": 903842, \"tx_dropped\": 2, \"rx_dropped\": 0,\n             \"crc_errors\": 0, \"downlink_dropped\": 3},\n  \"storage\": {\"available\": true, \"mounted\": true,\n              \"total\": 7340032, \"used\": 118784, \"free\": 7221248},\n  \"http\": {\"conns\": 18, \"requests\": 64, \"reused\": 46, \"errors\": 0, \"window\": 64,\n           \"p50\": 12, \"p95\": 41, \"max\": 903}\n}";
 var FIXTURE_SCAN = "[\n  {\"ssid\": \"HOME-WIFI-2G\", \"rssi\": -57, \"secure\": true},\n  {\"ssid\": \"ChinaNet-Home\", \"rssi\": -68, \"secure\": true},\n  {\"ssid\": \"IFLYTEK-DEMO-lab\", \"rssi\": -74, \"secure\": true},\n  {\"ssid\": \"Free-Guest\", \"rssi\": -83, \"secure\": false}\n]";
 window.fetch = function (url) {
   var body = String(url).indexOf('/api/scan') >= 0 ? FIXTURE_SCAN : FIXTURE_STATUS;
@@ -331,6 +332,16 @@ window.fetch = function (url) {
       $('tFs').textContent = '挂载失败';
     } else {
       $('tFs').textContent = fmtBytes(fs.free) + ' 可用 / ' + fmtBytes(fs.total);
+    }
+    // Keep-alive is what makes this number readable: with a socket per request
+    // the p95 is dominated by the handshake, and `reused` is the count that
+    // shows whether that is still happening.
+    var ht = status.http || {};
+    if (!ht.requests) {
+      $('tHttp').textContent = '还没有请求';
+    } else {
+      $('tHttp').textContent = (ht.p50 || 0) + ' / ' + (ht.p95 || 0) + ' ms · ' +
+        (ht.requests || 0) + ' 次 · ' + (ht.conns || 0) + ' 连接';
     }
     var ai = status.ai || {};
     $('keyState').textContent = ai.ready ? ((ai.key || '已设置') + ' · ' + ({nvs:'NVS（这里填的）',secrets:'编译期 Secrets.h',config:'编译期 Config.h'}[ai.source] || ai.source || '已编译')) : '未设置';

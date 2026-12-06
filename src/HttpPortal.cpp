@@ -66,8 +66,30 @@ bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
   return PortalPages::isIflytekHost(h);
 }
 
+// Whether the reply being written should keep the socket open. A file-static
+// rather than a parameter because it is consulted ~60 call sites deep inside
+// handlers that have no business knowing about the connection's lifecycle: the
+// decision is made once per request, in serveOne(), before any handler runs.
+bool gKeepAlive = false;
+// Set by sendResponseData when the status code is 5xx, so the loop can count
+// failures without every handler reporting them.
+bool gError = false;
+
+// A keep-alive connection that goes quiet is closed rather than parked. The
+// portal is served by one task, so holding a socket while other clients queue
+// would trade a TCP handshake for a latency spike.
+constexpr uint32_t kKeepAliveIdleMs = 200;
+// The first request on a fresh socket waits longer: the browser has opened the
+// connection and is still composing the request, and dropping it there costs a
+// retry. Only the reuse wait is short.
+constexpr uint32_t kFirstRequestIdleMs = 1200;
+// Browsers open six connections to a host. Anything past this is a client that
+// stopped talking, and recycling the socket is cheaper than trusting it.
+constexpr uint16_t kMaxRequestsPerConn = 16;
+
 void sendResponseData(WiFiClient& client, int code, const char* reason, const char* contentType,
                       const char* data, size_t total, const char* extraHeader = nullptr) {
+  if (code >= 500) gError = true;
   client.printf("HTTP/1.1 %d %s\r\n", code, reason);
   client.print("Server: esp32-trace\r\n");
   client.printf("Content-Type: %s\r\n", contentType);
@@ -76,7 +98,12 @@ void sendResponseData(WiFiClient& client, int code, const char* reason, const ch
   // assets) says so in extraHeader; everything else stays uncacheable.
   const bool ownCache = extraHeader != nullptr && strstr(extraHeader, "Cache-Control") != nullptr;
   if (!ownCache) client.print("Cache-Control: no-store\r\n");
-  client.print("Connection: close\r\n");
+  if (gKeepAlive) {
+    client.print("Connection: keep-alive\r\n");
+    client.print("Keep-Alive: timeout=5\r\n");
+  } else {
+    client.print("Connection: close\r\n");
+  }
   if (extraHeader != nullptr && extraHeader[0] != '\0') client.print(extraHeader);
   client.print("\r\n");
 
@@ -95,6 +122,10 @@ void sendResponseData(WiFiClient& client, int code, const char* reason, const ch
     sent += written;
   }
   client.flush();
+  // A truncated body desynchronises the next request on the same socket, so a
+  // short write has to end the connection even if the header promised
+  // otherwise. Closing early is always legal; a stale Content-Length is not.
+  if (sent < total) gKeepAlive = false;
 }
 
 void sendResponse(WiFiClient& client, int code, const char* reason, const char* contentType,
@@ -400,17 +431,61 @@ void HttpPortal::poll() {
   serve(client);
 }
 
+void HttpPortal::stats(http_stats_t* out) const {
+  if (out == nullptr) return;
+  *out = stats_;
+}
+
+HttpPortal* HttpPortal::active_ = nullptr;
+
+HttpPortal* HttpPortal::active() { return active_; }
+
 void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloadLen) {
   client.setTimeout(1500);
+  // Registered here rather than in begin() so the counter is reported by
+  // whoever actually served a request, including the cleartext-on-:443 path.
+  active_ = this;
+  ++stats_.conns;
+
+  const uint8_t* carry = preload;
+  size_t carryLen = preloadLen;
+  bool reused = false;
+
+  for (uint16_t served = 0; served < kMaxRequestsPerConn; ++served) {
+    const uint32_t started = millis();
+    gError = false;
+    gKeepAlive = false;
+
+    const bool first = (served == 0);
+    serveOne(client, carry, carryLen, first ? kFirstRequestIdleMs : kKeepAliveIdleMs);
+    carry = nullptr;
+    carryLen = 0;
+
+    // Nothing was answered (the client went away, or a kept-alive socket stayed
+    // quiet past the idle window): the connection has no more use.
+    if (!answered_) break;
+
+    http_stats_record(&stats_, static_cast<uint32_t>(millis() - started), gError, reused);
+    if (!keepAlive_ || !client.connected()) break;
+    reused = true;
+  }
+  client.stop();
+}
+
+bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t preloadLen,
+                          uint32_t idleMs) {
+  keepAlive_ = false;
+  answered_ = false;
 
   // A path-style proxy target carries a whole URL after the leading slash, so
   // the request line needs room for it.
   char request[1536];
-  const int length = readRequest(client, preload, preloadLen, request, sizeof(request), 1200);
+  const int length = readRequest(client, preload, preloadLen, request, sizeof(request), idleMs);
   if (length <= 0) {
     client.stop();
-    return;
+    return false;
   }
+  answered_ = true;
 
   // Request line: METHOD SP TARGET SP VERSION
   char method[12] = {0};
@@ -421,7 +496,7 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   if (firstSpace == nullptr) {
     sendResponse(client, 400, "Bad Request", "text/plain", "bad request");
     client.stop();
-    return;
+    return true;
   }
   size_t methodLen = static_cast<size_t>(firstSpace - request);
   if (methodLen >= sizeof(method)) methodLen = sizeof(method) - 1;
@@ -432,8 +507,34 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   if (targetLen >= sizeof(target)) targetLen = sizeof(target) - 1;
   memcpy(target, targetStart, targetLen);
 
+  // HTTP/1.1 keeps a connection unless the client says otherwise; 1.0 is the
+  // other way round and has to ask.
+  bool http11 = true;
+  if (secondSpace != nullptr) http11 = strncmp(secondSpace + 1, "HTTP/1.1", 8) == 0;
+
   String path(target);
   String host = headerValue(request, "Host");
+
+  // Keep-alive is decided once, here, before any handler runs: the header has
+  // to be right the first time and handlers are not in a position to know.
+  {
+    String conn = headerValue(request, "Connection");
+    conn.toLowerCase();
+    const bool clientCloses = conn.indexOf("close") >= 0;
+    const bool clientWants = http11 ? !clientCloses : (conn.indexOf("keep-alive") >= 0);
+
+    // A body that did not fit in the request buffer is still coming off the
+    // socket, and whatever it leaves behind would sit in front of the next
+    // request line. Those connections close; the handlers that stream a large
+    // body (OTA, image, cloud save) do their own reading anyway.
+    const String declaredLen = headerValue(request, "Content-Length");
+    const size_t bodyWant = declaredLen.isEmpty() ? 0 : static_cast<size_t>(declaredLen.toInt());
+    const char* hdrEnd = strstr(request, "\r\n\r\n");
+    const size_t buffered =
+        hdrEnd ? static_cast<size_t>(hdrEnd - request) + 4 : static_cast<size_t>(length);
+    const bool bodyBuffered = bodyWant == 0 || (buffered + bodyWant <= static_cast<size_t>(length));
+    gKeepAlive = clientWants && bodyBuffered;
+  }
 
   // Absolute-form target (proxy style) carries the host itself.
   if (path.startsWith("http://") || path.startsWith("https://")) {
@@ -460,15 +561,15 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
       sendResponse(client, 200, "OK", "application/json", Ota::statusJson(),
                    "Cache-Control: no-store\r\n");
     }
-    return;
+    return true;
   }
   if (path == "/api/image" && strcmp(method, "POST") == 0) {
     handleImageUpload(client, request, static_cast<size_t>(length));
-    return;
+    return true;
   }
   if (path == "/cloud/save" && strcmp(method, "POST") == 0) {
     handleCloudSave(client, request, static_cast<size_t>(length), query);
-    return;
+    return true;
   }
 
   if (path == "/api/events") {
@@ -482,10 +583,10 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
       delete owned;
       sendResponse(client, 503, "Service Unavailable", "application/json",
                    "{\"ok\":false,\"message\":\"事件流已达上限（4 条）\"}");
-      return;
+      return true;
     }
     detached_ = true;
-    return;
+    return true;
   }
 
   const String agent = headerValue(request, "User-Agent");
@@ -515,14 +616,15 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   if (passThrough) {
     // Whatever we read to find the Host header is the preload; the rest of the
     // stream is spliced byte for byte.
+    gKeepAlive = false;  // the socket belongs to the relay from here on
     if (RelayGateway::pass(client, relayHost, HTTP_PORT, reinterpret_cast<const uint8_t*>(request),
                            static_cast<size_t>(length))) {
-      return;  // ownership moved to the relay worker
+      return true;  // ownership moved to the relay worker
     }
     sendResponse(client, 503, "Service Unavailable", "text/plain",
                  "pass-through busy, try again in a moment");
     client.stop();
-    return;
+    return true;
   }
 
   // The AI call carries a transcript, so it needs a bigger body than the config
@@ -534,12 +636,16 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
 
   route(client, String(method), path, query, host, agent, body,
         headerValue(request, "If-None-Match"));
-  if (!detached_) {
-    client.stop();
-  } else {
-    // The AI task owns the socket now; start the next request cleanly.
+  if (detached_) {
+    // The AI task or the event stream owns the socket now; the connection is
+    // theirs until they finish, so this loop must not touch it again.
     detached_ = false;
+    gKeepAlive = false;
+    keepAlive_ = false;
+    return true;
   }
+  keepAlive_ = gKeepAlive;
+  return true;
 }
 
 void HttpPortal::route(WiFiClient& client, const String& method, const String& path,

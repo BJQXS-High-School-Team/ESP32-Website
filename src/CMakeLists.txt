@@ -42,7 +42,7 @@ set(PROTOCOL_DIR ${CMAKE_SOURCE_DIR}/protocol)
 # semicolon-joined string, which EXISTS() always rejects.
 foreach(shared ${PROTOCOL_DIR}/proto_codec.c ${PROTOCOL_DIR}/proto_data.c
                ${PROTOCOL_DIR}/storage_core.c ${PROTOCOL_DIR}/sched_core.c
-               ${PROTOCOL_DIR}/eventbus_core.c
+               ${PROTOCOL_DIR}/eventbus_core.c ${PROTOCOL_DIR}/http_stats_core.c
                ${ESSL_DIR}/essl.c ${ESSL_DIR}/essl_sdio.c ${ESSL_DIR}/essl_sdio_defs.c)
   if(NOT EXISTS "${shared}")
     message(FATAL_ERROR "${shared} is missing; the S3 cannot talk to the C5 without it")

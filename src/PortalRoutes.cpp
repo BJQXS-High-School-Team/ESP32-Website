@@ -31,6 +31,9 @@
 #include "StorageService.h"
 #include "EventBus.h"
 #include "EventServer.h"
+// /api/status reports the portal's own request timings; the portal instance is
+// private to main.cpp, so it is reached through HttpPortal::active().
+#include "HttpPortal.h"
 #include "WebProxy.h"
 
 namespace {
@@ -264,6 +267,35 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += String(static_cast<unsigned long>(ev.sub_overflow));
     json += F(",\"subscriber_drops\":");
     json += String(static_cast<unsigned>(ev.dropped_by_subscriber));
+    json += '}';
+  }
+  // Request timing for the portal itself. p95 over the last 64 requests is the
+  // number that answers "does this board feel slow", which a mean cannot: one
+  // 900 ms outlier in twenty requests moves the mean and leaves p95 alone.
+  {
+    http_stats_t hs;
+    HttpPortal* hp = HttpPortal::active();
+    if (hp != nullptr) {
+      hp->stats(&hs);
+    } else {
+      http_stats_reset(&hs);
+    }
+    json += F(",\"http\":{\"conns\":");
+    json += String(static_cast<unsigned long>(hs.conns));
+    json += F(",\"requests\":");
+    json += String(static_cast<unsigned long>(hs.requests));
+    json += F(",\"reused\":");
+    json += String(static_cast<unsigned long>(hs.reused));
+    json += F(",\"errors\":");
+    json += String(static_cast<unsigned long>(hs.errors));
+    json += F(",\"window\":");
+    json += String(static_cast<unsigned>(hs.count));
+    json += F(",\"p50\":");
+    json += String(static_cast<unsigned long>(http_stats_percentile(&hs, 50)));
+    json += F(",\"p95\":");
+    json += String(static_cast<unsigned long>(http_stats_percentile(&hs, 95)));
+    json += F(",\"max\":");
+    json += String(static_cast<unsigned long>(hs.max_ms));
     json += '}';
   }
   json += '}';
