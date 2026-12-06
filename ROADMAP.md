@@ -177,6 +177,10 @@ kept for compatibility only"），所以"哪六个脚"由接线决定。改完�
 - 下一步是 C5 侧：确认 `firmware/c5` 的从机真的在服务 CMD53（`sdio_slave_start()` 之后的收发缓冲、
   `LINK_RECV_BUF` 与主机 `C5_SDIO_RECV_BUF 128` 是否一致），再用 `probe` 复测。
 
+**SDIO 数据面：功能 1 从来没被使能（2026-12-07 查明，补丁已写、待验证）。** `essl_sdio_init_dev()` 是纯内存函数、一条 SDIO 事务都不发（`vendor/essl/essl_sdio.c:104-129`），真正写 CCCR `0x02 |= BIT(1)` 的是 `essl_sdio_init()`（`vendor/essl/essl_sdio.c:167-168`，`FUNC1_EN_MASK` 在 `:40`），只被 `essl_init()`（`vendor/essl/essl.c:45-48`）调起，而这个工程**一次都没调过**——枚举只走 function 0（`sdmmc_init.c:151`），所以枚举成功之后，第一条 function-1 CMD53（读 0x60 `PKT_LEN`）必然回 `0x107`。修法是不直接调 `essl_init()`（它等 FN_READY 是无超时 `while`、设块大小用 `ESP_ERROR_CHECK`，从机一没准备好就挂死网络任务或 abort 板子），而是把它那三步重写进 `src/C5Link.cpp` 的新函数 `openFunction1()`：读 CCCR 0x02/0x03 → 写 0x02|=bit1 → 有上限地等 FN_READY（50 × 10 ms）→ 设 FBR 块大小 512 → 打一条 `essl_get_rx_data_size` 当验证。共 +119 行，中文注释，所有证据与排除项在 [`docs/SDIO-DATAPATH-DEBUG.md`](docs/SDIO-DATAPATH-DEBUG.md)。
+
+**但这版还没被验证**：补丁烧上去的那一刻 C5 已经不再拉高 D3 了。新加的 `probe?mode=trace`（释放复位后每 100 ms 采一次 D3，窗口 8 s）返回 80 个 0；`sdmmc_card_init` 一律 `ESP_ERR_TIMEOUT`（连 400 kHz 1-bit 都不应答）。时间线是：22:5x 建链成功 → 23:0x–23:2x "链路 up 但每条 CMD53 都超时"、主机按 20 ms 节拍持续打 → 00:20 之后 D3 变 0。最像的解释是从机在 `sdio_slave` 的错误路径上 panic 后再也起不来；S3 能做的只有拉复位线（300 ms 脉冲 + 6 s 等待、高阻、默认 20 ms 全试过），救不回来。**下一步需要人**：给板子断电重插，或者把 C5 的 UART 接出来（`COM9` 现在 0 字节，独确认它是不是 C5 的串口）。C5 回来后按三行验收：`sdio fn1: CCCR 0x02=0x02 0x03=0x02 block=512`、`sdio fn1: first CMD53 -> ESP_OK, pkt_len=0`、每 120 ms 的 `0x107` 消失。
+
 ---
 
 ## 立即可做的下一步（不依赖实物硬件）

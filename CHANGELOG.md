@@ -3,6 +3,45 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.4b（SDIO 数据面：function 1 从来没被使能）
+
+一天里三次尝试之后，数据面不通的原因不是接线、不是时钟、也不是 C5 侧的顺序，而是**主机从来没把
+SDIO function 1 打开**。
+
+- **根因**：`essl_sdio_init_dev()`（`vendor/essl/essl_sdio.c:104-129`）只分配内存、一条 SDIO 事务
+  都不发。真正写 CCCR `0x02 |= BIT(1)`（`FUNC1_EN_MASK`，定义在 `:40`）的是
+  `essl_sdio_init()`（`:167-168`），它只被 `essl_init()`（`vendor/essl/essl.c:45-48`，
+  整个函数体就是 `return handle->init(...)`）调起，而**全仓 grep 无一处调用**。枚举只走
+  function 0（`sdmmc_init.c:151` 的最后一步是切 4-bit 的 CMD52，全程没有 CMD53），
+  所以枚举成功之后第一条 function-1 CMD53（读 0x60 `PKT_LEN`，`essl_sdio.c:390-411`）必然回
+  `0x107`。官方文档把这一步写成从机初始化的第 8 步（"Enable func1: CMD52 (Write 0x02 = 0x02)"），
+  参考主机实现 `test_sdio_sdhost.c:108` 在 `essl_sdio_init_dev` 之后立刻 `essl_init(...)`。
+- **修法**：不直接调 `essl_init()`——它等 FN_READY 是无超时 `while`（`essl_sdio.c:175-181`），
+  设块大小又用 `ESP_ERROR_CHECK`（`:220-245`），从机没准备好就会挂死网络任务或者直接 abort 板子。
+  改为把这三步重写进 `src/C5Link.cpp` 的新函数 `openFunction1()`：读 CCCR 0x02/0x03 →
+  写 `0x02 |= bit1` → **有上限**等 FN_READY（50 × 10 ms）→ 设 FBR 块大小 512 并读回 →
+  打一条 `essl_get_rx_data_size` 当验证。失败则干净回滚并走既有退避。共 +119 行，中文注释。
+- **排除了什么**（都写在 [`docs/SDIO-DATAPATH-DEBUG.md`](docs/SDIO-DATAPATH-DEBUG.md)）：
+  寄存器映射一致（C5 `sdio_slc_host_reg.h` 的 0x60/0xdc 与 ESSL 相同）、C5 初始化顺序正确
+  （`firmware/c5/main/coproc_main.c:313` 的 `link_init()` 早于 `:318` 的 WiFi；
+  `sdio_slave_start` 在 `sdio_link.c:289`，它会置 `sdio_ioready1`）、
+  `recv_buffer_size` 128 与主机 `C5_SDIO_RECV_BUF` 128 一致、`SEND_PACKET` 模式正确。
+- **`0x107` 不能只看 errno**：RTO / DTO / 软件事件都映射成同一码
+  （`sdmmc_transaction.c:301-309`、`:321-333`、`:218-225`）。数据相硬件超时 100 ms、
+  软件超时 1000 ms，现场 ~120 ms 一条 ⇒ 更像 DTO（卡回了 R5、数据相无数据），与"function 1 未使能"吻合。
+- **两个新的现场工具**（都在 `/api/c5/probe` 上）：`?hold=`/`?wait=` 可以改复位脉冲长度与启动等待
+  （上限 10 s），用来复现"人手拔电重插"而不用重刷固件；`mode=trace` 在释放复位之后每 100 ms 采一次
+  D3，回一段字符串形状——一直低 = 从机应用没走到 `sdio_slave_start()`，先高后低 = 走到了然后死了。
+- **补丁还没验证**：烧上去的那一刻 C5 已经不拉高 D3（`trace` 返回 80 个 0，`sdmmc_card_init` 一律
+  `ESP_ERR_TIMEOUT`）。时间线：22:5x 建链成功 → 23:0x–23:2x "链路 up 但每条 CMD53 都超时"、
+  主机按 20 ms 节拍持续打 → 00:20 之后 D3 变 0。最像的解释是从机在 `sdio_slave` 的错误路径上 panic
+  后再也起不来；300 ms 脉冲 + 6 s 等待、高阻、默认 20 ms 都救不回来，**需要断电重插**
+  （或把 C5 的 UART 接出来：`COM9` 现在 0 字节，先要确认它是不是 C5 的串口）。
+- **验收三行**（C5 回来后）：`sdio fn1: CCCR 0x02=0x02 0x03=0x02 block=512`、
+  `sdio fn1: first CMD53 -> ESP_OK, pkt_len=0`、每 120 ms 的 `0x107` 消失。
+- **❌** 补丁未经硬件验证；D3 变 0 的直接原因没有证据（只有时间相关性）；
+  1-bit 那一级到底过不过也没单独验证（现场是直接在 4-bit 上成功的）。
+
 ## 未发布 — V2.0 Phase 7.3（并发：一个人跑，第二个人拿到的是理由）
 
 **并发在这块板子上是两层，不是一层**：① 账号级配额 `UserService::beginRun()` 在 `/api/ai`/`/api/agent` 分支里先判（`AUTH_DEFAULT_CONCURRENT 1`），超出直接 `429`，因为"预算用完"不是队列能等的东西；② 全局模型调用由 `AiClient` 调度（`AI_MAX_RUNS 1`、`AI_QUEUE_WAIT_MS 180000`），排队时给浏览器发一个 `queue` SSE 帧，`/api/status` 的 `sched.running/waiting` 就是调度器自己的计数。

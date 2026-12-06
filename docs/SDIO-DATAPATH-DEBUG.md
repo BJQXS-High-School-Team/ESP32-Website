@@ -1,0 +1,335 @@
+# SDIO 数据面 0x107 超时排查（S3 主机 ↔ C5 从机）
+
+> 状态：**已在 S3 侧实施修复补丁**（`src/C5Link.cpp` + `include/C5Link.h`），S3 固件编译通过。
+> C5 侧**未改动**（理由见 §9.3），未提交 git，未烧写。
+> 结论分成两类写法：**VERIFIED** = 有 file:line 或日志行直接支撑；**HYPOTHESIS** = 由前者的推理，尚未用日志/示波器证明。
+> 行号以本次改动后的文件为准。本文件只描述诊断与补丁，未触及 Wi-Fi / 门户相关代码。
+
+---
+
+## 1. 现象
+
+| 观测 | 位置 |
+| --- | --- |
+| `[c5] sdio link up: 1000 kHz 4-bit` | S3 串口，`src/C5Link.cpp:437-438` 的 `tryStart()` 成功路径 |
+| `I sdio_link: slave up: 4-bit, CLK=9 CMD=10 D0=8 D1=7 D2=14 D3=13` | C5 串口，`firmware/c5/main/sdio_link.c:300` |
+| `E (...) sdmmc_io: sdmmc_io_rw_extended: sdmmc_send_cmd returned 0x107`，约每 120 ms 一条 | S3 串口，`C5Link::poll()` → `essl_get_packet()` |
+
+关键点：**枚举成功只覆盖 function 0**。`sdmmc_card_init()` 的流程是 CMD5(IO_SEND_OP_COND) / CMD3 / CMD7 / CMD52 读写 CCCR，最后一步是切 4-bit 的那条 CMD52 写（`.pio/idf55/esp-idf/components/sdmmc/sdmmc_init.c:151` 的 `sdmmc_init_io_bus_width` 步）。整个 `sdmmc_init.c` 里没有任何 CIS/数据窗口访问 —— **枚举阶段一条 CMD53 都没发过**（VERIFIED：`sdmmc_init.c` 内 grep `cis` 无命中）。所以 "link up" 的语义只是"卡在 function 0 上认出来了"。
+
+---
+
+## 2. 问题 1：vendored ESSL 的初始化到底做了什么
+
+### 2.1 `essl_sdio_init_dev()` 不发任何 SDIO 事务（VERIFIED）
+
+`vendor/essl/essl_sdio.c:104-129`：只做三件事 —— 分配 context、`calloc` dev、填函数表：
+
+- `vendor/essl/essl_sdio.c:112` `ctx->card = config->card;`
+- `:113` `ctx->recv_buffer_size = config->recv_buffer_size;`
+- `:116` `ctx->block_size = 0x200;`（写死 512，不来自配置）
+- `:118` `dev->init = &essl_sdio_init;` 等
+
+它是纯内存函数，一个 CMD52/CMD53 都不发。**所以"链路 up"之后主机侧一条 CMD53 都还没打过**，除非别处另外调用。
+
+### 2.2 真正碰 CCCR/FBR 的是 `essl_sdio_init()`，由 `essl_init()` 调起（VERIFIED）
+
+- `vendor/essl/essl.c:45-48` `essl_init()` 的全部内容就是 `return handle->init(handle->args, wait_ms);`
+- `vendor/essl/essl_sdio.c:146-252 essl_sdio_init()` 依次：
+  1. `:153` CMD52 读 CCCR `SD_IO_CCCR_FN_ENABLE`(0x02)、`:156` 读 `SD_IO_CCCR_FN_READY`(0x03)；
+  2. `:167-168` `ioe |= FUNC1_EN_MASK;` 然后 **CMD52 写 0x02 = ioe**（`FUNC1_EN_MASK` = `BIT(1)`，见 `:40`）—— **这就是"打开 function 1"**；
+  3. `:175-181` `while ((ior & FUNC1_EN_MASK) == 0) { 读 0x03 }` —— 等从机举 FN_READY，**没有超时上限，且忽略传入的 `wait_ms`**；
+  4. `:192-193` CMD52 读改写 `SD_IO_CCCR_INT_ENABLE`(0x04) |= `BIT(0)|FUNC1_EN_MASK`；
+  5. `:208` CMD52 读改写 `SD_IO_CCCR_BUS_WIDTH` |= `CCCR_BUS_WIDTH_ECSI`；
+  6. `:220-228` 设 **function 0** 块大小 512（`SD_IO_FBR_START*0 + 0x10/0x11`）；
+  7. `:231-250` 设 **function 1** 块大小 = `ctx->block_size`（=512），地址 `SD_IO_FBR_START*1 + 0x10/0x11`，写后读回，不一致只 `ESP_LOGW` 并以读回值为准。
+
+### 2.3 第一条 function-1 CMD53 是哪一条（VERIFIED）
+
+`vendor/essl/essl_sdio.c:390-411` `essl_sdio_update_rx_data_size()` → `essl_sdio_read_bytes(ctx, 4, HOST_SLCHOST_PKT_LEN_REG, &len)`；`HOST_SLCHOST_PKT_LEN_REG = DR_REG_SLCHOST_BASE + 0x60`（`:25`）。跳板在 `:88-102`：`sdmmc_io_read_bytes(card, /*function=*/1, addr & 0x3FF, ...)` → `sdmmc_io_rw_extended()` → 报错文本就是现场看到的那一条（`.pio/idf55/esp-idf/components/sdmmc/sdmmc_io.c:377-379`）。
+
+C5 侧的寄存器映射与 vendored ESSL 一致（VERIFIED）：`.pio/idf55/esp-idf/components/soc/esp32c5/register/soc/sdio_slc_host_reg.h` 里 PKT_LEN 仍是 0x60、FUNC1_INT_ENA 仍是 0xdc。**寄存器映射不是本次问题的原因。**
+
+### 2.4 工程里从来没调用过 `essl_init()`（VERIFIED）
+
+grep `essl_init|essl_wait_for_ready|essl_set_intr_ena|essl_get_intr` 全仓，命中只有 `vendor/essl/` 自身与一个无关的 `tools/essl.txt`（源码片段转储，不参与编译）。`src/C5Link.cpp` 里实际调用的 `essl_*` 只有 `essl_sdio_init_dev`、`essl_get_packet`、`essl_send_packet`、`essl_sdio_deinit_dev`。
+
+**结论：CCCR 里 function 1 的使能位从来没有被写过 → 从机的 function 1 数据窗口对主机是关闭的**（HYPOTHESIS，见 §7 排序）。
+
+---
+
+## 3. 问题 2：C5 从机配置 vs ESSL 主机的期望
+
+C5 配置：`firmware/c5/main/sdio_link.c:262-269`
+
+```c
+sdio_slave_config_t config = {
+    .timing = SDIO_SLAVE_TIMING_PSEND_PSAMPLE,
+    .sending_mode = SDIO_SLAVE_SEND_PACKET,
+    .send_queue_size = LINK_SEND_QUEUE,          // 12   (sdio_link.c:46)
+    .recv_buffer_size = LINK_RECV_BUF_SIZE,      // 128  (sdio_link.c:43)
+    .flags = SDIO_SLAVE_FLAG_HIGH_SPEED,
+};
+```
+
+| 项 | C5 取值 | 主机/ESSL 期望 | 判定 |
+| --- | --- | --- | --- |
+| 使能位（CCCR 0x02 bit1） | 由主机写；从机硬件 `ioenable1` 只是 RO 镜像 | ESSL `essl_sdio_init()` 会写 | **不一致：本工程主机从未写**（VERIFIED 缺失 + §2.4） |
+| function 1 块大小（FBR 0x110/0x111） | 从机不参与 | ESSL 设为 512（`essl_sdio.c:231-250`） | **从机无此概念，缺的仍是主机那一步** |
+| `recv_buffer_size` 128 vs `C5_SDIO_RECV_BUF` | 两侧都是 128（`firmware/c5/main/sdio_link.c:43`、`include/C5Link.h:62-63`） | ESSL 的 `recv_buffer_size` 只用于**发送**切块上限；收包按 512 字节块写（`vendor/essl/essl_sdio.c:340` `const int block_size = 512; //currently our driver don't support block size other than 512`） | 一致（128 = 128）。一帧最长 `PROTO_MAX_FRAME` = 8+1024+2 = **1034 B**（`protocol/proto_codec.h:16-19`），主机侧会拆成 2×512 块写 + 10 B 字节模式；从机 rx 任务用 `sdio_slave_recv_packet()` + `ESP_ERR_NOT_FINISHED` 链式收（`firmware/c5/main/sdio_link.c:220-253`，链长上限 16×128 = 2048 B），够用但余量小 → **不是 0x107 的原因，是可优化项** |
+| 块大小 512 vs 128 | 从机缓冲 128 | 主机块 512 | 不冲突：SDIO 从机 SLC 用 DMA 把多个 128 B 缓冲串成一包，与主机块大小无关 |
+| `sending_mode = SDIO_SLAVE_SEND_PACKET` | 包模式 | ESSL 按 `PKT_LEN`(0x60) 读包 | **必须**是包模式，已正确 |
+| `flags = SDIO_SLAVE_FLAG_HIGH_SPEED` | 宏值就是 `0`（`.pio/idf55/esp-idf/components/esp_driver_sdio/include/driver/sdio_slave.h:53` `#define SDIO_SLAVE_FLAG_HIGH_SPEED 0`）即默认开 HS | 1 MHz 下 HS 位无意义 | 一致，不影响 |
+| `timing = PSEND_PSAMPLE` | 上升沿发/上升沿采 | `components/hal/include/hal/sdio_slave_types.h:31` 注明 "Default value for HS mode" | 与 HS 配套、自洽；**但在杜邦线上是可疑项**（后备候选，见 §7 #3） |
+| `sdio_slave_set_host_intena(SEND_NEW_PACKET)` | 只开了"新包"这一个主机可读中断源 | S3 侧是**纯轮询**（`C5Link::poll()`），从不用 DAT1 中断 | 一致，不影响；改用中断才需要 `sdmmc_io_enable_int()` 与更多源 |
+
+**要点：C5 侧没有任何配置项能弥补"主机没写 CCCR FN_ENABLE"** —— 该位在 SDIO 规范里只能由主机（CMD52 to function 0）置位，从机硬件只负责把它镜像到 `HINF_CFG_DATA1` 的 RO 位 `ioenable1`（bit11，`.pio/idf55/esp-idf/components/soc/esp32c5/register/soc/sdio_hinf_reg.h` 里的 `HINF_IOENABLE1`）。这就是补丁落在 S3 侧、而不是 C5 侧的原因。
+
+---
+
+## 4. 问题 3：C5 的初始化顺序（不是原因）
+
+`firmware/c5/main/coproc_main.c`（VERIFIED）：
+
+| 行 | 调用 | 说明 |
+| --- | --- | --- |
+| 305 | `nvs_flash_init()` | 链接之前唯一的阻塞步骤 |
+| **313** | **`link_init()`** | 首次 `sdio_slave_initialize/start()` 都在里面 |
+| 318 | `net_sta_init(on_sta_change)` | WiFi STA，**在链接之后** |
+| 326-329 | `proto_data_reasm_init()` / rx 回调 / 派发任务 | |
+| 333-341 | 500 ms 心跳循环 | |
+
+`link_init()` 内部顺序（`firmware/c5/main/sdio_link.c:258-305`）：`sdio_slave_initialize`(271) → 注册并 load 16 个 128 B 收缓冲(277-282) → `sdio_slave_set_host_intena`(287) → `sdio_slave_start`(289) → 起 rx 任务(295) → 打印引脚(300-304)。
+
+**结论：从机在 WiFi 之前就把 SDIO 从机部分完整启动，不存在"枚举完成时 function 1 数据口还没服务"的时序问题**（VERIFIED，代码顺序）。S3 侧还额外等了 `kBootWaitMs = 2200 ms`（`src/C5Link.cpp:92`），比 C5 从复位到 `sdio_slave_start` 长一个量级。
+
+补充：`sdio_slave_start()` 会置 `sdio_ioready1`（VERIFIED：`.pio/idf55/esp-idf/components/esp_driver_sdio/src/sdio_slave.c:438 sdio_slave_hal_set_ioready(context.hal, true)` → `components/hal/esp32c5/include/hal/sdio_slave_ll.h:190-192 hinf->cfg_data1.sdio_ioready1 = ready ? 1 : 0`）。所以只要主机肯写 FN_ENABLE，FN_READY 的 bit1 必然已经是 1，主机侧的等待一次读就能过。
+
+---
+
+## 5. 问题 4：S3 侧缺了什么（VERIFIED）
+
+`src/C5Link.cpp` 原 `tryStart()` 成功路径只有：`sdmmc_card_init` → `essl_sdio_init_dev` → 打印 "link up"。对照官方初始化顺序（VERIFIED）：
+
+- `.pio/idf55/esp-idf/docs/en/api-reference/protocols/esp_serial_slave_link.rst:97-100`：① init host ② `sdmmc_card_init` ③ `essl_sdio_init_dev` ④ **`essl_init`（"do initialization of the SDIO part"）** ⑤ `essl_wait_for_ready`。
+- 同仓库的参考主机实现 `.pio/idf55/esp-idf/components/esp_driver_sdio/test_apps/sdio/sdio_common_tests/host_sdmmc/main/test_sdio_sdhost.c:56-113`：`s_master_init()` 在 `essl_sdio_init_dev` 之后**紧接着** `:108 TEST_ESP_OK(essl_init(*out_handle, TEST_TIMEOUT_MAX));` 才开始收发包。
+- 协议文档 `.pio/idf55/esp-idf/docs/en/api-reference/protocols/esp_sdio_slave_protocol.rst` 的 `_esp_slave_init` 步骤 8：**"Enable func1: CMD52 (Write 0x02 = 0x02)"**。
+
+缺失项清单（补丁前）：
+
+| 应有步骤 | 补丁前状态 |
+| --- | --- |
+| CMD52 写 CCCR 0x02 \|= bit1（使能 function 1） | **缺**（本次补） |
+| 等 FN_READY bit1 | **缺**（本次补，带上限） |
+| CMD52 写 FBR 0x110/0x111 = 512（function 1 块大小） | **缺**（本次补） |
+| `essl_init()` 整包调用 | **故意不调**：`vendor/essl/essl_sdio.c:175-181` 无超时死等 + `:220-245` `ESP_ERROR_CHECK` 会 abort，见 §9.2 |
+| DAT1 中断处理 | 不需要：本设计纯轮询 |
+| `essl_get_packet(..., wait_ms)` 的等待值 | **合理**：`kRecvWaitMs = 0`（`src/C5Link.cpp:105`），且 `vendor/essl/essl.c:104-133` 一旦发现 `data_available > 0` 就跳出循环，`len = min(available, size)` 有钳位，0 不会导致丢包 |
+| 4-bit + 1 MHz | 从机配置支持（从机上限 40 MHz，HS 位默认开），1 MHz 只是"很慢"，本身不是问题 |
+
+---
+
+## 6. 0x107 究竟是什么（为什么不能只靠 errno 判断）
+
+- `0x107` = `ESP_ERR_TIMEOUT`（VERIFIED）。
+- `.pio/idf55/esp-idf/components/esp_driver_sdmmc/src/sdmmc_transaction.c` 里，**同一个 0x107 至少对应三种情况**：
+  - `:301-309 process_command_response()`：RTO（无响应）→ `ESP_ERR_TIMEOUT`；
+  - `:321-333 process_data_status()`：DTO（数据相超时）→ `ESP_ERR_TIMEOUT`；写方向 EBE 也是 `ESP_ERR_TIMEOUT`；
+  - `:218-225 handle_event()`：等不到主机事件（软件超时，`cmd->timeout_ms`）。
+- 时间尺度可以区分（HYPOTHESIS，依据是 VERIFIED 的常量）：
+  - 数据相硬件超时写死 **100 ms**：`.pio/idf55/esp-idf/components/esp_driver_sdmmc/src/sdmmc_host.c:295-298 sdmmc_host_set_data_timeout()`，`data_timeout_ms = 100; data_timeout_cycles = 100 * freq_khz`；
+  - 软件等事件超时是 `SDMMC_DEFAULT_CMD_TIMEOUT_MS = 1000`（`.pio/idf55/esp-idf/components/sdmmc/sdmmc_common.h:48`）；
+  - 现场约 **120 ms 一条**，而 `C5LINK_POLL_MS = 20`（`include/Config.h:147`）。代码里还有独立旁证：`src/C5Link.cpp:598` 的注释写着 "stop paying 120 ms per poll for it" —— 作者已经量到单条失败读 ≈ 120 ms。120 ms ≈ 100 ms 数据超时 + 20 ms 轮询节拍 ⇒ **更像 DTO：卡回了 R5，但数据相没有数据**；若完全无响应（RTO）或软件等事件，节拍应接近 1 s 级。
+  - 这一条是本次新日志要去证实/证伪的重点（见 §10.2）。
+
+---
+
+## 7. 根因候选（排序）
+
+| # | 候选 | 证据 | 类型 |
+| --- | --- | --- | --- |
+| 1 | **主机从未写 CCCR FN_ENABLE 的 bit1**，function 1 数据窗口关闭，CMD53 拿不到数据 | §2.4 全仓无 `essl_init` 调用；§2.2 该步在此函数内；文档步骤 8；120 ms ≈ 100 ms DTO | VERIFIED（缺失事实）+ HYPOTHESIS（因果链） |
+| 2 | FBR function 1 块大小未设（512） | `vendor/essl/essl_sdio.c:231-250` 是唯一设置点 | VERIFIED（缺失）+ HYPOTHESIS（影响切块/对齐，可能表现为数据错或超时） |
+| 3 | 杜邦线 + `PSEND_PSAMPLE` 在 4-bit 下的采样余量 | 阶梯第 0 级 `{1000,1}` 似乎没过（现场日志直接在 4-bit 成功）→ 见 §11 第 4 条；`components/hal/include/hal/sdio_slave_types.h:31-40` 另有 `NSEND_PSAMPLE`（DS 模式默认）可选 | HYPOTHESIS |
+| 4 | 从机收缓冲 128 B < 主机 512 B 块 | §3 表格；`sdio_link.c:220-253` 已用链式收，理论够用 | VERIFIED（配置）+ HYPOTHESIS（余量小，非本次原因） |
+| 5 | 寄存器映射不匹配 | C5 `sdio_slc_host_reg.h` 与 ESSL 期望一致（PKT_LEN 0x60 / FUNC1_INT_ENA 0xdc） | 已排除（VERIFIED） |
+| 6 | C5 初始化顺序 / 从机未就绪 | `coproc_main.c:313` 在 WiFi 之前 | 已排除（VERIFIED） |
+
+---
+
+## 8. 证据表
+
+| # | 结论 | 类型 | 证据 |
+| --- | --- | --- | --- |
+| E1 | `essl_sdio_init_dev()` 只分配内存、不发 SDIO 事务 | VERIFIED | `vendor/essl/essl_sdio.c:104-129` |
+| E2 | `essl_init()` 只是 `handle->init()` 的跳板 | VERIFIED | `vendor/essl/essl.c:45-48` |
+| E3 | CCCR 0x02 \|= BIT(1) 的 CMD52 写，只在 `essl_sdio_init()` 里 | VERIFIED | `vendor/essl/essl_sdio.c:167-168`（`FUNC1_EN_MASK` 定义于 `:40`） |
+| E4 | 等 FN_READY 是无上限 while，忽略 `wait_ms` | VERIFIED | `vendor/essl/essl_sdio.c:175-181` |
+| E5 | 块大小两步用 `ESP_ERROR_CHECK` 包裹 | VERIFIED | `vendor/essl/essl_sdio.c:220-228`、`:231-250` |
+| E6 | 第一条 function-1 CMD53 = 读 0x60 PKT_LEN 4 字节 | VERIFIED | `vendor/essl/essl_sdio.c:390-411`、`:88-102`、`:25` |
+| E7 | 报错文本出处 | VERIFIED | `.pio/idf55/esp-idf/components/sdmmc/sdmmc_io.c:377-379` |
+| E8 | 全仓无 `essl_init` / `essl_wait_for_ready` 调用 | VERIFIED | grep（仅 `vendor/essl/` 与 `tools/essl.txt` 命中） |
+| E9 | 枚举阶段无 CMD53；最后一步是 4-bit CMD52 | VERIFIED | `.pio/idf55/esp-idf/components/sdmmc/sdmmc_init.c:84,151,153` |
+| E10 | 官方初始化第 4 步是 `essl_init` | VERIFIED | `.pio/idf55/esp-idf/docs/en/api-reference/protocols/esp_serial_slave_link.rst:97-100` |
+| E11 | 协议文档步骤 8 = "Enable func1 CMD52 (0x02 = 0x02)" | VERIFIED | `.pio/idf55/esp-idf/docs/en/api-reference/protocols/esp_sdio_slave_protocol.rst` |
+| E12 | 参考主机实现在 `essl_sdio_init_dev` 后立刻 `essl_init(..., TEST_TIMEOUT_MAX)` | VERIFIED | `.../test_apps/sdio/sdio_common_tests/host_sdmmc/main/test_sdio_sdhost.c:108` |
+| E13 | 从机 `sdio_slave_start()` 置 `sdio_ioready1` | VERIFIED | `.pio/idf55/esp-idf/components/esp_driver_sdio/src/sdio_slave.c:438`；`components/hal/esp32c5/include/hal/sdio_slave_ll.h:190-192` |
+| E14 | `SDIO_SLAVE_FLAG_HIGH_SPEED` 宏值 = 0（默认开 HS） | VERIFIED | `components/esp_driver_sdio/include/driver/sdio_slave.h:52-53` |
+| E15 | `PSEND_PSAMPLE` 是 HS 模式默认值 | VERIFIED | `components/hal/include/hal/sdio_slave_types.h:31-40` |
+| E16 | 数据相硬件超时 100 ms | VERIFIED | `components/esp_driver_sdmmc/src/sdmmc_host.c:295-298` |
+| E17 | 软件等事件超时 1000 ms | VERIFIED | `components/sdmmc/sdmmc_common.h:48`、`components/esp_driver_sdmmc/src/sdmmc_transaction.c:218` |
+| E18 | RTO / DTO 都映射成 `ESP_ERR_TIMEOUT` | VERIFIED | `components/esp_driver_sdmmc/src/sdmmc_transaction.c:301-309`、`:321-333` |
+| E19 | C5 寄存器映射与 ESSL 一致 | VERIFIED | `components/soc/esp32c5/register/soc/sdio_slc_host_reg.h`（0x60 / 0xdc） |
+| E20 | C5 `link_init()` 早于 WiFi | VERIFIED | `firmware/c5/main/coproc_main.c:313` vs `:318` |
+| E21 | 从机收包链式处理 `ESP_ERR_NOT_FINISHED` | VERIFIED | `firmware/c5/main/sdio_link.c:220-253` |
+| E22 | 一帧最大 1034 B > 从机 128 B 缓冲 | VERIFIED | `protocol/proto_codec.h:16-19`、`firmware/c5/main/sdio_link.c:43` |
+| E23 | 轮询节拍 20 ms | VERIFIED | `include/Config.h:147 C5LINK_POLL_MS 20` |
+| E24 | 120 ms ≈ 100 ms DTO，故更像数据相而非无响应 | HYPOTHESIS | 由 E16/E17/E23 推理 |
+| E25 | 单条失败读实测 ≈ 120 ms（作者注释） | VERIFIED | `src/C5Link.cpp:598` "stop paying 120 ms per poll for it" |
+| E26 | 未使能 function 1 ⇒ CMD53 数据相不给数据 | HYPOTHESIS | 由 E3/E8/E24 推理；待 §10.2 日志证实 |
+
+---
+
+## 9. 补丁（最小改动，仅 S3 侧，2 个文件）
+
+### 9.1 改了什么
+
+**`include/C5Link.h`**（1 处声明，加在 `tryStart()` 之后）
+
+```cpp
+  BeginResult tryStart();
+  // 打开 SDIO function 1（CCCR FN_ENABLE 的 bit1 + FBR 块大小）。枚举和
+  // essl_sdio_init_dev() 都不碰这一步，缺了它第一条 CMD53 就回 0x107。
+  bool openFunction1(void* card);
+```
+
+**`src/C5Link.cpp`**（4 处）
+
+1. 头文件：新增 `#include <driver/sdmmc_defs.h>`（CCCR 寄存器号只在这里，`sdmmc_cmd.h` 只带类型）、`<freertos/FreeRTOS.h>`、`<freertos/task.h>`。
+2. 匿名 namespace 新增常量 `kCccrFn1Bit = 1u << 1`、`kFnReadyTries = 50`、`kFnReadyStepMs = 10`、`kFn1BlockSize = 512`。
+3. 新增 `C5Link::openFunction1(void* card)`（`src/C5Link.cpp:248-321`）：读 CCCR 0x02/0x03 → 写 0x02 \|= bit1 → 有上限地等 0x03 bit1（最多 50×10 ms）→ 写 FBR 0x110/0x111 = 512 并读回 → 记一行 `sdio fn1: CCCR 0x02=.. 0x03=.. block=..`。任何一步失败只 `return false`：不 abort，不死等。
+4. `tryStart()` 成功路径（`src/C5Link.cpp:415-435`）：`essl_sdio_init_dev` 之后立刻 `openFunction1()`；失败则 `essl_sdio_deinit_dev` + `free(card)` + `host.deinit()` + `essl_/card_ = nullptr` + `return kEsslInitFailed`（交给既有重试阶梯，其他行为不变）；成功则立刻补一条验证性 CMD53：`essl_get_rx_data_size(handle, &pkt_len, 0)`，日志 `sdio fn1: first CMD53 -> %s, pkt_len=%u`。
+
+没有改动：`essl_get_packet(..., kRecvWaitMs=0)` 的调用方式、时钟/位宽阶梯、复位时序、`poll()` 的失败计数逻辑、C5 侧任何文件。
+
+### 9.2 为什么不直接调 `essl_init()`
+
+`vendor/essl/essl_sdio.c:175-181` 是**没有超时的 while**（忽略传入的 `wait_ms`），`:220-228`/`:231-250` 又用 `ESP_ERROR_CHECK` 包住。从机若没举 FN_READY，前者把网络任务永久挂死（比现在每 120 ms 一条错误日志糟得多），后者直接 abort 整块板子。重写这几步的代价约 70 行，换来的是可见的失败原因。
+
+### 9.3 为什么不是 C5 侧改动
+
+用户希望优先改 C5（迭代快），但 **CCCR FN_ENABLE 只能由主机写**：C5 侧的 `ioenable1` 是只读镜像（`sdio_hinf_reg.h` 的 `HINF_IOENABLE1`，bit11，RO）。C5 侧唯一有价值的是"体检"，见 §10.3。
+
+---
+
+## 10. 构建与验证
+
+### 10.1 构建命令
+
+- **S3（本次补丁唯一涉及的一侧）**：`platformio.ini` 里只有 `[env:esp32-s3-n16r8]` 与 `[env:esp32-s3-napt]` 两个环境，**没有 c5 环境**。
+
+  ```powershell
+  cd D:\Github\ESP32-Website
+  pio run -e esp32-s3-n16r8
+  ```
+
+  本次已执行：**SUCCESS，11.82 s**，`RAM 51.8% / Flash 55.6%`。未烧写。
+
+- **C5（本次未改，命令照抄 `firmware/c5/README.md:22-42`，需要时用）**：ESP-IDF v5.5.5 在 `D:\Github\ESP32-Website\.pio\idf55\esp-idf`，`IDF_TARGET=esp32c5`，RISC-V 工具链在 `%USERPROFILE%\.platformio\packages\toolchain-riscv32-esp@14.2.0+20241119\bin`：
+
+  ```powershell
+  $env:IDF_PATH = "D:\Github\ESP32-Website\.pio\idf55\esp-idf"
+  $env:IDF_TOOLS_PATH = "$env:USERPROFILE\.espressif"
+  $env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-riscv32-esp@14.2.0+20241119\bin;$env:PATH"
+  python "$env:IDF_PATH\tools\idf.py" -C firmware\c5 -DIDF_TARGET=esp32c5 build
+  ```
+
+### 10.2 串口日志判据（烧写后）
+
+按顺序看到这些即可逐步定位：
+
+1. `sdio link up: 1000 kHz, 4-bit` —— 枚举仍 OK（与以前一致）。
+2. **新增** `sdio fn1: CCCR 0x02=0x02 0x03=0x02 block=512` —— FN_ENABLE 写进去了、从机 FN_READY 已举旗、块大小回读正确。**这一行是本补丁的核心证据**；若 0x03 的 bit1 为 0，会打印 `sdio fn1: FN_READY stayed 0x..`（此时故障在从机侧启动，不在主机 CCCR 写）。
+3. **新增** `sdio fn1: first CMD53 -> ESP_OK, pkt_len=N` —— 数据面已通（`pkt_len` 是从机当前排队字节数，空闲时应为 0，S3 发出握手帧后应变成帧长）。
+4. 原来约每 120 ms 一条的 `sdmmc_io_rw_extended ... 0x107` **消失**。
+5. 随后出现协议层握手/心跳的正常日志，`poll()` 不再累计 `recv_fails_`，不会打印 `sdio: N reads in a row failed - link dropped`。
+
+**若第 2 步通过、第 3 步仍是 0x107**：说明 CCCR 已打开但数据窗口仍不通，转 §7 候选 3（时序）—— 把 C5 的 `.timing` 改成 `SDIO_SLAVE_TIMING_NSEND_PSAMPLE`，或在 S3 侧单独验第 0 级 `{1000, 1}`（1-bit），并确认 C5 日志里阶梯是否从 1-bit 掉到了 4-bit。注意 0x107 在 RTO/DTO 之间无法从 errno 区分（E18），这时需要示波器或 §10.3 的寄存器体检。
+
+### 10.3 （可选）C5 侧寄存器体检
+
+C5 硬件把主机的 FN_ENABLE bit1 镜像到 `HINF_CFG_DATA1.bit11`（RO，`sdio_hinf_reg.h` 的 `HINF_IOENABLE1`）。若要在不信任主机日志的前提下确认"主机到底有没有写那一位"，可在 `link_init()` 结束后（或心跳循环里）加一行只读诊断 —— **本次未实施、未编译验证**：
+
+```c
+#include "soc/soc.h"
+#include "soc/sdio_hinf_reg.h"
+uint32_t d1 = REG_READ(HINF_CFG_DATA1_REG);
+ESP_LOGI(TAG, "hinf cfg_data1=0x%08x ioready1=%d ioenable1=%d",
+         (unsigned)d1,
+         (int)((d1 & HINF_SDIO_IOREADY1) != 0),
+         (int)((d1 & HINF_IOENABLE1) != 0));
+```
+
+`ioenable1=1` 即证明主机写入了 CCCR 0x02 bit1。
+
+---
+
+## 11. 遗留问题（不在本次改动范围）
+
+1. `poll()` 把 `essl_get_packet()` 返回的 `ESP_ERR_NOT_FINISHED` 当成"读失败"：数据其实已经读出来了，却被丢弃并 `c5link_on_packet(&core_, nullptr, 0, now)` 计一次失败（`src/C5Link.cpp:594-608`）。只有从机排队 > 2 KB 才会触发（`sizeof(buf) = PROTO_MAX_FRAME * 2`，`src/C5Link.cpp:588`），当前 `PROTO_MAX_FRAME = 1034`，属潜伏问题。
+2. 从机收缓冲 128 B 偏小（一帧 1034 B 要链 9 个缓冲）；`LINK_RECV_BUF_SIZE` 提到 512/1024 可少切很多次，`LINK_RECV_NUM` 需相应重算总占用。
+3. `sdio_link.c:300` 的 "4-bit" 是**写死的字符串**，不是检测结果；若将来出现 1-bit 回落，日志会撒谎。建议按实际配置值打印。
+4. `tryStart()` 的阶梯从 `{1000,1}` 开始（`src/C5Link.cpp:79-81`），但现场日志直接是 4-bit 成功，说明第 0 级（1-bit）没过或没跑到。值得单独确认：若 1 MHz 1-bit 都过不了，那是接线/复位时序问题，会掩盖后面的所有结论。
+
+---
+
+## 9. 补丁烧上板之后：从机先死了，所以补丁还没被验证（2026-12-07 00:20 之后）
+
+上面 §1–§8 是**只读分析 + 补丁**。补丁实现完、编译过、烧进板子之后，第二件事发生了：
+C5 不再响应任何 SDIO 命令，而且**不是**补丁引起的。
+
+### 9.1 现场
+
+| 观测 | 命令 | 结果 |
+| --- | --- | --- |
+| 卡初始化（探测模式，400 kHz 1-bit） | `GET /api/c5/probe?mode=high` | `init: ESP_ERR_TIMEOUT`（此前同一探测在同一块板上曾回 `ESP_ERR_INVALID_RESPONSE` 并最终建链成功） |
+| D3 从机上拉 | 同上，`down` 字段 | `000110` —— **D3（第 6 位）是 0**。今天 22:5x 建链成功时这里是 `000001`（D3 高） |
+| 复位脉冲能不能救 | `GET /api/c5/probe?mode=pulse&hold=300&wait=6000` | 不能：D3 仍然 0，`init` 仍然 `ESP_ERR_TIMEOUT` |
+| 复位线放开（高阻） | `GET /api/c5/probe?mode=float` | 同上 |
+| D3 的时序形状 | `GET /api/c5/probe?mode=trace&hold=300&wait=8000` | `shape` 是 80 个 0（`firstHighMs: -1`） |
+
+`trace` 是这次新加的模式（`src/C5Link.cpp`）：释放复位之后每 100 ms 采一次 D3，采满一个窗口
+回一个字符序列。它要区分的正是两种完全不同的坏法：
+
+- **一直低** → 从机的应用没走到 `sdio_slave_start()`（没启动、卡在 bootloader、一直复位）；
+- **先高后低** → 走到了，然后 panic/复位。
+
+实测是**一直低**。所以现在不是"数据面读不出来"，而是从机的 SDIO 从机根本没起来；`FN1` 补丁
+（§5–§7）连第一步（读 `PKT_LEN`）都还没机会跑。
+
+### 9.2 时间线（这条最值得记）
+
+| 时间 | 事件 |
+| --- | --- |
+| 22:5x | 引脚按 `GOAL.md` §3 改正后建链成功：`[c5] sdio link up: 1000 kHz 4-bit` |
+| 23:0x–23:2x | 链路一直 up，但每条 `essl_get_packet()` 都回 `sdmmc_io_rw_extended ... 0x107`（§1），主机持续按 20 ms 节拍打 |
+| 23:3x 起 | `C5LINK_AUTOSTART 0`，从机不再被访问；S3 多次刷机、复位 |
+| 00:20 之后 | C5 的 D3 变成 0，`sdmmc_card_init` 一律 `ESP_ERR_TIMEOUT` |
+
+也就是说：**从机是在"链路 up 但每条 CMD53 都超时"的那段时间里失去的**。最像的解释是它在
+`sdio_slave` 的错误路径上 panic 了（从机侧的缓冲被主机反复读空/写满之后 abort），而 panic 之后
+它再也起不来——S3 能做的只有拉复位线，而这条线**要么没接到 C5 的 EN，要么接到了但 C5 的
+bootloader 也没能重新跑起来**。
+
+### 9.3 现在卡在哪、需要什么
+
+- **S3 这一侧已经做完了**：功能 1 使能 + 块大小 + 有上限的 FN_READY 等待 + 第一条 CMD53 的验证
+  日志都在代码里（`include/C5Link.h:193-195`、`src/C5Link.cpp` 的 `openFunction1()`），编译通过。
+- **验证它需要 C5 先活过来**。S3 做不到：300 ms + 6 s 的复位脉冲、高阻、20 ms 默认脉冲都试过，
+  D3 一次都没高过。
+- 下一步只有两条：① 给板子断电重插（两个芯片一起复位，从机会重新跑它的固件）；② 把 C5 的 UART
+  接出来（`COM9` 那个 CH340 现在 0 字节，`--reset` 也是 0 字节，所以要确认它到底是不是 C5 的
+  串口），这样 panic 的原因能直接读出来，而不是靠推。
+
+修好之后按 §5 的三行验收：`sdio fn1: CCCR 0x02=0x02 0x03=0x02 block=512`、
+`sdio fn1: first CMD53 -> ESP_OK, pkt_len=0`、以及每 120 ms 的 `0x107` 消失。

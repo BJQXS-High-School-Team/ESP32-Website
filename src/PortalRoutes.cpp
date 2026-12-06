@@ -2331,7 +2331,14 @@ if (path == "/api/c5/probe") {
     out.maxAge = 0;
     return;
   }
-  out.body = String(F("{\"ok\":true,\"result\":")) + C5Link::instance().probe(mode) + "}";
+  // hold / wait 是秒表上的旋钮：从机卡住时，20 ms 的复位脉冲和 2.2 s 的等待
+  // 都不够，而这两个数字只有现场能定。上限 10 s，免得有人把它当定时器用。
+  uint32_t hold = static_cast<uint32_t>(formValue(query, "hold").toInt());
+  uint32_t wait = static_cast<uint32_t>(formValue(query, "wait").toInt());
+  if (hold > 10000) hold = 10000;
+  if (wait > 10000) wait = 10000;
+  out.body = String(F("{\"ok\":true,\"result\":")) +
+             C5Link::instance().probe(mode, hold, wait) + "}";
   out.contentType = "application/json; charset=utf-8";
   out.maxAge = 0;
   return;

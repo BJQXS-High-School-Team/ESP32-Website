@@ -91,7 +91,9 @@ class C5Link {
   // answered. Answers the only question the bus cannot answer about itself - whether
   // the coprocessor is running - without a meter on the bench. Never call it while
   // the link is up.
-  String probe(const String& mode);
+  // holdMs / waitMs: 0 表示用默认的 kResetHoldMs / kBootWaitMs。给它们一个
+  // 出口，是为了在不重刷固件的前提下复现"人手拔电重插"（从机卡住时要按得住）。
+  String probe(const String& mode, uint32_t holdMs = 0, uint32_t waitMs = 0);
   c5link_state_t state() const { return c5link_state(&core_); }
   const char* stateName() const { return c5link_state_name(state()); }
   bool ready() const { return c5link_is_ready(&core_); }
@@ -190,6 +192,9 @@ class C5Link {
 
   void logLine(const char* fmt, ...);
   BeginResult tryStart();
+  // 打开 SDIO function 1（CCCR FN_ENABLE 的 bit1 + FBR 块大小）。枚举和
+  // essl_sdio_init_dev() 都不碰这一步，缺了它第一条 CMD53 就回 0x107。
+  bool openFunction1(void* card);
   String senseBus(const char* mode = "up");
   bool rawSendEncoded(uint8_t type, const void* payload, size_t payload_len);
 };

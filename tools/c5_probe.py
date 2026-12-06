@@ -1,10 +1,19 @@
 # -*- coding: utf-8 -*-
 """Ask the probe the same question three ways and print the answers.
 
-    python tools/c5_probe.py [ip]
+    python tools/c5_probe.py [ip] [mode ...]
 
-Logs in as admin, then calls GET /api/c5/probe?mode=high|low|float|pulse. One
-request per mode, one connection per request (the portal closes after each answer).
+Logs in as admin, then calls GET /api/c5/probe?mode=... One request per mode, one
+connection per request (the portal closes after each answer). With no mode named it
+runs the four pull/wiring ones; name others to ask a different question, e.g.
+
+    python tools/c5_probe.py 192.168.1.53 trace
+    python tools/c5_probe.py 192.168.1.53 "pulse&hold=300&wait=6000"
+
+`trace` is the one that answers "is the coprocessor running at all": it watches D3
+for eight seconds after a reset, and D3 is the line the slave pulls up by itself
+once its SDIO slave is up. `hold` / `wait` change the reset pulse and the boot wait
+for exactly the case where the slave needs what a human would do - longer.
 """
 import http.client
 import json
@@ -47,8 +56,10 @@ def main():
         print(data[:200])
         return 1
 
-    for mode in ("high", "low", "float", "pulse"):
-        status, data, _ = call("GET", "/api/c5/probe?mode=" + urllib.parse.quote(mode),
+    for mode in (sys.argv[2:] or ["high", "low", "float", "pulse"]):
+        # safe='&=' keeps "pulse&hold=300" a query string instead of one long value:
+        # the board does not decode percent escapes, so %26 arrives as a literal.
+        status, data, _ = call("GET", "/api/c5/probe?mode=" + urllib.parse.quote(mode, safe="&="),
                                cookie=cookie)
         text = data.decode("utf-8", "replace")
         print(mode, status, text[:300])

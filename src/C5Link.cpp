@@ -2,8 +2,13 @@
 #include "AiClient.h"
 
 #include <driver/gpio.h>
+// sdmmc_defs.h 才有 CCCR 的寄存器号（SD_IO_CCCR_FN_ENABLE 等）；sdmmc_cmd.h
+// 只带类型定义，见该头文件里唯一一行 #include "sd_protocol_types.h"。
+#include <driver/sdmmc_defs.h>
 #include <driver/sdmmc_host.h>
 #include <esp_err.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <sdmmc_cmd.h>
 
 // ESSL by relative path, not by -I order, and wrapped in extern "C" locally.
@@ -98,6 +103,19 @@ constexpr bool kAutoProbe = false;
 // into several packets itself, so sends just need a bounded wait.
 constexpr uint32_t kSendWaitMs = 100;
 constexpr uint32_t kRecvWaitMs = 0;  // polled: never block the link task
+
+// CCCR 里 function 1 的那一位（FN_ENABLE / FN_READY 都用 bit1）。
+// 和 ESSL 自己的定义一致：vendor/essl/essl_sdio.c:40 FUNC1_EN_MASK (BIT(1))。
+constexpr uint8_t kCccrFn1Bit = 1u << 1;
+// FN_READY 的等待上限。C5 在 sdio_slave_start() 里就把这一位拉起来了
+// （esp-idf/components/esp_driver_sdio/src/sdio_slave.c:438 ->
+// hal/esp32c5/include/hal/sdio_slave_ll.h:192 sdio_ioready1 = 1），所以正常
+// 情况第一次读就是 1；50 x 10 ms 只是给"从机比主机慢半拍"留余量，不是常态。
+constexpr int kFnReadyTries = 50;
+constexpr uint32_t kFnReadyStepMs = 10;
+// function 1 的块大小。ESSL 取包/发包时按 512 字节切块（vendor/essl/essl_sdio.c:295
+// 和 :340 都写死 512），这里跟它对齐，读回值只记日志。
+constexpr uint16_t kFn1BlockSize = 512;
 
 }  // namespace
 
@@ -227,6 +245,81 @@ String C5Link::senseBus(const char* mode) {
     return String(levels);
 }
 
+// --- SDIO function 1 ------------------------------------------------------
+//
+// 枚举通过只证明 function 0 能通：sdmmc_card_init() 的流程是 CMD5 / CMD3 / CMD7
+// 加 CCCR 上的 CMD52，最后一次总线动作是切 4-bit 那条 CMD52
+// （esp-idf/components/sdmmc/sdmmc_init.c:151 sdmmc_init_io_bus_width），
+// 一条 CMD53 都没有发过。
+//
+// 数据面走的是 function 1，而 function 1 必须由主机自己到 CCCR 里打开。ESP-IDF
+// 把这几步放在 essl_init() -> essl_sdio_init() 里（vendor/essl/essl_sdio.c:146），
+// 官方文档也把它列成从机初始化的第 8 步
+// （docs/en/api-reference/protocols/esp_sdio_slave_protocol.rst：
+// "Enable func1: CMD52 (Write 0x02 = 0x02)"）。这一步在本工程里从来没有被调用过，
+// 于是 CCCR FN_ENABLE 的 bit1 一直是 0，FBR 里 function 1 的块大小也没人设，
+// 表现就是第一条 CMD53 读 PKT_LEN（vendor/essl/essl_sdio.c:404）回来 0x107。
+//
+// 为什么不直接调 essl_init()：它在等 FN_READY 的地方是一个没有超时的 while
+// （vendor/essl/essl_sdio.c:175-181），并且设块大小那几步用 ESP_ERROR_CHECK 包着
+// （:220-245）。从机没准备好，前者把调用它的网络任务永久挂死，后者直接 abort
+// 整块板子。这里把同样的几步重写一遍：有超时、有日志、失败只返回 false。
+bool C5Link::openFunction1(void* card_ptr) {
+    sdmmc_card_t* card = static_cast<sdmmc_card_t*>(card_ptr);
+
+    uint8_t fn_enable = 0;
+    esp_err_t err = sdmmc_io_read_byte(card, 0, SD_IO_CCCR_FN_ENABLE, &fn_enable);
+    if (err != ESP_OK) {
+        logLine("sdio fn1: read CCCR 0x02: %s", esp_err_to_name(err));
+        return false;
+    }
+    uint8_t fn_ready = 0;
+    err = sdmmc_io_read_byte(card, 0, SD_IO_CCCR_FN_READY, &fn_ready);
+    if (err != ESP_OK) {
+        logLine("sdio fn1: read CCCR 0x03: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    // 打开 function 1。就是这一条 CMD52 一直是缺的。
+    err = sdmmc_io_write_byte(card, 0, SD_IO_CCCR_FN_ENABLE,
+                              static_cast<uint8_t>(fn_enable | kCccrFn1Bit), &fn_enable);
+    if (err != ESP_OK) {
+        logLine("sdio fn1: write CCCR 0x02: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    // 等从机把 FN_READY 的 bit1 拉起来（有上限，理由见上面的注释）。
+    for (int i = 0; i < kFnReadyTries && (fn_ready & kCccrFn1Bit) == 0; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(kFnReadyStepMs));
+        err = sdmmc_io_read_byte(card, 0, SD_IO_CCCR_FN_READY, &fn_ready);
+        if (err != ESP_OK) {
+            logLine("sdio fn1: read CCCR 0x03: %s", esp_err_to_name(err));
+            return false;
+        }
+    }
+    if ((fn_ready & kCccrFn1Bit) == 0) {
+        // 从机没举旗：后面每条 CMD53 都会 0x107，与其等 poll() 攒够 32 次失败，
+        // 不如在这里就把原因写清楚。
+        logLine("sdio fn1: FN_READY stayed 0x%02x", fn_ready);
+        return false;
+    }
+
+    // function 1 的块大小。写失败不算致命：从机那边的 128 字节缓冲跟块大小无关，
+    // 只影响主机这边的切块方式，所以这里只看读回值，不改流程。
+    const uint32_t fbr_l = SD_IO_FBR_START * 1 + SD_IO_CCCR_BLKSIZEL;
+    const uint32_t fbr_h = SD_IO_FBR_START * 1 + SD_IO_CCCR_BLKSIZEH;
+    sdmmc_io_write_byte(card, 0, fbr_l, static_cast<uint8_t>(kFn1BlockSize & 0xFF), nullptr);
+    sdmmc_io_write_byte(card, 0, fbr_h, static_cast<uint8_t>(kFn1BlockSize >> 8), nullptr);
+    uint8_t bs_l = 0;
+    uint8_t bs_h = 0;
+    sdmmc_io_read_byte(card, 0, fbr_l, &bs_l);
+    sdmmc_io_read_byte(card, 0, fbr_h, &bs_h);
+
+    logLine("sdio fn1: CCCR 0x02=0x%02x 0x03=0x%02x block=%u", fn_enable, fn_ready,
+            static_cast<unsigned>(bs_l | (static_cast<unsigned>(bs_h) << 8)));
+    return true;
+}
+
 C5Link::BeginResult C5Link::tryStart() {
     // One reset for the whole ladder: the C5's bootloader has to finish before the
     // first command, and it does not care how many host attempts follow.
@@ -318,6 +411,29 @@ C5Link::BeginResult C5Link::tryStart() {
         card_ = card;
         sdio_khz_ = khz;
         sdio_width_ = width;
+
+        // 枚举只是 function 0 的事。数据面在 function 1，不打开它，poll() 里
+        // 每一条 essl_get_packet() 都会在 sdmmc_io_rw_extended 上回 0x107。
+        if (!openFunction1(card)) {
+            logLine("sdio fn1 open failed @%d kHz %d-bit", khz, width);
+            Serial.printf("[c5] sdio function 1 open failed @%d kHz %d-bit\n", khz, width);
+            essl_sdio_deinit_dev(handle);
+            free(card);
+            host.deinit();
+            essl_ = nullptr;
+            card_ = nullptr;
+            return kEsslInitFailed;
+        }
+
+        // 功能 1 打开后先探一条 CMD53：这正是 poll() 里第一条会失败的读
+        // （vendor/essl/essl_sdio.c:404 读 0x60 PKT_LEN）。它 OK 就说明数据面
+        // 通了，pkt_len 是从机当前排队的字节数；它还是 0x107 就说明问题不在
+        // CCCR，得往下查时序/接线。
+        uint32_t pkt_len = 0;
+        esp_err_t probe_err = essl_get_rx_data_size(handle, &pkt_len, 0);
+        logLine("sdio fn1: first CMD53 -> %s, pkt_len=%u", esp_err_to_name(probe_err),
+                static_cast<unsigned>(pkt_len));
+
         logLine("sdio link up: %d kHz, %d-bit", khz, width);
         Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
         return kOk;
@@ -328,7 +444,9 @@ C5Link::BeginResult C5Link::tryStart() {
     return kCardInitFailed;
 }
 
-String C5Link::probe(const String& mode) {
+String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
+    const uint32_t hold = holdMs == 0 ? kResetHoldMs : holdMs;
+    const uint32_t wait = waitMs == 0 ? kBootWaitMs : waitMs;
     String out;
     out.reserve(160);
     out += "{\"mode\":\"";
@@ -339,6 +457,52 @@ String C5Link::probe(const String& mode) {
     // host controller is how the first version of this probe answered
     // ESP_ERR_INVALID_STATE instead of a measurement.
     probing_ = true;
+
+    // trace：把 C5 的 D3 当成一根慢速信号看几秒。D3 是从机自己拉起来的（SD 模式
+    // 靠它宣布自己是 SD 不是 SPI），所以这条线的形状能分开两种坏法：一直低 = 从机
+    // 应用没走到 sdio_slave_start()；先高后低 = 走到了，然后死了（panic 重启）。
+    if (mode == "trace") {
+    const int ms = static_cast<int>(waitMs == 0 ? 8000 : waitMs);
+    const int step = 100;
+    if (PIN_C5_RESET >= 0) {
+    pinMode(PIN_C5_RESET, OUTPUT);
+    digitalWrite(PIN_C5_RESET, LOW);
+    delay(holdMs == 0 ? kResetHoldMs : holdMs);
+    digitalWrite(PIN_C5_RESET, HIGH);
+    }
+    pinMode(PIN_SDIO_D3, INPUT_PULLDOWN);
+    String shape;
+    shape.reserve(ms / step + 2);
+    int first_high = -1;
+    int last_high = -1;
+    for (int t = 0; t < ms; t += step) {
+    const bool high = digitalRead(PIN_SDIO_D3) != 0;
+    shape += high ? '1' : '0';
+    if (high) {
+    if (first_high < 0) first_high = t;
+    last_high = t;
+    }
+    delay(step);
+    }
+    out += F("\"shape\":\"");
+    out += shape;
+    out += F("\",\"firstHighMs\":");
+    out += String(first_high);
+    out += F(",\"lastHighMs\":");
+    out += String(last_high);
+    out += F(",\"verdict\":\"");
+    if (first_high < 0) {
+    out += F("D3 全程没有拉高：C5 的应用没走到 sdio_slave_start（没启动、卡在 bootloader，或者一直复位）");
+    } else if (last_high >= ms - step) {
+    out += F("D3 起来之后一直高：C5 的 SDIO 从机在跑，数据面可以单独查");
+    } else {
+    out += F("D3 起来过又掉了：C5 跑起来之后死了一次（panic 或者复位）");
+    }
+    out += F("\",\"ok\":true}");
+    probing_ = false;
+    return out;
+    }
+
 
     if (PIN_C5_RESET >= 0) {
         if (mode == "high") {
@@ -354,17 +518,18 @@ String C5Link::probe(const String& mode) {
         } else if (mode == "pulse") {
             pinMode(PIN_C5_RESET, OUTPUT);
             digitalWrite(PIN_C5_RESET, LOW);
-            delay(kResetHoldMs);
+            delay(hold);
             digitalWrite(PIN_C5_RESET, HIGH);
         } else {
-            out += "\"error\":\"mode 只能是 high、low、float 或 pulse\"}";
+            out += "\"error\":\"mode 只能是 high、low、float、pulse 或 trace\"}";
             probing_ = false;
             probing_ = false;
         return out;
         }
-        delay(kBootWaitMs);
+        delay(wait);
     }
 
+    
     // Both pull directions, in the answer rather than on a serial cable: a line that
     // reads high with the S3 pulling down has a pull-up behind it, and whether that
     // pull-up belongs to the coprocessor is decided by running this probe twice - once
