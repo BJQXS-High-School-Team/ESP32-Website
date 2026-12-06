@@ -185,7 +185,23 @@ void restore() {
       String name(listing + pos + kStorePrefixLen, end - pos - kStorePrefixLen);
       size_t got = 0;
       String err;
-      const storage_status_t rd = store.get(listing + pos, scratch, PAGE_MAX_BYTES, &got);
+      // The listing is newline-separated and NOT NUL-terminated per line, while
+      // storage_get() takes a C string. Passing `listing + pos` straight in made
+      // it read the rest of the listing as one long name, which the store
+      // refused as invalid-name -- and every page was reported "stays on flash"
+      // on every boot while looking perfectly published before the reboot.
+      char key[kStorePrefixLen + PAGE_NAME_MAX];
+      const size_t keyLen = end - pos;
+      if (keyLen >= sizeof(key)) {
+        ++skipped;
+        Serial.printf("[pages] a %u-byte entry name is too long to read back\n",
+                      static_cast<unsigned>(keyLen));
+        pos = end + 1;
+        continue;
+      }
+      memcpy(key, listing + pos, keyLen);
+      key[keyLen] = '\0';
+      const storage_status_t rd = store.get(key, scratch, PAGE_MAX_BYTES, &got);
       if (rd == STORAGE_OK && got > 0 && validName(name) && install(name, scratch, got, err)) {
         ++loaded;
       } else {
