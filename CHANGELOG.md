@@ -3,6 +3,31 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 4.3（受限表达式：自己解析、自己求值、不借道 eval）
+
+### 新增
+- `UiRuntime` 里的表达式引擎（`exprLex` → `exprParse` → `exprWalk`），语法只有一种形状：`state.<名字>[.<字段>]` 与字符串/数字/`true`/`false` 比 `== != < > <= >=`，再用 `&&`/`||` 连起来。没有 `eval`、没有 `Function`、没有按名字算出来的属性访问——一份文档写得再坏，能做的也只是"条件不成立"。
+- `window.UIRender.evalExpr(src, state)` 公开，返回 `{ok, value}` 或 `{ok:false, why}`，永不抛；`caps()` 多了一个 `expr` 上限。
+- `when` 条件渲染：节点带 `when` 时，假就整节点不建。折叠面板的"第一个展开"改成"第一个**可见**的展开"，时间线也不会给隐藏项留 `<time>`。
+
+### 变更
+- `render(doc, host, state)` 与 `fromText(text, host, state)` 收第三个参数。**没传 state 时 `when` 不生效**——4.4 才把状态接进来，在此之前让条件悄悄藏掉一段内容，看起来像页面坏了，而不是像条件没满足；显式传 `{}` 才表示"条件已判定"。
+- `protocol/ui_core.c` 的 `ui_expr_ok` 跟着收紧：`__proto__`/`constructor`/`prototype`/`hasOwnProperty`/`toString`/`valueOf` 这类名字按名拒绝，`&&`/`||` 的 join 上限压到 7 条。两端语法必须一样，否则板子批准过的文档到了页面上只能退回代码块。
+
+### 修复
+- 保留名体检本来写成 `EXPR_DENY={__proto__:1,…}`——对象字面量里的 `__proto__` 是设原型，不是加键，查表永远查不到；改成数组 + `indexOf`，并把理由写在旁边。
+
+### 实测
+- 假 DOM：`UI RENDER DOM OK 180 checks`——14 条表达式正向用例（字符串相等、数字比较、数字串按数字比、`&&`/`||` 的取值、一层字段、缺失对象、单引号）、22 条拒绝用例（见 ROADMAP）、7 条 join 能算、第 8 条被拒、继承属性读不到、200 字符表达式被拒、坏 `when` 让整份文档被拒且原因以 `when 表达式不合法` 开头、隐藏的折叠项不产生空壳、隐藏的时间线条目不留 `<time>`。
+- 板子：`ui_expr_ok` 185 条断言（多出保留名 7 条 + join 上限 2 条）。上板实测——`when:"state.tab == \"mem\""` 的文档回 `{"ok":true,"schema":1,"nodes":3,"depth":2,"bytes":213}`；`when:"state.constructor == \"x\""` 回 `{"ok":false,"error":"expr","message":"when 表达式不支持：state.constructor == \"x\""}`。
+- `/ui.js` 27,528 B（4.2 是 19,532 B），`ETag "b3ce1dbe"`，`node --check` rc 0。
+- 尺寸：`esp32-s3-n16r8` RAM 163,208 B(49.8%) / Flash 2,117,344 B(50.5%)。主句套件 16 个全过。
+
+### 未验证
+- 页面自己还没喂 state，所以 `when` 在真机上只会"全都显示"；要等 4.4。
+- 没在真实浏览器里跑过求值，只有假 DOM。
+- 求值开销没测（表达式最多 96 字节、32 个节点，理论上可忽略，但没有读数）。
+
 ## 未发布 — V2.0 Phase 4.2（渲染器：把校验过的文档画到页面上）
 
 ### 新增

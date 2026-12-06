@@ -324,9 +324,35 @@ static bool prop_name_ok(const char* raw, size_t len) {
   return true;
 }
 
+// The client evaluates `when` itself, and these are the names a hostile
+// document reaches for when it wants the evaluator to walk into the page's
+// scope instead of the document's state. The client refuses them by name; the
+// board refuses them too, so a document that could never render is refused
+// before the answer is sent rather than after it arrives.
+static bool expr_name_reserved(const char* raw, size_t len) {
+  static const char* const kReserved[] = {
+      "__proto__", "constructor", "prototype", "__definegetter__",
+      "__definesetter__", "__lookupgetter__", "hasownproperty", "tostring",
+      "valueof"};
+  for (size_t i = 0; i < sizeof(kReserved) / sizeof(kReserved[0]); ++i) {
+    const char* word = kReserved[i];
+    const size_t word_len = strlen(word);
+    if (word_len != len) continue;
+    bool same = true;
+    for (size_t k = 0; k < len; ++k) {
+      char a = raw[k];
+      if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+      if (a != word[k]) { same = false; break; }
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
 bool ui_expr_ok(const char* expr, size_t len) {
   if (expr == NULL || len == 0 || len > UI_EXPR_MAX) return false;
   size_t i = 0;
+  size_t joins = 0;
   // term (('&&'|'||') term)*
   for (;;) {
     while (i < len && (expr[i] == ' ' || expr[i] == '\t')) ++i;
@@ -339,12 +365,14 @@ bool ui_expr_ok(const char* expr, size_t len) {
     const size_t name_start = i;
     while (i < len && (is_lower(expr[i]) || is_digit(expr[i]) || expr[i] == '_')) ++i;
     if (i == name_start) return false;
+    if (expr_name_reserved(expr + name_start, i - name_start)) return false;
     if (i < len && expr[i] == '.') {
       ++i;
       if (i >= len || !is_lower(expr[i])) return false;
       const size_t field_start = i;
       while (i < len && (is_lower(expr[i]) || is_digit(expr[i]) || expr[i] == '_')) ++i;
       if (i == field_start) return false;
+      if (expr_name_reserved(expr + field_start, i - field_start)) return false;
     }
     while (i < len && (expr[i] == ' ' || expr[i] == '\t')) ++i;
     // optional comparison
@@ -391,10 +419,16 @@ bool ui_expr_ok(const char* expr, size_t len) {
     if (i >= len) return true;
     if (expr[i] == '&' && i + 1 < len && expr[i + 1] == '&') {
       i += 2;
+      // The client parses a join by recursing one level, and stops at eight, so
+      // seven joins is the deepest chain it can evaluate. Refusing the eighth
+      // here is what keeps "the board said the document is fine" from becoming
+      // "the page fell back to a code block".
+      if (++joins > 7) return false;
       continue;
     }
     if (expr[i] == '|' && i + 1 < len && expr[i + 1] == '|') {
       i += 2;
+      if (++joins > 7) return false;
       continue;
     }
     return false;

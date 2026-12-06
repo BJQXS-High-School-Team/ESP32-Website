@@ -225,5 +225,118 @@ UIRender.render(doc({ t: 'accordion', children: [
 check(onlyTitles.querySelectorAll('details')[0].childNodes.length === 1,
   'a title child does not repeat inside the body');
 
+// ---- restricted expressions (4.3) ---------------------------------------
+// The grammar is `state.x[.y]` compared to a literal, joined by && / ||.
+// Everything below that is not that shape must be refused, not evaluated:
+// the runtime has no eval and no computed property access, so the worst a
+// document can do is fail.
+const ev = (src, state) => UIRender.evalExpr(src, state || {});
+
+check(ev('state.tab == "mem"', { tab: 'mem' }).value === true, 'string equality holds');
+check(ev('state.tab == "mem"', { tab: 'cpu' }).value === false, 'string inequality holds');
+check(ev('state.n > 3', { n: 4 }).value === true, 'number comparison holds');
+check(ev('state.n >= 4', { n: 4 }).value === true, '>= reads a number, not a string');
+check(ev('state.n < 4', { n: '10' }).value === false, 'a numeric string is compared as a number');
+check(ev('state.n > 4', { n: '10' }).value === true, 'and it compares in the right direction');
+check(ev('state.on', { on: true }).value === true, 'a bare state name is its value');
+check(ev('state.on', { off: true }).value === undefined, 'an absent state name is undefined');
+check(!ev('state.a && state.b', { a: 1, b: 0 }).value, '&& is false when either side is');
+check(ev('state.a && state.b', { a: 1, b: 2 }).value === 2, '&& yields the right side when both are');
+check(ev('state.a || state.b', { a: 0, b: 2 }).value === 2, '|| yields the right side');
+check(ev('state.user.role == "admin"', { user: { role: 'admin' } }).value === true,
+  'one field deep is allowed');
+check(ev('state.user.role == "admin"', {}).ok === true, 'a missing object is false, not an error');
+check(ev("state.s == 'q'", { s: 'q' }).value === true, 'single quotes work too');
+check(ev('state.n != 3', { n: 3 }).value === false, '!= is the negation of ==');
+// Seven joins is the deepest chain the parser will take, and the board's
+// validator enforces the same limit — otherwise it would bless a document this
+// runtime has to refuse.
+check(ev('state.a && state.a && state.a && state.a && state.a && state.a && state.a && state.a',
+  { a: 1 }).value === 1, 'seven joins evaluate');
+
+const refused = [
+  ['alert(1)', 'no calls'],
+  ['state.a.replace("x","y")', 'no methods'],
+  ['state.__proto__.x', '__proto__'],
+  ['state.constructor.x', 'constructor'],
+  ['state.a.constructor', 'proto via field'],
+  ['(function(){return 1})()', 'no function literals'],
+  ['window.location', 'no globals'],
+  ['document.cookie', 'no document'],
+  ['state.a[0]', 'no indexing'],
+  ['state.a == b', 'the right side must be a literal'],
+  ['1+1', 'no arithmetic'],
+  ['state.a + 1', 'no arithmetic on state'],
+  ['state.a;alert(1)', 'no statement separator'],
+  ['`x${state.a}`', 'no template literals'],
+  ['state.a == "x" || alert(1)', 'a refusal is not rescued by ||'],
+  ['state.a == "x" && 0 && 0 && 0 && 0 && 0 && 0 && 0 && 0', 'an eighth join'],
+  ['state.a == "x" && 0 && 0 && 0 && 0 && 0 && 0 && 0 && 0 && 0 && 0 && 0', 'a very long chain'],
+  ['State.a', 'identifier must be lowercase'],
+  ['state.1a', 'field must start with a letter'],
+  ['state.a = 1', 'no assignment'],
+  ['state.a ==', 'nothing to compare with'],
+  ['state.a == "unterminated', 'unterminated string'],
+  ['state.a\t==\t"x"\u0000', 'NUL byte'],
+];
+for (const [src, why] of refused) {
+  const r = ev(src, { a: 'x', b: 'x' });
+  check(r.ok === false, 'refuses ' + why + ' (' + src + ')');
+  check(typeof r.why === 'string' && r.why.length > 0, 'refusal carries a reason: ' + why);
+}
+check(!ev('state.a', Object.create({ a: 1 })).value,
+  'inherited properties are not state');
+check(ev('state.a', Object.create({ a: 1 })).value !== 1, 'and they never leak a value');
+check(ev('x'.repeat(200), {}).ok === false, 'a long expression is refused, not truncated');
+
+// ---- when: conditional rendering ----------------------------------------
+const shown = UIRender.render(doc({ t: 'card', children: [
+  { t: 'text', props: { text: 'A' }, when: 'state.tab == "a"' },
+  { t: 'text', props: { text: 'B' }, when: 'state.tab == "b"' }] }), host(), { tab: 'a' });
+check(shown === null, 'a document with when renders');
+const shownHost = host();
+UIRender.render(doc({ t: 'card', children: [
+  { t: 'text', props: { text: 'A' }, when: 'state.tab == "a"' },
+  { t: 'text', props: { text: 'B' }, when: 'state.tab == "b"' }] }), shownHost, { tab: 'a' });
+check(textOf(shownHost).indexOf('A') >= 0, 'the matching branch is shown');
+check(textOf(shownHost).indexOf('B') < 0, 'the other branch is gone');
+
+const bothHost = host();
+UIRender.render(doc({ t: 'column', children: [
+  { t: 'text', props: { text: 'A' }, when: 'state.show' },
+  { t: 'text', props: { text: 'B' } }] }), bothHost, { show: false });
+check(textOf(bothHost).indexOf('A') < 0 && textOf(bothHost).indexOf('B') >= 0,
+  'when false leaves the sibling alone');
+
+const noStateHost = host();
+check(UIRender.render(doc({ t: 'text', props: { text: 'A' }, when: 'state.show' }), noStateHost) === null,
+  'no state object is not an error');
+check(textOf(noStateHost).indexOf('A') >= 0,
+  'with no state at all a when is inert, so nothing disappears unexplained');
+const emptyStateHost = host();
+UIRender.render(doc({ t: 'text', props: { text: 'A' }, when: 'state.show' }), emptyStateHost, {});
+check(textOf(emptyStateHost).indexOf('A') < 0,
+  'an explicit empty state means the condition is decided, and it is false');
+
+const badWhen = render(doc({ t: 'card', children: [
+  { t: 'text', props: { text: 'A' }, when: 'alert(1)' }] }));
+check(badWhen.why && badWhen.why.indexOf('when') >= 0, 'a bad when is a document refusal');
+check(badWhen.why.indexOf('when 表达式不合法') === 0, 'the refusal says what is wrong');
+
+const accWhen = host();
+UIRender.render(doc({ t: 'accordion', children: [
+  { t: 'title', props: { text: '一' }, when: 'state.on' },
+  { t: 'title', props: { text: '二' } }] }), accWhen, { on: false });
+check(accWhen.querySelectorAll('details').length === 1, 'a hidden accordion child adds no fold');
+check(accWhen.querySelectorAll('details')[0].getAttribute('open') !== 'false',
+  'the first VISIBLE fold is the one that opens');
+
+const tlWhen = host();
+UIRender.render(doc({ t: 'timeline', children: [
+  { t: 'text', props: { text: 'A', time: '08:00' }, when: 'state.on' },
+  { t: 'text', props: { text: 'B', time: '09:00' } }] }), tlWhen, { on: false });
+check(tlWhen.querySelectorAll('time').length === 1, 'a hidden timeline entry adds no time');
+check(textOf(tlWhen).indexOf('09:00') >= 0, 'the visible entry keeps its time');
+
 console.log((failures === 0 ? 'UI RENDER DOM OK ' : 'UI RENDER DOM FAILED ') + checks + ' checks');
 process.exit(failures === 0 ? 0 : 1);

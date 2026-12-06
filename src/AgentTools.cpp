@@ -79,7 +79,8 @@ const ToolSpec kTools[] = {
     // validator walks the same bytes the client will receive, so there is no
     // unescape step that could change what was validated.
     {"ui_render",
-     "Validate a declarative UI document before you show it. Schema v1: {v:1, title:..., root:{t:..., props:{}, children:[]}}. "
+     "Validate a declarative UI document before you show it. Schema v1: {v:1, title:..., root:{t:..., props:{}, children:[], when:...}}. "
+     "A node may carry when, a condition on the client's state (state.<name> or state.<name>.<field>, compared with == != < > <= >= to a string, number, true or false, joined by && or || at most seven times); the node is hidden when the condition is false. "
      "On success, put the SAME document in your answer inside a fenced ui code block and the client renders it. "
      "On failure the result carries a Chinese reason plus an equivalent Markdown: answer with that Markdown instead of retrying the same document.",
      R"({"type":"object","properties":{"document":{"type":"object","description":"schema v1 document: {v:1, title, root}"}},"required":["document"],"additionalProperties":false})"},

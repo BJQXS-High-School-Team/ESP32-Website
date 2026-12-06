@@ -338,6 +338,16 @@ void test_expressions() {
   check(ui_expr_ok("state.a==\"x\"||state.b", 21), "no spaces and both joins");
   check(ui_expr_ok("state.a && state.b == 3 && state.c", 34), "three terms");
   check(ui_expr_ok("  state.a  ", 11), "surrounding space");
+  // The client recurses one level per join and stops at eight levels, so seven
+  // joins is the deepest chain it can evaluate; the eighth is refused here
+  // instead of costing an answer.
+  {
+    std::string seven = "state.a";
+    for (int k = 0; k < 7; ++k) seven += " && state.b";
+    check(ui_expr_ok(seven.c_str(), seven.size()), "seven joins are what the client can evaluate");
+    const std::string eight = seven + " && state.c";
+    check(!ui_expr_ok(eight.c_str(), eight.size()), "an eighth join is refused");
+  }
 
   check(!ui_expr_ok("tab", 3), "bare name");
   check(!ui_expr_ok("state.", 6), "no name after the dot");
@@ -350,6 +360,15 @@ void test_expressions() {
   check(!ui_expr_ok("eval(1)", 7), "no calls");
   check(!ui_expr_ok("state.a == \"unterminated", 24), "unterminated string");
   check(!ui_expr_ok("state.1a", 8), "name starting with a digit");
+  // Reserved names: the client refuses these by name, so the board must too —
+  // otherwise a document that can never render still costs a whole answer.
+  check(!ui_expr_ok("state.constructor", 17), "constructor as the name");
+  check(!ui_expr_ok("state.a.constructor", 19), "constructor as the field");
+  check(!ui_expr_ok("state.prototype", 15), "prototype as the name");
+  check(!ui_expr_ok("state.a.tostring", 16), "tostring as the field");
+  check(!ui_expr_ok("state.a.hasownproperty", 22), "hasownproperty as the field");
+  check(ui_expr_ok("state.constructors", 18), "a longer name that only starts alike");
+  check(ui_expr_ok("state.a.to_string", 16), "and a field with an underscore");
   check(!ui_expr_ok(nullptr, 3), "null expression");
   check(!ui_expr_ok("state.a", 0), "zero length");
 

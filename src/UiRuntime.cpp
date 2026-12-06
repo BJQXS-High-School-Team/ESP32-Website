@@ -132,8 +132,164 @@ function inline(text,parent,host){
 function kids(node,ctx,depth,host){
   var out=[],children=arr(node.children);
   if(!children)return out;
-  for(var i=0;i<children.length;i++)out.push(build(children[i],ctx,depth+1,host));
+  for(var i=0;i<children.length;i++){var k=build(children[i],ctx,depth+1,host);if(k)out.push(k);}
   return out;
+}
+
+// ---- 受限表达式（4.3）----------------------------------------------------
+// The grammar is fixed and tiny: `state.<name>[.<field>]`, compared with
+// == != < > <= >= against a string, a number, true or false, joined by && / ||.
+// It is parsed into a tree of our own and evaluated by walking it — there is no
+// eval, no Function and no property lookup by computed key anywhere below, so a
+// document cannot reach the page's scope no matter what it writes. Refusing is
+// the default: an unknown character, an unknown identifier or one node too many
+// is an error, not something to skip.
+var EXPR_MAX=96,EXPR_NODES=32,EXPR_DEPTH=8;
+// Refused by name rather than left to hasOwnProperty: these are exactly the
+// spellings a hostile document reaches for, and saying no is easier to read
+// than an undefined that happens to be harmless. A list, not an object: writing
+// {'__proto__':1} in a literal sets the prototype instead of a key, so the
+// lookup would never find it. Identifiers are lowercase (the lexer stops at an
+// uppercase letter), so the list is lowercase too.
+var EXPR_DENY=['__proto__','constructor','prototype','__definegetter__',
+  '__definesetter__','__lookupgetter__','hasownproperty','tostring','valueof'];
+
+function exprFail(why){return {uir:why};}
+
+function exprLex(src){
+  var s=String(src==null?'':src),i=0,out=[];
+  if(s.length>EXPR_MAX)throw exprFail('表达式超过 '+EXPR_MAX+' 个字符');
+  function isLower(c){return c>='a'&&c<='z';}
+  function isDigit(c){return c>='0'&&c<='9';}
+  while(i<s.length){
+    var c=s.charAt(i);
+    if(c===' '||c==='\t'||c==='\n'||c==='\r'){i++;continue;}
+    if(c==='&'&&s.charAt(i+1)==='&'){out.push({k:'op',v:'&&'});i+=2;continue;}
+    if(c==='|'&&s.charAt(i+1)==='|'){out.push({k:'op',v:'||'});i+=2;continue;}
+    if(c==='='&&s.charAt(i+1)==='='){out.push({k:'op',v:'=='});i+=2;continue;}
+    if(c==='!'&&s.charAt(i+1)==='='){out.push({k:'op',v:'!='});i+=2;continue;}
+    if(c==='<'||c==='>'||c==='='){var two=s.charAt(i+1)==='=';out.push({k:'op',v:c+(two?'=':'')});i+=two?2:1;continue;}
+    if(c==='!'||c==='('||c===')'){out.push({k:'op',v:c});i++;continue;}
+    if(c==='"'||c==="'"){
+      var q=c,j=i+1,buf='';
+      while(j<s.length&&s.charAt(j)!==q){if(s.charAt(j)==='\\'&&j+1<s.length)j++;buf+=s.charAt(j);j++;}
+      if(j>=s.length)throw exprFail('字符串没有收尾的引号');
+      out.push({k:'str',v:buf});i=j+1;continue;
+    }
+    if(isDigit(c)||(c==='-'&&isDigit(s.charAt(i+1)))){
+      var k=i;if(c==='-')k++;
+      while(k<s.length&&isDigit(s.charAt(k)))k++;
+      if(s.charAt(k)==='.'){k++;while(k<s.length&&isDigit(s.charAt(k)))k++;}
+      out.push({k:'num',v:Number(s.slice(i,k))});i=k;continue;
+    }
+    if(isLower(c)||c==='_'){
+      var e=i;
+      while(e<s.length){var d=s.charAt(e);if(isLower(d)||isDigit(d)||d==='_'||d==='.')e++;else break;}
+      out.push({k:'id',v:s.slice(i,e)});i=e;continue;
+    }
+    throw exprFail('表达式里有不认识的字符：'+c);
+  }
+  return out;
+}
+
+function exprParse(tokens){
+  var pos=0,nodes=0;
+  function peek(){return pos<tokens.length?tokens[pos]:null;}
+  function take(){return tokens[pos++];}
+  function node(n){
+    if(++nodes>EXPR_NODES)throw exprFail('表达式节点超过 '+EXPR_NODES+' 个');
+    return n;
+  }
+  function depthGuard(d){if(d>EXPR_DEPTH)throw exprFail('表达式层级超过 '+EXPR_DEPTH+' 层');}
+  // An identifier is only ever state.<name>[.<field>] — nothing else resolves.
+  function ref(){
+    var t=peek();
+    if(!t||t.k!=='id')throw exprFail('表达式缺少状态名');
+    var parts=t.v.split('.');
+    if(parts.length<2||parts.length>3)throw exprFail('只认 state.<名字>[.<字段>]：'+t.v);
+    if(parts[0]!=='state')throw exprFail('只认 state.<名字>：'+t.v);
+    for(var i=1;i<parts.length;i++){
+      var p=parts[i];
+      if(EXPR_DENY.indexOf(p)>=0)throw exprFail('状态名不能用 '+p);
+      // The lexer already narrowed identifiers to [a-z0-9_.], so this only has
+      // to reject a part that is empty or starts with a digit.
+      if(!/^[a-z][a-z0-9_]*$/.test(p))throw exprFail('状态名要以小写字母开头：'+t.v);
+    }
+    take();
+    return node({k:'ref',name:parts[1],field:parts.length===3?parts[2]:null,src:t.v});
+  }
+  function literal(){
+    var t=peek();
+    if(!t)throw exprFail('表达式结尾缺少值');
+    if(t.k==='str'){take();return node({k:'lit',v:t.v});}
+    if(t.k==='num'){take();return node({k:'lit',v:t.v});}
+    if(t.k==='id'&&(t.v==='true'||t.v==='false')){take();return node({k:'lit',v:t.v==='true'});}
+    if(t.k==='op'&&t.v==='!'){take();return node({k:'not',a:literal()});}
+    return ref();
+  }
+  function compare(){
+    var left=literal(),t=peek();
+    if(t&&t.k==='op'&&/^(==|!=|<=|>=|<|>)$/.test(t.v)){take();return node({k:'cmp',op:t.v,a:left,b:literal()});}
+    return left;
+  }
+  function andChain(d){
+    depthGuard(d);
+    var left=compare();
+    while(peek()&&peek().k==='op'&&peek().v==='&&'){take();left=node({k:'and',a:left,b:andChain(d+1)});}
+    return left;
+  }
+  function orChain(d){
+    depthGuard(d);
+    var left=andChain(d);
+    while(peek()&&peek().k==='op'&&peek().v==='||'){take();left=node({k:'or',a:left,b:orChain(d+1)});}
+    return left;
+  }
+  var ast=orChain(1);
+  if(pos!==tokens.length)throw exprFail('表达式多出了内容：'+tokens[pos].v);
+  return ast;
+}
+
+function exprCompile(src){
+  return exprParse(exprLex(src));
+}
+
+// Reads state.<name>. Own properties only: __proto__, constructor and anything
+// else inherited is simply "not set", so no expression can climb out.
+function exprState(state,name,field){
+  if(!state||typeof state!=='object')return undefined;
+  if(!Object.prototype.hasOwnProperty.call(state,name))return undefined;
+  var v=state[name];
+  if(field==null)return v;
+  if(!v||typeof v!=='object')return undefined;
+  if(!Object.prototype.hasOwnProperty.call(v,field))return undefined;
+  return v[field];
+}
+
+function exprTruthy(v){return !(v===undefined||v===null||v===false||v===''||v===0);}
+
+function exprWalk(ast,state){
+  switch(ast.k){
+    case 'lit':return ast.v;
+    case 'ref':return exprState(state,ast.name,ast.field);
+    case 'not':return !exprTruthy(exprWalk(ast.a,state));
+    case 'and':return exprTruthy(exprWalk(ast.a,state))?exprWalk(ast.b,state):false;
+    case 'or':return exprTruthy(exprWalk(ast.a,state))?exprWalk(ast.a,state):exprWalk(ast.b,state);
+  }
+  // cmp
+  var a=exprWalk(ast.a,state),b=exprWalk(ast.b,state);
+  if(ast.op==='==')return a===b||String(a)===String(b);
+  if(ast.op==='!=')return !(a===b||String(a)===String(b));
+  var na=Number(a),nb=Number(b),comparable=isFinite(na)&&isFinite(nb);
+  if(ast.op==='<')return comparable?na<nb:String(a)<String(b);
+  if(ast.op==='>')return comparable?na>nb:String(a)>String(b);
+  if(ast.op==='<=')return comparable?na<=nb:String(a)<=String(b);
+  return comparable?na>=nb:String(a)>=String(b);
+}
+
+// Public form: never throws, because a page must not die on a typo in a when.
+function evalExpr(src,state){
+  try{return {ok:true,value:exprWalk(exprCompile(src),state||{})};}
+  catch(e){return {ok:false,why:(e&&e.uir)?e.uir:'表达式不合法'};}
 }
 
 function unknown(node,t,p){
@@ -377,12 +533,15 @@ function container(t,node,p,ctx,depth,host){
     // Children are built one at a time against their NODE, not the element they
     // produced: the summary comes from the node's own title, and the element no
     // longer knows its source.
-    var acc=mk('div'), items=arr(node.children)||[];
+    var acc=mk('div'), items=arr(node.children)||[],opened=0;
     for(var ai=0;ai<items.length;ai++){
       var childNode=items[ai];
       var childEl=build(childNode,ctx,depth+1,host);
+      // build() returns null for a child whose when is false — it should leave
+      // no empty fold behind.
+      if(!childEl)continue;
       var det=mk('details','uir-details');
-      if(ai===0)det.open=true;
+      if(opened++===0)det.open=true;
       det.appendChild(put(mk('summary'),childNode.__uirTitle||('第 '+(ai+1)+' 项')));
       // A title child already said it; printing the heading again inside the
       // body reads as a duplicated paragraph.
@@ -395,9 +554,11 @@ function container(t,node,p,ctx,depth,host){
     var ul=mk('ul','uir-timeline'), entries=arr(node.children)||[];
     for(var ti=0;ti<entries.length;ti++){
       var entryNode=entries[ti];
+      var entryEl=build(entryNode,ctx,depth+1,host);
+      if(!entryEl)continue;
       var li=mk('li');
       if(entryNode.__uirTime)li.appendChild(put(mk('time'),entryNode.__uirTime));
-      li.appendChild(build(entryNode,ctx,depth+1,host));
+      li.appendChild(entryEl);
       ul.appendChild(li);
     }
     return ul;
@@ -420,6 +581,13 @@ function build(node,ctx,depth,host){
   if(!node||typeof node!=='object'||arr(node))throw fail('节点不是对象');
   if(depth>CAP_DEPTH)throw fail('层级超过 '+CAP_DEPTH+' 层');
   if(++ctx.nodes>CAP_NODES)throw fail('节点超过 '+CAP_NODES+' 个');
+  // A `when` that evaluates false removes the node entirely — no empty box, no
+  // placeholder. It is decided here, before anything is created, so a hidden
+  // node cannot leave half a component behind. When the caller supplied no
+  // state at all, `when` is inert: state arrives in 4.4, and until a caller
+  // says what the state IS, hiding content nobody could have set would look
+  // like a broken page rather than an unmet condition.
+  if(node.__uirWhen&&ctx.hasState&&!exprTruthy(exprWalk(node.__uirWhen,ctx.state)))return null;
   var t=key(node.t),kind=KINDS[t],p=props(node);
   if(!kind)return unknown(node,t,p);
   if(kind==='c'){
@@ -452,11 +620,18 @@ function annotate(node){
   var p=props(node);
   if(key(node.t)==='title'&&p.text!=null)node.__uirTitle=say(p.text);
   if(p.time!=null)node.__uirTime=say(p.time);
+  // Compiled once, in a pre-pass, so a syntax error is a document-level refusal
+  // (the page falls back to the code block) instead of a half-rendered page
+  // discovered halfway down. False is decided later, per render, from state.
+  if(typeof node.when==='string'){
+    try{node.__uirWhen=exprCompile(node.when);}
+    catch(e){throw fail('when 表达式不合法：'+((e&&e.uir)||'看不懂'));}
+  }
   var list=arr(node.children);
   if(list)for(var i=0;i<list.length;i++)annotate(list[i]);
 }
 
-function render(doc,host){
+function render(doc,host,state){
   styles();
   var wrap=mk('div','uir');
   wrap.setAttribute('data-uir','1');
@@ -465,8 +640,8 @@ function render(doc,host){
     if(num(doc.v,0)!==1)throw fail('这张页面不认识 schema v'+say(doc.v));
     if(!doc.root)throw fail('文档缺少 root');
     annotate(doc.root);
-    var built=build(doc.root,{nodes:0},1,host);
-    wrap.appendChild(built);
+    var built=build(doc.root,{nodes:0,state:state||{},hasState:state!==undefined},1,host);
+    if(built)wrap.appendChild(built);
   }catch(e){
     return (e&&e.uir)?e.uir:'渲染失败';
   }
@@ -474,14 +649,15 @@ function render(doc,host){
   return null;
 }
 
-function fromText(text,host){
+function fromText(text,host,state){
   var doc;
   try{doc=JSON.parse(text);}
   catch(e){return '这段 UI 不是合法 JSON：'+(e&&e.message?e.message:'解析失败');}
-  return render(doc,host);
+  return render(doc,host,state);
 }
 
-window.UIRender={render:render,fromText:fromText,version:1,caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH};}};
+window.UIRender={render:render,fromText:fromText,evalExpr:evalExpr,version:1,
+  caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH,expr:EXPR_MAX};}};
 })();
 )JS";
 
