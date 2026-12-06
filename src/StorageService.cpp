@@ -19,6 +19,13 @@ namespace {
 
 #if STORAGE_FLASH_ENABLED
 
+// The single definition of where the filesystem is mounted. It has to be a
+// prefix rather than "/" so the ESP-IDF VFS entry does not collide with the
+// rest of the system, and it has to appear in two places: LittleFS.begin(),
+// and fs_list_names() below, which is the one transport call that does not go
+// through Arduino's File layer and therefore does not inherit the prefix.
+constexpr const char* kMountPoint = "/littlefs";
+
 // The vtable implementations. Every one of them returns bytes or a negative
 // value and none of them is reentrant -- StorageService holds the mutex.
 //
@@ -109,7 +116,15 @@ int fs_size(void*, const char* path, size_t* out) {
 }
 
 int fs_list_names(void*, const char* dir, char* out, size_t cap, size_t* out_len) {
-  DIR* d = opendir(dir);
+  // opendir() goes straight to the VFS mount, so the base path LittleFS.begin()
+  // registered has to be prepended by hand. Every other transport call uses
+  // LittleFS.open/exists/remove/rename, which apply it themselves. Missing this
+  // is what made every listing answer STORAGE_ERR_IO on a mounted, healthy
+  // filesystem -- and the page store read it as "no pages" for good.
+  String full = String(kMountPoint);
+  if (dir == nullptr || dir[0] != '/') full += '/';
+  if (dir != nullptr) full += dir;
+  DIR* d = opendir(full.c_str());
   if (d == nullptr) return -1;
   size_t written = 0;
   int count = 0;
@@ -200,7 +215,7 @@ bool StorageService::begin(CaptureLog* log) {
   // formatOnFail=true, label "littlefs": see partitions_ota.csv. False keeps
   // the board bootable when the partition is missing entirely (an old table),
   // which is a different failure from a corrupt filesystem.
-  if (!LittleFS.begin(true, "/littlefs", 10, "littlefs")) {
+  if (!LittleFS.begin(true, kMountPoint, 10, "littlefs")) {
     logLine("mount failed");
     return false;
   }

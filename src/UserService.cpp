@@ -205,6 +205,17 @@ void jsonEsc(String& out, const char* s) {
   }
 }
 
+// auth_add_user() validates that the digest it is handed is AUTH_HASH_HEX long,
+// and the real digest only exists after auth_set_password() has run. "0" is not
+// a digest, so the core refused the whole account and setup answered "invalid
+// name or password" for a perfectly good one. The placeholder must never match
+// a password, hence all zeros rather than something that could be typed.
+const char* placeholderHash() {
+  static char zeros[AUTH_HASH_HEX + 1];
+  if (zeros[0] == '\0') memset(zeros, '0', AUTH_HASH_HEX);
+  return zeros;
+}
+
 }  // namespace
 
 namespace UserService {
@@ -238,7 +249,7 @@ bool createFirstAdmin(const String& name, const String& pass, char* why, size_t 
   }
   char salt[AUTH_SALT_HEX + 1];
   randomHex(salt, AUTH_SALT_HEX / 2);
-  const auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, "0", AUTH_ROLE_ADMIN, nowMs());
+  const auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, placeholderHash(), AUTH_ROLE_ADMIN, nowMs());
   if (st != AUTH_OK) {
     whySet(why, why_cap, statusText(st));
     return false;
@@ -299,7 +310,7 @@ bool addUser(const String& name, const String& pass, bool admin, char* why, size
   }
   char salt[AUTH_SALT_HEX + 1];
   randomHex(salt, AUTH_SALT_HEX / 2);
-  auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, "0",
+  auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, placeholderHash(),
                                    admin ? AUTH_ROLE_ADMIN : AUTH_ROLE_USER, nowMs());
   if (st == AUTH_OK) {
     st = auth_set_password(&gAuth, name.c_str(), salt, pass.c_str(), nowMs());

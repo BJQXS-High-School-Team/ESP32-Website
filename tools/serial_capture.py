@@ -1,43 +1,43 @@
-"""Capture the ESP32 boot/serial log for a few seconds (host-side check).
+"""Read a serial port for N seconds and write the raw bytes to a file.
 
-Usage: python tools/serial_capture.py COM5 [seconds] [--reset]
+Kept as a tool because the console code page mangles UTF-8 and PowerShell has no
+reliable way to read a port without swallowing the output. Bytes go to disk; the
+caller decodes them.
+
+Two details that cost an empty capture the first time:
+  - pyserial asserts DTR/RTS when the port is opened, and on an ESP devkit that
+    holds EN low: the chip sits in reset and prints nothing. Both are released
+    explicitly after open.
+  - `--reset` pulses RTS, which is the EN line on the auto-reset circuit, so the
+    capture starts at the boot banner instead of mid-run.
 """
-
-from __future__ import annotations
-
-import argparse
 import sys
 import time
 
 import serial
 
+port = sys.argv[1]
+seconds = float(sys.argv[2])
+out_path = sys.argv[3]
+baud = int(sys.argv[4]) if len(sys.argv) > 4 else 115200
+do_reset = '--reset' in sys.argv[5:]
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("port", nargs="?", default="COM5")
-    parser.add_argument("seconds", nargs="?", type=float, default=8.0)
-    parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--reset", action="store_true", help="pulse DTR/RTS to reset")
-    args = parser.parse_args()
+buf = bytearray()
+deadline = time.time() + seconds
+with serial.Serial(port, baud, timeout=0.2) as ser:
+    ser.dtr = False
+    ser.rts = False
+    if do_reset:
+        time.sleep(0.1)
+        ser.rts = True     # EN low: hold in reset
+        time.sleep(0.15)
+        ser.rts = False    # release: boot
+        time.sleep(0.05)
+    while time.time() < deadline:
+        chunk = ser.read(4096)
+        if chunk:
+            buf += chunk
 
-    with serial.Serial(args.port, args.baud, timeout=0.3) as link:
-        if args.reset:
-            link.setDTR(False)
-            link.setRTS(True)
-            time.sleep(0.12)
-            link.setRTS(False)
-            time.sleep(0.05)
-        deadline = time.time() + args.seconds
-        buffer = bytearray()
-        while time.time() < deadline:
-            chunk = link.read(4096)
-            if chunk:
-                buffer.extend(chunk)
-                sys.stdout.write(chunk.decode("utf-8", "replace"))
-                sys.stdout.flush()
-    print(f"\n[serial] {len(buffer)} bytes captured")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+with open(out_path, 'wb') as f:
+    f.write(buf)
+print('read %d bytes from %s' % (len(buf), port))

@@ -3,13 +3,18 @@
 # Target is passed on the command line (-DIDF_TARGET=esp32c5) so this file stays
 # valid for a future C6 swap; nothing here may silently assume C5 pin numbers.
 
-# USB-Serial-JTAG console: the C5 devkit has no UART bridge on many boards and
-# the SDIO lines are shared with the boot strap pins, so keep the log port off
-# the SDIO pins entirely.
-CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+# Console on UART0, not the native USB-Serial-JTAG.
+#
+# The board on the bench enumerates as "USB-SERIAL CH340", i.e. a bridge chip on
+# the UART pins. A USB-Serial-JTAG console would boot fine and print nothing,
+# which is the worst possible failure mode for a device whose whole job is to be
+# watched over a serial port. The SDIO lines are separate pins either way, so
+# keeping the log on UART costs nothing.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 
-# Log level: keep the link traceable but not chatty over a 115200-ish console.
+# Log level: keep the link traceable but not chatty over a 115200 console.
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 # FreeRTOS: 1 kHz tick matches the S3 firmware, keeps heartbeat maths identical.
@@ -36,7 +41,20 @@ CONFIG_LWIP_MAX_SOCKETS=8
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11680
 CONFIG_LWIP_TCP_WND_DEFAULT=11680
 
+# Flash: built for the TARGET part, which is 4 MB. The dev board on the bench
+# reports 16 MB (esptool flash_id: manufacturer 68, device 4018), and it is
+# tempting to build for what is plugged in - but an image that assumes 16 MB
+# boots on the bench and bricks the real board. Building for 4 MB still runs on
+# the 16 MB devkit, so the weakest hardware wins.
+#
+# The C5 target also has no PSRAM. Everything here must fit internal SRAM, which
+# is why the buffers in sdio_link.c are static and the TX scratch is one per
+# task rather than one per call.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+
 # Partition table: single-app image, no OTA on this chip yet. A/B for the C5 is
-# a Phase 6 item (GOAL 21); the 4 MB flash has room for two 1.5 MB slots then.
+# a Phase 6 item (GOAL 21); 4 MB is enough for two 1.4 MB slots plus a small
+# data partition when that lands, and a single 1.5 MB slot today.
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_PARTITION_TABLE_FILENAME="partitions_singleapp_large.csv"

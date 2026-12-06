@@ -160,9 +160,21 @@ C5Link::BeginResult C5Link::tryStart() {
     // SDIO slave's own driver already provides.
     slot.flags = 0;
 
-    esp_err_t err = sdmmc_host_init_slot(host.slot, &slot);
+    esp_err_t err = host.init();
+    if (err != ESP_OK) {
+        // sdmmc_host_init_slot() cannot succeed before the host controller
+        // exists, and IDF deliberately does not call host.init() for you: the
+        // driver struct carries the function pointer so the caller sequences
+        // the two calls. Skipping it made every attempt answer
+        // ESP_ERR_INVALID_STATE and the link never opened at all.
+        logLine("sdmmc_host_init: %s", esp_err_to_name(err));
+        return kHostInitFailed;
+    }
+
+    err = sdmmc_host_init_slot(host.slot, &slot);
     if (err != ESP_OK) {
         logLine("sdmmc_host_init_slot: %s", esp_err_to_name(err));
+        host.deinit();
         return kHostInitFailed;
     }
 
@@ -175,14 +187,14 @@ C5Link::BeginResult C5Link::tryStart() {
 
     sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
     if (card == nullptr) {
-        sdmmc_host_deinit();
+        host.deinit();
         return kCardInitFailed;
     }
     err = sdmmc_card_init(&host, card);
     if (err != ESP_OK) {
         logLine("sdmmc_card_init: %s", esp_err_to_name(err));
         free(card);
-        sdmmc_host_deinit();
+        host.deinit();
         return kCardInitFailed;
     }
 
@@ -194,7 +206,7 @@ C5Link::BeginResult C5Link::tryStart() {
     if (err != ESP_OK) {
         logLine("essl_sdio_init_dev: %s", esp_err_to_name(err));
         free(card);
-        sdmmc_host_deinit();
+        host.deinit();
         return kEsslInitFailed;
     }
     essl_ = handle;
@@ -213,6 +225,8 @@ void C5Link::end() {
         free(card_);
         card_ = nullptr;
     }
+    // SDMMC_HOST_DEFAULT().deinit is this same function; it is called by name
+    // here because the driver struct is a local of tryStart().
     sdmmc_host_deinit();
 }
 

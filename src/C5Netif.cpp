@@ -38,6 +38,13 @@ struct RxSlot {
 QueueHandle_t gRxQueue = nullptr;
 TaskHandle_t gInputTask = nullptr;
 
+// The one contiguous frame buffer the transmit path builds. It lives here, not
+// on the caller's stack, because the caller is the lwIP tcpip thread (2.5 KB of
+// stack) and a full 1518-byte frame does not fit there with the rest of the call
+// chain. Only the tcpip thread ever runs netifOutput(), so one buffer is enough.
+uint8_t gTxFrame[1518];
+inline uint8_t* txFrame() { return gTxFrame; }
+
 // Counters live here rather than in the object so the static trampolines can
 // reach them without a lookup. The instance owns the snapshot for /api/status.
 uint32_t gTxFrames = 0;
@@ -102,12 +109,15 @@ err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* 
     return ERR_MEM;
   }
 
-  // Stack buffer, not heap: the largest frame is 1518 bytes and lwIP's output
-  // path already runs on a task with room to spare. A heap allocation here
-  // would be a permanent source of fragmentation on a board that runs for weeks.
-  uint8_t frame[1518];
-  // The destination is the C5's station MAC as far as lwIP is concerned; the
-  // value is only meaningful to the C5, which replaces the header.
+  // A member buffer, not a stack buffer. This runs on the lwIP tcpip thread,
+  // whose stack is CONFIG_LWIP_TCPIP_TASK_STACK_SIZE = 2560 bytes on the
+  // Arduino 4.4.7 build: a 1518-byte frame there leaves ~1 KB for the whole
+  // call chain below it, and the overflow showed up as far away as
+  // "assert failed: xQueueSemaphoreTake (pxQueue->uxItemSize == 0)" inside
+  // pbuf_free, several frames deep in the SNTP/DNS path. One tcpip thread means
+  // one output at a time, so one buffer is enough; a heap allocation per packet
+  // would fragment a board that runs for weeks.
+  uint8_t* frame = txFrame();
   static const uint8_t kDst[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
   memcpy(frame, kDst, 6);
   memcpy(frame + 6, nif->hwaddr, 6);
@@ -176,7 +186,12 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
     free(nif);
     return false;
   }
-  netif_set_default(added);
+  // Deliberately NOT netif_set_default(). Making the coprocessor uplink the
+  // default route would send the board's own traffic - NTP, the DNS responder's
+  // upstream lookups, OTA downloads - over SDIO and the C5's radio, and it is
+  // what routed the first SNTP request into the transmit path. Which traffic
+  // leaves through the C5 is a routing decision (NAPT plus UpstreamRouter), not
+  // a property of being added to lwIP.
   netif_set_up(added);
   netif_ = added;
 
