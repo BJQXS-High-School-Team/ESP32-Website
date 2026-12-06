@@ -26,6 +26,7 @@
 #include "KnowledgeStore.h"
 #include "SyncStore.h"
 #include "WorkflowStore.h"
+#include "AppManager.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -249,6 +250,8 @@ void setup() {
   // Phase 6.3: the workflow table. Loading it is one storage read; the runs
   // themselves only start from loop(), so a slow schedule cannot delay the boot.
   WorkflowStore::begin(&gLog);
+  // 应用管理只是统计与错误记录：起不来就少一页，不该拦住别的启动。
+  AppManager::begin(&gLog);
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

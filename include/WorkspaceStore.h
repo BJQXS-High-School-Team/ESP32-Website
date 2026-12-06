@@ -75,7 +75,12 @@ bool appDataSet(int index, const String& key, const char* data, size_t len,
 bool appDataGet(int index, const String& key, PsramString* out, char* why, size_t why_cap);
 bool appDataRemove(int index, const String& key, char* why, size_t why_cap);
 String appDataJson(int index);
+// 只算数量：应用管理页要显示"几个键、占多少"，不需要把每个值读进内存再丢掉。
+bool appDataStats(int index, uint16_t* keys, uint32_t* bytes);
 
+// core() 返回的是内存里那张表，不会去 flash 读一次：调用方要是从没碰过工作区，
+// 拿到的就是空的。统计这类“第一次就整表遍历”的地方，先调 ensureLoaded()。
+bool ensureLoaded();
 const ws_state_t* core();
 // 索引变过以后调一次。落盘失败只记日志，不把内存里的改动回滚——
 // 回滚会让用户刚打出来的东西凭空消失，而这正是"保存失败"最不该做的事。

@@ -20,6 +20,7 @@ RAW = {
     'skills': ('src/SkillsPage.cpp', 'PAGE'),
     'studio': ('src/StudioPage.cpp', 'PAGE'),
     'workflows': ('src/WorkflowsPage.cpp', 'PAGE'),
+    'apps': ('src/AppsPage.cpp', 'PAGE'),
     'monitor': ('src/MonitorPage.cpp', 'HTML'),
     'agent': ('src/AgentPage.cpp', None),
 }

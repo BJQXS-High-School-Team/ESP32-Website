@@ -3,6 +3,57 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.4（应用管理：谁在跑、占多少、错在哪）
+
+### 新增
+
+- `protocol/appmgr_core.{h,c}`：应用统计与错误环的纯逻辑。4 个槽位 × 8 条错误记录，
+  `apmgr_kind_t` 分七类（`runtime/network/quota/notfound/publish/auth/storage`），每类一句中文说法。
+- `include/AppManager.h` + `src/AppManager.cpp`：把工作区索引与 `appdata` 汇总成统计；
+  表本身放 PSRAM（`heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`，回落 `malloc`），和 6.1/6.3 同样的理由：
+  4 × 704 B 不该占内部 RAM。
+- `include/AppsPage.h` + `src/AppsPage.cpp`：`/apps` 管理页——每个应用的占用条、版本、发布状态、
+  数据键量、最近一条错误，点“看错误”加载那 8 条。
+- 路由：`GET /api/apps`（管理员）、`GET /api/apps/errors?app=`（管理员）、
+  `POST /api/apps/error`（**应用令牌**，不开登录门：沙箱里的页面没有会话，它唯一能证明的就是“我是这个应用”）。
+- 记录点：`/a/` 的“没有这个应用”与“没有这个文件”两种 404、`/api/appdata` 的令牌 403 与配额 400。
+
+### 变更
+
+- `WorkspaceStore` 新增 `ensureLoaded()` 与 `appDataStats()`：`core()` 从来不读 flash，
+  所以第一次整表遍历的调用方必须自己先确保索引在内存里——否则统计页会理直气壮地说“一个应用都没有”。
+- `adminOnlyPath()` 从“所有 `/api/apps*`”收窄到“除 `/api/apps/error` 之外”，并把它加进 `openPath()`。
+
+### 修复（都是上板跑出来的，不是读代码看出来的）
+
+- 统计页第一次上线只有 `apps:[]`：`refresh()` 读 `WorkspaceStore::core()`，而那张表要有人先碰过工作区才会从 flash 读进来。
+- `ghost-app-64` 的错误记录被自己的 `refresh()` 清掉了——清理循环删掉了“工作区里没有的项目”，
+  而一个被请求却不存在的东西正是这一页最该留下的。改成只清“从没错过”的条目。
+- 自报错接口匿名打回 `401 need_login`：它被 `adminOnlyPath()` 的 `/api/apps` 前缀一起挡住了。
+- `CaptureLog::add()` 的签名是 `(kind, host, peer, port, text, len)`，不是 `(kind, text)`。
+
+### 实测（S3 `192.168.1.53`）
+
+- 宿主：`PASS appmgr_core (88 checks)`；`ALL HOST TESTS PASSED (22 suite(s)`。
+- `GET /apps` → 200 / 8,069 B，含“应用管理”、`id="list"`、`/api/apps`。
+- `GET /api/apps` → 3 个应用的真实数字：`freeze` 1 文件 / 18 B / 2 版本 / 已发布 `tpm4fka`；
+  `probe` 1/635 B/1 版本；`counter` 1/834 B/6 版本/1 个数据键。
+- 匿名 `GET /a/ghost-app-64/` → 404，随后 `/api/apps/errors?app=ghost-app-64` 有一条
+  `notfound / 找不到资源 / 请求了一个不存在的应用`。
+- `freeze` 里请求不存在的文件 → 404，记录落在 `freeze` 名下：`请求的文件不在了：nope-6942.html`。
+- 沙箱自报：临时写入 `token-probe.html`（内含 `__APP_TOKEN__`）→ 板上换出 16 字节令牌
+  （`72a2ab781367262a`）→ `POST /api/apps/error` 带该令牌 → 200，列表里出现
+  `runtime / 页面报错 / 自报错：Uncaught TypeError`；错令牌 → 403。
+- bob 对 `/apps`、`/api/apps`、`/api/apps/errors` 全 403；管理员 200。
+- `esp32-s3-n16r8` RAM 184,476 B (56.3%) / Flash 2,303,024 B (54.9%)。
+
+### 未验证 / 已知缺口
+
+- 错误记录只在这次开机内有效：没有落盘，重启就没了（这是有意的，但“昨晚那个应用崩了”查不到）。
+- 统计按项目，不按账号：工作区本身没有账号维度，所以“谁的应用”这件事目前只有管理员视角。
+- 配额只显示不拦截：`24 文件 / 96 KB` 是画在页面上的线，写入路径还没有按它拒绝。
+- `/apps` 没有在真实浏览器里点过（只有 HTTP + 假 DOM 层面的验证）。
+
 ## 未发布 — V2.0 Phase 6.3b（工作流落地：到点自己跑，结果是一页能打开的正文）
 
 ### 新增

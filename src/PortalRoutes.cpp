@@ -46,6 +46,9 @@
 #include "UiRuntime.h"
 #include "StudioPage.h"
 #include "WorkflowsPage.h"
+#include "AppsPage.h"
+#include "AppManager.h"
+#include "appmgr_core.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
 #include "SyncStore.h"
@@ -750,6 +753,8 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   if (index < 0) {
     out.code = 404;
     out.reason = "Not Found";
+      // 一个打不开的链接是应用管理最想知道的事：记下谁被请求过、而它已经不在了。
+      AppManager::noteError(name.c_str(), APMGR_NOTFOUND, "请求了一个不存在的应用", 33);
     out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
                         "<body style='font:16px/1.6 system-ui;padding:2rem'>"
                         "<h1>没有这个应用</h1><p>工作区里没有 ")) +
@@ -770,6 +775,13 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   if (!served) {
     out.code = 404;
     out.reason = "Not Found";
+      {
+        // 记在项目名下，不记在请求者名下：页面上的“这个应用缺文件”才是能修的描述。
+        String what(F("请求的文件不在了："));
+        what += rel;
+        AppManager::noteError(name.c_str(), APMGR_NOTFOUND, what.c_str(),
+                              static_cast<size_t>(what.length()));
+      }
     out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
                         "<body style='font:16px/1.6 system-ui;padding:2rem'>"
                         "<h1>没有这个文件</h1><p>")) +
@@ -1424,6 +1436,11 @@ void resolve(const String& method, const String& path, const String& query, cons
   // exact index block the agent would inject, which is the only way to see the
   // ranking without reading a transcript.
   // 工作台是唯一一个"改文件"的界面，所以它自己也要在管理门内（见 adminOnlyPath）。
+  if (path == "/apps" || path == "/apps/") {
+    out.body = AppsPage::html(apIp);
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
   if (path == "/workflows" || path == "/workflows/") {
       out.body = WorkflowsPage::html(apIp);
       cacheFor(out, CACHE_PAGE_S);
@@ -1804,6 +1821,8 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (expected.length() != APPDATA_TOKEN_LEN || token != expected) {
       out.code = 403;
       out.reason = "Forbidden";
+      // 令牌不对说明有别的页面在试这块数据：这条错误比一次 403 更值得留在页面上。
+      AppManager::noteError(app.c_str(), APMGR_AUTH, "应用数据令牌不对", 24);
       out.body = String(F("{\"ok\":false,\"error\":\"token\",\"message\":")) +
                  jsonQuote(appdata_status_text(APPDATA_ERR_TOKEN)) + F("}");
       return;
@@ -1843,6 +1862,8 @@ void resolve(const String& method, const String& path, const String& query, cons
       }
       const String value = pickValue(body, "value", "v");
       if (!WorkspaceStore::appDataSet(index, key, value.c_str(), value.length(), why, sizeof(why))) {
+        // 配额写满是应用自己的问题（它在漏存东西），不是攻击，所以单独一类。
+        AppManager::noteError(app.c_str(), APMGR_QUOTA, why, strlen(why));
         out.code = 400;
         out.reason = "Bad Request";
         out.body = String(F("{\"ok\":false,\"error\":\"write\",\"message\":")) +
@@ -2118,6 +2139,74 @@ if (path == "/api/c5/probe") {
   out.maxAge = 0;
   return;
 }
+
+  // ---------------------- 应用管理（6.4） ----------------------
+  //
+  // 三条路由，三种身份：统计与错误只有管理员能看（看的是别人的应用），而
+  // `POST /api/apps/error` 认的是应用自己的令牌——沙箱里的页面根本没登录，
+  // 它唯一能证明的就是“我是这个应用”，而这正是记录一条运行错误所需要的全部。
+  if (path == "/api/apps" || path == "/api/apps/errors" || path == "/api/apps/error") {
+    cacheFor(out, 0);
+    out.contentType = "application/json; charset=utf-8";
+
+    if (path == "/api/apps/error") {
+      if (!post) {
+        out.code = 405;
+        out.reason = "Method Not Allowed";
+        out.body = F("{\"ok\":false,\"message\":\"只接受 POST\"}");
+        return;
+      }
+      const String app = pickValue(body, "app", "name");
+      const String token = pickValue(body, "token", "t");
+      const int index = WorkspaceStore::findProject(app);
+      if (index < 0) {
+        out.code = 404;
+        out.reason = "Not Found";
+        out.body = F("{\"ok\":false,\"message\":\"没有这个应用\"}");
+        return;
+      }
+      if (token.length() != APPDATA_TOKEN_LEN || token != WorkspaceStore::appToken(index)) {
+        out.code = 403;
+        out.reason = "Forbidden";
+        out.body = F("{\"ok\":false,\"message\":\"应用的令牌不对\"}");
+        return;
+      }
+      const String text = pickValue(body, "text", "message");
+      const String kind = pickValue(body, "kind", "k");
+      AppManager::noteError(app.c_str(), apmgr_kind_from(kind.c_str(), kind.length()),
+                            text.c_str(), static_cast<size_t>(text.length()));
+      out.body = F("{\"ok\":true}");
+      return;
+    }
+
+    if (UserService::currentUser() < 0) {
+      out.code = 401;
+      out.reason = "Unauthorized";
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      return;
+    }
+    const int who = UserService::currentUser();
+    if (UserService::role(who) != AUTH_ROLE_ADMIN) {
+      out.code = 403;
+      out.reason = "Forbidden";
+      out.body = F("{\"ok\":false,\"forbidden\":true,\"message\":\"这个操作需要管理员\"}");
+      return;
+    }
+    if (path == "/api/apps/errors") {
+      const String app = formValue(query, "app").length() > 0 ? formValue(query, "app")
+                                                                : pickValue(body, "app", "name");
+      out.body = AppManager::errorsJson(app.c_str());
+      return;
+    }
+    if (!method.equalsIgnoreCase("GET")) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/apps、GET /api/apps/errors?app=、POST /api/apps/error\"}");
+      return;
+    }
+    out.body = AppManager::appsJson();
+    return;
+  }
 
 if (path == "/api/audit") {
     setJson(out, UserService::auditJson());

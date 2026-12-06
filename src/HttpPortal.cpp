@@ -259,7 +259,9 @@ bool adminOnlyPath(const String& path) {
          path == "/accounts" || path.startsWith("/api/users") || path.startsWith("/api/audit") ||
          // A skill switch changes the prompt every account's agent runs against,
          // so it is an admin setting even though it destroys nothing.
-         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/workflows" || path.startsWith("/workflows/") || path == "/api/kb" ||
+         path == "/skills" || path.startsWith("/api/skills") || path == "/studio" || path == "/workflows" || path.startsWith("/workflows/")
+        || path == "/apps" || path.startsWith("/apps/")
+        || (path.startsWith("/api/apps") && !path.startsWith("/api/apps/error")) || path == "/api/kb" ||
          // The sync table moves every account's data, so it is admin-only until
          // there is a per-account scope (the same reason /api/kb is here).
          path == "/api/sync" || path.startsWith("/api/sync/") || path == "/api/workflows" || path.startsWith("/api/workflows/") ||
@@ -663,7 +665,8 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // so it authenticates with its own per-project token inside the route.
     const bool openPath = path == "/login" || path == "/api/login" || path == "/api/setup" ||
                           path == "/ca.crt" || path == "/favicon.ico" || path == "/a" ||
-                          path == "/api/appdata" || path.startsWith("/a/");
+                          path == "/api/appdata" || path == "/api/apps/error" ||
+                             path.startsWith("/a/");
 
     const String cookieToken = cookieValue(request, "sid");
     int user = -1;

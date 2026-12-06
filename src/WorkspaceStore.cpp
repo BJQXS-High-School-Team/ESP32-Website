@@ -770,6 +770,13 @@ String projectsJson() {
   return out;
 }
 
+bool ensureLoaded() {
+  Lock lock;
+  if (!lock.held) return false;
+  loadIndexLocked();
+  return gReady;
+}
+
 const ws_state_t* core() {
   return &gState;
 }
@@ -1056,6 +1063,20 @@ String appDataJson(int index) {
   out += String(static_cast<unsigned long>(APPDATA_KEYS_MAX));
   out += '}';
   return out;
+}
+
+bool appDataStats(int index, uint16_t* keys, uint32_t* bytes) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return false;
+  if (keys != nullptr) *keys = 0;
+  if (bytes != nullptr) *bytes = 0;
+  Lock lock;
+  uint32_t used = 0;
+  uint16_t count = 0;
+  usedByAppLocked(state->items[index].name, &used, &count);
+  if (keys != nullptr) *keys = count;
+  if (bytes != nullptr) *bytes = used;
+  return true;
 }
 
 void persist(const char* why) {
