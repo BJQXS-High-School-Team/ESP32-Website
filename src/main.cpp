@@ -22,6 +22,7 @@
 #include "SessionStore.h"
 #include "HarnessStore.h"
 #include "SkillService.h"
+#include "WorkspaceStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -227,6 +228,12 @@ void setup() {
   // the same for everybody, and the mask is not per-account (GOAL.md §12 asks
   // for agent/workspace scoping, which needs the workspace layer of Phase 4).
   SkillService::begin(&gLog);
+  // Phase 5.2: the workspace index. Reading it here does not touch the files yet
+  // -- reload() happens on first use -- so a board with an unreadable index still
+  // boots and can say so, instead of failing before the portal exists.
+  if (!WorkspaceStore::begin(&gLog)) {
+    Serial.println("[ws] no filesystem - workspaces stay in RAM");
+  }
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

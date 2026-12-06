@@ -1,0 +1,64 @@
+#pragma once
+
+#include <Arduino.h>
+
+#include "CaptureLog.h"
+#include "PsramString.h"
+#include "workspace_core.h"
+
+// 工作区的落盘层：把 protocol/workspace_core 那份纯逻辑接到 storage_core 上。
+//
+// 为什么文件正文按内容寻址（`wsb<8 hex>`），而不是按路径存：
+//  - 同一份内容存两次只占一份地方，页面模板、图标、重复的样式表都是这种；
+//  - 版本只记形状，正文不动，所以"回滚"只是把索引指回旧的 hash，不必复制；
+//  - 名字短：storage_core 的名字上限是 48 字节，路径拼进去迟早超。
+//
+// 为什么一个文件就是一条 storage 值、不再分块：STM32 侧的值上限是 64 KB，
+// 工作区的单文件上限 `WS_FILE_MAX`（48 KB）比它小，所以一条值装得下；多了就
+// 得处理"写到一半断电"的多条值，而那正是版本系统最容易骗人的地方。
+//
+// 为什么先写正文再写索引：正文没有索引引用只是垃圾，可以事后清；索引指向一个
+// 不存在的正文，就是一个打不开的应用。
+namespace WorkspaceStore {
+
+// 一个文件的上限。和 PageStore 的 48 KB 一致：都是"一块板上发一个应用"的尺度。
+constexpr size_t kFileMax = 48 * 1024;
+
+bool begin(CaptureLog* log);
+bool ready();
+bool persistent();
+
+// 读一次索引（幂等）。返回 false 时 ready() 仍然可用，只是工作区只在内存里。
+bool reload();
+
+// 项目
+int create(const String& name, const String& title, const String& root, char* why, size_t why_cap);
+bool remove(int index, char* why, size_t why_cap);
+bool setTitle(int index, const String& title, char* why, size_t why_cap);
+bool setRoot(int index, const String& root, char* why, size_t why_cap);
+
+// 文件
+bool listFiles(int index, String* outJson, char* why, size_t why_cap);
+bool readFile(int index, const String& path, PsramString* out, char* why, size_t why_cap);
+bool writeFile(int index, const String& path, const char* data, size_t len, bool* changed,
+               char* why, size_t why_cap);
+bool removeFile(int index, const String& path, char* why, size_t why_cap);
+bool renameFile(int index, const String& from, const String& to, char* why, size_t why_cap);
+// 局部修改：oldText 必须恰好出现一次，替换成 newText。
+bool patchFile(int index, const String& path, const String& oldText, const String& newText,
+               unsigned* hits, bool* changed, char* why, size_t why_cap);
+
+// 版本与发布
+bool snapshot(int index, const String& label, String* outId, char* why, size_t why_cap);
+bool publish(int index, const String& versionId, char* why, size_t why_cap);
+String projectJson(int index);
+String projectsJson();
+// 发布出来的应用用这一条找：名字 → 项目下标，找不到返回 -1。
+int findProject(const String& name);
+
+const ws_state_t* core();
+// 索引变过以后调一次。落盘失败只记日志，不把内存里的改动回滚——
+// 回滚会让用户刚打出来的东西凭空消失，而这正是"保存失败"最不该做的事。
+void persist(const char* why);
+
+}  // namespace WorkspaceStore
