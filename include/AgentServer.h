@@ -17,6 +17,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
 // returns at once and stays able to serve /api/agent/stop while the model talks.
 // Returns false when a run is already in flight or the task cannot be created -
 // the caller owns `client` again and must answer 503 itself.
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net);
+bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
+                 int user, const String& token);
 
 }  // namespace AgentServer

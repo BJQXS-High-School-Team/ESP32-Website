@@ -11,6 +11,7 @@
 #include "NetManager.h"
 #include "StorageService.h"
 #include "TlsPortal.h"
+#include "UserService.h"
 
 // The loop task handle lives in the Arduino core (cores/esp32/main.cpp). Declared
 // at file scope, not inside the anonymous namespace: an extern inside it would
@@ -204,6 +205,10 @@ void monitorTask(void*) {
   for (;;) {
     if (monitor_due(&gRing, millis())) {
       sampleOnce();
+      // Session expiry and the daily quota rollover both live in UserService,
+      // and both are clock work with no natural owner. Hanging them off the
+      // sampler costs one cheap call per second instead of a task of their own.
+      UserService::tick();
     }
     vTaskDelay(pdMS_TO_TICKS(100));
   }

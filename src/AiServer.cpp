@@ -1,5 +1,6 @@
 #include "AiServer.h"
 
+#include "UserService.h"
 #include <WiFi.h>
 
 #include "AgentLoop.h"
@@ -115,6 +116,9 @@ struct Job {
   String method;
   String body;
   NetManager* net;
+  // Identity of the account that asked; carried onto the run task below.
+  int user;
+  String token;
 };
 
 class ClientSink : public StreamSink {
@@ -197,6 +201,10 @@ bool beginOrExplain(StreamSink& sink) {
 
 void taskBody(void* arg) {
   Job* job = static_cast<Job*>(arg);
+  // The run happens on this task, so the account that asked has to be carried
+  // onto it: beginRun/endRun/chargeRun all read the identity from the task.
+  UserService::setCurrentUser(job->user);
+  UserService::setCurrentToken(job->token);
   ClientSink sink(*job->client);
   AiServer::stream(sink, job->method, job->body, job->net);
   job->client->stop();
@@ -315,12 +323,13 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   chunks.finish();
 }
 
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net) {
+bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
+                 int user, const String& token) {
   if (client == nullptr) return false;
   // Same as the agent: the ticket is taken after the headers, inside the task,
   // so the waiting browser gets queue frames instead of a bare 503.
 
-  Job* job = new Job{client, method, body, net};
+  Job* job = new Job{client, method, body, net, user, token};
   if (xTaskCreatePinnedToCore(taskBody, "aichat", 12288, job, 1, nullptr, 1) != pdPASS) {
     delete job->client;
     delete job;

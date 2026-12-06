@@ -1,0 +1,520 @@
+#include "UserService.h"
+
+#include <esp_system.h>   // esp_random()
+#include <string.h>
+#include <time.h>
+
+#include "CaptureLog.h"
+#include "StorageService.h"
+
+namespace {
+
+constexpr const char* kStorageName = "users";   // lands at /cfg/users
+constexpr const char* kTag = "users";
+constexpr size_t kUserRecordMax = 512;
+
+auth_t gAuth;
+SemaphoreHandle_t gMutex = nullptr;
+CaptureLog* gLog = nullptr;
+bool gLoaded = false;
+// The plain and TLS portals serve on different tasks, so "who is asking" is
+// per-task state. A table keyed by task handle is enough: at most a handful of
+// tasks ever serve a request, and the entry is overwritten on the next request
+// rather than freed.
+struct TaskIdentity {
+  void* task;
+  int user;
+  String token;
+};
+constexpr size_t kTaskIdentities = 4;
+TaskIdentity gIdentities[kTaskIdentities] = {};
+uint32_t gIdentityNext = 0;
+
+TaskIdentity* identitySlot() {
+  void* self = (void*)xTaskGetCurrentTaskHandle();
+  for (size_t i = 0; i < kTaskIdentities; ++i) {
+    if (gIdentities[i].task == self) return &gIdentities[i];
+  }
+  TaskIdentity* slot = &gIdentities[gIdentityNext % kTaskIdentities];
+  ++gIdentityNext;
+  slot->task = self;
+  slot->user = -1;
+  slot->token = String();
+  return slot;
+}
+
+
+struct Lock {
+  bool held;
+  explicit Lock(uint32_t ticks) {
+    held = gMutex != nullptr && xSemaphoreTakeRecursive(gMutex, ticks) == pdTRUE;
+  }
+  ~Lock() {
+    if (held) xSemaphoreGiveRecursive(gMutex);
+  }
+};
+
+void logLine(const char* fmt, ...) {
+  if (gLog == nullptr) return;
+  char buf[AUTH_AUDIT_TEXT * 2];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  gLog->add(CAP_HTTP, String("auth"), String("local"), 0, String(buf), 0);
+}
+
+void randomHex(char* out, size_t bytes) {
+  static const char kHex[] = "0123456789abcdef";
+  for (size_t i = 0; i < bytes; ++i) {
+    const uint32_t r = esp_random();
+    out[i * 2] = kHex[(r >> 4) & 0x0F];
+    out[i * 2 + 1] = kHex[r & 0x0F];
+  }
+  out[bytes * 2] = '\0';
+}
+
+// `now_ms` is the core's clock. It only needs to be monotonic within a boot, so
+// millis() is exactly right; nothing here depends on wall time.
+uint32_t nowMs() { return (uint32_t)millis(); }
+
+void saveLocked() {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  String out;
+  out.reserve(320);
+  out += F("v1\n");
+  for (int i = 0; i < AUTH_MAX_USERS; ++i) {
+    const auth_user_t& u = gAuth.users[i];
+    if (!u.used) continue;
+    out += u.name;
+    out += '|';
+    out += (u.role == (uint8_t)AUTH_ROLE_ADMIN) ? 'a' : 'u';
+    out += '|';
+    out += u.salt;
+    out += '|';
+    out += u.hash;
+    out += '|';
+    out += String((unsigned long)u.day_tokens_max);
+    out += '|';
+    out += String((unsigned)u.concurrent_max);
+    out += '\n';
+  }
+  if (store.put(kStorageName, out.c_str(), out.length()) != STORAGE_OK) {
+    logLine("could not persist the user table (%u bytes)", (unsigned)out.length());
+  }
+}
+
+// Splits `line` on '|' into at most `max` fields. Returns the field count.
+int split(const char* line, char* buf, size_t cap, char** out, int max) {
+  // memcpy rather than strncpy: the compiler warns about truncation, and here
+  // truncation is the intended behaviour (the caller sizes the buffer).
+  const size_t len = strnlen(line, cap - 1);
+  memcpy(buf, line, len);
+  buf[len] = '\0';
+  int n = 0;
+  char* p = buf;
+  out[n++] = p;
+  while (*p != '\0' && n < max) {
+    if (*p == '|') {
+      *p = '\0';
+      out[n++] = p + 1;
+    }
+    ++p;
+  }
+  return n;
+}
+
+void loadLocked() {
+  gLoaded = true;
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  uint8_t buf[kUserRecordMax];
+  size_t len = 0;
+  if (store.get(kStorageName, buf, sizeof(buf) - 1, &len) != STORAGE_OK || len == 0) return;
+  buf[len] = '\0';
+  if (strncmp((const char*)buf, "v1\n", 3) != 0) {
+    logLine("user table has an unknown header; ignoring it");
+    return;
+  }
+  const char* p = (const char*)buf + 3;
+  while (*p != '\0') {
+    const char* eol = strchr(p, '\n');
+    const size_t lineLen = eol != nullptr ? (size_t)(eol - p) : strlen(p);
+    if (lineLen > 0) {
+      char line[kUserRecordMax];
+      if (lineLen >= sizeof(line)) {
+        p += lineLen + 1;
+        continue;
+      }
+      memcpy(line, p, lineLen);
+      line[lineLen] = '\0';
+      char work[kUserRecordMax];
+      char* f[6] = {};
+      const int n = split(line, work, sizeof(work), f, 6);
+      if (n >= 6) {
+        const auth_role_t role = (f[1][0] == 'a') ? AUTH_ROLE_ADMIN : AUTH_ROLE_USER;
+        if (auth_add_user(&gAuth, f[0], f[2], f[3], role, nowMs()) == AUTH_OK) {
+          auth_user_t* u = &gAuth.users[auth_find_user(&gAuth, f[0])];
+          const uint32_t max = (uint32_t)strtoul(f[4], nullptr, 10);
+          const uint32_t conc = (uint32_t)strtoul(f[5], nullptr, 10);
+          u->day_tokens_max = max;
+          u->concurrent_max = (uint16_t)(conc == 0 ? AUTH_DEFAULT_CONCURRENT : conc);
+        }
+      }
+    }
+    if (eol == nullptr) break;
+    p = eol + 1;
+  }
+  // The table is loaded verbatim; audit lines from a previous boot would claim
+  // times from a clock that no longer exists, so the ring starts empty.
+  gAuth.audit_head = 0;
+  gAuth.audit_count = 0;
+}
+
+void whySet(char* why, size_t cap, const char* text) {
+  if (why == nullptr || cap == 0) return;
+  strncpy(why, text, cap - 1);
+  why[cap - 1] = '\0';
+}
+
+const char* statusText(auth_status_t st) {
+  switch (st) {
+    case AUTH_ERR_NO_USER:
+    case AUTH_ERR_BAD_PASSWORD: return "用户名或密码不对";
+    case AUTH_ERR_LOCKED: return "失败次数过多，请一分钟后再试";
+    case AUTH_ERR_FULL: return "会话已满，请先注销其他设备";
+    case AUTH_ERR_INVALID: return "用户名或密码不符合要求（用户名 1-23 个字符，不能含空格、斜杠、冒号）";
+    case AUTH_ERR_QUOTA: return "今日额度已用完";
+    case AUTH_ERR_BUSY: return "该账号已有任务在跑";
+    default: return auth_status_name(st);
+  }
+}
+
+void jsonEsc(String& out, const char* s) {
+  for (const char* p = s; p != nullptr && *p != '\0'; ++p) {
+    const char c = *p;
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if ((unsigned char)c < 0x20) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+}
+
+}  // namespace
+
+namespace UserService {
+
+bool begin(CaptureLog* log) {
+  gLog = log;
+  if (gMutex == nullptr) gMutex = xSemaphoreCreateRecursiveMutex();
+  auth_init(&gAuth);
+  Lock lock(portMAX_DELAY);
+  loadLocked();
+  logLine("user table loaded: %d account(s)", count());
+  return true;
+}
+
+bool ready() { return gMutex != nullptr; }
+
+bool needsSetup() {
+  Lock lock(portMAX_DELAY);
+  return auth_first_admin(&gAuth) < 0;
+}
+
+bool createFirstAdmin(const String& name, const String& pass, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  if (auth_first_admin(&gAuth) >= 0) {
+    whySet(why, why_cap, "已经存在管理员账号");
+    return false;
+  }
+  if (pass.length() < 6) {
+    whySet(why, why_cap, "密码至少 6 位");
+    return false;
+  }
+  char salt[AUTH_SALT_HEX + 1];
+  randomHex(salt, AUTH_SALT_HEX / 2);
+  const auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, "0", AUTH_ROLE_ADMIN, nowMs());
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, statusText(st));
+    return false;
+  }
+  const auth_status_t ps = auth_set_password(&gAuth, name.c_str(), salt, pass.c_str(), nowMs());
+  if (ps != AUTH_OK) {
+    auth_remove_user(&gAuth, name.c_str(), nowMs());
+    whySet(why, why_cap, statusText(ps));
+    return false;
+  }
+  saveLocked();
+  logLine("created the first administrator");
+  return true;
+}
+
+bool login(const String& name, const String& pass, String* token, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  uint8_t raw[AUTH_TOKEN_HEX / 2];
+  for (size_t i = 0; i < sizeof(raw); ++i) {
+    const uint32_t r = esp_random();
+    raw[i] = (uint8_t)(r ^ (r >> 8) ^ (r >> 16) ^ (r >> 24));
+  }
+  char issued[AUTH_TOKEN_HEX + 1];
+  const auth_status_t st =
+      auth_login(&gAuth, name.c_str(), pass.c_str(), raw, sizeof(raw), nowMs(), issued);
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, statusText(st));
+    logLine("login refused for '%s' (%s)", name.c_str(), auth_status_name(st));
+    return false;
+  }
+  if (token != nullptr) *token = String(issued);
+  logLine("'%s' signed in", name.c_str());
+  return true;
+}
+
+void logout(const String& token) {
+  Lock lock(portMAX_DELAY);
+  if (auth_logout(&gAuth, token.c_str(), nowMs()) == AUTH_OK) saveLocked();
+}
+
+int check(const String& token, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  int user = -1;
+  char reason[32] = {};
+  const auth_status_t st = auth_check(&gAuth, token.c_str(), nowMs(), &user, reason, sizeof(reason));
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, reason[0] != '\0' ? reason : auth_status_name(st));
+    return -1;
+  }
+  return user;
+}
+
+bool addUser(const String& name, const String& pass, bool admin, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  if (pass.length() < 6) {
+    whySet(why, why_cap, "密码至少 6 位");
+    return false;
+  }
+  char salt[AUTH_SALT_HEX + 1];
+  randomHex(salt, AUTH_SALT_HEX / 2);
+  auth_status_t st = auth_add_user(&gAuth, name.c_str(), salt, "0",
+                                   admin ? AUTH_ROLE_ADMIN : AUTH_ROLE_USER, nowMs());
+  if (st == AUTH_OK) {
+    st = auth_set_password(&gAuth, name.c_str(), salt, pass.c_str(), nowMs());
+    if (st != AUTH_OK) auth_remove_user(&gAuth, name.c_str(), nowMs());
+  }
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, statusText(st));
+    return false;
+  }
+  saveLocked();
+  return true;
+}
+
+bool removeUser(const String& name, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  // Never remove the last administrator: that is the same as bricking setup,
+  // except the device still boots and looks fine.
+  const int index = auth_find_user(&gAuth, name.c_str());
+  if (index < 0) {
+    whySet(why, why_cap, "没有这个账号");
+    return false;
+  }
+  if (gAuth.users[index].role == (uint8_t)AUTH_ROLE_ADMIN) {
+    int admins = 0;
+    for (int i = 0; i < AUTH_MAX_USERS; ++i) {
+      if (gAuth.users[i].used && gAuth.users[i].role == (uint8_t)AUTH_ROLE_ADMIN) admins++;
+    }
+    if (admins <= 1) {
+      whySet(why, why_cap, "至少要留一个管理员");
+      return false;
+    }
+  }
+  if (auth_remove_user(&gAuth, name.c_str(), nowMs()) != AUTH_OK) {
+    whySet(why, why_cap, "删除失败");
+    return false;
+  }
+  saveLocked();
+  return true;
+}
+
+bool setPassword(const String& name, const String& pass, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  if (pass.length() < 6) {
+    whySet(why, why_cap, "密码至少 6 位");
+    return false;
+  }
+  char salt[AUTH_SALT_HEX + 1];
+  randomHex(salt, AUTH_SALT_HEX / 2);
+  const auth_status_t st = auth_set_password(&gAuth, name.c_str(), salt, pass.c_str(), nowMs());
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, statusText(st));
+    return false;
+  }
+  saveLocked();
+  return true;
+}
+
+auth_role_t role(int user) {
+  Lock lock(portMAX_DELAY);
+  return auth_role_of(&gAuth, user);
+}
+
+String nameOf(int user) {
+  Lock lock(portMAX_DELAY);
+  if (user < 0 || user >= AUTH_MAX_USERS || !gAuth.users[user].used) return String();
+  return String(gAuth.users[user].name);
+}
+
+String userNameAt(int index) { return nameOf(index); }
+
+int count() {
+  int n = 0;
+  for (int i = 0; i < AUTH_MAX_USERS; ++i) n += gAuth.users[i].used ? 1 : 0;
+  return n;
+}
+
+int indexOf(const String& name) {
+  Lock lock(portMAX_DELAY);
+  return auth_find_user(&gAuth, name.c_str());
+}
+
+String usersJson() {
+  Lock lock(portMAX_DELAY);
+  String out;
+  out.reserve(320);
+  out += '[';
+  bool first = true;
+  for (int i = 0; i < AUTH_MAX_USERS; ++i) {
+    const auth_user_t& u = gAuth.users[i];
+    if (!u.used) continue;
+    if (!first) out += ',';
+    first = false;
+    out += F("{\"name\":\"");
+    jsonEsc(out, u.name);
+    out += F("\",\"role\":\"");
+    out += (u.role == (uint8_t)AUTH_ROLE_ADMIN) ? F("admin") : F("user");
+    out += F("\",\"tokens_today\":");
+    out += String((unsigned long)u.day_tokens);
+    out += F(",\"tokens_max\":");
+    out += String((unsigned long)u.day_tokens_max);
+    out += F(",\"runs\":");
+    out += String((unsigned)u.runs);
+    out += F(",\"concurrent_max\":");
+    out += String((unsigned)u.concurrent_max);
+    out += '}';
+  }
+  out += ']';
+  return out;
+}
+
+String auditJson() {
+  auth_audit_t lines[AUTH_AUDIT_EVENTS];
+  size_t n = 0;
+  {
+    Lock lock(portMAX_DELAY);
+    n = auth_audit_tail(&gAuth, lines, AUTH_AUDIT_EVENTS);
+    // Copy out under the lock; formatting happens after it is released so a slow
+    // client cannot hold the user table while we build a string.
+  }
+  String out;
+  out.reserve(64 + n * 96);
+  out += '[';
+  for (size_t i = 0; i < n; ++i) {
+    if (i != 0) out += ',';
+    out += F("{\"at\":");
+    out += String((unsigned long)lines[i].at_ms);
+    out += F(",\"event\":\"");
+    out += auth_event_name((auth_event_t)lines[i].event);
+    out += F("\",\"user\":\"");
+    if (lines[i].user < AUTH_MAX_USERS && gAuth.users[lines[i].user].used) {
+      jsonEsc(out, gAuth.users[lines[i].user].name);
+    } else if (lines[i].text[0] != '\0') {
+      jsonEsc(out, lines[i].text);
+    }
+    out += F("\",\"text\":\"");
+    jsonEsc(out, lines[i].text);
+    out += F("\"}");
+  }
+  out += ']';
+  return out;
+}
+
+void tick() {
+  Lock lock(pdMS_TO_TICKS(50));
+  if (!lock.held) return;
+  if (auth_sweep(&gAuth, nowMs()) > 0) logLine("swept expired sessions");
+}
+
+const auth_t* core() { return &gAuth; }
+auth_t* mutableCore() { return &gAuth; }
+
+String currentToken() {
+  TaskIdentity* slot = identitySlot();
+  return slot != nullptr ? slot->token : String();
+}
+void setCurrentToken(const String& token) {
+  TaskIdentity* slot = identitySlot();
+  if (slot != nullptr) slot->token = token;
+}
+
+int currentUser() {
+  TaskIdentity* slot = identitySlot();
+  return slot != nullptr ? slot->user : -1;
+}
+void setCurrentUser(int user) {
+  TaskIdentity* slot = identitySlot();
+  if (slot != nullptr) slot->user = user;
+}
+
+// 2020-01-01 as a day number. The board may have no real clock, and a budget
+// window that never rolls over is worse than one that rolls over at a guessed
+// boundary: a device without NTP would refuse every request after the first
+// day's worth of tokens forever.
+uint32_t dayBucket() {
+  const time_t now = time(nullptr);
+  if (now < 1577836800) return 1;   // no clock yet: one single bucket
+  return static_cast<uint32_t>(now / 86400);
+}
+
+bool beginRun(char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  const int user = currentUser();
+  if (user < 0) return true;   // unauthenticated build (no filesystem)
+  auth_status_t st = AUTH_OK;
+  if (auth_remaining_tokens(&gAuth, user) == 0) {
+    st = AUTH_ERR_QUOTA;
+  } else {
+    st = auth_acquire_run(&gAuth, user, currentToken().c_str());
+  }
+  if (st != AUTH_OK) {
+    whySet(why, why_cap, statusText(st));
+    auth_note(&gAuth, AUTH_EVENT_QUOTA, static_cast<uint8_t>(user), why != nullptr ? why : "",
+              nowMs());
+    return false;
+  }
+  return true;
+}
+
+void endRun() {
+  Lock lock(portMAX_DELAY);
+  if (currentUser() < 0) return;
+  auth_release_run(&gAuth, currentToken().c_str());
+}
+
+void chargeRun(uint32_t out_chars) {
+  Lock lock(portMAX_DELAY);
+  const int user = currentUser();
+  if (user < 0 || out_chars == 0) return;
+  // The provider does not report usage to this board (no usage block is parsed
+  // anywhere), so the charge is the character count divided by the same
+  // characters-per-token the monitor page uses, floored at one so a tiny reply
+  // still costs something.
+  uint32_t tokens = out_chars / 3u;
+  if (tokens == 0) tokens = 1;
+  auth_spend(&gAuth, user, tokens, dayBucket());
+}
+
+}  // namespace UserService

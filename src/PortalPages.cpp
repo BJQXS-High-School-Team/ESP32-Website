@@ -120,6 +120,11 @@ String navHtml(int active) {
     out += kItems[i].note;
     out += F("</small></a>");
   }
+  // Sign out is a link, not a form: it is a GET that clears the cookie and
+  // redirects, so it works from a bookmark and from a phone with no JS.
+  out += F("<a href=\"");
+  out += SITE_ORIGIN;
+  out += F("/api/logout\">账号 <small>退出</small></a>");
   out += F("</div>");
   return out;
 }

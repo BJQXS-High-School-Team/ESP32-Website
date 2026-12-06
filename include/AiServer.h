@@ -16,6 +16,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
 
 // Same answer, executed in its own task with ownership of `client`, so the SSE
 // stream can be stopped from the page instead of by closing the tab.
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net);
+bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
+                 int user, const String& token);
 
 }  // namespace AiServer

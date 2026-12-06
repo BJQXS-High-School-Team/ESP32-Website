@@ -34,8 +34,10 @@
 // /api/status reports the portal's own request timings; the portal instance is
 // private to main.cpp, so it is reached through HttpPortal::active().
 #include "HttpPortal.h"
+#include "LoginPage.h"
 #include "MonitorPage.h"
 #include "SystemMonitor.h"
+#include "UserService.h"
 #include "WebProxy.h"
 
 namespace {
@@ -420,6 +422,45 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
 
 namespace PortalRoutes {
 
+// Reads one string member out of a small JSON object. Deliberately not a parser:
+// the only bodies this is used on are the login and user forms, whose shape this
+// board writes itself, and a real parser is a lot of code to add for two fields.
+// Anything it does not understand comes back empty, which the callers treat as
+// "no value supplied" and refuse.
+String jsonField(const String& body, const char* key) {
+  const String needle = String('"') + key + '"';
+  int at = body.indexOf(needle);
+  if (at < 0) return String();
+  at = body.indexOf(':', at + needle.length());
+  if (at < 0) return String();
+  ++at;
+  while (at < static_cast<int>(body.length()) && (body[at] == ' ' || body[at] == '\t')) ++at;
+  if (at >= static_cast<int>(body.length()) || body[at] != '"') return String();
+  String out;
+  for (int i = at + 1; i < static_cast<int>(body.length()); ++i) {
+    const char c = body[i];
+    if (c == '\\' && i + 1 < static_cast<int>(body.length())) {
+      const char n = body[i + 1];
+      if (n == '"' || n == '\\' || n == '/') {
+        out += n;
+        ++i;
+        continue;
+      }
+      if (n == 'n') {
+        out += '\n';
+        ++i;
+        continue;
+      }
+      out += n;
+      ++i;
+      continue;
+    }
+    if (c == '"') return out;
+    out += c;
+  }
+  return String();
+}
+
 String formValue(const String& body, const char* key) {
   const size_t keyLen = strlen(key);
   size_t pos = 0;
@@ -459,6 +500,7 @@ void resolve(const String& method, const String& path, const String& query, cons
              const String& agent, const String& body, NetManager* net, CaptureLog* log,
              const String& apIp, const String& apSsid, bool secure, Response& out) {
   const bool post = method.equalsIgnoreCase("POST");
+  const bool put_or_delete = method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("DELETE");
   // ?name= is shared by /cloud/load, /cloud/edit; empty means "new page".
   const String name = formValue(query, "name");
 
@@ -884,6 +926,143 @@ void resolve(const String& method, const String& path, const String& query, cons
   }
   if (WebProxy::matches(path)) {
     WebProxy::handle(method, path, query, body, secure, out);
+    return;
+  }
+
+  // ---------------------------------------------------------------- accounts
+  // Reached only after the gate in HttpPortal::serveOne, so a request that gets
+  // here either carries a live session or is one of the open paths. The admin
+  // checks below are therefore about *which* signed-in user, not whether.
+  if (path == "/login") {
+    out.contentType = "text/html; charset=utf-8";
+    out.body = LoginPage::html(apIp, UserService::needsSetup(), String());
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    return;
+  }
+
+  if (path == "/api/session") {
+    const int who = UserService::currentUser();
+    String json;
+    json.reserve(160);
+    json += F("{\"ok\":true,\"setup\":");
+    json += UserService::needsSetup() ? F("true") : F("false");
+    json += F(",\"user\":");
+    if (who >= 0) {
+      json += F("{\"name\":\"");
+      json += jsonString(UserService::nameOf(who));
+      json += F("\",\"role\":\"");
+      json += UserService::role(who) == AUTH_ROLE_ADMIN ? F("admin") : F("user");
+      json += F("\",\"tokens_today\":");
+      const auth_t* a = UserService::core();
+      json += String(static_cast<unsigned long>(a != nullptr ? a->users[who].day_tokens : 0));
+      json += F(",\"tokens_max\":");
+      json += String(static_cast<unsigned long>(a != nullptr ? a->users[who].day_tokens_max : 0));
+      json += '}';
+    } else {
+      json += F("null");
+    }
+    json += '}';
+    setJson(out, json);
+    return;
+  }
+
+  if (path == "/api/login" || path == "/api/setup") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"请用 POST\"}"));
+      return;
+    }
+    const bool setup = path == "/api/setup";
+    if (setup && !UserService::needsSetup()) {
+      // The create-admin form must not be a second way in once an account exists.
+      out.code = 409;
+      out.reason = "Conflict";
+      setJson(out, F("{\"ok\":false,\"message\":\"已经存在管理员账号\"}"));
+      return;
+    }
+    const String name = jsonField(body, "user");
+    const String pass = jsonField(body, "pass");
+    char why[AUTH_AUDIT_TEXT] = {};
+    String token;
+    bool ok = setup ? UserService::createFirstAdmin(name, pass, why, sizeof(why))
+                    : UserService::login(name, pass, &token, why, sizeof(why));
+    if (ok && setup) {
+      // Creating the account signs you in: making the visitor type the same
+      // password twice to prove they remember something they set four
+      // milliseconds ago is ceremony, not security.
+      ok = UserService::login(name, pass, &token, why, sizeof(why));
+    }
+    if (!ok) {
+      out.code = 401;
+      out.reason = "Unauthorized";
+      String json = F("{\"ok\":false,\"message\":\"");
+      json += jsonString(why[0] != '\0' ? why : "登录失败");
+      json += F("\"}");
+      setJson(out, json);
+      return;
+    }
+    // The cookie is HttpOnly: the pages have no reason to read the token, and a
+    // script that cannot read it cannot leak it to a page the agent published.
+    out.extraHeader = String(F("Set-Cookie: sid=")) + token +
+                      F("; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200\r\n");
+    out.extraHeader += F("Cache-Control: no-store\r\n");
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+
+  if (path == "/api/logout") {
+    UserService::logout(UserService::currentToken());
+    if (!post) {
+      // The nav bar links here, so a plain click has to land somewhere
+      // readable: JSON in a browser tab looks like a bug.
+      out.code = 303;
+      out.reason = "See Other";
+      out.contentType = "text/plain; charset=utf-8";
+      out.extraHeader = F("Location: /login\r\nSet-Cookie: sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n");
+      out.extraHeader += F("Cache-Control: no-store\r\n");
+      out.body = "已退出登录。";
+      return;
+    }
+    out.extraHeader = F("Set-Cookie: sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n");
+    out.extraHeader += F("Cache-Control: no-store\r\n");
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+
+  if (path == "/api/users") {
+    if (put_or_delete) {
+      const String name = formValue(query, "name");
+      char why[AUTH_AUDIT_TEXT] = {};
+      if (!UserService::removeUser(name, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+        return;
+      }
+      setJson(out, F("{\"ok\":true}"));
+      return;
+    }
+    if (!post) {
+      setJson(out, UserService::usersJson());
+      return;
+    }
+    const String name = jsonField(body, "user");
+    const String pass = jsonField(body, "pass");
+    const bool admin = body.indexOf("\"admin\":true") >= 0;
+    char why[AUTH_AUDIT_TEXT] = {};
+    if (!UserService::addUser(name, pass, admin, why, sizeof(why))) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+      return;
+    }
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+
+  if (path == "/api/audit") {
+    setJson(out, UserService::auditJson());
     return;
   }
 

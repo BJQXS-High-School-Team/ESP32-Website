@@ -25,6 +25,7 @@
 #include "StorageService.h"
 #include "TlsPortal.h"
 #include "TlsSniffer.h"
+#include "UserService.h"
 #include "WebProxy.h"
 
 #if CAPTURE_NAPT
@@ -199,6 +200,11 @@ void setup() {
   // gChat.begin() above: that call only allocates the ring's mutex.
   // With no filesystem this is a no-op and the room is RAM-only, as it was.
   gChat.restore();
+  // Accounts load after the filesystem for the same reason, and before the
+  // portals for a stronger one: the HTTP layer refuses everything until it can
+  // tell who is asking. With no filesystem this starts in "no accounts" mode,
+  // which the portal treats as an open device rather than a broken login.
+  UserService::begin(&gLog);
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

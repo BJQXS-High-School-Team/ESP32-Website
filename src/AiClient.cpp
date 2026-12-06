@@ -13,6 +13,7 @@
 #include "sched_core.h"
 #include "EventBus.h"
 #include "SystemMonitor.h"
+#include "UserService.h"
 
 namespace {
 
@@ -285,6 +286,10 @@ bool runBeginWait(uint32_t ms) {
 }
 
 void runEnd() {
+  // Release the account's run slot even when the scheduler never admitted this
+  // run: the HTTP layer reserved it before spawning the task, so the release has
+  // to happen on every exit, not only the admitted one.
+  UserService::endRun();
   if (!gSchedReady) return;
   const uint16_t ticket = takeTicketHandle();
   if (ticket == 0) return;
@@ -531,6 +536,10 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   // rather than a bill.
   SystemMonitor::noteAiRun(millis() - started, firstTextMs,
                            static_cast<uint32_t>(emitted), !sawDone);
+  // Book the output against the account's daily budget. Characters, not tokens:
+  // nothing in this file parses a usage block because no provider used here
+  // promises one.
+  UserService::chargeRun(static_cast<uint32_t>(emitted));
   Serial.printf("[ai] %s %s %u bytes in %lums\n", sawDone ? "done" : "ended", useModel.c_str(),
                 static_cast<unsigned>(emitted),
                 static_cast<unsigned long>(millis() - started));

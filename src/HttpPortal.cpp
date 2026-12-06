@@ -18,6 +18,7 @@
 #include "PageStore.h"
 #include "PsramString.h"
 #include "RelayGateway.h"
+#include "UserService.h"
 
 namespace {
 
@@ -191,6 +192,69 @@ String headerValue(const char* request, const char* name) {
   }
   return String();
 }
+// Pulls one cookie out of the Cookie header. Cookies are ';' separated and may
+// carry spaces after the semicolon, which is what browsers actually send.
+String cookieValue(const char* request, const char* name) {
+  String header = headerValue(request, "Cookie");
+  if (header.isEmpty()) return String();
+  const size_t nameLen = strlen(name);
+  int at = 0;
+  while (at < static_cast<int>(header.length())) {
+    int end = header.indexOf(';', at);
+    if (end < 0) end = header.length();
+    String part = header.substring(at, end);
+    part.trim();
+    if (part.startsWith(name) && part.length() > nameLen + 1 && part.charAt(nameLen) == '=') {
+      return part.substring(nameLen + 1);
+    }
+    at = end + 1;
+  }
+  return String();
+}
+
+// Minimal percent-encoding, only for the characters that would break a Location
+// header. Deliberately not a general encoder: the value it carries is a path we
+// already parsed, so the alphabet is known.
+String urlEncoded(const String& in) {
+  static const char kHex[] = "0123456789ABCDEF";
+  String out;
+  out.reserve(in.length() + 8);
+  for (size_t i = 0; i < in.length(); ++i) {
+    const char c = in.charAt(i);
+    const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/' ||
+                      c == '?' || c == '=' || c == '&' || c == '~';
+    if (safe) {
+      out += c;
+    } else {
+      out += '%';
+      out += kHex[((unsigned char)c >> 4) & 0x0F];
+      out += kHex[(unsigned char)c & 0x0F];
+    }
+  }
+  return out;
+}
+
+void redirectTo(WiFiClient& client, const String& location, const char* extraHeader = nullptr) {
+  String headers = "Location: ";
+  headers += location;
+  headers += "\r\n";
+  if (extraHeader != nullptr) headers += extraHeader;
+  sendResponse(client, 303, "See Other", "text/plain; charset=utf-8", "redirecting", headers.c_str());
+}
+
+// Which paths only an administrator may open. Kept as one function so the policy
+// is readable in a single place instead of scattered through the route chain:
+// every entry here either changes the network the device is on, replaces its
+// firmware, wipes its storage, or writes the API key.
+bool adminOnlyPath(const String& path) {
+  return path == "/config" || path == "/setup" || path == "/api/setup" ||
+         path == "/api/aikey" || path == "/api/wipe" || path == "/api/clear" ||
+         path == "/api/ota" || path == "/api/ota/pull" || path == "/api/wifi" ||
+         path == "/api/wifi/forget" || path == "/api/ap" || path == "/api/scan" ||
+         path.startsWith("/api/users") || path.startsWith("/api/audit");
+}
+
 
 // Reads the form body of a POST. Anything beyond the header terminator that was
 // already buffered counts, the rest comes off the socket.
@@ -561,6 +625,80 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   }
   if (path.isEmpty()) path = "/";
 
+  // ---------------------------------------------------------------- who is asking
+  // The gate sits here, before every handler, because the raw-body handlers
+  // below (OTA, image upload, cloud save) stream straight off the socket and a
+  // check inside route() would leave them open. Two states matter: no account
+  // exists yet (the device is unconfigured and only the create-admin form is
+  // reachable), and an account exists (everything needs a session).
+  {
+    const bool setupMode = UserService::needsSetup();
+    const bool apiPath = path.startsWith("/api/");
+    // Public: the login form itself, the endpoints that create or use a session,
+    // the CA certificate (clients install it before they have any account here),
+    // and the favicon so a browser does not log noise for every page load.
+    const bool openPath = path == "/login" || path == "/api/login" || path == "/api/setup" ||
+                          path == "/ca.crt" || path == "/favicon.ico";
+
+    const String cookieToken = cookieValue(request, "sid");
+    int user = -1;
+    if (!cookieToken.isEmpty()) {
+      char why[AUTH_AUDIT_TEXT] = {};
+      user = UserService::check(cookieToken, why, sizeof(why));
+    }
+
+    if (user < 0 && !openPath) {
+      if (setupMode) {
+        // Nothing to protect yet, and nothing to show: a page that cannot be
+        // unlocked is worse than a redirect to the form that unlocks it.
+        if (apiPath) {
+          sendResponse(client, 403, "Forbidden", "application/json",
+                       "{\"ok\":false,\"need_setup\":true,\"message\":\"还没有管理员账号\"}",
+                       "Cache-Control: no-store\r\n");
+        } else {
+          redirectTo(client, "/login");
+        }
+        return true;
+      }
+      if (apiPath) {
+        sendResponse(client, 401, "Unauthorized", "application/json",
+                     "{\"ok\":false,\"need_login\":true,\"message\":\"请先登录\"}",
+                     "Cache-Control: no-store\r\n");
+      } else {
+        // Carry the destination so a deep link survives the round trip; without
+        // it every bookmark would land on the portal home instead of the page.
+        String next = path;
+        if (!query.isEmpty()) {
+          next += '?';
+          next += query;
+        }
+        redirectTo(client, String("/login?next=") + urlEncoded(next));
+      }
+      return true;
+    }
+
+    if (user >= 0 && !openPath && adminOnlyPath(path) &&
+        UserService::role(user) != AUTH_ROLE_ADMIN) {
+      if (apiPath) {
+        sendResponse(client, 403, "Forbidden", "application/json",
+                     "{\"ok\":false,\"forbidden\":true,\"message\":\"这个操作需要管理员\"}",
+                     "Cache-Control: no-store\r\n");
+      } else {
+        sendResponse(client, 403, "Forbidden", "text/html; charset=utf-8",
+                     "<!doctype html><meta charset=utf-8><title>403</title>"
+                     "<body style=\"font-family:system-ui;padding:40px;line-height:1.7\">"
+                     "<h2>需要管理员</h2><p>当前账号只能使用聊天、Agent、监控和已发布页面。</p>"
+                     "<p><a href=\"/\">回首页</a></p></body>");
+      }
+      return true;
+    }
+
+    // Handed to the layers that charge quota: a run started from an
+    // authenticated page can reserve its concurrency slot against that session.
+    UserService::setCurrentUser(user);
+    UserService::setCurrentToken(cookieToken);
+  }
+
   // Raw-body upload: no form parsing, no String, straight into PSRAM.
   if (path == "/api/ota") {
     if (strcmp(method, "POST") == 0) {
@@ -698,13 +836,32 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
   }
 
   if (path == "/api/ai" || path == "/api/agent") {
+    // Refuse before the socket is handed over: a budget that has run out is not
+    // something the queue can wait for, so it must not spend a stream slot
+    // telling the browser it is waiting.
+    {
+      char why[AUTH_AUDIT_TEXT] = {};
+      if (!UserService::beginRun(why, sizeof(why))) {
+        String json = F("{\"ok\":false,\"message\":\"");
+        // The refusals here come from a fixed table in UserService and none of
+        // them contains a quote or a backslash, so they go out as they are.
+        json += why;
+        json += F("\"}");
+        sendResponse(client, 429, "Too Many Requests", "application/json", json,
+                     "Cache-Control: no-store\r\n");
+        return;
+      }
+    }
     // Hand the socket to a task: a long answer must not freeze the portal, and
     // the page's 停止 button needs /api/agent/stop to still be reachable.
     WiFiClient* owned = new WiFiClient(client);
+    const int who = UserService::currentUser();
+    const String token = UserService::currentToken();
     const bool started = (path == "/api/agent")
-                             ? AgentServer::streamAsync(owned, String(method), body, net_)
-                             : AiServer::streamAsync(owned, String(method), body, net_);
+                             ? AgentServer::streamAsync(owned, String(method), body, net_, who, token)
+                             : AiServer::streamAsync(owned, String(method), body, net_, who, token);
     if (!started) {
+      UserService::endRun();
       delete owned;
       sendResponse(client, 503, "Service Unavailable", "application/json",
                    "{\"ok\":false,\"message\":\"同时在跑的对话已经到上限（AI_MAX_RUNS），排队也超时了：等一会儿再发\"}");
