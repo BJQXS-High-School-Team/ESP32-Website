@@ -309,10 +309,11 @@ bool runBeginWait(uint32_t ms) {
 }
 
 void runEnd() {
-  // Release the account's run slot even when the scheduler never admitted this
-  // run: the HTTP layer reserved it before spawning the task, so the release has
-  // to happen on every exit, not only the admitted one.
-  UserService::endRun();
+  // The account's run slot is NOT released here: the run task owns it through an
+  // RAII guard (see AiServer/AgentServer's RunQuota), because this function is
+  // only reached by a run that got far enough to take a scheduler ticket, while
+  // the account slot was reserved by the HTTP layer before the task even existed.
+  // Releasing here as well would let a leaked early-return path look fixed.
   if (!gSchedReady) return;
   const uint16_t ticket = takeTicketHandle();
   if (ticket == 0) return;

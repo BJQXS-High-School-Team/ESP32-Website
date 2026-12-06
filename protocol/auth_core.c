@@ -268,6 +268,7 @@ auth_status_t auth_add_user(auth_t* a, const char* name, const char* salt,
     memcpy(u->salt, salt, AUTH_SALT_HEX + 1);
     memcpy(u->hash, hash, AUTH_HASH_HEX + 1);
     u->day_tokens_max = AUTH_DEFAULT_TOKEN_QUOTA;
+    u->day_cost_max_milli = AUTH_DEFAULT_COST_MILLI;
     u->concurrent_max = AUTH_DEFAULT_CONCURRENT;
     auth_note(a, AUTH_EVENT_USER_ADDED, i, name, now_ms);
     return AUTH_OK;
@@ -449,17 +450,25 @@ uint32_t auth_sweep(auth_t* a, uint32_t now_ms) {
 // quota and concurrency
 // ---------------------------------------------------------------------------
 
+// `day` is an epoch day (or a synthetic 24 h bucket while the clock is unset).
+// 0 means "no calendar", in which case the budget is enforced but never reset —
+// the adapter is expected to pass a bucket rather than leave it unset.
+//
+// Both counters roll together: a user whose clock crossed midnight while a run
+// was in flight must not keep yesterday's spend in one budget and today's in the
+// other, or the cheaper of the two silently halves their allowance.
+static void roll_day(auth_user_t* u, uint32_t day) {
+  if (day == 0 || u->day_stamp == day) return;
+  u->day_stamp = day;
+  u->day_tokens = 0;
+  u->day_cost_milli = 0;
+}
+
 auth_status_t auth_spend(auth_t* a, int user, uint32_t tokens, uint32_t day) {
   auth_user_t* u = user_at(a, user);
   if (u == NULL) return AUTH_ERR_NO_USER;
   if (u->day_tokens_max == 0) return AUTH_ERR_QUOTA;
-  // `day` is an epoch day (or a synthetic 24 h bucket while the clock is unset).
-  // 0 means "no calendar", in which case the budget is enforced but never reset —
-  // the adapter is expected to pass a bucket rather than leave it unset.
-  if (day != 0 && u->day_stamp != day) {
-    u->day_stamp = day;
-    u->day_tokens = 0;
-  }
+  roll_day(u, day);
   if (tokens > u->day_tokens_max - u->day_tokens) {
     a->rejected++;
     return AUTH_ERR_QUOTA;
@@ -469,11 +478,46 @@ auth_status_t auth_spend(auth_t* a, int user, uint32_t tokens, uint32_t day) {
   return AUTH_OK;
 }
 
+auth_status_t auth_spend_cost(auth_t* a, int user, uint32_t milli, uint32_t day) {
+  auth_user_t* u = user_at(a, user);
+  if (u == NULL) return AUTH_ERR_NO_USER;
+  roll_day(u, day);
+  if (u->day_cost_max_milli != 0 &&
+      milli > u->day_cost_max_milli - u->day_cost_milli) {
+    a->rejected++;
+    return AUTH_ERR_QUOTA;
+  }
+  // Saturated rather than wrapped: a board up for a month with the price table
+  // wrong should read "spent everything", not "spent nothing".
+  if (u->day_cost_milli > 0xFFFFFFFFu - milli) {
+    u->day_cost_milli = 0xFFFFFFFFu;
+  } else {
+    u->day_cost_milli += milli;
+  }
+  return AUTH_OK;
+}
+
 uint32_t auth_remaining_tokens(const auth_t* a, int user) {
   if (a == NULL || user < 0 || user >= AUTH_MAX_USERS || !a->users[user].used) return 0;
   const auth_user_t* u = &a->users[user];
   if (u->day_tokens_max <= u->day_tokens) return 0;
   return u->day_tokens_max - u->day_tokens;
+}
+
+uint32_t auth_remaining_cost(const auth_t* a, int user) {
+  if (a == NULL || user < 0 || user >= AUTH_MAX_USERS || !a->users[user].used) return 0;
+  const auth_user_t* u = &a->users[user];
+  if (u->day_cost_max_milli == 0) return 0xFFFFFFFFu;   // no money budget set
+  if (u->day_cost_max_milli <= u->day_cost_milli) return 0;
+  return u->day_cost_max_milli - u->day_cost_milli;
+}
+
+auth_status_t auth_set_budget(auth_t* a, int user, uint32_t tokens, uint32_t milli) {
+  auth_user_t* u = user_at(a, user);
+  if (u == NULL) return AUTH_ERR_NO_USER;
+  u->day_tokens_max = tokens;
+  u->day_cost_max_milli = milli;
+  return AUTH_OK;
 }
 
 auth_status_t auth_acquire_run(auth_t* a, int user, const char* token) {

@@ -200,6 +200,19 @@ bool beginOrExplain(StreamSink& sink) {
   return false;
 }
 
+// Gives the account's run slot back at scope exit. The slot was reserved by the
+// HTTP layer before this task existed (see HttpPortal's /api/ai gate), so the
+// task's only job is to return it — on EVERY exit, including the refusals below.
+// A slot leaked on one of those paths would refuse that account every later
+// request until the board restarted, and the symptom ("该账号已有任务在跑" with
+// nothing running) points at the wrong place.
+struct RunQuota {
+  RunQuota() = default;
+  ~RunQuota() { UserService::endRun(); }
+  RunQuota(const RunQuota&) = delete;
+  RunQuota& operator=(const RunQuota&) = delete;
+};
+
 void taskBody(void* arg) {
   Job* job = static_cast<Job*>(arg);
   // The run happens on this task, so the account that asked has to be carried
@@ -283,6 +296,9 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   sink.print(head);
 
   ChunkSink chunks(sink);
+  // The quota was checked and the slot reserved before this task was spawned, so
+  // all that is left here is to give it back however this function ends.
+  RunQuota quotaGuard;
   if (!beginOrExplain(chunks)) {
     chunks.finish();
     return;

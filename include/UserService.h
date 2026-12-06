@@ -69,6 +69,12 @@ bool beginRun(char* why, size_t why_cap);
 void endRun();
 void chargeRun(uint32_t out_chars);
 
+// Sets today's ceilings for one account. `tokens` of 0 is refused (it would lock
+// the account out for good, which nothing on any page can undo), while `milli`
+// of 0 means "no money budget" — the distinction the core draws, kept here so a
+// caller cannot accidentally hand a user an unusable account.
+bool setBudget(const String& name, uint32_t tokens, uint32_t milli, char* why, size_t why_cap);
+
 const auth_t* core();
 auth_t* mutableCore();
 

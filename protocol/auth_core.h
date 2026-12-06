@@ -45,6 +45,10 @@ extern "C" {
 // Default daily budget per user, in provider tokens. The adapter overrides it
 // from config; the number here is what a fresh user gets.
 #define AUTH_DEFAULT_TOKEN_QUOTA 40000u
+// Thousandths of a yuan per day (500 = ¥0.50). 0 disables the money budget
+// entirely; the token quota above still applies. Non-zero by default so a fresh
+// install cannot quietly run up a bill — half a yuan is a few dozen agent steps.
+#define AUTH_DEFAULT_COST_MILLI 500u
 #define AUTH_DEFAULT_CONCURRENT 1
 
 typedef enum {
@@ -91,6 +95,14 @@ typedef struct {
   uint32_t day_stamp;        // epoch day the counters below belong to
   uint32_t day_tokens;       // consumed today
   uint32_t day_tokens_max;
+  // Money, in thousandths of a yuan. Tokens answer "how much did the model
+  // read", which is not what an operator budgets: a 4000-token agent step and a
+  // 4000-token chat turn cost different money because one of them is mostly
+  // input. Kept alongside the token counter rather than instead of it, because
+  // the price table can change and the token count cannot be re-derived from a
+  // cost that was computed with the old one.
+  uint32_t day_cost_milli;
+  uint32_t day_cost_max_milli;
   uint16_t concurrent_max;   // agent/model runs at once
   uint16_t runs;             // runs in flight, summed over this user's sessions
   uint8_t failures;
@@ -186,12 +198,28 @@ uint32_t auth_sweep(auth_t* a, uint32_t now_ms);
 // reset — the adapter is expected to pass a bucket instead of leaving it unset.
 auth_status_t auth_spend(auth_t* a, int user, uint32_t tokens, uint32_t day);
 
+// Spends from the user's daily money budget, in thousandths of a yuan. Same
+// rules as auth_spend: a refused spend charges nothing, and a different `day`
+// rolls both counters. A budget of 0 means "no money budget" — the token budget
+// still applies, which is why 0 is the default and not a spending freeze.
+auth_status_t auth_spend_cost(auth_t* a, int user, uint32_t milli, uint32_t day);
+
 // Reserves one concurrent slot for the session. The caller must pair a
 // successful acquire with auth_release_run().
 auth_status_t auth_acquire_run(auth_t* a, int user, const char* token);
 void auth_release_run(auth_t* a, const char* token);
 
 uint32_t auth_remaining_tokens(const auth_t* a, int user);
+
+// How much money is left today, in thousandths of a yuan. Returns UINT32_MAX
+// when no money budget is set, so a caller comparing "remaining < price" does
+// not have to special-case the unlimited case.
+uint32_t auth_remaining_cost(const auth_t* a, int user);
+
+// Sets the daily budgets. `tokens` and `milli` of 0 mean "no limit" for tokens
+// (matching AUTH_DEFAULT_TOKEN_QUOTA's semantics of a hard ceiling) and for
+// money respectively. Returns AUTH_ERR_NO_USER for an unknown index.
+auth_status_t auth_set_budget(auth_t* a, int user, uint32_t tokens, uint32_t milli);
 
 // ---- audit -----------------------------------------------------------------
 

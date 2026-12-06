@@ -359,6 +359,34 @@ static void test_parse_url() {
   CHECK(!provider_parse_url(big, &ep));
 }
 
+static void test_cost() {
+  // Rounds up: 1 input token at ¥2.00/1M is 0.000002 yuan, and the smallest
+  // unit here is a thousandth of a yuan, so it must not come out as free.
+  CHECK_U32(provider_cost_milli(0, 0), 0u, "no tokens costs nothing");
+  CHECK_U32(provider_cost_milli(1, 0), 1u, "one input token still costs something");
+  CHECK_U32(provider_cost_milli(0, 1), 1u, "one output token still costs something");
+
+  // Exact multiples must not round up by one on top of an exact result.
+  CHECK_U32(provider_cost_milli(1000000u / PROV_PRICE_IN_MILLI, 0), 1u,
+            "exact one thousandth");
+  CHECK_U32(provider_cost_milli(1000000u, 0), PROV_PRICE_IN_MILLI, "one million input");
+  CHECK_U32(provider_cost_milli(0, 1000000u), PROV_PRICE_OUT_MILLI, "one million output");
+
+  // A realistic agent step: 20k input, 1k output.
+  CHECK_U32(provider_cost_milli(20000, 1000),
+            (20000u * PROV_PRICE_IN_MILLI + 1000u * PROV_PRICE_OUT_MILLI + 999999u) / 1000000u,
+            "agent step");
+
+  // Output is dearer than input, which is the whole reason a token count alone
+  // is not a budget.
+  CHECK(provider_cost_milli(0, 100000u) > provider_cost_milli(100000u, 0));
+
+  // The largest inputs a uint32 token count can express still fit comfortably in
+  // 64-bit arithmetic, so the clamp below is defence against a future caller
+  // passing nonsense rather than a case a real run reaches.
+  CHECK_U32(provider_cost_milli(0xFFFFFFFFu, 0xFFFFFFFFu), 42949673u, "huge but bounded");
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 
@@ -375,6 +403,7 @@ int main() {
   test_base_url();
   test_endpoint();
   test_parse_url();
+  test_cost();
 
   if (gFails == 0) {
     std::printf("PASS provider_core (%d checks)\n", gChecks);

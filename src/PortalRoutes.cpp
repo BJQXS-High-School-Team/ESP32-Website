@@ -599,7 +599,8 @@ void resolve(const String& method, const String& path, const String& query, cons
              const String& agent, const String& body, NetManager* net, CaptureLog* log,
              const String& apIp, const String& apSsid, bool secure, Response& out) {
   const bool post = method.equalsIgnoreCase("POST");
-  const bool put_or_delete = method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("DELETE");
+  const bool put = method.equalsIgnoreCase("PUT");
+  const bool put_or_delete = put || method.equalsIgnoreCase("DELETE");
   // ?name= is shared by /cloud/load, /cloud/edit; empty means "new page".
   const String name = formValue(query, "name");
 
@@ -1136,6 +1137,30 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (put_or_delete) {
       const String name = formValue(query, "name");
       char why[AUTH_AUDIT_TEXT] = {};
+      // PUT with a body changes today's ceilings; without one it removes the
+      // account. A DELETE always removes. "Change the budget" and "delete the
+      // account" must not be one keystroke apart on a page where both are
+      // buttons next to a name.
+      if (put && body.length() > 0) {
+        const String tokensText = jsonField(body, "tokens");
+        const String costText = jsonField(body, "cost");
+        const uint32_t tokens =
+            tokensText.length() > 0 ? (uint32_t)strtoul(tokensText.c_str(), nullptr, 10)
+                                    : (uint32_t)AUTH_DEFAULT_TOKEN_QUOTA;
+        // The page speaks yuan because that is the unit on a bill; the ledger
+        // keeps thousandths so no rounding happens twice.
+        const double yuan = costText.length() > 0 ? atof(costText.c_str()) : 0.0;
+        const uint32_t milli = (uint32_t)(yuan * 1000.0 + 0.5);
+        if (!UserService::setBudget(name, tokens, milli, why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+          return;
+        }
+        setJson(out, String(F("{\"ok\":true,\"tokens\":")) + String((unsigned long)tokens) +
+                            F(",\"cost_milli\":") + String((unsigned long)milli) + '}');
+        return;
+      }
       if (!UserService::removeUser(name, why, sizeof(why))) {
         out.code = 400;
         out.reason = "Bad Request";

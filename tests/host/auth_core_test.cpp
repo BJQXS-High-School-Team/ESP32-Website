@@ -303,6 +303,54 @@ static void test_quota() {
   checkInt(auth_spend(&b, 9, 1, 7), AUTH_ERR_NO_USER, "unknown user has no budget");
 }
 
+static void test_money_budget() {
+  auth_t a;
+  auth_init(&a);
+  addUser(&a, "kid", AUTH_ROLE_USER, "pw", 0);
+  const int kid = auth_find_user(&a, "kid");
+
+  checkInt(auth_remaining_cost(&a, kid), AUTH_DEFAULT_COST_MILLI, "fresh money budget");
+  checkInt(auth_spend_cost(&a, kid, 200, 100), AUTH_OK, "spend money");
+  checkInt(auth_remaining_cost(&a, kid), AUTH_DEFAULT_COST_MILLI - 200, "money remaining");
+
+  // A refused money spend must not be partially charged either.
+  checkInt(auth_spend_cost(&a, kid, AUTH_DEFAULT_COST_MILLI, 100), AUTH_ERR_QUOTA,
+           "over money budget refused");
+  checkInt(auth_remaining_cost(&a, kid), AUTH_DEFAULT_COST_MILLI - 200,
+           "refused money spend charges nothing");
+
+  // Crossing midnight resets BOTH counters, not just the one being spent: a user
+  // whose token budget was exhausted yesterday must get it back the same moment
+  // the money budget rolls over, or one of the two silently disagrees.
+  checkInt(auth_spend(&a, kid, AUTH_DEFAULT_TOKEN_QUOTA, 100), AUTH_OK, "tokens spent out");
+  checkInt(auth_remaining_tokens(&a, kid), 0, "no tokens left");
+  checkInt(auth_spend_cost(&a, kid, 10, 101), AUTH_OK, "new day money");
+  checkInt(auth_remaining_tokens(&a, kid), AUTH_DEFAULT_TOKEN_QUOTA,
+           "new day restores the token budget too");
+  checkInt(auth_remaining_cost(&a, kid), AUTH_DEFAULT_COST_MILLI - 10, "new day money remaining");
+
+  // Zero means "no money budget", and that must be distinct from "zero budget
+  // blocks everything" — the token quota above is still the backstop.
+  auth_t b;
+  auth_init(&b);
+  addUser(&b, "kid", AUTH_ROLE_USER, "pw", 0);
+  checkInt(auth_set_budget(&b, 0, 1000, 0), AUTH_OK, "set budget");
+  checkInt(auth_remaining_cost(&b, 0), 0xFFFFFFFFu, "no money budget reads as unlimited");
+  checkInt(auth_spend_cost(&b, 0, 999999, 5), AUTH_OK, "unlimited money still spends");
+  checkInt(auth_spend(&b, 0, 1001, 5), AUTH_ERR_QUOTA, "token quota still applies");
+
+  // Saturation rather than wrap: a wrong price table must read as "spent
+  // everything", never as "spent nothing".
+  b.users[0].day_cost_max_milli = 0;
+  b.users[0].day_cost_milli = 0xFFFFFF00u;
+  checkInt(auth_spend_cost(&b, 0, 0x200, 5), AUTH_OK, "saturating spend accepted");
+  checkInt(b.users[0].day_cost_milli, 0xFFFFFFFFu, "cost saturates, does not wrap");
+
+  checkInt(auth_set_budget(&b, 2, 10, 10), AUTH_ERR_NO_USER, "budget on unknown user");
+  checkInt(auth_spend_cost(&a, 9, 1, 100), AUTH_ERR_NO_USER, "spend on unknown user");
+  checkInt(auth_remaining_cost(&a, 9), 0, "remaining on unknown user");
+}
+
 static void test_concurrency() {
   auth_t a;
   auth_init(&a);
@@ -400,6 +448,7 @@ int main() {
   test_lockout();
   test_password_change_invalidates_sessions();
   test_quota();
+  test_money_budget();
   test_concurrency();
   test_audit();
   test_null_safety();

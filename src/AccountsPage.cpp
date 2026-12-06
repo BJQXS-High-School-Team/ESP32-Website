@@ -51,7 +51,7 @@ ol.audit .u{color:var(--dim)}
   <a href="/">← 看板</a><a href="/api/logout">退出</a></header>
 
 <div class="card"><h2>已存在的账号</h2>
-  <table><thead><tr><th>名称</th><th>角色</th><th>今日 token</th><th class=hide-sm>并发</th><th class=hide-sm>累计任务</th><th></th></tr></thead>
+  <table><thead><tr><th>名称</th><th>角色</th><th>今日 token</th><th class=hide-sm>今日费用</th><th class=hide-sm>并发</th><th class=hide-sm>累计任务</th><th></th></tr></thead>
   <tbody id=users><tr><td colspan=6 class=empty>载入中…</td></tr></tbody></table>
   <p class=dim style="margin-top:8px">额度按本地日期每天零点归零；没有时钟时只有一个持久桶，不会自动归零。</p>
 </div>
@@ -93,6 +93,18 @@ function api(method,url,body){
     return d;
   });});
 }
+function money(milli){
+  // Thousandths of a yuan in, ¥0.00 out. Kept as an integer on the wire so the
+  // bill is not rounded twice between the price table and this line.
+  if(milli===null||milli===undefined)return '不限';
+  return '¥'+(milli/1000).toFixed(2);
+}
+function moneyMax(milli){
+  // A ceiling of 0 means "no ceiling", not "no money": printing ¥0.00 next to a
+  // working account would read as a spent budget that is not there.
+  if(!milli)return '不限';
+  return money(milli);
+}
 function pct(today,max){
   if(!max)return '不限';
   var p=Math.max(0,Math.min(100,Math.round(today*100/max)));
@@ -101,15 +113,26 @@ function pct(today,max){
 function renderUsers(list){
   var body=document.getElementById('users');
   body.textContent='';
-  if(!list.length){var tr=el('tr'),td=el('td',null,'还没有账号');td.colSpan=6;td.className='empty';tr.appendChild(td);body.appendChild(tr);return;}
+  if(!list.length){var tr=el('tr'),td=el('td',null,'还没有账号');td.colSpan=7;td.className='empty';tr.appendChild(td);body.appendChild(tr);return;}
   list.forEach(function(u){
     var tr=el('tr');
     tr.appendChild(el('td',null,u.name));
     var role=el('td');var tag=el('span','tag '+(u.role==='admin'?'admin':'user'),u.role==='admin'?'管理员':'普通');role.appendChild(tag);tr.appendChild(role);
     tr.appendChild(el('td','n',pct(u.tokens_today,u.tokens_max)));
+    tr.appendChild(el('td','n hide-sm',money(u.cost_today_milli)+' / '+moneyMax(u.cost_max_milli)));
     tr.appendChild(el('td','n hide-sm',String(u.concurrent_max)));
     tr.appendChild(el('td','n hide-sm',String(u.runs)));
     var ops=el('td');
+    var budget=el('button',null,'限额');
+    budget.onclick=function(){
+      var t=prompt('「'+u.name+'」每日 token 上限：',String(u.tokens_max));
+      if(t===null)return;
+      var c=prompt('每日费用上限（元，0 = 不限）：',String(u.cost_max_milli/1000));
+      if(c===null)return;
+      api('PUT','/api/users?name='+encodeURIComponent(u.name),{tokens:t,cost:c})
+        .then(function(){say('已改：「'+u.name+'」',true);load();},function(e){say(e.message,false);});
+    };
+    ops.appendChild(budget);
     var pw=el('button',null,'改密码');
     pw.onclick=function(){
       var p=prompt('给「'+u.name+'」设新密码（至少 6 位）：');

@@ -375,3 +375,23 @@ bool provider_parse_url(const char* url, provider_endpoint_t* out) {
   memcpy(out->path, path, path_len + 1u);
   return true;
 }
+
+
+// ---------------------------------------------------------------------------
+// pricing
+// ---------------------------------------------------------------------------
+
+uint32_t provider_cost_milli(uint32_t in_tokens, uint32_t out_tokens) {
+  // Sixty-four-bit arithmetic then a saturating clamp: a table entry of 8 yuan
+  // per million tokens times a two-million-token day overflows 32 bits when it
+  // is multiplied out naively, and a wrapped cost would look like a discount.
+  uint64_t total = (uint64_t)in_tokens * PROV_PRICE_IN_MILLI +
+                   (uint64_t)out_tokens * PROV_PRICE_OUT_MILLI;
+  const uint64_t divisor = 1000000u;
+  // Round up: see the header. A call that cost a tenth of a thousandth still
+  // cost something, and a free-looking call is how runaway loops hide.
+  total = (total + divisor - 1u) / divisor;
+  if (total == 0) return 0;
+  if (total > 0xFFFFFFFFu) return 0xFFFFFFFFu;
+  return (uint32_t)total;
+}

@@ -66,19 +66,19 @@ set SESD=session_core_test
 set SRC=%~dp0
 
 if /i "%ONLY%"=="codec" set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
-if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="data" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="storage" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="sched" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="events" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="mon" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="stats" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="auth" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_PROV=0& set DO_SESS=0
-if /i "%ONLY%"=="prov" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_SESS=0
+if /i "%ONLY%"=="stream" set DO_CODEC=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="parse" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="link" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="data" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="storage" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="sched" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="events" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="mon" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="stats" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="auth" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_PROV=0& set DO_SESS=0& set DO_HARN=0
+if /i "%ONLY%"=="prov" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_SESS=0& set DO_HARN=0
 if /i "%ONLY%"=="harn" set DO_CODEC=0& set DO_STREAM=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_SESS=0& set DO_PARSE=0& set DO_HARN=1
-if /i "%ONLY%"=="sess" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0
+if /i "%ONLY%"=="sess" set DO_CODEC=0& set DO_STREAM=0& set DO_PARSE=0& set DO_LINK=0& set DO_DATA=0& set DO_STORAGE=0& set DO_SCHED=0& set DO_EVENTS=0& set DO_STATS=0& set DO_MON=0& set DO_AUTH=0& set DO_PROV=0& set DO_HARN=0
 
 if %DO_CODEC%==1 goto codec
 goto after_codec

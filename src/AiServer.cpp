@@ -200,6 +200,19 @@ bool beginOrExplain(StreamSink& sink) {
   return false;
 }
 
+// Gives the account's run slot back at scope exit. The slot was reserved by the
+// HTTP layer before this task existed (see HttpPortal's /api/ai gate), so the
+// task's only job is to return it — on EVERY exit, including the four refusals
+// below. A slot leaked on one of those paths would refuse that account every
+// later request until the board restarted, and the symptom ("该账号已有任务在跑"
+// with nothing running) points at the wrong place.
+struct RunQuota {
+  RunQuota() = default;
+  ~RunQuota() { UserService::endRun(); }
+  RunQuota(const RunQuota&) = delete;
+  RunQuota& operator=(const RunQuota&) = delete;
+};
+
 void taskBody(void* arg) {
   Job* job = static_cast<Job*>(arg);
   // The run happens on this task, so the account that asked has to be carried
@@ -301,6 +314,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   head += F("Transfer-Encoding: chunked\r\n\r\n");
   sink.print(head);
 
+  // The quota was checked and the slot reserved before this task was spawned, so
+  // all that is left here is to give it back however this function ends.
+  ChunkSink chunks(sink);
+  RunQuota quotaGuard;
+
   // ---- the device owns the thread now (Phase 3.2) ----
   // Before this, the page sent its whole transcript back on every turn: the
   // conversation lived in one tab and died with it. A request may now name a
@@ -332,7 +350,6 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     Serial.println("[sess] no account on this request - the page keeps its own transcript");
   }
 
-  ChunkSink chunks(sink);
   // Told before the first token: the page needs the id to store, and a thread
   // that only learns its own name at the end cannot be reopened after a reload.
   if (sessionId.length() > 0) sendEvent(chunks, "sess", sessionId);

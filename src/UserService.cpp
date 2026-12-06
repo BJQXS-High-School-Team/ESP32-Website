@@ -6,6 +6,7 @@
 
 #include "CaptureLog.h"
 #include "StorageService.h"
+#include "provider_core.h"
 
 namespace {
 
@@ -98,6 +99,11 @@ void saveLocked() {
     out += String((unsigned long)u.day_tokens_max);
     out += '|';
     out += String((unsigned)u.concurrent_max);
+    // Appended rather than inserted: a reader from before this field existed
+    // stops at six, so an old build can still load a table written by this one
+    // and simply loses the money budget instead of losing every account.
+    out += '|';
+    out += String((unsigned long)u.day_cost_max_milli);
     out += '\n';
   }
   if (store.put(kStorageName, out.c_str(), out.length()) != STORAGE_OK) {
@@ -150,8 +156,8 @@ void loadLocked() {
       memcpy(line, p, lineLen);
       line[lineLen] = '\0';
       char work[kUserRecordMax];
-      char* f[6] = {};
-      const int n = split(line, work, sizeof(work), f, 6);
+      char* f[7] = {};
+      const int n = split(line, work, sizeof(work), f, 7);
       if (n >= 6) {
         const auth_role_t role = (f[1][0] == 'a') ? AUTH_ROLE_ADMIN : AUTH_ROLE_USER;
         if (auth_add_user(&gAuth, f[0], f[2], f[3], role, nowMs()) == AUTH_OK) {
@@ -160,6 +166,9 @@ void loadLocked() {
           const uint32_t conc = (uint32_t)strtoul(f[5], nullptr, 10);
           u->day_tokens_max = max;
           u->concurrent_max = (uint16_t)(conc == 0 ? AUTH_DEFAULT_CONCURRENT : conc);
+          if (n >= 7 && f[6] != nullptr) {
+            u->day_cost_max_milli = (uint32_t)strtoul(f[6], nullptr, 10);
+          }
         }
       }
     }
@@ -368,6 +377,28 @@ bool setPassword(const String& name, const String& pass, char* why, size_t why_c
   return true;
 }
 
+bool setBudget(const String& name, uint32_t tokens, uint32_t milli, char* why, size_t why_cap) {
+  Lock lock(portMAX_DELAY);
+  const int index = auth_find_user(&gAuth, name.c_str());
+  if (index < 0) {
+    whySet(why, why_cap, "没有这个账号");
+    return false;
+  }
+  if (tokens == 0) {
+    // A zero token ceiling is refused rather than accepted: the core reads it as
+    // "every request costs more than you have", so the account would be locked
+    // out with no page able to explain why. 0 is only meaningful as a sentinel.
+    whySet(why, why_cap, "每日 token 上限不能是 0（想不限额就填一个很大的数）");
+    return false;
+  }
+  if (auth_set_budget(&gAuth, index, tokens, milli) != AUTH_OK) {
+    whySet(why, why_cap, "设置失败");
+    return false;
+  }
+  saveLocked();
+  return true;
+}
+
 auth_role_t role(int user) {
   Lock lock(portMAX_DELAY);
   return auth_role_of(&gAuth, user);
@@ -415,6 +446,26 @@ String usersJson() {
     out += String((unsigned)u.runs);
     out += F(",\"concurrent_max\":");
     out += String((unsigned)u.concurrent_max);
+    // Money in thousandths of a yuan, and `cost_max` of 0 means "no money
+    // budget". The page prints it as yuan because that is the unit an operator
+    // thinks in; the wire keeps integers because a float in JSON here would be a
+    // second rounding step between the price table and the ledger.
+    out += F(",\"cost_today_milli\":");
+    out += String((unsigned long)u.day_cost_milli);
+    out += F(",\"cost_max_milli\":");
+    out += String((unsigned long)u.day_cost_max_milli);
+    out += F(",\"remaining_tokens\":");
+    out += String((unsigned long)auth_remaining_tokens(&gAuth, i));
+    out += F(",\"remaining_cost_milli\":");
+    {
+      const uint32_t left = auth_remaining_cost(&gAuth, i);
+      // The unlimited sentinel is not a number the page should reason about.
+      if (left == 0xFFFFFFFFu) {
+        out += F("null");
+      } else {
+        out += String((unsigned long)left);
+      }
+    }
     out += '}';
   }
   out += ']';
@@ -495,13 +546,20 @@ bool beginRun(char* why, size_t why_cap) {
   const int user = currentUser();
   if (user < 0) return true;   // unauthenticated build (no filesystem)
   auth_status_t st = AUTH_OK;
-  if (auth_remaining_tokens(&gAuth, user) == 0) {
+  // Both budgets are checked before a slot is taken: the token counter says how
+  // much the model reads, the money counter says what that costs, and a user can
+  // run out of one long before the other.
+  if (auth_remaining_tokens(&gAuth, user) == 0 || auth_remaining_cost(&gAuth, user) == 0) {
     st = AUTH_ERR_QUOTA;
+    if (why != nullptr && why_cap > 0) {
+      snprintf(why, why_cap, "%s",
+               auth_remaining_cost(&gAuth, user) == 0 ? "今日费用预算已用完" : "今日额度已用完");
+    }
   } else {
     st = auth_acquire_run(&gAuth, user, currentToken().c_str());
   }
   if (st != AUTH_OK) {
-    whySet(why, why_cap, statusText(st));
+    if (why != nullptr && why_cap > 0 && why[0] == '\0') whySet(why, why_cap, statusText(st));
     auth_note(&gAuth, AUTH_EVENT_QUOTA, static_cast<uint8_t>(user), why != nullptr ? why : "",
               nowMs());
     return false;
@@ -525,7 +583,14 @@ void chargeRun(uint32_t out_chars) {
   // still costs something.
   uint32_t tokens = out_chars / 3u;
   if (tokens == 0) tokens = 1;
+  // Input is estimated from the same reply: without a usage block there is no
+  // count of what the model read, and pretending it is zero would make a long
+  // conversation with a short answer look free. A turn is roughly prompt plus
+  // reply, so charging the reply twice is a conservative stand-in that keeps the
+  // budget from under-reporting by an order of magnitude.
+  const uint32_t cost = provider_cost_milli(tokens, tokens);
   auth_spend(&gAuth, user, tokens, dayBucket());
+  auth_spend_cost(&gAuth, user, cost, dayBucket());
 }
 
 }  // namespace UserService

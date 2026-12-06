@@ -3,6 +3,35 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 3.6（配额与费用预算真的挡住了）
+
+### 新增
+- **费用预算**：`auth_core` 的用户记录里多了 `day_cost_milli` / `day_cost_max_milli`（千分之一元），默认 `AUTH_DEFAULT_COST_MILLI`=500 即 **¥0.50/天**，填 0 表示不设金额上限（token 配额仍然生效）。`auth_spend_cost()` 先过日界再扣，超了回 `AUTH_ERR_QUOTA` 且**一分不扣**；累加用饱和而不是回绕——一块板上跑一个月，价格表算错了也该显示「花光了」，而不是「还剩四百万」。
+- `auth_remaining_cost()` 在没有金额上限时返回 `0xFFFFFFFFu`，调用方不用特判「无限」。
+- `provider_cost_milli(in, out)`：按 `PROV_PRICE_IN_MILLI`=2000、`PROV_PRICE_OUT_MILLI`=8000（每百万 token 的千分之一元）算，**向上取整**——看起来免费的一次调用正是 runaway 循环藏身的地方。两家都不回 `usage`，输入侧只能按同一条回复的 token 数估，但「输入不收费」会让「长对话 + 短回答」看起来免费，所以两侧都记。
+- `auth_set_budget()` / `UserService::setBudget()`，以及 `PUT /api/users?name=…` ：页面这里收 yuan（`cost` 字段，保留三位小数转千分之一元），`tokens` 收整数。token 上限填 0 会被拒（「每日 token 上限不能是 0（想不限额就填一个很大的数）」）——一个连页面本身都改不回来的零上限比不设上限危险得多。
+- `/accounts` 多了「今日费用」列（`¥0.14 / ¥0.50`，上限 0 显示「不限」）和「限额」按钮。
+- 用户记录从 6 段变 7 段，新字段**追加在末尾**：旧版本读到第 6 段就停，只会丢金额上限，不会整张表读不出来。
+
+### 修复
+- **同一账号的 run 槽被申请了两次**。`HttpPortal` 在把 socket 交给任务之前就已经 `beginRun()` 了，我又在 `AiServer`/`AgentServer` 的任务里加了一次，于是每个请求都回 `{"t":"err","d":"该账号已有任务在跑"}`，而 `runs` 也停在 1。现在任务侧只保留一个 `RunQuota` 析构守卫**负责归还**，申请只在 HTTP 层做一次。
+- `AiClient::runEnd()` 里的 `UserService::endRun()` 删掉了：它只被「已经拿到调度票」的那次运行走到，而账号槽在任务存在之前就已经被占用——两处都释放会让真正泄漏的早退路径看起来是好的。
+- `tests\host\run_tests.bat` 的十二条选择器都没清 `DO_HARN`，跑 `run_tests.bat auth` 会打印 `PASS auth_core` **和** `PASS harness_core`，还报 `2 suite(s)`。补上之后单跑 `auth` / `sess` 都是 `1 suite(s)`。
+
+### 实测（S3 `192.168.1.53`，`admin`/`iflytek2026`）
+- 一次真实 `POST /api/ai` → `{"t":"sess","d":"p4h7tgtj402c"}`、`{"t":"text","d":"你好"}`；`/api/users` 随即显示 `tokens_today 2、cost_today_milli 1、runs 0`——槽还回去了，钱也记上了。
+- `PUT /api/users?name=admin {"tokens":"40000","cost":"0.001"}` → `{"ok":true,"tokens":40000,"cost_milli":1}`；随后连续两次运行都回 `{"ok":false,"message":"今日费用预算已用完"}`。改回 `0.5` 立刻恢复正常。
+- 同一账号的并发：两个线程相隔 0.55 s 发 `POST /api/ai`，第一个 `200` 并正常流出，第二个 **`429` `{"ok":false,"message":"该账号已有任务在跑"}`**。
+- 主机测试 `auth_core` 从 139 项加到 **162 项**，`provider_core` 从 223 项加到 **232 项**，全量 14/14 通过。
+- 尺寸：`esp32-s3-n16r8` RAM 163,200 B（49.8%）/ Flash 2,042,053 B（48.7%）；`esp32-s3-napt` RAM 152,044 B（46.4%）/ Flash 1,879,525 B（44.8%）。
+
+### 未验证
+- **这不是账单**。两家 provider 都不回 `usage`，token 是「输出字符数 ÷ 3」估的，再乘一张硬编码价格表；真实费用要以上游账单为准。它能挡住失控，不能用来对账。
+- 没有「快超了先降级」：要么照常跑，要么直接 429。
+- Fetch/Search 接口按**成功次数**计费（各 5 元/1000 次），这部分**没有计入**费用预算——板子上看不到今天用了几次。
+- 限额只在 `/accounts` 页面上改过，没有做过「改完之后重启是否还在」的断电验证（`setBudget` 走 `saveLocked()` 写的是同一张表，风险不高但没测）。
+
+
 ## 未发布 — V2.0 Phase 3.5（`fetch_url` 改走 DeepSeek 接口 + 上下文预算）
 
 ### 变更

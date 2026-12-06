@@ -155,6 +155,27 @@ typedef struct {
 // one is a way to leak one into a log.
 bool provider_parse_url(const char* url, provider_endpoint_t* out);
 
+// ---- pricing ---------------------------------------------------------------
+//
+// What a run costs, in thousandths of a yuan. The board never receives a usage
+// block from any provider (nothing in this firmware parses `usage`), so the
+// token counts handed in here are estimates derived from character counts. That
+// makes the number a budget guard rather than an invoice: good enough to stop a
+// runaway loop, never to be shown to an accountant as the exact amount spent.
+//
+// Prices are DeepSeek's published list prices, per million tokens. They live in
+// one table in provider_core.c because the money budget is useless if the price
+// is spread across three files.
+
+#define PROV_PRICE_IN_MILLI 2000u    // ¥2.00 / 1M input tokens
+#define PROV_PRICE_OUT_MILLI 8000u   // ¥8.00 / 1M output tokens
+
+// Cost of one run. Rounds UP: a run that spent a fraction of a token still spent
+// something, and rounding to zero is how a budget of "free" gets discovered by
+// accident. Input is charged for the prompt the model had to read (the whole
+// re-sent history), output for what it wrote.
+uint32_t provider_cost_milli(uint32_t in_tokens, uint32_t out_tokens);
+
 #ifdef __cplusplus
 }
 #endif
