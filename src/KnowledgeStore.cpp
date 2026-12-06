@@ -172,6 +172,15 @@ bool begin(CaptureLog* log) {
 bool ready() { return gReady; }
 bool persistent() { return gPersistent; }
 
+// 恢复备份之后调用：下一次访问会重新从 flash 读索引。
+// 不这么做，板子会一直用旧的那张表回答，直到重启。
+void reload() {
+  Lock lock(pdMS_TO_TICKS(kLockWaitMs));
+  if (!lock.held) return;
+  kb_init(&gIndex);
+  gIndexUser = -1;
+}
+
 size_t docCount(int user) {
   if (!gReady || user < 0 || user >= kMaxUsers) return 0;
   Lock lock(pdMS_TO_TICKS(kLockWaitMs));

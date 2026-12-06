@@ -3,6 +3,54 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.5（备份：一份能校验的包，恢复就是换回来）
+
+### 新增
+- `protocol/backup_core.{h,c}`：备份不是"合并"。`bk_serialize()` 写
+  `iflytek-backup/1` → `created <epoch>` / `board <名>` / `entries <n>` / `bytes <n>`，
+  然后每条 `B|<名字>|<字节数>|<8 位小写 hex FNV-1a>` + 恰好该字节数的原始正文 + 换行。
+  值里可以有换行和二进制，因为长度先行；读的时候任何一条长度或哈希不对，**整体拒绝**。
+- `src/BackupStore.cpp`：白名单 `page.`/`sess.`/`wsp`/`wsb`/`wsm`/`wst`/`wad`/`kbi`/`kbc`/`wfp`/`wfstate`；
+  `syncstate` 明确排除（远端画像，恢复它等于让下一次同步以为对面已经拿到了东西）。
+  导出两块 PSRAM 缓冲轮换（响应在路由返回之后才写完，只有一块时紧跟着的第二次导出会改掉还没传完的正文）。
+  上传的包先落 RAM，`bk_parse` 通过才动 flash；真要写盘时索引类对象（`wsp`/`wfstate`/`kbi`）最后写，
+  断电的结果是"多了一些没人指着的正文"，而不是"索引指向不存在的正文"。
+- `GET /api/backup`、`GET /api/backup/export`（`out.raw`，不复制到 String）、
+  `PUT /api/backup/upload?ofs=`、`POST /api/backup/apply[?dry=1]`，全部管理员权限。
+- `/backup` 页面：导出下载（读 `X-Backup-Entries` / `X-Backup-Left-Out`）、
+  48 KB 分块上传带进度条、先预演（`?dry=1`）再 `confirm` 恢复。
+- `KnowledgeStore::reload()` / `WorkflowStore::reload()`：恢复之后让内存里的索引重读，不用重启。
+
+### 变更
+- `bk_name_ok()` 现在与 `protocol/storage_core.c: storage_name_valid()` **完全一致**
+  （禁 `/ \ 空格 *`、控制字符、非 ASCII，禁首字符 `.` 与 `/`，禁 `..`）。
+  原来只允许 `[A-Za-z0-9._-]`，把同步冲突存档名 `kbi0@conflict-…` 判成非法，
+  导出时被悄悄跳过（`left=5`）——备份里装不下的名字，恢复时也会被悄悄丢掉。
+
+### 修复
+- `bk_serialize` 用 `snprintf` 直接写调用方缓冲，超长时会把 `iflytek-backup/` 半行留在那里，
+  看起来像一个只有头的备份 → 先写本地 `char head_buf[192]` 再拷。
+- 条目行用 `|` 分隔而切片函数只按空格切 → 拆出 `split_on(…, sep, …)` 与 `next_pipe()`。
+- `bk_parse` 里 `key.len == 8 && memcmp(…, "created", 8)`，而 `"created"` 是 7 字节，
+  `created` 永远解析成 0。
+- 第一次恢复"成功"但读回的还是新内容：写了索引，可 `WorkspaceStore` 的 `gState` 还在 RAM 里 →
+  写完调用 `WorkspaceStore::reload()` / `WorkflowStore::reload()` / `KnowledgeStore::reload()`。
+- `protocol/backup_core.h` 缺 `extern "C"`（第 4 个犯同样错的核心头），链接期一整排 `bk_*` undefined。
+
+### 实测
+- `PASS backup_core (83 checks)`；`BACKUP DOM OK 27 checks`；宿主 `ALL HOST TESTS PASSED (23 suite(s)`。
+- 板上：`status 200 {"ready":true,"bundleMax":98304,"skips":["syncstate"]}`；
+  `export 200 bytes=10293 entries=47 left=0`；建 `bkprobe` 写 `<h1>v1-before-backup</h1>` → 导出 →
+  改成 `v2-after-backup` → 上传 8,987 B → `apply?dry=1` 报 `{"added":1,"overwritten":1,"skipped":39}` →
+  `apply` → 读回 `<h1>v1-before-backup</h1>`。
+- `/backup` 200 / 11,033 B；`bob` 对 `/backup`、`/api/backup`、`/api/backup/export` 全 403；匿名 401。
+- `esp32-s3-n16r8` RAM 184,524 B (56.3%) / Flash 2,326,765 B (55.5%)；
+  `esp32-s3-napt` SUCCESS。
+
+### 未验证
+- 页面没在真实浏览器里点过（fake DOM 覆盖了分块 ofs 序列、预演、取消 confirm 不写盘）。
+- 没有定时自动备份，也没有把包送到远端的通道。
+
 ## 未发布 — V2.0 Phase 6.4（应用管理：谁在跑、占多少、错在哪）
 
 ### 新增

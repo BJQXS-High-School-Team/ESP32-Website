@@ -272,7 +272,11 @@ bool adminOnlyPath(const String& path) {
          // portal's origin. Until 5.4 gives each account its own quota'd slice,
          // editing it is an admin act. /a/ itself stays public: a published app
          // is meant to be opened by the phone on the same network.
-         path.startsWith("/api/workspace");
+         path.startsWith("/api/workspace") ||
+         // A backup contains every account's pages, sessions and knowledge, and
+         // restoring one replaces them: that is not a user-level act.
+         path == "/api/backup" || path.startsWith("/api/backup/") ||
+         path == "/backup" || path.startsWith("/backup/");
 }
 
 
@@ -824,6 +828,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     bodyCap = SYNC_HTTP_BODY_MAX;
   } else if (workspaceCall) {
     bodyCap = WS_HTTP_BODY_MAX;
+  } else if (path == "/api/backup/upload") {
+    // 备份是分段传的，一段就是 48 KB：默认的 512 字节会把包切成碎片，
+    // 而碎片拼出来的包只会在解包时表现为"校验对不上"。
+    bodyCap = BACKUP_HTTP_BODY_MAX;
   } else if (path.startsWith("/api/workflows")) {
     // 一条提示词最多 2 KB，加 JSON 包装也远小于这个数；默认的 512 字节会把
     // 提示词截断成半个 JSON，而截断后的解析失败和"提示词是空的"长得一样。

@@ -27,6 +27,7 @@
 #include "SyncStore.h"
 #include "WorkflowStore.h"
 #include "AppManager.h"
+#include "BackupStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -252,6 +253,9 @@ void setup() {
   WorkflowStore::begin(&gLog);
   // 应用管理只是统计与错误记录：起不来就少一页，不该拦住别的启动。
   AppManager::begin(&gLog);
+  if (!BackupStore::begin(&gLog)) {
+    Serial.println("[backup] no filesystem - nothing to back up");
+  }
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

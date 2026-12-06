@@ -337,6 +337,10 @@
 // 一条工作流的提示词最多 2 KB（WF_PROMPT_MAX）。8 KB 留足 JSON 包装和
 // 未来字段的空间，又不至于让一次 POST 把 HTTP 任务栈吃掉。
 #define WF_HTTP_BODY_MAX (8 * 1024)
+
+// 备份按 48 KB 一段往上送：包在 PSRAM 里拼，但每个请求的正文还是 String，
+// 一次要一整块连续内部堆。96 KB 的包正好两段。
+#define BACKUP_HTTP_BODY_MAX (48 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET

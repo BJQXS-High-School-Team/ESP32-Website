@@ -408,6 +408,13 @@ bool begin(CaptureLog* log) {
 
 bool ready() { return gReady; }
 
+bool reload() {
+  Lock lock;
+  if (!lock.held) return false;
+  gLoaded = false;
+  return loadLocked();
+}
+
 bool persistent() { return StorageService::instance().mounted(); }
 
 size_t count() {

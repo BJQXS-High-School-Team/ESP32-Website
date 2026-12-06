@@ -47,11 +47,14 @@
 #include "StudioPage.h"
 #include "WorkflowsPage.h"
 #include "AppsPage.h"
+#include "BackupPage.h"
 #include "AppManager.h"
 #include "appmgr_core.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
 #include "SyncStore.h"
+#include "BackupStore.h"
+#include "backup_core.h"
 #include "WorkflowStore.h"
 #include "workflow_core.h"
 #include "appdata_core.h"
@@ -1436,6 +1439,12 @@ void resolve(const String& method, const String& path, const String& query, cons
   // exact index block the agent would inject, which is the only way to see the
   // ranking without reading a transcript.
   // 工作台是唯一一个"改文件"的界面，所以它自己也要在管理门内（见 adminOnlyPath）。
+  if (path == "/backup" || path == "/backup/") {
+    out.body = BackupPage::html(apIp);
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
+
   if (path == "/apps" || path == "/apps/") {
     out.body = AppsPage::html(apIp);
     cacheFor(out, CACHE_PAGE_S);
@@ -1960,6 +1969,96 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
 
+  // 备份：导出走 GET，恢复分两步（先分段上传，再 apply）。
+  // 分段不是花样：一次 96 KB 的 POST 要一整块连续内部堆，这块板子上没有。
+  if (path == "/api/backup" || path.startsWith("/api/backup/")) {
+    out.maxAge = 0;
+    out.contentType = "application/json; charset=utf-8";
+    if (UserService::currentUser() < 0) {
+      out.code = 401;
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      return;
+    }
+
+    if (path == "/api/backup" && method.equalsIgnoreCase("GET")) {
+      out.body = BackupStore::statusJson();
+      return;
+    }
+
+    if (path == "/api/backup/export" && method.equalsIgnoreCase("GET")) {
+      size_t len = 0;
+      size_t entries = 0;
+      size_t leftOut = 0;
+      char why[BK_WHY_MAX] = {0};
+      const char* bundle = BackupStore::exportBundle(&len, &entries, &leftOut, why, sizeof(why));
+      if (bundle == nullptr || len == 0) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      // 正文直接从 PSRAM 缓冲发出去，不再复制一份到 String：
+      // 内部堆只剩几十 KB，复制一次等于把一份备份变成两次内存开销。
+      out.contentType = "text/plain; charset=utf-8";
+      out.extraHeader = F("Content-Disposition: attachment; filename=\"board-backup.txt\"\r\n");
+      out.extraHeader += F("X-Backup-Entries: ");
+      out.extraHeader += static_cast<unsigned>(entries);
+      out.extraHeader += F("\r\nX-Backup-Left-Out: ");
+      out.extraHeader += static_cast<unsigned>(leftOut);
+      out.extraHeader += F("\r\n");
+      out.raw = bundle;
+      out.rawLen = len;
+      return;
+    }
+
+    if (path == "/api/backup/upload" &&
+        (method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("POST"))) {
+      const long ofs = formValue(query, "ofs").toInt();
+      size_t filled = 0;
+      char why[BK_WHY_MAX] = {0};
+      if (!BackupStore::uploadAppend(body.c_str(), body.length(),
+                                    static_cast<size_t>(ofs < 0 ? 0 : ofs), &filled, why,
+                                    sizeof(why))) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"bytes\":")) + static_cast<unsigned>(filled) + F("}");
+      return;
+    }
+
+    if (path == "/api/backup/upload" && method.equalsIgnoreCase("DELETE")) {
+      BackupStore::uploadCancel();
+      out.body = F("{\"ok\":true,\"cancelled\":true}");
+      return;
+    }
+
+    if (path == "/api/backup/apply" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      const bool dryRun = formValue(query, "dry") == "1";
+      size_t added = 0;
+      size_t overwritten = 0;
+      size_t skipped = 0;
+      size_t refused = 0;
+      char why[BK_WHY_MAX] = {0};
+      const bool ok = BackupStore::apply(dryRun, &added, &overwritten, &skipped, &refused, why,
+                                        sizeof(why));
+      if (!ok) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"dry\":")) + (dryRun ? "true" : "false") +
+                 F(",\"added\":") + static_cast<unsigned>(added) + F(",\"overwritten\":") +
+                 static_cast<unsigned>(overwritten) + F(",\"skipped\":") +
+                 static_cast<unsigned>(skipped) + F(",\"refused\":") +
+                 static_cast<unsigned>(refused) + F("}");
+      return;
+    }
+
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/backup、GET /api/backup/export、PUT /api/backup/upload?ofs=、POST /api/backup/apply[?dry=1]、DELETE /api/backup/upload\"}");
+    return;
+  }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {
     out.maxAge = 0;
     out.contentType = "application/json; charset=utf-8";

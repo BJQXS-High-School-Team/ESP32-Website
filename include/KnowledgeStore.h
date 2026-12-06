@@ -22,6 +22,7 @@ namespace KnowledgeStore {
 // 账号各读一遍 flash。
 bool begin(CaptureLog* log);
 bool ready();
+void reload();  // 备份恢复之后：丢掉缓存，下次访问重新读索引
 bool persistent();
 
 // 把一个文档切成块并落盘。text 是已经解析好的纯文本。

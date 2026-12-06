@@ -31,6 +31,7 @@ namespace WorkflowStore {
 // does not survive a reboot, and the caller says so once at boot.
 bool begin(CaptureLog* log);
 bool ready();
+bool reload();  // 备份恢复之后：重新读调度表
 bool persistent();
 
 // Every workflow with its schedule, next run, last run and last result. This is

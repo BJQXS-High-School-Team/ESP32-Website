@@ -21,6 +21,7 @@ RAW = {
     'studio': ('src/StudioPage.cpp', 'PAGE'),
     'workflows': ('src/WorkflowsPage.cpp', 'PAGE'),
     'apps': ('src/AppsPage.cpp', 'PAGE'),
+    'backup': ('src/BackupPage.cpp', 'PAGE'),
     'monitor': ('src/MonitorPage.cpp', 'HTML'),
     'agent': ('src/AgentPage.cpp', None),
 }
