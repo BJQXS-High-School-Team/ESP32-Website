@@ -19,6 +19,7 @@
 #include "ImageStore.h"
 #include "Ota.h"
 #include "PageStore.h"
+#include "SessionStore.h"
 #include "RelayGateway.h"
 #include "SelfTest.h"
 #include "SystemMonitor.h"
@@ -210,6 +211,9 @@ void setup() {
   // tell who is asking. With no filesystem this starts in "no accounts" mode,
   // which the portal treats as an open device rather than a broken login.
   UserService::begin(&gLog);
+  // Conversations belong to an account, so this only creates the lock: which
+  // index to load depends on who logs in, and at boot nobody has.
+  SessionStore::begin(&gLog);
 
 #if C5LINK_ENABLED
   // The C5 is the second SoC: its own radio, its own stack, and this SDIO bus in

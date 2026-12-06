@@ -172,6 +172,22 @@
 // the persistence path can be bisected on hardware without rebuilding logic.
 #define CHAT_PERSIST 1
 
+// ------------------------------ AI 会话（3.2） ------------------------------
+// One stored turn, in bytes. A turn is one side of a conversation: a question or
+// an answer. 4 KB is four times the chat room's slot because a model answer is
+// allowed to be a paragraph, and a truncated answer is worse than a shorter
+// window of history.
+#define SESS_TURN_BYTES (4 * 1024)
+// The whole transcript of one session. When appending would exceed this, the
+// OLDEST turns are dropped — the same bounded-window rule the chat ring uses,
+// and the only alternative on a device with 7 MiB of flash shared with pages,
+// images and settings. `truncated:true` in the API says so rather than the page
+// silently showing a conversation that starts mid-sentence.
+#define SESS_TRANSCRIPT_BYTES (48 * 1024)
+// Turns handed back to the model as history. Bounded separately from bytes
+// because forty tiny turns still cost prompt tokens on every request.
+#define SESS_HISTORY_TURNS 20
+
 // ------------------------------- AI assistant ------------------------------
 // /ai is proxied by the board: the browser never sees the key. Command Code's
 // Provider API is OpenAI-compatible at <host>/provider/v1/chat/completions and

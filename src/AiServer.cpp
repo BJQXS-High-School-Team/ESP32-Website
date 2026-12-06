@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
+#include "SessionStore.h"
 
 namespace {
 
@@ -300,7 +301,42 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   head += F("Transfer-Encoding: chunked\r\n\r\n");
   sink.print(head);
 
+  // ---- the device owns the thread now (Phase 3.2) ----
+  // Before this, the page sent its whole transcript back on every turn: the
+  // conversation lived in one tab and died with it. A request may now name a
+  // session it saw in the list; when it does not (a fresh tab, or an id from a
+  // previous boot's tab), one is created here and its id is sent to the page so
+  // the next turn continues the same thread.
+  const int user = UserService::currentUser();
+  String sessionId;
+  if (user >= 0 && SessionStore::ready()) {
+    if (SessionStore::exists(user, session)) {
+      sessionId = session;
+    } else {
+      String fresh;
+      char why[64] = {0};
+      if (SessionStore::create(user, String(), &fresh, why, sizeof(why))) {
+        sessionId = fresh;
+      } else {
+        Serial.printf("[sess] create failed: %s\n", why);
+      }
+    }
+  }
+  if (sessionId.length() > 0) {
+    SessionStore::adoptTitle(user, sessionId, prompt);
+    // A page that still sends its own history wins for this request — it may be
+    // showing a thread this build has never written. Otherwise the stored
+    // transcript is the history, which is what removes the re-upload.
+    if (history.length() == 0) history = SessionStore::historyJson(user, sessionId, SESS_HISTORY_TURNS);
+  } else if (user < 0) {
+    Serial.println("[sess] no account on this request - the page keeps its own transcript");
+  }
+
   ChunkSink chunks(sink);
+  // Told before the first token: the page needs the id to store, and a thread
+  // that only learns its own name at the end cannot be reopened after a reload.
+  if (sessionId.length() > 0) sendEvent(chunks, "sess", sessionId);
+
   if (tools) {
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
     // 所以页面不需要第二条代码路径。
@@ -309,6 +345,8 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     chunks.finish();
     return;
   }
+  if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
+  AiClient::captureBegin();
   AgentLoop::run(provider, prompt, model, chunks, true, history, image, session);
   AiClient::runEnd();
   } else {
@@ -317,8 +355,17 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
       chunks.finish();
       return;
     }
+    if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
+    AiClient::captureBegin();
     AiClient::stream(provider, prompt, model, chunks, image, history);
     AiClient::runEnd();
+  }
+  // The answer is saved whatever the outcome: a stream that died halfway is
+  // still what the user saw, and a transcript that silently omits it would make
+  // the next turn answer a question that is not there.
+  const String answer = AiClient::captureTake();
+  if (sessionId.length() > 0 && answer.length() > 0) {
+    SessionStore::appendTurn(user, sessionId, "assistant", answer, 0);
   }
   chunks.finish();
 }

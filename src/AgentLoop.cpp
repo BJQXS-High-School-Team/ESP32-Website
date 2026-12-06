@@ -68,6 +68,10 @@ void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
   if (ctx.share && strcmp(type, "text") == 0) {
     AgentSession::appendAnswer(ctx.id, data.c_str(), data.length());
   }
+  // The same text also feeds the chat transcript the device now owns (3.2). It
+  // is a separate sink because the agent's own share buffer belongs to a run
+  // that may outlive the connection, while a session turn belongs to a thread.
+  if (strcmp(type, "text") == 0) AiClient::captureAppend(data);
 }
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.

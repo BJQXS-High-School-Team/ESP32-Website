@@ -18,6 +18,25 @@
 
 namespace {
 
+// The answer currently being streamed, for the transcript (Phase 3.2). Bounded
+// at SESS_TURN_BYTES because that is the most appendTurn() will ever store: a
+// buffer that keeps growing past the point where it would be truncated buys
+// nothing and costs a reallocation every few tokens.
+String gCaptured;
+bool gCapturing = false;
+constexpr size_t kCaptureCap = SESS_TURN_BYTES;
+
+void captureText(const String& data) {
+  if (!gCapturing) return;
+  if (gCaptured.length() >= kCaptureCap) return;
+  const size_t room = kCaptureCap - gCaptured.length();
+  if (data.length() <= room) {
+    gCaptured += data;
+  } else {
+    gCaptured += data.substring(0, room);
+  }
+}
+
 void emitEvent(StreamSink& sink, const char* type, const String& data) {
   String line;
   line.reserve(data.length() + 40);
@@ -27,6 +46,9 @@ void emitEvent(StreamSink& sink, const char* type, const String& data) {
   line += PortalPages::jsonEscape(data);
   line += F("\"}\n\n");
   sink.print(line);
+  // After the write: a client that hung up must not cost the transcript its
+  // last words, since the answer did arrive.
+  if (strcmp(type, "text") == 0) captureText(data);
 }
 
 // Appends one UTF-8 code point for a \uXXXX escape, pairing surrogates.
@@ -326,6 +348,22 @@ int runQueueDepth() {
 bool jsonString(const String& blob, const char* key, String& out) {
   return scanJsonString(blob, key, out);
 }
+
+void captureBegin() {
+  gCaptured = "";
+  gCapturing = true;
+}
+
+String captureTake() {
+  gCapturing = false;
+  // The Arduino String has no swap(): a copy of at most SESS_TURN_BYTES, once
+  // per run, is cheaper than hand-rolling the move.
+  String out = gCaptured;
+  gCaptured = "";
+  return out;
+}
+
+void captureAppend(const String& text) { captureText(text); }
 
 String defaultModel() { return AiProvider::defaultModel(AiProvider::fallbackDefault()); }
 

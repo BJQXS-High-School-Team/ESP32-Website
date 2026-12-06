@@ -70,4 +70,16 @@ bool jsonString(const String& blob, const char* key, String& out);
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
             StreamSink& sink, bool useImage = false, const String& historyJson = String());
 
+// --- the answer as it is being streamed (Phase 3.2) ---
+// The device keeps the transcript now, so somebody has to hold the answer until
+// the run ends. The alternative was reading the SSE frames back out of the
+// socket and un-escaping them, which is the same information twice removed from
+// where it is known to be correct. captureBegin() arms one run; every "text"
+// delta appends; captureTake() hands the finished answer over and disarms.
+// One slot is exact rather than approximate because AI_MAX_RUNS is 1.
+void captureBegin();
+String captureTake();
+// Used by AgentLoop, which emits its own frames.
+void captureAppend(const String& text);
+
 }  // namespace AiClient

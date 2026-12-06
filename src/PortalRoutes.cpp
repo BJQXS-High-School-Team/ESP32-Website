@@ -39,6 +39,7 @@
 #include "LoginPage.h"
 #include "MonitorPage.h"
 #include "SystemMonitor.h"
+#include "SessionStore.h"
 #include "UserService.h"
 #include "WebProxy.h"
 
@@ -1169,6 +1170,103 @@ void resolve(const String& method, const String& path, const String& query, cons
     cacheFor(out, CACHE_PAGE_S);
     return;
   }
+
+  // ---- conversations (Phase 3.2) ----
+  // The store is per account: every call carries the user from the gate, so a
+  // second login on the same device cannot list or delete the first one's
+  // threads.
+  if (path == "/api/sessions") {
+    const int user = UserService::currentUser();
+    if (user < 0) {
+      out.code = 401;
+      out.reason = "Unauthorized";
+      setJson(out, F("{\"ok\":false,\"need_login\":true}"));
+      return;
+    }
+    if (put_or_delete) {
+      // One endpoint for the three mutations that name a session, because they
+      // all take an id in the query and a short `action`; splitting them would
+      // triplicate the argument parsing.
+      const String action = formValue(query, "action");
+      const String id = formValue(query, "id");
+      char why[96] = {};
+      if (method.equalsIgnoreCase("DELETE")) {
+        const bool sweep = formValue(query, "sweep") == "1";
+        const int gone = SessionStore::remove(user, id, sweep, why, sizeof(why));
+        if (gone < 0) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+          return;
+        }
+        setJson(out, String(F("{\"ok\":true,\"removed\":")) + String(gone) + '}');
+        return;
+      }
+      if (action == "rename") {
+        if (!SessionStore::rename(user, id, jsonField(body, "title"), why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+          return;
+        }
+        setJson(out, F("{\"ok\":true}"));
+        return;
+      }
+      if (action == "archive" || action == "unarchive") {
+        if (!SessionStore::setArchived(user, id, action == "archive", why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+          return;
+        }
+        setJson(out, F("{\"ok\":true}"));
+        return;
+      }
+      if (action == "branch") {
+        const uint16_t at = (uint16_t)formValue(query, "at").toInt();
+        String fresh;
+        if (!SessionStore::branch(user, id, at, &fresh, why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+          return;
+        }
+        setJson(out, String(F("{\"ok\":true,\"id\":\"")) + fresh + F("\"}"));
+        return;
+      }
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, F("{\"ok\":false,\"message\":\"action 只能是 rename / archive / unarchive / branch\"}"));
+      return;
+    }
+    if (!post) {
+      setJson(out, SessionStore::listJson(user, query));
+      return;
+    }
+    const String title = jsonField(body, "title");
+    String fresh;
+    char why[96] = {};
+    if (!SessionStore::create(user, title, &fresh, why, sizeof(why))) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+      return;
+    }
+    setJson(out, String(F("{\"ok\":true,\"id\":\"")) + fresh + F("\"}"));
+    return;
+  }
+  if (path == "/api/sessions/turns") {
+    const int user = UserService::currentUser();
+    if (user < 0) {
+      out.code = 401;
+      out.reason = "Unauthorized";
+      setJson(out, F("{\"ok\":false,\"need_login\":true}"));
+      return;
+    }
+    setJson(out, SessionStore::turnsJson(user, formValue(query, "id")));
+    return;
+  }
+
   if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
     return;

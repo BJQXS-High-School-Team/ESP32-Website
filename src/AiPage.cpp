@@ -102,6 +102,27 @@ button.stop{background:#3a1f26;color:#ffb4b4;border:1px solid #5b2a2a}
 button.primary:hover{filter:brightness(1.08)}
 button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .hint{max-width:820px;margin:8px auto 0;font-size:11px;color:#5d6d81;text-align:center}
+/* 会话抽屉：板子上存着的对话。它是固定定位的，因为它盖住正文而不是挤走正文——
+   手机上少一列比让两个区域一起变窄要好用。 */
+.drawer{position:fixed;inset:0 auto 0 0;width:min(340px,88vw);z-index:20;display:flex;
+  flex-direction:column;background:var(--panel-2);border-right:1px solid var(--line);
+  box-shadow:0 0 40px rgba(0,0,0,.55)}
+.drawer[hidden]{display:none}
+.drawer-head{display:flex;gap:8px;align-items:center;padding:12px;border-bottom:1px solid var(--line)}
+.drawer-head strong{font-size:13px;letter-spacing:.06em;white-space:nowrap}
+.drawer-head input{flex:1;min-width:0;font:inherit;font-size:12px;background:var(--panel);
+  color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 9px;outline:none}
+.slist{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+.srow{border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:9px 11px}
+.srow.on{border-color:var(--cyan)}
+.srow .t{font-size:13px;overflow-wrap:anywhere;cursor:pointer}
+.srow .m{font-size:11px;color:var(--dim);margin-top:2px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.srow .acts{margin-top:7px;display:flex;gap:6px;flex-wrap:wrap}
+.srow .acts button{font:inherit;font-size:11px;padding:3px 9px;border-radius:8px;cursor:pointer;
+  background:var(--panel-2);border:1px solid var(--line);color:var(--dim)}
+.srow .acts button:hover{color:var(--text);border-color:#3a6d99}
+.badge{font-size:10px;border:1px solid var(--line);border-radius:6px;padding:0 5px;color:var(--cyan)}
+.drawer-foot{padding:10px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
 @media(max-width:560px){
   select{max-width:132px}
   .hero h2{font-size:19px}
@@ -130,10 +151,21 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       <input type="file" id="pic" accept="image/*" hidden>
     </label>
     <img id="thumb" alt="" hidden>
-    <button class="btn" id="new" title="清空这轮对话">新对话</button>
+    <button class="btn" id="new" title="开一个新对话">新对话</button>
+    <button class="btn" id="sessionsBtn" title="这台板子上存着的对话">会话</button>
     <a class="btn" href="@@SITE@@/chat">聊天室</a>
     <a class="btn" href="@@SITE@@/">看板</a>
   </header>
+
+  <div class="drawer" id="drawer" hidden>
+    <div class="drawer-head">
+      <strong>会话</strong>
+      <input id="sessQ" placeholder="搜索标题">
+      <button class="btn" id="sessClose">关</button>
+    </div>
+    <div class="slist" id="sessList"></div>
+    <div class="drawer-foot" id="sessNote">对话存在板子的 LittleFS 上，换手机、换浏览器、断电重启都还在。</div>
+  </div>
 
   <main id="main">
     <div class="hero" id="hero">
@@ -170,6 +202,12 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     if(!v){v='a'+Math.random().toString(36).slice(2,10);sessionStorage.setItem('ai-sid',v)}
     return v}catch(e){return 'main'}})();
   var busy=false, ctrl=null, turns=[];   // turns: {role:'user'|'bot', text:'...'}
+  // The thread id the BOARD assigned, or '' when this tab has not sent anything
+  // yet. It lives in sessionStorage rather than localStorage so a second tab on
+  // the same phone starts its own thread instead of appending to this one.
+  var sessionId=(function(){try{return sessionStorage.getItem('ai-session')||''}catch(e){return ''}})();
+  var drawer=document.getElementById('drawer'), sessList=document.getElementById('sessList'),
+      sessQ=document.getElementById('sessQ'), sessNote=document.getElementById('sessNote');
   var picInput=document.getElementById('pic'), picBtn=document.getElementById('picBtn'),
       thumb=document.getElementById('thumb'), hasImage=false;
 
@@ -293,20 +331,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     return txt;
   }
 
-  // The board takes a real transcript now (it slices it into messages and keeps
-  // it in PSRAM), so hand over the last turns as JSON instead of stuffing them
-  // into the prompt. Budget is in characters; CJK costs ~3 bytes each, so 6000
-  // characters stays well inside the 24 KB request body the board accepts.
-  function historyPayload(){
-    var budget=6000, picked=[];
-    for(var i=turns.length-1;i>=0;i--){
-      var body=turns[i].text.replace(/\s+/g,' ').slice(0,900);
-      if(body.length+8>budget) break;
-      picked.unshift({role:turns[i].role==='user'?'user':'assistant',content:body});
-      budget-=body.length+8;
-    }
-    return picked;
-  }
+  // The board takes a real transcript now (Phase 3.2), so the page no longer
+  // ships its own: the request names a session and the board replays the stored
+  // turns into the prompt. Shipping both would send the same conversation twice
+  // and let the two copies drift.
 
   function setBusy(on){
     busy=on;
@@ -319,7 +347,6 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     var text=field.value.trim();
     if(!text) return;
     var prompt=text;
-    var history=historyPayload();
     turns.push({role:'user',text:text});
     addTurn('user',text);
     field.value=''; field.style.height='46px';
@@ -335,9 +362,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     fetch('/api/ai',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sid,
-                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage,
-                           history:history}),
+      body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sessionId||sid,
+                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){
@@ -360,8 +386,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
               if(!payload) return;
               var evt;
               try{ evt=JSON.parse(payload); }catch(e){ return; }
-              if(evt.t==='think'){
-                if(!thinkBox){
+              if(evt.t==='think'){                if(!thinkBox){
                   thinkBox=el('details','think'); thinkBox.open=true;
                   var s=el('summary',null,'思考过程');
                   thinkInner=el('div','inner');
@@ -371,6 +396,11 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
                 // /ai keeps the whole reasoning: it is a collapsible box and the
                 // page is used one-on-one, unlike the agent's running log.
                 think+=evt.d||''; thinkInner.textContent=think;
+              }else if(evt.t==='sess'){
+                // The board names the thread. Kept so a reload reopens it and so
+                // the drawer can mark which one is open.
+                sessionId=evt.d||'';
+                try{ sessionStorage.setItem('ai-session',sessionId); }catch(e){}
               }else if(evt.t==='text'){
                 if(queueLine){ queueLine.remove(); queueLine=null; }
                 buffer+=evt.d||'';
@@ -425,6 +455,130 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
       fetch('/api/agent/stop?s='+encodeURIComponent(sid),{method:'POST',cache:'no-store'}).catch(function(){});
     }
   });
+
+  // ---- 会话抽屉 (Phase 3.2) ----
+  // Everything here reads from the board: the list, the turns, the actions. The
+  // page holds no copy, so two tabs cannot disagree about what a thread says.
+  function sessApi(method,url,payload){
+    var opts={method:method,cache:'no-store',credentials:'same-origin'};
+    if(payload!==undefined){
+      opts.headers={'Content-Type':'application/json'};
+      opts.body=JSON.stringify(payload);
+    }
+    return fetch(url,opts).then(function(r){
+      return r.text().then(function(t){
+        var d=null;
+        try{ d=JSON.parse(t); }catch(e){}
+        if(!r.ok||!d||d.ok===false) throw new Error((d&&d.message)||('设备回了 HTTP '+r.status));
+        return d;
+      });
+    });
+  }
+
+  function say(text){
+    sessNote.textContent=text;
+  }
+
+  function sessRow(s){
+    var row=el('div','srow'+(s.id===sessionId?' on':''));
+    var title=el('div','t',s.title||'(无标题)');
+    title.addEventListener('click',function(){ openSess(s.id); });
+    row.appendChild(title);
+    var meta=el('div','m');
+    meta.appendChild(el('span',null,new Date((s.updated||0)*1000).toLocaleString()));
+    meta.appendChild(el('span',null,s.turns+' 轮'));
+    if(s.branch) meta.appendChild(el('span','badge','分支'));
+    if(s.archive) meta.appendChild(el('span','badge','归档'));
+    row.appendChild(meta);
+    var acts=el('div','acts');
+    function act(label,fn,confirmText){
+      var b=el('button',null,label);
+      b.addEventListener('click',function(e){
+        e.stopPropagation();
+        if(confirmText&&!window.confirm(confirmText)) return;
+        fn();
+      });
+      acts.appendChild(b);
+    }
+    act('打开',function(){ openSess(s.id); });
+    act('分支',function(){
+      var at=window.prompt('从第几轮分支（总共 '+s.turns+' 轮，留空=全部）',String(s.turns));
+      if(at===null) return;
+      sessApi('PUT','/api/sessions?action=branch&id='+encodeURIComponent(s.id)+'&at='+
+              encodeURIComponent(at.trim()||s.turns)).then(function(d){
+        say('已开分支');
+        loadSessions();
+        openSess(d.id);
+      }).catch(function(e){ say(e.message); });
+    });
+    act('改名',function(){
+      var name=window.prompt('新标题',s.title||'');
+      if(name===null) return;
+      sessApi('PUT','/api/sessions?action=rename&id='+encodeURIComponent(s.id),{title:name})
+        .then(function(){ say('标题已改'); loadSessions(); })
+        .catch(function(e){ say(e.message); });
+    });
+    act(s.archive?'取消归档':'归档',function(){
+      sessApi('PUT','/api/sessions?action='+(s.archive?'unarchive':'archive')+
+              '&id='+encodeURIComponent(s.id))
+        .then(function(){ loadSessions(); }).catch(function(e){ say(e.message); });
+    });
+    act('删除',function(){
+      sessApi('DELETE','/api/sessions?id='+encodeURIComponent(s.id)+'&sweep=1')
+        .then(function(next){
+          if(s.id===sessionId){ sessionId=''; try{ sessionStorage.removeItem('ai-session'); }catch(e){} }
+          say('删掉了 '+next.removed+' 个会话');
+          loadSessions();
+        }).catch(function(e){ say(e.message); });
+    },'删除这个会话（含它的分支）？');
+    row.appendChild(acts);
+    return row;
+  }
+
+  function loadSessions(){
+    var q=sessQ.value.trim();
+    sessApi('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''))
+      .then(function(d){
+        sessList.innerHTML='';
+        if(!d.count){ sessList.appendChild(el('div','m','还没有存下来的对话。')); }
+        (d.sessions||[]).forEach(function(s){ sessList.appendChild(sessRow(s)); });
+        say(d.persistent?'会话存在 LittleFS 上，重启也在。':'这一版没有文件系统，会话只在本次开机内有效。');
+      })
+      .catch(function(e){ say(e.message); });
+  }
+
+  function openSess(id){
+    sessApi('GET','/api/sessions/turns?id='+encodeURIComponent(id)).then(function(d){
+      if(busy&&ctrl) ctrl.abort();
+      sessionId=id;
+      try{ sessionStorage.setItem('ai-session',id); }catch(e){}
+      turns=[]; main.innerHTML=''; main.appendChild(hero);
+      (d.turns||[]).forEach(function(t){
+        var out=addTurn(t.role==='user'?'user':'bot',t.role==='user'?t.text:'');
+        if(t.role!=='user'){
+          out.textContent='';
+          out.appendChild(render(t.text||''));
+        }
+        turns.push({role:t.role==='user'?'user':'bot',text:t.text||''});
+      });
+      if(d.truncated) say('这个会话太长，早期的轮次已经被丢掉了（保留最近的部分）。');
+      drawer.hidden=true;
+      window.scrollTo(0,document.body.scrollHeight);
+    }).catch(function(e){
+      // A stored id that the board no longer has (another account, wiped flash):
+      // forget it instead of retrying against a thread that is not there.
+      sessionId='';
+      try{ sessionStorage.removeItem('ai-session'); }catch(e2){}
+      say(e.message);
+    });
+  }
+
+  document.getElementById('sessionsBtn').addEventListener('click',function(){
+    drawer.hidden=false;
+    loadSessions();
+  });
+  document.getElementById('sessClose').addEventListener('click',function(){ drawer.hidden=true; });
+  sessQ.addEventListener('input',function(){ loadSessions(); });
   field.addEventListener('keydown',function(e){
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}
   });
@@ -440,6 +594,10 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     if(busy&&ctrl) ctrl.abort();
     turns=[]; main.innerHTML='';
     main.appendChild(hero);
+    // Forgetting the id is what makes the next send a NEW thread: the board
+    // creates one and names it in the `sess` frame.
+    sessionId='';
+    try{ sessionStorage.removeItem('ai-session'); }catch(e){}
     field.value=''; field.style.height='46px'; field.focus();
   });
   modelSel.addEventListener('change',function(){
@@ -471,11 +629,16 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
     if(localStorage.getItem('iflytek-ai-tools')==='0') toolsChk.checked=false;
   }catch(e){ fillModels(''); }
   field.focus();
-  // Deep link: /ai?ask=<question> asks straight away (handy for demo links).
+  // Deep link first: /ai?ask=<question> asks straight away (handy for demo
+  // links), and it must not fight the stored thread for the transcript area.
+  var asked=false;
   try{
     var ask=new URLSearchParams(location.search).get('ask');
-    if(ask&&ask.trim()){ field.value=ask.trim(); send(); }
+    if(ask&&ask.trim()){ asked=true; field.value=ask.trim(); send(); }
   }catch(e){}
+  // Otherwise reopening this tab shows the conversation it was having, which is
+  // the point of moving the transcript off the browser.
+  if(!asked&&sessionId) openSess(sessionId);
 })();
 </script>
 </body></html>
