@@ -322,6 +322,11 @@
 // silently outweighs the document it replaces is not a fallback, it is a second
 // problem. When it does not fit, the tool says so and hands back no text.
 #define AI_AGENT_UI_MARKDOWN_MAX (6 * 1024)
+
+// 工作区写文件的 HTTP 体积上限。JSON 转义会把一个 32 KB 的 HTML（引号、换行）
+// 撑大三成左右，所以这里留 48 KB：实际能写的单文件上限见 workspace_core 的
+// kFileMax（32 KB），两个数字是同一条约束的两头。
+#define WS_HTTP_BODY_MAX (48 * 1024)
 // fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
 // That endpoint returns Markdown正文 directly, so the board no longer strips
 // tags for the common case and no longer loses JS-rendered pages; its own GET

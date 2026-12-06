@@ -21,8 +21,11 @@
 // 不存在的正文，就是一个打不开的应用。
 namespace WorkspaceStore {
 
-// 一个文件的上限。和 PageStore 的 48 KB 一致：都是"一块板上发一个应用"的尺度。
-constexpr size_t kFileMax = 48 * 1024;
+// 一个文件的上限。比 storage_core 的 64 KB 值上限小一半，留出 JSON 转义的余量：
+// 一个 32 KB 的 HTML 写成 JSON 字符串（引号、换行都要转义）大约是 40 KB，
+// 正好落进 WS_HTTP_BODY_MAX。再大就得改成分块写入，而分块写入要处理
+// "三条值写了两条"的状态——现在不值得。
+constexpr size_t kFileMax = 32 * 1024;
 
 bool begin(CaptureLog* log);
 bool ready();

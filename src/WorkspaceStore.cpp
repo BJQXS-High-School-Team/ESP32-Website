@@ -47,6 +47,34 @@ void blobName(uint32_t hash, char* out, size_t cap) {
   snprintf(out, cap, "%s%08lx", kBlobPrefix, static_cast<unsigned long>(hash));
 }
 
+// The board has no RTC. Until SNTP answers, time() counts seconds since boot, so a
+// file written at 12 s uptime would claim 1970-01-01 00:00:12 and every later file
+// would look NEWER than it. Anchoring a boot-relative clock at a fixed epoch keeps
+// "which one did I just save" answerable, and once SNTP lands the real time takes
+// over for everything after it.
+uint32_t nowEpoch() {
+  const time_t wall = time(nullptr);
+  if (static_cast<long>(wall) >= 1600000000L) return static_cast<uint32_t>(wall);
+  return 1600000000u + static_cast<uint32_t>(millis() / 1000u);
+}
+
+// ws_version_add does not invent an id: it validates the one it is handed and
+// copies it in. So the id is the caller's job, and it has to be [a-z0-9]{1,12}
+// because it also ends up in a URL. Time in base 36 is 7 characters and, unlike a
+// random id, it sorts in the order the snapshots were taken.
+void base36(unsigned long value, char* out, size_t cap) {
+  char tmp[16];
+  size_t n = 0;
+  do {
+    const unsigned digit = static_cast<unsigned>(value % 36ul);
+    tmp[n++] = static_cast<char>(digit < 10 ? '0' + digit : 'a' + (digit - 10));
+    value /= 36ul;
+  } while (value != 0 && n < sizeof(tmp));
+  size_t i = 0;
+  while (n > 0 && i + 1 < cap) out[i++] = tmp[--n];
+  out[i] = '\0';
+}
+
 void jsonEscape(String& out, const char* text, size_t len) {
   static const char* kHex = "0123456789abcdef";
   for (size_t i = 0; i < len; ++i) {
@@ -178,7 +206,7 @@ int create(const String& name, const String& title, const String& root, char* wh
   }
   loadIndexLocked();
   const int index = ws_create(&gState, name.c_str(), name.length(), title.c_str(), title.length(),
-                              static_cast<uint32_t>(time(nullptr)), why, whyCap);
+                              nowEpoch(), why, whyCap);
   if (index >= 0) {
     if (root.length() > 0) ws_set_root(&gState.items[index], root.c_str(), root.length());
     saveIndexLocked();
@@ -374,7 +402,7 @@ bool writeFile(int index, const String& path, const char* data, size_t len, bool
   const uint32_t oldHash = fi >= 0 ? proj->files[fi].hash : 0;
   bool didChange = false;
   const ws_status_t st = ws_file_put(proj, path.c_str(), path.length(), len, hash,
-                                     static_cast<uint32_t>(time(nullptr)), &didChange);
+                                     nowEpoch(), &didChange);
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     dropBlobIfUnusedLocked(hash, nullptr, -1);
@@ -467,9 +495,23 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
-  char id[WS_VERSION_MAX];
-  const ws_status_t st = ws_version_add(&gState.items[index], label.c_str(), label.length(), id,
-                                        sizeof(id), static_cast<uint32_t>(time(nullptr)));
+  // WS_VERSION_MAX is the ID's LENGTH, not its buffer: ws_version_add refuses a
+  // buffer that has no room for the terminator, and that read as "参数不合法".
+  // WS_VERSION_MAX is the ID's LENGTH, not its buffer: ws_version_add refuses a
+  // buffer that has no room for the terminator, and that read as "参数不合法".
+  const uint32_t now = nowEpoch();
+  char base[12];
+  base36(static_cast<unsigned long>(now), base, sizeof(base));
+  ws_status_t st = WS_ERR_EXISTS;
+  char id[WS_VERSION_MAX + 1] = {0};
+  // Two snapshots inside one second would collide on the timestamp alone, and the
+  // second one is the one the user just asked for. A one-letter suffix is enough
+  // for 26 of them and still fits the 12-character budget.
+  for (char suffix = 'a'; suffix <= 'z'; ++suffix) {
+    snprintf(id, sizeof(id), "%s%c", base, suffix);
+    st = ws_version_add(&gState.items[index], label.c_str(), label.length(), id, strlen(id), now);
+    if (st == WS_OK) break;
+  }
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;

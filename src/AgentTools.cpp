@@ -18,16 +18,17 @@
 #include "context_core.h"
 #include "ui_core.h"
 #include "SkillService.h"
+#include "WorkspaceStore.h"
 
 namespace AgentTools {
 namespace {
 
 CaptureLog* gLog = nullptr;
 NetManager* gNet = nullptr;
-// 0xFFFF means "no policy installed", which is what the tools' own unit tests
+// The all-ones mask means "no policy installed", which is what the tools' own unit tests
 // and any caller that has not thought about accounts should get: refusing every
 // tool whenever nobody set a mask would break them silently.
-uint16_t gAllowMask = 0xFFFFu;
+harness_mask_t gAllowMask = 0xFFFFFFFFu;
 
 // One entry per callable tool. The schema text is spliced into the catalog
 // verbatim, so the model sees exactly what the dispatcher enforces.
@@ -84,6 +85,26 @@ const ToolSpec kTools[] = {
      "On success, put the SAME document in your answer inside a fenced ui code block and the client renders it. "
      "On failure the result carries a Chinese reason plus an equivalent Markdown: answer with that Markdown instead of retrying the same document.",
      R"({"type":"object","properties":{"document":{"type":"object","description":"schema v1 document: {v:1, title, root}"}},"required":["document"],"additionalProperties":false})"},
+    // Phase 5.3: the workspace. A page published with page_write is one flat
+    // document; an app is a folder of files that can be edited one at a time and
+    // served from /a/<project>/<path>. The agent needs both: a scratch page for a
+    // quick answer, a project when the user will come back to it.
+    {"workspace_list", "List the app projects in the workspace with their files, versions and publish state",
+     R"({"type":"object","properties":{},"additionalProperties":false})"},
+    {"workspace_create", "Create an empty app project (a folder of files served at /a/<name>/)",
+     R"({"type":"object","properties":{"name":{"type":"string","description":"[a-z0-9-], max 20 chars, also the URL segment"},"title":{"type":"string","description":"display name shown on the page"}},"required":["name"],"additionalProperties":false})"},
+    {"file_list", "List the files of one project with their size and content type",
+     R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
+    {"file_read", "Read one file of a project so it can be edited instead of rewritten blind",
+     R"({"type":"object","properties":{"project":{"type":"string"},"path":{"type":"string","description":"e.g. index.html or css/app.css"}},"required":["project","path"],"additionalProperties":false})"},
+    {"file_write", "Create or overwrite one file of a project (max 32 KB of text)",
+     R"({"type":"object","properties":{"project":{"type":"string"},"path":{"type":"string"},"text":{"type":"string","description":"the whole file contents"}},"required":["project","path","text"],"additionalProperties":false})"},
+    {"file_patch", "Replace one exact piece of text inside a project file. The match must appear exactly once, or nothing changes",
+     R"({"type":"object","properties":{"project":{"type":"string"},"path":{"type":"string"},"find":{"type":"string","description":"exact text to replace, including indentation"},"replace":{"type":"string","description":"new text"}},"required":["project","path","find","replace"],"additionalProperties":false})"},
+    {"workspace_remove", "Delete a whole app project and every file in it. Ask the user first: it cannot be undone",
+     R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
+    {"app_publish", "Snapshot a project and put that version live at /a/<project>/ so the user can open it",
+     R"({"type":"object","properties":{"project":{"type":"string"},"label":{"type":"string","description":"what changed in this version, max 32 chars"}},"required":["project"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1113,6 +1134,189 @@ const char* catalogFetchOnly() {
   return built.c_str();
 }
 
+// ---------------------------------------------------------- workspace tools
+// Every one of these answers with the store's own Chinese refusal instead of a
+// bare error flag: "这段原文在文件里出现了 2 处" tells the model what to change,
+// "error" alone makes it retry the same call.
+void appendRefusal(PsramString& out, const char* what) {
+  out += F("{\"error\":\"");
+  PsramJson::escapeAppend(out, what, strlen(what));
+  out += F("\"}");
+}
+
+void toolWorkspaceList(PsramString& out) {
+  out += F("{\"persistent\":");
+  out += WorkspaceStore::persistent() ? F("true") : F("false");
+  out += F(",\"projects\":");
+  out += WorkspaceStore::projectsJson();
+  out += F(",\"hint\":\"项目页面在 /a/<项目名>/ ，例如 /a/demo/\"}");
+}
+
+void toolWorkspaceCreate(const char* args, size_t argsLen, PsramString& out) {
+  PsramString name;
+  PsramString title;
+  argText(args, argsLen, "\"name\"", name);
+  argText(args, argsLen, "\"title\"", title);
+  char why[WS_WHY_MAX] = {0};
+  // index.html is the start page every published link lands on, so it is the one
+  // default that needs no explaining in the prompt.
+  const int index = WorkspaceStore::create(String(name.c_str()), String(title.c_str()),
+                                           String(F("index.html")), why, sizeof(why));
+  if (index < 0) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"ok\":true,\"project\":");
+  out += WorkspaceStore::projectJson(index);
+  out += F(",\"url\":\"" SITE_ORIGIN "/a/");
+  out += name;
+  out += F("/\",\"next\":\"用 file_write 写 index.html，再 app_publish\"}");
+}
+
+void toolFileList(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  argText(args, argsLen, "\"project\"", project);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  char why[WS_WHY_MAX] = {0};
+  String json;
+  if (index < 0 || !WorkspaceStore::listFiles(index, &json, why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "没有这个项目");
+    return;
+  }
+  out += json;
+}
+
+void toolFileRead(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString path;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"path\"", path);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  PsramString text;
+  char why[WS_WHY_MAX] = {0};
+  if (!WorkspaceStore::readFile(index, String(path.c_str()), &text, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"path\":\"");
+  PsramJson::escapeAppend(out, path.c_str(), path.length());
+  out += F("\",\"type\":\"");
+  const char* type = ws_content_type(path.c_str(), path.length());
+  PsramJson::escapeAppend(out, type, strlen(type));
+  out += F("\",\"bytes\":");
+  appendJsonNumber(out, text.length());
+  out += F(",\"text\":\"");
+  PsramJson::escapeAppend(out, text.c_str(), text.length());
+  out += F("\"}");
+}
+
+void toolFileWrite(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString path;
+  PsramString text;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"path\"", path);
+  argText(args, argsLen, "\"text\"", text);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  bool changed = false;
+  if (!WorkspaceStore::writeFile(index, String(path.c_str()), text.c_str(), text.length(),
+                                 &changed, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"ok\":true,\"changed\":");
+  out += changed ? F("true") : F("false");
+  out += F(",\"bytes\":");
+  appendJsonNumber(out, text.length());
+  if (!changed) {
+    out += F(",\"note\":\"内容和原来一模一样，没有改动时间戳\"");
+  }
+  out += '}';
+}
+
+void toolFilePatch(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString path;
+  PsramString find;
+  PsramString replace;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"path\"", path);
+  argText(args, argsLen, "\"find\"", find);
+  argText(args, argsLen, "\"replace\"", replace);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  bool changed = false;
+  unsigned hits = 0;
+  if (!WorkspaceStore::patchFile(index, String(path.c_str()), String(find.c_str()),
+                                 String(replace.c_str()), &hits, &changed, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"ok\":true,\"changed\":");
+  out += changed ? F("true") : F("false");
+  out += F(",\"hits\":");
+  appendJsonNumber(out, hits);
+  out += '}';
+}
+
+void toolWorkspaceRemove(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  argText(args, argsLen, "\"project\"", project);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  if (!WorkspaceStore::remove(index, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"ok\":true,\"removed\":\"");
+  PsramJson::escapeAppend(out, project.c_str(), project.length());
+  out += F("\"}");
+}
+
+void toolAppPublish(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString label;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"label\"", label);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  String id;
+  if (!WorkspaceStore::snapshot(index, String(label.c_str()), &id, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  if (!WorkspaceStore::publish(index, id, why, sizeof(why))) {
+    appendRefusal(out, why);
+    return;
+  }
+  out += F("{\"ok\":true,\"version\":\"");
+  PsramJson::escapeAppend(out, id.c_str(), id.length());
+  out += F("\",\"url\":\"" SITE_ORIGIN "/a/");
+  out += project;
+  out += F("/\",\"hint\":\"把这个链接给用户；改了文件之后要再 app_publish 一次\"}");
+}
+
 void run(const char* name, size_t nameLen, const char* args, size_t argsLen, PsramString& out) {
   // Room for the biggest plausible answer before the first append, so the
   // buffer is not reallocated a dozen times while it fills up.
@@ -1123,7 +1327,7 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
   // is even compared: a tool the run may not use must be refused by the same
   // code path that would have run it, or a future tool added to the table would
   // arrive with no check at all.
-  if (gAllowMask != 0xFFFFu) {
+  if (gAllowMask != 0xFFFFFFFFu) {
     const int index = harness_tool_from_name(name, nameLen);
     if (index >= 0 && !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) {
       out += F("{\"error\":\"tool not permitted for this account");
@@ -1289,6 +1493,22 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     }
   } else if (nameIs(name, nameLen, "ui_render")) {
     toolUiRender(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "workspace_list")) {
+    toolWorkspaceList(out);
+  } else if (nameIs(name, nameLen, "workspace_create")) {
+    toolWorkspaceCreate(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "file_list")) {
+    toolFileList(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "file_read")) {
+    toolFileRead(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "file_write")) {
+    toolFileWrite(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "file_patch")) {
+    toolFilePatch(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "workspace_remove")) {
+    toolWorkspaceRemove(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "app_publish")) {
+    toolAppPublish(args, argsLen, out);
   } else if (nameIs(name, nameLen, "log_clear")) {
     toolLogClear(args, argsLen, out);
   } else {
@@ -1303,9 +1523,9 @@ String run(const String& name, const String& args) {
   return out.toString();
 }
 
-void setAllowMask(uint16_t mask) { gAllowMask = mask; }
+void setAllowMask(harness_mask_t mask) { gAllowMask = mask; }
 
-uint16_t allowMask() { return gAllowMask; }
+harness_mask_t allowMask() { return gAllowMask; }
 
 String names() {
   String out;

@@ -261,7 +261,12 @@ bool adminOnlyPath(const String& path) {
          path == "/skills" || path.startsWith("/api/skills") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
-         path == "/api/ai/base" || path == "/api/ai/ping";
+         path == "/api/ai/base" || path == "/api/ai/ping" ||
+         // The workspace allocates flash and publishes pages that run in the
+         // portal's origin. Until 5.4 gives each account its own quota'd slice,
+         // editing it is an admin act. /a/ itself stays public: a published app
+         // is meant to be opened by the phone on the same network.
+         path.startsWith("/api/workspace");
 }
 
 
@@ -646,8 +651,12 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // Public: the login form itself, the endpoints that create or use a session,
     // the CA certificate (clients install it before they have any account here),
     // and the favicon so a browser does not log noise for every page load.
+    // A published app is meant to be opened by the phone next to the board, so /a/
+    // joins the public list: the workspace behind it stays admin-only, the result
+    // of publishing it does not.
     const bool openPath = path == "/login" || path == "/api/login" || path == "/api/setup" ||
-                          path == "/ca.crt" || path == "/favicon.ico";
+                          path == "/ca.crt" || path == "/favicon.ico" || path == "/a" ||
+                          path.startsWith("/a/");
 
     const String cookieToken = cookieValue(request, "sid");
     int user = -1;
@@ -786,8 +795,16 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   // form (which is capped at 512 bytes).
   const bool aiCall = path == "/api/ai";
   const bool agentCall = path == "/api/agent";
-  const String body = collectBody(client, request, static_cast<size_t>(length), 1200,
-                                  (aiCall || agentCall) ? AI_CHAT_BODY_MAX : 512);
+  // A workspace file write carries the file itself, so it needs its own budget:
+  // the 512-byte default is the shape of a settings form, not of an app.
+  const bool workspaceCall = path.startsWith("/api/workspace");
+  size_t bodyCap = 512;
+  if (workspaceCall) {
+    bodyCap = WS_HTTP_BODY_MAX;
+  } else if (aiCall || agentCall) {
+    bodyCap = AI_CHAT_BODY_MAX;
+  }
+  const String body = collectBody(client, request, static_cast<size_t>(length), 1200, bodyCap);
 
   route(client, String(method), path, query, host, agent, body,
         headerValue(request, "If-None-Match"));

@@ -1,0 +1,6 @@
+用工作区里的工具做一个能点开的小应用，名字叫 counter。要求：
+1. 先 workspace_create 建项目（标题写"计数器"）。
+2. 用 file_write 写 index.html：一个整数计数的页面，两个按钮 +1 / -1，数字用大字号显示，点按钮时用 console.log 记录一次（不要用外部资源）。
+3. 用 file_list 确认文件都在。
+4. 用 app_publish 发布，标签写"初版"。
+最后用一行给出可点开的链接，并说明这个链接是 /a/counter/。

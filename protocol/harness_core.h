@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 15
+#define HARNESS_TOOL_COUNT 23
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -66,26 +66,47 @@ typedef enum {
   // Markdown fallback when it is refused. It stores nothing and publishes
   // nothing, so both roles get it.
   HARNESS_TOOL_UI_RENDER = 14,
+  // Phase 5.3: the workspace. Creating a project and writing files inside it
+  // allocates flash, so the three that change stored bytes are admin tools for
+  // now; reading and listing are not. When 5.4 gives each account its own quota,
+  // these move from "admin only" to "your own workspace only".
+  HARNESS_TOOL_WORKSPACE_LIST = 15,
+  HARNESS_TOOL_WORKSPACE_CREATE = 16,
+  HARNESS_TOOL_FILE_LIST = 17,
+  HARNESS_TOOL_FILE_READ = 18,
+  HARNESS_TOOL_FILE_WRITE = 19,
+  HARNESS_TOOL_FILE_PATCH = 20,
+  HARNESS_TOOL_APP_PUBLISH = 21,
+  // A full workspace the agent cannot clean up is a dead end: four projects and
+  // every later create answers "项目已满". Deleting one is admin-only, like the
+  // rest of the writes.
+  HARNESS_TOOL_WORKSPACE_REMOVE = 22,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.
 #define HARNESS_ROLE_USER 1
 #define HARNESS_ROLE_ADMIN 2
 
-// A mask of every tool. 14 bits fit; the top two stay zero so a stray bit cannot
-// mean "the fifteenth tool" in a later version.
-uint16_t harness_mask_all(void);
+// A mask is one bit per tool. It was a uint16 until the workspace tools arrived
+// and made the catalog 22 entries long: the 17th tool's bit simply fell off the
+// top and the policy silently allowed it for everybody. Thirty-two bits is the
+// right size for a table this shape, and the ceiling is now the catalog itself.
+typedef uint32_t harness_mask_t;
+
+// A mask of every tool. The top bit above the table stays zero on purpose, so a
+// stray bit can never mean "one more tool" in a later version.
+harness_mask_t harness_mask_all(void);
 
 // What a role may call. An unknown role gets the read-only set, not the full
 // one: a caller that forgets to pass a role must not end up with log_clear.
-uint16_t harness_default_mask(int role);
+harness_mask_t harness_default_mask(int role);
 
 // True when the role may call the tool at all, ignoring per-run restrictions.
 bool harness_role_allows(int role, harness_tool_t tool);
 
 // Combined check: the role mask minus whatever a single run turned off (the /ai
 // page's "联网抓取" switch is exactly a per-run fetch_url denial).
-bool harness_allowed(uint16_t mask, harness_tool_t tool);
+bool harness_allowed(harness_mask_t mask, harness_tool_t tool);
 
 const char* harness_tool_name(harness_tool_t tool);
 // -1 when the name is not in the table. Bounded, so a name cut out of a
@@ -94,7 +115,7 @@ int harness_tool_from_name(const char* name, size_t len);
 
 // Comma-separated names of the allowed tools, for the page and for /api/status.
 // Writes at most `cap` bytes including the terminator and returns the length.
-size_t harness_mask_names(uint16_t mask, char* out, size_t cap);
+size_t harness_mask_names(harness_mask_t mask, char* out, size_t cap);
 
 // ---------------------------------------------------------------- checkpoint
 

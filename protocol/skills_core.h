@@ -23,6 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "harness_core.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,7 +54,7 @@ typedef struct {
   const char* name;
   const char* summary;
   const char* const* keywords;
-  uint16_t tools;
+  harness_mask_t tools;
   uint8_t priority;
 } skill_def_t;
 
@@ -65,7 +67,7 @@ typedef struct {
 typedef struct {
   uint8_t picked[SKILLS_PICK_MAX];
   uint8_t count;
-  uint16_t tools;      // union of the picked skills' tool masks
+  harness_mask_t tools;      // union of the picked skills' tool masks
   uint16_t bytes;      // length of the index block skills_block() will emit
   uint8_t skipped_disabled;
   uint8_t overflow;    // matched but left out (limit or budget)

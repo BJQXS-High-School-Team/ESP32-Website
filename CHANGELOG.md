@@ -3,6 +3,45 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 5.3（工作区出去见人：一条命令变成一个能点开的页面）
+
+**新增**
+- 八个 Agent 工具：`workspace_list`、`workspace_create`、`workspace_remove`、`file_list`、`file_read`、
+  `file_write`、`file_patch`、`app_publish`。工具总数 17 → **23**，权限掩码从 `uint16_t` 换成
+  `harness_mask_t`（`uint32_t`）——22 个工具时 `(1u << 22) - 1` 被截成 `0xFFFF`，
+  第 16 个之后的工具**根本没有位**，策略静默放行。
+- `/api/workspace` 一族：项目 CRUD、`/api/workspace/files`、`/api/workspace/file`（PUT 支持 `mode:"patch"`）、
+  `snapshot`、`publish`（POST 上线、DELETE 下线）。全部走 `adminOnlyPath()`，普通账号 403。
+- `/a/<project>/<path>` 匿名可开，`/a/<project>/` 用项目 root；`X-Agent-App: 1`，`Cache-Control` 用短缓存。
+  `/a/` 在登录门之外——发布出来的应用本来就是要拿手机去点开的。
+
+**修复**（四个只有真板子才看得见的问题）
+- `jsonField()` 只处理了 `\"`/`\n`，不认 `\uXXXX`，所以 `ensure_ascii` 的客户端存进去的标题是字面量 `u6f14`。
+  现在自己解 BMP/代理对，也补了 `\t`/`\r`/`\b`/`\f`（源代码正文里每个缩进都变成了 `t`）。
+- `snapshot` 永远回 `参数不合法`：`ws_version_add` 只是**校验**调用方给的版本号，而 `snapshot()` 传的是一个
+  全零的 `char[13]`（空串，长度 13 > 上限）。现在自己生成 base36 七位 + 一个字母后缀，
+  同一秒內连拍两次靠后缀避开碰撞。
+- `publish` 省略版本号时 `ws_publish` 把空串当成"下线"，还回 `{"ok":true}`。现在 POST 必须带版本号，
+  下线只能 DELETE。
+- 板子在 SNTP 之前 `time(nullptr)` 只有 13 秒，所以 mtime 存成 `12`、版本号塌成 `da`。加了 `nowEpoch()`：
+  拿不到真实时间就用 `1600000000 + millis()/1000`。
+- `/a/` 曾经被登录门挡住（303 到 `/login`），`openPath()` 放行。
+
+**实测**
+- 一句话任务（`tools/ws_prompt.txt`）：33.4 s 内
+  `workspace_create` → `file_write` 2233 B → `file_list` → `app_publish` 版本 `tpm41ja`，
+  回答给出 `http://www.iflytek.com/a/counter/`。
+- 匿名 `GET /a/counter/` → `200 text/html; charset=utf-8` 2233 B；`/a/counter/index.html` 同样 200；
+  `/a/counter/missing.html` → 404 的 255 B 中文页。`/api/workspace` 无 cookie → 401。
+- 同一个文件重写一次回 `changed:false`；`file_patch` 命中一处 `hits:1`，
+  命中两处时回 400 `这段原文出现了不止一处…`。
+
+**未验证 / 已知缺口**
+- **发布不冻结内容**：版本只记文件清单和字节数，不记正文哈希，所以发布之后改文件 `/a/` 立刻变。
+  这是 5.4 第一件事（按版本的清单 `wsm<id>`），也是 `rollback` 的前置。
+- 没有 App Studio 页面，没有 iframe 沙箱，没有按账号隔离的工作区（现阶段工作区是全板共用的管理资源）。
+- 只发文本，`application/octet-stream` 的二进制文件能存不能取。
+
 ## 未发布 — V2.0 Phase 5.2（工作区落盘：正文按内容寻址，索引可回放）
 
 ### 新增

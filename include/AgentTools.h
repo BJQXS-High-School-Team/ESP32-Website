@@ -3,6 +3,8 @@
 #include <Arduino.h>
 
 #include "PsramString.h"
+// harness_mask_t
+#include "harness_core.h"
 
 class CaptureLog;
 class NetManager;
@@ -37,8 +39,8 @@ String run(const String& name, const String& args);
 // which is what an unauthenticated tool test expects; every real run installs a
 // role-dependent mask (see AgentLoop), because the page is the caller's choice
 // and the account is not.
-void setAllowMask(uint16_t mask);
-uint16_t allowMask();
+void setAllowMask(harness_mask_t mask);
+harness_mask_t allowMask();
 
 String names();
 

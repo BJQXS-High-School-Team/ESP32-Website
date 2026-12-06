@@ -28,18 +28,23 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 15, "tool count");
-  checkEq(harness_mask_all(), 0x7FFF, "all fifteen bits");
+  checkEq(HARNESS_TOOL_COUNT, 23, "tool count");
+  checkEq((long)harness_mask_all(), (long)((1u << HARNESS_TOOL_COUNT) - 1u), "one bit per tool");
 
-  const uint16_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
-  const uint16_t user = harness_default_mask(HARNESS_ROLE_USER);
-  checkEq(admin, 0x7FFF, "admin gets everything");
-  checkEq(user, 0x7FFF & ~((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
-                           (1u << HARNESS_TOOL_LOG_CLEAR)),
-          "user loses the three destructive tools");
-  checkEq((long)(admin & ~user), (1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
-                                      (1u << HARNESS_TOOL_LOG_CLEAR),
-          "the difference is exactly those three");
+  const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
+  const harness_mask_t user = harness_default_mask(HARNESS_ROLE_USER);
+  // The admin-only set is written out here, in full, so that widening it is a
+  // deliberate edit to a test rather than a bit that quietly appears in a mask.
+  const harness_mask_t destructive =
+      (harness_mask_t)((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                       (1u << HARNESS_TOOL_LOG_CLEAR) | (1u << HARNESS_TOOL_WORKSPACE_CREATE) |
+                       (1u << HARNESS_TOOL_FILE_WRITE) | (1u << HARNESS_TOOL_FILE_PATCH) |
+                       (1u << HARNESS_TOOL_APP_PUBLISH) |
+                       (1u << HARNESS_TOOL_WORKSPACE_REMOVE));
+  checkEq((long)admin, (long)harness_mask_all(), "admin gets everything");
+  checkEq((long)user, (long)(harness_mask_all() & ~destructive),
+          "user loses the tools that change stored bytes");
+  checkEq((long)(admin & ~user), (long)destructive, "the difference is exactly those tools");
 
   // Failing closed: an unknown or missing role must not be treated as admin.
   checkEq(harness_default_mask(0), user, "role 0 is the restricted set");
@@ -77,13 +82,20 @@ static void test_names() {
   checkEq(harness_tool_from_name(nullptr, 5), -1, "null name");
   checkEq(harness_tool_from_name("device_status", 0), -1, "empty name");
 
-  char buffer[200];
-  checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), 176,
+  // 262 bytes of names + 21 commas + the terminator.
+  char buffer[512];
+  // The length is derived from the table rather than typed in: a frozen number
+  // here only ever proves that somebody updated the number.
+  size_t expected = 0;
+  for (int i = 0; i < HARNESS_TOOL_COUNT; ++i) {
+    expected += std::strlen(harness_tool_name((harness_tool_t)i)) + (i > 0 ? 1u : 0u);
+  }
+  checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), (long)expected,
           "all names length");
-  checkStr(buffer, "device_status,capture_recent,agent_note,page_write,page_list,page_read,"
-                   "page_remove,page_upload,page_download,page_cloud_list,log_clear,web_search,"
-                   "fetch_url,skill_load,ui_render",
-           "all names text");
+  checkTrue(std::strstr(buffer, "workspace_list,workspace_create,file_list,file_read,"
+                                "file_write,file_patch,app_publish,workspace_remove") != nullptr,
+            "the workspace tools are listed last, in table order");
+  checkTrue(std::strstr(buffer, "device_status,capture_recent") == buffer, "list starts at tool 0");
   checkEq((long)harness_mask_names(0, buffer, sizeof(buffer)), 0, "empty mask");
   checkStr(buffer, "", "empty mask text");
   checkEq((long)harness_mask_names((uint16_t)(1u << HARNESS_TOOL_FETCH_URL), buffer, sizeof(buffer)),

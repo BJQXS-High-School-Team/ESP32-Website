@@ -44,6 +44,7 @@
 #include "SkillService.h"
 #include "SkillsPage.h"
 #include "UiRuntime.h"
+#include "WorkspaceStore.h"
 #include "UserService.h"
 #include "WebProxy.h"
 
@@ -548,10 +549,79 @@ String jsonField(const String& body, const char* key) {
         ++i;
         continue;
       }
-      if (n == 'n') {
-        out += '\n';
+      if (n == 'n' || n == 't' || n == 'r' || n == 'b' || n == 'f') {
+        // A source file arrives with its tabs escaped. Dropping the backslash and
+        // keeping the letter would turn every indent into an "t" and still parse.
+        out += n == 'n' ? '\n' : (n == 't' ? '\t' : (n == 'r' ? '\r' : (n == 'b' ? '\b' : '\f')));
         ++i;
         continue;
+      }
+      if (n == 'u' && i + 5 < static_cast<int>(body.length())) {
+        // \uXXXX is what some clients send for every non-ASCII character
+        // (Python's json.dumps with ensure_ascii, curl with a hex form). Without
+        // this the board stores "u6f14u793a" where the caller wrote 演示.
+        unsigned code = 0;
+        bool ok = true;
+        for (int k = 0; k < 4; ++k) {
+          const char h = body[i + 2 + k];
+          code <<= 4;
+          if (h >= '0' && h <= '9') {
+            code |= static_cast<unsigned>(h - '0');
+          } else if (h >= 'a' && h <= 'f') {
+            code |= static_cast<unsigned>(h - 'a' + 10);
+          } else if (h >= 'A' && h <= 'F') {
+            code |= static_cast<unsigned>(h - 'A' + 10);
+          } else {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          // A surrogate pair is two escapes; keep the high half and let the low one
+          // arrive on its own, then encode the pair once both are known.
+          unsigned pair = 0;
+          if (code >= 0xD800 && code <= 0xDBFF && i + 11 < static_cast<int>(body.length()) &&
+              body[i + 6] == '\\' && body[i + 7] == 'u') {
+            unsigned low = 0;
+            bool lowOk = true;
+            for (int k = 0; k < 4; ++k) {
+              const char h = body[i + 8 + k];
+              low <<= 4;
+              if (h >= '0' && h <= '9') {
+                low |= static_cast<unsigned>(h - '0');
+              } else if (h >= 'a' && h <= 'f') {
+                low |= static_cast<unsigned>(h - 'a' + 10);
+              } else if (h >= 'A' && h <= 'F') {
+                low |= static_cast<unsigned>(h - 'A' + 10);
+              } else {
+                lowOk = false;
+                break;
+              }
+            }
+            if (lowOk && low >= 0xDC00 && low <= 0xDFFF) {
+              pair = 0x10000u + ((code - 0xD800u) << 10) + (low - 0xDC00u);
+              code = pair;
+              i += 6;
+            }
+          }
+          if (code < 0x80) {
+            out += static_cast<char>(code);
+          } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+          } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+          } else {
+            out += static_cast<char>(0xF0 | (code >> 18));
+            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+          }
+          i += 5;
+          continue;
+        }
       }
       out += n;
       ++i;
@@ -596,6 +666,51 @@ String formValue(const String& body, const char* key) {
     pos = static_cast<size_t>(amp) + 1;
   }
   return String();
+}
+
+// Phase 5.3: serve one file out of a published workspace app.
+// The URL splits into <project>/<path>; the workspace itself already constrains
+// both (lowercase project names, path segments of [A-Za-z0-9._-], no ".."), so
+// this function only has to split the string. Anything that is not a real file
+// in a real project ends at the store's own refusal.
+void serveWorkspaceFile(const String& rest, Response& out) {
+  const int slash = rest.indexOf('/');
+  const String name = slash < 0 ? rest : rest.substring(0, slash);
+  String rel = slash < 0 ? String() : rest.substring(slash + 1);
+  const int index = name.length() == 0 ? -1 : WorkspaceStore::findProject(name);
+  out.contentType = "text/html; charset=utf-8";
+  if (index < 0) {
+    out.code = 404;
+    out.reason = "Not Found";
+    out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
+                        "<body style='font:16px/1.6 system-ui;padding:2rem'>"
+                        "<h1>没有这个应用</h1><p>工作区里没有 ")) +
+               PortalPages::jsonEscape(name) + F("。</p>");
+    return;
+  }
+  if (rel.length() == 0) {
+    // "/a/<project>" and "/a/<project>/" both mean the project's start page:
+    // one URL shape, one page, so a published link can be shared as-is.
+    rel = String(WorkspaceStore::core()->items[index].root);
+  }
+  PsramString fileBody;
+  char why[WS_WHY_MAX] = {0};
+  if (!WorkspaceStore::readFile(index, rel, &fileBody, why, sizeof(why))) {
+    out.code = 404;
+    out.reason = "Not Found";
+    out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
+                        "<body style='font:16px/1.6 system-ui;padding:2rem'>"
+                        "<h1>没有这个文件</h1><p>")) +
+               PortalPages::jsonEscape(rel) +
+               F("</p><p>项目 " SITE_ORIGIN "/a/") + PortalPages::jsonEscape(name) +
+               F("/ 里只有这些文件，看看是不是路径写错了。</p>");
+    return;
+  }
+  out.contentType = ws_content_type(rel.c_str(), rel.length());
+  // A workspace app is editable at any second, exactly like an agent page.
+  out.extraHeader = "X-Agent-App: 1\r\n";
+  out.body = String(fileBody.c_str(), static_cast<unsigned int>(fileBody.length()));
+  cacheFor(out, CACHE_EPHEMERAL_S);
 }
 
 void resolve(const String& method, const String& path, const String& query, const String& host,
@@ -674,6 +789,12 @@ void resolve(const String& method, const String& path, const String& query, cons
                           "<h1>没有这一页</h1><p>/p/")) + path.substring(3) +
                   F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"" SITE_ORIGIN "/p\">/p</a> 列表。</p>");
     }
+    return;
+  }
+  // Published workspace apps. /a/<project>/<path> reads straight out of the
+  // workspace, so there is no second copy to keep in sync with the first.
+  if (path == "/a" || path.startsWith("/a/")) {
+    serveWorkspaceFile(path.startsWith("/a/") ? path.substring(3) : String(), out);
     return;
   }
   // The shelf: pages that live on the relay host, so a power cut does not lose
@@ -1356,6 +1477,190 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
 
+  // Phase 5.3: the workspace over HTTP. Every branch answers with the store's own
+  // Chinese refusal instead of a bare status: "没有这个文件" and "这段原文在文件里出现
+  // 了 2 处" are the two things a caller can act on, and a 400 alone is not.
+  if (path == "/api/workspace" || path.startsWith("/api/workspace/")) {
+    out.contentType = "application/json; charset=utf-8";
+    out.extraHeader = "Cache-Control: no-store\r\n";
+    if (UserService::currentUser() < 0) {
+      out.code = 401;
+      out.reason = "Unauthorized";
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      return;
+    }
+    char why[WS_WHY_MAX] = {0};
+    const bool del = method.equalsIgnoreCase("DELETE");
+
+    if (path == "/api/workspace") {
+      if (method.equalsIgnoreCase("GET")) {
+        out.body = String(F("{\"ok\":true,\"persistent\":")) +
+                   (WorkspaceStore::persistent() ? "true" : "false") +
+                   F(",\"projects\":") + WorkspaceStore::projectsJson() + F("}");
+        return;
+      }
+      if (post) {
+        const int index = WorkspaceStore::create(bodyValue(body, "name"), bodyValue(body, "title"),
+                                                 bodyValue(body, "root"), why, sizeof(why));
+        if (index < 0) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+          return;
+        }
+        out.body = String(F("{\"ok\":true,\"project\":")) + WorkspaceStore::projectJson(index) +
+                   F("}");
+        return;
+      }
+      if (del) {
+        const int index = WorkspaceStore::findProject(formValue(query, "name"));
+        if (index < 0) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote("没有这个项目") + F("}");
+          return;
+        }
+        if (!WorkspaceStore::remove(index, why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+          return;
+        }
+        out.body = F("{\"ok\":true}");
+        return;
+      }
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      out.body = F("{\"ok\":false,\"message\":\"工作区只支持 GET/POST/DELETE\"}");
+      return;
+    }
+
+    if (path == "/api/workspace/files") {
+      const int index = WorkspaceStore::findProject(formValue(query, "name"));
+      String json;
+      if (index < 0 || !WorkspaceStore::listFiles(index, &json, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("没有这个项目")) + F("}");
+        return;
+      }
+      out.body = json;
+      return;
+    }
+
+    if (path == "/api/workspace/file") {
+      // PUT carries the file in the body, so its project/path come from there too;
+      // GET and DELETE address it in the query, where a URL can name it.
+      const String name = put ? bodyValue(body, "name") : formValue(query, "name");
+      const String filePath = put ? bodyValue(body, "path") : formValue(query, "path");
+      const int index = WorkspaceStore::findProject(name);
+      if (index < 0) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote("没有这个项目") + F("}");
+        return;
+      }
+      if (del) {
+        if (!WorkspaceStore::removeFile(index, filePath, why, sizeof(why))) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+          return;
+        }
+        out.body = F("{\"ok\":true}");
+        return;
+      }
+      if (put) {
+        bool changed = false;
+        if (bodyValue(body, "mode") == "patch") {
+          unsigned hits = 0;
+          const bool ok = WorkspaceStore::patchFile(index, filePath, bodyValue(body, "find"),
+                                                    bodyValue(body, "replace"), &hits, &changed,
+                                                    why, sizeof(why));
+          if (ok) {
+            out.body = String(F("{\"ok\":true,\"changed\":")) + (changed ? "true" : "false") +
+                       F(",\"hits\":") + String(hits) + F("}");
+            return;
+          }
+        } else {
+          const String text = bodyValue(body, "text");
+          const bool ok = WorkspaceStore::writeFile(index, filePath, text.c_str(), text.length(),
+                                                    &changed, why, sizeof(why));
+          if (ok) {
+            out.body = String(F("{\"ok\":true,\"changed\":")) + (changed ? "true" : "false") +
+                       F(",\"bytes\":") + String(static_cast<unsigned long>(text.length())) +
+                       F("}");
+            return;
+          }
+        }
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      // GET: the file itself as text. A binary file would need out.raw plus a buffer
+      // that outlives this call, and nothing on this board writes one yet.
+      PsramString fileBody;
+      if (!WorkspaceStore::readFile(index, filePath, &fileBody, why, sizeof(why))) {
+        out.code = 404;
+        out.reason = "Not Found";
+        out.body = String(F("{\"ok\":false,\"message\":")) + jsonQuote(why) + F("}");
+        return;
+      }
+      const char* type = ws_content_type(filePath.c_str(), filePath.length());
+      out.body = String(F("{\"ok\":true,\"path\":")) + jsonQuote(filePath) + F(",\"type\":") +
+                 jsonQuote(String(type)) + F(",\"bytes\":") +
+                 String(static_cast<unsigned long>(fileBody.length())) + F(",\"text\":") +
+                 jsonQuote(String(fileBody.c_str())) + F("}");
+      return;
+    }
+
+    if (path == "/api/workspace/snapshot" && post) {
+      const int index = WorkspaceStore::findProject(bodyValue(body, "name"));
+      String id;
+      if (index < 0 ||
+          !WorkspaceStore::snapshot(index, bodyValue(body, "label"), &id, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("没有这个项目")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"id\":")) + jsonQuote(id) + F("}");
+      return;
+    }
+
+    if (path == "/api/workspace/publish" && (post || del)) {
+      const int index = WorkspaceStore::findProject(bodyValue(body, "name"));
+      const String version = bodyValue(body, "version");
+      // An empty version means UNPUBLISH in ws_publish, and a POST that forgot the
+      // field must not take an app offline while answering ok. Unpublishing has its
+      // own verb for that reason.
+      if (post && version.length() == 0) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) +
+                   jsonQuote("上线要指定一个版本号（先 snapshot）；下线请用 DELETE") + F("}");
+        return;
+      }
+      if (index < 0 ||
+          !WorkspaceStore::publish(index, del ? String() : version, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("没有这个项目")) + F("}");
+        return;
+      }
+      out.body = F("{\"ok\":true}");
+      return;
+    }
+
+    out.code = 404;
+    out.reason = "Not Found";
+    out.body = F("{\"ok\":false,\"message\":\"工作区没有这个接口\"}");
+    return;
+  }
   if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
     return;

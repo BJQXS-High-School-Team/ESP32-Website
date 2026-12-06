@@ -10,36 +10,42 @@ static const char* const kToolNames[HARNESS_TOOL_COUNT] = {
     "device_status", "capture_recent", "agent_note",     "page_write",
     "page_list",     "page_read",      "page_remove",    "page_upload",
     "page_download", "page_cloud_list", "log_clear",     "web_search",
-    "fetch_url",     "skill_load",     "ui_render",
+    "fetch_url",     "skill_load",     "ui_render",      "workspace_list",
+    "workspace_create", "file_list",   "file_read",      "file_write",
+    "file_patch",    "app_publish",    "workspace_remove",
 };
 
 // Destructive or evidence-destroying: a normal user must not reach these even
 // by calling /api/agent directly. page_write stays available - publishing is
 // the product; overwriting and deleting other people's pages is not.
-static uint16_t admin_only_mask(void) {
-  return (uint16_t)((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
-                    (1u << HARNESS_TOOL_LOG_CLEAR));
+static harness_mask_t admin_only_mask(void) {
+  return (harness_mask_t)((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                          (1u << HARNESS_TOOL_LOG_CLEAR) |
+                          (1u << HARNESS_TOOL_WORKSPACE_CREATE) | (1u << HARNESS_TOOL_FILE_WRITE) |
+                          (1u << HARNESS_TOOL_FILE_PATCH) |
+                          (1u << HARNESS_TOOL_APP_PUBLISH) |
+                          (1u << HARNESS_TOOL_WORKSPACE_REMOVE));
 }
 
-uint16_t harness_mask_all(void) { return (uint16_t)((1u << HARNESS_TOOL_COUNT) - 1u); }
+harness_mask_t harness_mask_all(void) { return ((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u; }
 
-uint16_t harness_default_mask(int role) {
-  const uint16_t all = harness_mask_all();
+harness_mask_t harness_default_mask(int role) {
+  const harness_mask_t all = harness_mask_all();
   if (role == HARNESS_ROLE_ADMIN) return all;
   // Anything that is not explicitly an admin - including 0, an unknown role or
   // a role added later - gets the restricted set. Failing closed matters more
   // here than being convenient.
-  return (uint16_t)(all & (uint16_t)~admin_only_mask());
+  return (harness_mask_t)(all & ~admin_only_mask());
 }
 
 bool harness_role_allows(int role, harness_tool_t tool) {
   if (tool < 0 || tool >= HARNESS_TOOL_COUNT) return false;
-  return (harness_default_mask(role) & (uint16_t)(1u << (unsigned)tool)) != 0u;
+  return (harness_default_mask(role) & ((harness_mask_t)1u << (unsigned)tool)) != 0u;
 }
 
-bool harness_allowed(uint16_t mask, harness_tool_t tool) {
+bool harness_allowed(harness_mask_t mask, harness_tool_t tool) {
   if (tool < 0 || tool >= HARNESS_TOOL_COUNT) return false;
-  return (mask & (uint16_t)(1u << (unsigned)tool)) != 0u;
+  return (mask & ((harness_mask_t)1u << (unsigned)tool)) != 0u;
 }
 
 const char* harness_tool_name(harness_tool_t tool) {
@@ -58,7 +64,7 @@ int harness_tool_from_name(const char* name, size_t len) {
   return -1;
 }
 
-size_t harness_mask_names(uint16_t mask, char* out, size_t cap) {
+size_t harness_mask_names(harness_mask_t mask, char* out, size_t cap) {
   size_t used = 0;
   unsigned i;
   if (out == NULL || cap == 0u) return 0;
@@ -66,7 +72,7 @@ size_t harness_mask_names(uint16_t mask, char* out, size_t cap) {
   for (i = 0; i < HARNESS_TOOL_COUNT; ++i) {
     const char* name;
     size_t need;
-    if ((mask & (uint16_t)(1u << i)) == 0u) continue;
+    if ((mask & ((harness_mask_t)1u << i)) == 0u) continue;
     name = kToolNames[i];
     need = strlen(name) + (used > 0u ? 1u : 0u);
     if (used + need + 1u > cap) break;  // never a half name
