@@ -83,11 +83,11 @@
 
 ---
 
-## Phase 3 — AI 与 Agent 升级  `[ ]`
+## Phase 3 — AI 与 Agent 升级  `[~]`
 
 | # | 任务 | 验收标准 |
 |---|---|---|
-| 3.1 | `ProviderEngine` | OpenAI 兼容 + DeepSeek + 自定义 base URL；用途→模型映射；连通性测试；错误分类与退避有单测 |
+| 3.1 `[~]` | `ProviderEngine` | 错误分类与退避 **✅**（`8930ade`：11 类错误、`Retry-After`、四次上限且受本次运行总超时约束，194 checks）；用途→模型映射 **✅ 策略层**（`provider_model_for`，还没有调用方）；OpenAI 兼容 + DeepSeek **✅ 沿用现有两provider**；自定义 base URL **❌**（`provider_base_url_ok`/`provider_endpoint` 已实现并有测试，但没接 NVS 与设置页，所以用户改不了 base URL）；连通性测试 **❌** |
 | 3.2 | 多会话 + 持久化 | 会话 CRUD/改名/归档/搜索/分支；重启后完整恢复（含分支树） |
 | 3.3 | SSE v2 | `Last-Event-ID` 断线续传实测：断网 5 s 后重连补齐，不重复不丢事件 |
 | 3.4 | `AgentHarness` | 会话级上下文/工具权限；检查点恢复；暂停/取消传播到子 Agent |
