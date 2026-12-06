@@ -1,0 +1,30 @@
+[Unit]
+Description=ESP32 cloud sync backend (accounts, object sync, versions, backups)
+Documentation=file:/opt/esp32-cloud/cloud/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=esp32cloud
+Group=esp32cloud
+Environment=ESP32_CLOUD_DATA=/var/lib/esp32-cloud
+# The code tree stays read-only to the service: no __pycache__ next to the
+# sources, and StateDirectory= gives it one writable place and no other.
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=esp32-cloud
+StateDirectoryMode=0750
+ExecStart=/usr/bin/python3 /opt/esp32-cloud/cloud/main.py serve --host 127.0.0.1 --port 8094
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/esp32-cloud
+
+[Install]
+WantedBy=multi-user.target

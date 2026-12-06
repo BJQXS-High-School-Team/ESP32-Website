@@ -3,6 +3,56 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.7（云后端：板子外面的那一半真的开机了）
+
+用户把 Phase 6 的范围明确成「`esp32.zuoqirun.top` 上的操作」，于是本仓库多了一个 `cloud/`：一个用 Python 标准库写的服务，systemd 跑在 `127.0.0.1:8094`，nginx 的 `^~ /api/v1/` 反代出去。板子仍然是那台会思考的设备；服务器只是抽屉。
+
+### 先审计，再动手（GOAL §13.4）
+
+[`docs/CLOUD-AUDIT.md`](docs/CLOUD-AUDIT.md) 是那次只读审计的记录，每条结论都跟着一个具体决定：
+
+- 端口：**8093 已被页面中继占用**（`/opt/esp32-pages/app.py`，端口硬编码在 `app.py:20-21`），8090/8091/8092/8099 也占着。改到 **8094**——原稿写的 8093 会直接起不来。
+- 不新建宝塔站点：域名已有站点（id 24），只在它 vhost 里加一个 location，避开 `AddSite` 会把同名 vhost 覆盖成默认模板的坑。
+- TLS 由 **Tencent EdgeOne** 终结、回源是明文 HTTP:80（这个域名根本没有证书）。所以服务只监听 loopback，vhost 一行 `listen 443` 都没加。
+- 页面中继的 `X-Board-Key` **硬编码在 `app.py:19`，而且被编译进每一份固件**（`/opt/esp32-fw/` 下 13 个 `.bin` 都能 grep 到）。它不能当同步凭据：同步能写能删，而它无法轮换。这里是按设备签发、只存 sha256、可单台吊销。
+- 服务器**没有 sqlite3 命令行**（Python 有 sqlite 3.46.1 模块），所以运维全走 `main.py` 子命令，文档里不写"进去手敲 SQL"。
+- `$remote_addr` 是 EdgeOne 边缘节点，任何按 IP 的限流都会把所有板子算成一个地址；真实 IP 只在 `X-Forwarded-For` 里。所以云服务**不做按 IP 的限制**。
+
+### 新增
+
+- `cloud/schema.sql`：`accounts` / `devices` / `blobs` / `objects` / `object_versions` / `backups` / `usage` / `audit`。正文按 sha256 落盘分桶，绝不进表；key 前缀即种类，不另设 kind 列。
+- `cloud/db.py`：`Store`（每线程连接、`busy_timeout`、`put_blob` 先写 `.tmp` 再 `os.replace`）、`account_usage`（只算 `deleted=0`）、`gc_blobs`、**`prune_tombstones`**（墓碑留久了就是没人读的坟，`gc --tombstone-days N` 清）。
+- `cloud/authz.py`：PBKDF2-SHA256 120,000 轮 + 每账号盐；设备令牌 24 字节随机、只存 sha256；`key_ok()` **镜像板子 `protocol/storage_core.c` 的名字规则**——否则备份会成功、恢复会静默少几条。
+- `cloud/service.py`：`ThreadingHTTPServer` + 路由表。端点：`healthz`、`login`、`whoami`、`quota`、`usage`、`devices`（建/列/吊销）、`accounts`（建/删）、`sync`（**只给元数据，永不读正文**）、`sync/object`（GET/PUT/DELETE）、`versions`、`versions/blob`、`backups`、`export`（tar.gz，不是 base64 塞 JSON——47 MB 变 63 MB 的事不做）。
+- `cloud/main.py`：`init` / `serve` / `account-*` / `device-*` / `gc` / `selftest`。**没有默认密码**：默认密码就是公开密码，而"默认管理员密码"已经在本项目安全审计的待办里躺着。
+- `cloud/deploy/`：systemd 单元（`ProtectSystem=strict`、只开数据目录可写、`PYTHONDONTWRITEBYTECODE`）、nginx location 片段、幂等 `install.sh`（代码树整目录 `mv` 换新，不会出现"复制到一半的树在服役"）。
+- `cloud/tests/test_service.py`：25 项端到端测试，真起服务、真发 HTTP。
+- `docs/CLOUD-SYNC-PROTOCOL.md`：板子与服务器之间唯一的契约——对象命名表、鉴权两种寿命、墓碑为什么要存在、冲突为什么永远不静默选边。
+
+### 修掉的五个真缺陷（都是跑出来才发现的）
+
+1. 路由命名组 `(?P<id>…)` 与 handler 形参 `backup_id`/`device_id` 不一致 → `TypeError: h_backup_get() got an unexpected keyword argument 'id'`。
+2. **DELETE 请求体从来没被读**（只在 POST/PUT/PATCH 读），账号删除因此永远 400。
+3. `h_login` 只认 `account`/`user`，不认 `name`；而且**缺字段时回 401**，让人一遍遍去查密码。现在三种拼写都认，缺字段回 400 并说清缺哪个。
+4. 墓碑 GET 回 404 → 板子分不清"云上删了"和"云上从来没有"，会把自己手里的旧副本推回去。改成 **200 + `X-Object-Deleted: 1` + 0 字节**。
+5. `main.py` 的 `cmd_serve` 被一次批量替换吞掉（`NameError: name 'cmd_serve' is not defined`），服务上线后立刻崩。现在补回来，并且在部署前用一个 import 检查把每个子命令都点一遍。
+
+### 实测
+
+- `python cloud/tests/test_service.py` → **Ran 25 tests … OK**。
+- 部署：`systemctl status esp32-cloud` active、`127.0.0.1:8094`、RSS ~14 MB；`curl -H 'Host: esp32.zuoqirun.top' http://127.0.0.1/api/v1/healthz` → `{"ok":true,…,"schema":"1"}`。
+- 公网 `tools/cloud_smoke.py` → **24 项全 PASS**：`https://esp32.zuoqirun.top/api/v1/...` 走完 EdgeOne→nginx→8094 全链路；PUT/GET 字节一致、过期 `base` 409、`on_conflict=archive` 归档成 `page.smoke…@conflict-tpmi5o`、同内容 `unchanged`、版本历史 `[2,1]`、历史正文原样、备份包字节不进不出、`export` 是 `1f 8b` 开头的 tar.gz、墓碑可读。
+- **中继三个老接口同时复验**：`/healthz` 200、`/api/pages` 仍要 key（401）、`/p/` 目录列表 200。
+- 清理：`gc --tombstone-days 0` 清掉 3 条测试墓碑，账号配额回 `0/2000`，只剩一台设备 `board1`。
+
+### 未验证 / 已知缺口
+
+- ❌ **板子侧客户端还没写**（6.8）：`/api/cloud/sync`、`/api/cloud/push-backup`、`/backup` 页一个按钮；`protocol/sync_core.h` 的 `sync_record_t` 要加 `remote_version`（序列化第 9 字段，旧索引按 0 读）。
+- ❌ **没有速率限制**：登录失败可以无限重试。正确位置是 nginx 的 `limit_req`，且必须按 `X-Forwarded-For`。
+- ❌ **没有 CSRF token**：这是给板子和脚本用的 API（令牌在头里），但登录若改成 cookie 会话就必须补。
+- ❌ 备份不去重（同一份包上传两次占两份）；`/www/wwwlogs` 没配 logrotate。
+- ❌ 这个云后端只有 25 项本地测试和 24 项公网 smoke，**没有跑过真实板子**——那是 6.8 的事。
+
 ## 未发布 — V2.0 Phase 6.6（存储层审计：SQLite 装得下，但用不上）
 
 ### 结论
