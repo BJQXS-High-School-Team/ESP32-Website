@@ -232,6 +232,15 @@
 #define SEARCH_TIMEOUT_MS 20000
 #define SEARCH_BODY_MAX (96 * 1024)
 
+// Web fetch: the Fetch half of the same API. POST {"url":"…"} -> {"title","content"}
+// with the page already turned into Markdown, which is the whole reason to send it
+// upstream: the board's own GET can only strip tags, and a JS-rendered page strips
+// down to nothing at all (www.iflytek.com returns 126 B that way). Same key, same
+// host; 25 QPS per account and billed per successful fetch.
+#define FETCH_API_PATH "/v1/tools/fetch"
+#define FETCH_API_TIMEOUT_MS 30000
+#define FETCH_API_BODY_MAX (192 * 1024)
+
 // 0 = do not send the field at all and let the provider pick its own ceiling
 // (deepseek-chat: 4096 by default, deepseek-reasoner: much higher). Any value
 // above 0 is sent verbatim as "max_tokens". A per-request cap is not "one turn",
@@ -308,9 +317,22 @@
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
 #define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
+// fetch_url reads pages through DeepSeek's Fetch endpoint (see SEARCH_HOST).
+// That endpoint returns Markdown正文 directly, so the board no longer strips
+// tags for the common case and no longer loses JS-rendered pages; its own GET
+// stays as the fallback when the service cannot help.
 // 0 would mean unlimited; with PSRAM behind every buffer we let one run carry
 // half a megabyte of transcript before the loop politely wraps up.
 #define AI_AGENT_CONTEXT_BYTES (512 * 1024)
+// The provider window, not the PSRAM ceiling. Everything in `messages` is
+// re-sent on every step, so a 512 KB transcript would be uploaded ten times and
+// refused by the model long before the board ran out of memory. 96 KB of JSON is
+// roughly 30 K Chinese characters - under the 64 K-token window of the providers
+// we actually talk to, with room left for the answer. Crossing it does not stop
+// the run: the tool result that would cross it is clipped instead
+// (protocol/context_core.c), which is the only part of the request that can be
+// shortened without changing what was asked.
+#define AI_AGENT_CONTEXT_BUDGET (96 * 1024)
 // Earlier turns the page may hand back (the /agent transcript). Kept small: the
 // model only needs enough to resolve "它 / 那个 / 继续", and every byte here is
 // re-sent on every step of the loop.

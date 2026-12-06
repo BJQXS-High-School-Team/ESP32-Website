@@ -14,6 +14,8 @@
 #include "PortalPages.h"
 #include "PsramJson.h"
 #include "harness_core.h"
+#include "provider_core.h"
+#include "context_core.h"
 
 namespace AgentTools {
 namespace {
@@ -656,6 +658,122 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
                 static_cast<unsigned>(found), static_cast<unsigned>(millis() - started));
 }
 
+// POST /v1/tools/fetch {"url":…} -> {"title","content"}, where content is the
+// page already rendered to Markdown by DeepSeek's own reader. Two things make
+// this worth the round trip: the response is正文 rather than the tags our
+// stripHtml() has to guess at, and a JS-rendered page still comes back readable
+// (www.iflytek.com strips down to 126 B locally). Returns false with `why` on
+// any refusal so the caller can fetch the page itself instead - a missing key or
+// a 404 from the service must not become "the agent cannot read the web".
+bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& why) {
+  const AiProvider::Info& official = AiProvider::find("deepseek");
+  const String key = AiProvider::key(official);
+  if (key.length() < 16) {
+    why = F("no key");
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    why = F("no uplink");
+    return false;
+  }
+
+  PsramString payload;
+  if (!payload.reserve(url.length() * 2 + 32)) {
+    why = F("no memory");
+    return false;
+  }
+  payload += F("{\"url\":\"");
+  PsramJson::escapeAppend(payload, url.c_str(), url.length());
+  payload += F("\"}");
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(FETCH_API_TIMEOUT_MS);
+  client.setHandshakeTimeout(15);
+  const uint32_t dialStart = millis();
+  if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
+    why = F("connect failed");
+    Serial.printf("[agent] fetch api dial %s failed after %u ms\n", SEARCH_HOST,
+                  static_cast<unsigned>(millis() - dialStart));
+    return false;
+  }
+  client.printf("POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
+                "Authorization: Bearer %s\r\nContent-Type: application/json\r\n"
+                "Accept: application/json\r\nContent-Length: %u\r\n"
+                "Connection: close\r\n\r\n",
+                FETCH_API_PATH, SEARCH_HOST, key.c_str(),
+                static_cast<unsigned>(payload.length()));
+  client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+  client.flush();
+
+  int status = 0;
+  PsramString body;
+  body.reserve(FETCH_API_BODY_MAX / 4);
+  readHttpResponse(client, status, body, FETCH_API_TIMEOUT_MS, FETCH_API_BODY_MAX);
+  client.stop();
+  Serial.printf("[agent] fetch api answered %d in %u B at %u ms\n", status,
+                static_cast<unsigned>(body.length()),
+                static_cast<unsigned>(millis() - dialStart));
+
+  if (status != 200) {
+    // 402 is a balance problem and 404 means the service found no正文; both are
+    // worth telling the operator apart from "the network is down" in the log.
+    why = String(F("http ")) + status;
+    Serial.printf("[agent] fetch api %s -> %d (%u B body)\n", url.c_str(), status,
+                  static_cast<unsigned>(body.length()));
+    return false;
+  }
+
+  PsramString content;
+  bool parsed = PsramJson::stringValue(body.c_str(), body.length(), "\"content\"", content);
+  if (!parsed && body.length() >= 8) {
+    // The page was larger than the response cap, so the JSON ends inside the
+    // content string and no field can be closed. Closing it ourselves turns
+    // "a 1.4 MB RFC gives you nothing" into "you get the first 192 KB", which is
+    // all fetch_url was ever going to hand the model (max_chars caps it anyway).
+    // A trailing lone backslash would escape the quote we add, so drop it first.
+    size_t trail = 0;
+    while (trail < body.length() && body[body.length() - 1 - trail] == '\\') ++trail;
+    if ((trail % 2) == 1) body.truncate(body.length() - 1);
+    if (body.append("\"}", 2)) {
+      parsed = PsramJson::stringValue(body.c_str(), body.length(), "\"content\"", content);
+      if (parsed) {
+        Serial.printf("[agent] fetch api response was cut at the %u B cap, kept the prefix\n",
+                      static_cast<unsigned>(FETCH_API_BODY_MAX));
+      }
+    }
+  }
+  if (!parsed || content.length() < 16) {
+    why = F("no content");
+    Serial.printf("[agent] fetch api %s -> unreadable body (%u B)\n", url.c_str(),
+                  static_cast<unsigned>(body.length()));
+    return false;
+  }
+
+  PsramString title;
+  PsramJson::stringValue(body.c_str(), body.length(), "\"title\"", title);
+  text.clear();
+  if (title.length() > 0) {
+    text += title;
+    text += F("\n\n");
+  }
+  if (content.length() > maxChars) {
+    // Markdown has no tags to strip, so the honest cut is a prefix plus a marker
+    // saying how much was left out - the model can then fetch again for the
+    // part it actually needs.
+    const size_t kept = context_utf8_prefix(content.c_str(), maxChars);
+    text.append(content.c_str(), kept);
+    char mark[CONTEXT_MARKER_ROOM];
+    const size_t markLen = context_marker(content.length() - kept, mark, sizeof(mark));
+    text.append(mark, markLen);
+  } else {
+    text.append(content.c_str(), content.length());
+  }
+  Serial.printf("[agent] fetch api %s -> %u B markdown (body %u B)\n", url.c_str(),
+                static_cast<unsigned>(text.length()), static_cast<unsigned>(body.length()));
+  return true;
+}
+
 // One GET, one host, one page. Anything that smells like the board itself is
 // refused so a page cannot make the agent talk to its own portal in a loop.
 void toolFetch(const char* args, size_t argsLen, PsramString& out) {
@@ -712,65 +830,94 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
   if (path.length() == 0) path = "/";
 
   const uint32_t started = millis();
-  int status = 0;
-  // 24 KB of text is worth ~120 KB of markup; stop reading there.
-  const size_t bodyCap = static_cast<size_t>(AI_AGENT_FETCH_MAX) * 5;
-  PsramString body;
-  body.reserve(bodyCap / 4);
-  if (secure) {
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setTimeout(AI_AGENT_FETCH_MS);
-    client.setHandshakeTimeout(15);
-    if (!client.connect(host.c_str(), port)) {
-      out += F("{\"error\":\"connect failed\"}");
-      return;
-    }
-    client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
-                  "Accept: text/html,application/json,text/plain\r\n"
-                  "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-                  path.c_str(), host.c_str());
-    client.flush();
-    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
-    client.stop();
-  } else {
-    WiFiClient client;
-    client.setTimeout(AI_AGENT_FETCH_MS);
-    if (!client.connect(host.c_str(), port)) {
-      out += F("{\"error\":\"connect failed\"}");
-      return;
-    }
-    client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
-                  "Accept: text/html,application/json,text/plain\r\n"
-                  "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-                  path.c_str(), host.c_str());
-    client.flush();
-    readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
-    client.stop();
-  }
-
   PsramString text;
   text.reserve(static_cast<size_t>(maxChars) + 32);
-  stripHtml(body.c_str(), body.length(), text, static_cast<size_t>(maxChars));
-  // A JS-rendered shell strips down to nothing. Say so, and keep the <title> so
-  // the model still learns what the page was.
-  if (text.length() < 40) {
-    PsramString title;
-    grabTagText(body, "<title", title, 200);
-    text.clear();
-    text += F("(HTML 里没有可读正文，页面由 JS 渲染)");
-    if (title.length() > 0) {
-      text += F(" 标题：");
-      text += title;
+
+  // Ask DeepSeek's Fetch endpoint first (Phase 3.5, user's call): it returns the
+  // page already turned into Markdown, so what enters the transcript is正文
+  // rather than tags we stripped ourselves - and it works on the JS-rendered
+  // pages the board's own GET reduces to "(HTML 里没有可读正文)". The board keeps
+  // its own fetch as the fallback: no key, no uplink, or a 404 from the service
+  // must never turn into "the agent cannot read the web".
+  String apiWhy;
+  bool fromApi = fetchViaApi(full, static_cast<size_t>(maxChars), text, apiWhy);
+  // The Fetch API answered, so as far as the caller is concerned the page was
+  // read successfully; reporting 0 there read like a network failure in the
+  // transcript even though the text arrived.
+  int status = fromApi ? 200 : 0;
+
+  if (!fromApi) {
+    Serial.printf("[agent] fetch %s falling back to the board (%s)\n", full.c_str(),
+                  apiWhy.c_str());
+    // 24 KB of text is worth ~120 KB of markup; stop reading there.
+    const size_t bodyCap = static_cast<size_t>(AI_AGENT_FETCH_MAX) * 5;
+    PsramString body;
+    body.reserve(bodyCap / 4);
+    if (secure) {
+      WiFiClientSecure client;
+      client.setInsecure();
+      client.setTimeout(AI_AGENT_FETCH_MS);
+      client.setHandshakeTimeout(15);
+      if (!client.connect(host.c_str(), port)) {
+        out += F("{\"error\":\"connect failed\"}");
+        return;
+      }
+      client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
+                    "Accept: text/html,application/json,text/plain\r\n"
+                    "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                    path.c_str(), host.c_str());
+      client.flush();
+      readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
+      client.stop();
+    } else {
+      WiFiClient client;
+      client.setTimeout(AI_AGENT_FETCH_MS);
+      if (!client.connect(host.c_str(), port)) {
+        out += F("{\"error\":\"connect failed\"}");
+        return;
+      }
+      client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
+                    "Accept: text/html,application/json,text/plain\r\n"
+                    "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                    path.c_str(), host.c_str());
+      client.flush();
+      readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
+      client.stop();
+    }
+
+    stripHtml(body.c_str(), body.length(), text, static_cast<size_t>(maxChars));
+    // A JS-rendered shell strips down to nothing. Say so, and keep the <title> so
+    // the model still learns what the page was.
+    if (text.length() < 40) {
+      PsramString title;
+      grabTagText(body, "<title", title, 200);
+      text.clear();
+      text += F("(HTML 里没有可读正文，页面由 JS 渲染)");
+      if (title.length() > 0) {
+        text += F(" 标题：");
+        text += title;
+      }
     }
   }
+
+  const size_t originalChars = text.length();
 
   out += F("{\"status\":");
   appendJsonNumber(out, status);
   out += F(",\"host\":\"");
   PsramJson::escapeAppend(out, host.c_str(), host.length());
   out += F("\",\"chars\":");
-  appendJsonNumber(out, text.length());
+  appendJsonNumber(out, originalChars);
+  out += F(",\"via\":\"");
+  out += fromApi ? F("deepseek") : F("board");
+  out += F("\"");
+  if (!fromApi && apiWhy.length() > 0) {
+    // Say why the reader was not used, so "the page came back empty" and "the
+    // key is wrong" do not look the same in a transcript.
+    out += F(",\"api\":\"");
+    PsramJson::escapeAppend(out, apiWhy.c_str(), apiWhy.length());
+    out += F("\"");
+  }
   out += F(",\"elapsed_ms\":");
   appendJsonNumber(out, static_cast<size_t>(millis() - started));
   out += F(",\"text\":\"");

@@ -3,6 +3,27 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 3.5（`fetch_url` 改走 DeepSeek 接口 + 上下文预算）
+
+### 变更
+- **`fetch_url` 先问 DeepSeek 的 Fetch 接口**：`POST https://api.deepseek.com/v1/tools/fetch {"url":…}` 直接返回**已经转成 Markdown 的正文**。这解决了两件事：板子自己 GET 只能剥标签，剥完还剩一堆导航；而 JS 渲染的页面剥完几乎什么都不剩——`https://www.iflytek.com` 本地只剩 **126 B**「(HTML 里没有可读正文)」，走接口是 **1,542 B** 正常的首页文案。板子自己的 GET 仍然保留为兜底：没 Key、没上行、或接口回 404 时必须还能读网页。
+- 结果里多了 `"via":"deepseek"|"board"`，走兜底时多一个 `"api"` 说明原因——「页面是空的」和「Key 不对」不该在对话里长得一样。
+- `AI_FETCH_SUMMARY_*` 与 `AiClient::complete()` 全部删掉：原本打算用第二遍 chat 调用压缩网页，实测在板子上打不通（`[ai] no status line from api.deepseek.com`，同一条请求从 PC 上正常），而 Fetch 接口本来就把网页整理好了，那一整条路是多余的。
+- **`AgentLoop` 上下文预算**：`AI_AGENT_CONTEXT_BUDGET`（96 KB）在拼 `messages` 之前检查，单个工具结果放不下就用 `context_clip()` 截成「头 + `[省略 N 字节]` + 尾」，切分落在 UTF-8 字符边界上，不制造半个汉字。超预算时的行为是「少给一点上下文」，不是「这一步报错」。
+- **`PsramString::reserve()` 改成几何增长**。原来每次申请都精确到 `bytes+1`，而 JSON 字符串是一个字符一个字符 append 的：读 192 KB 的响应就等于 192,000 次 realloc + 约 19 GB memcpy。表现不是慢，是**卡死**——RFC 9110 那一页在板上挂 200 s 以上没有一行日志。改成翻倍后同一页 **2.2 s** 拿完。
+- `C5Link` 重试日志去重：没接线的台面上每 5 s 打一次一样的 `sdio host failed`，会把采集里真正要看的行淹掉；现在只在返回码变化时打一行。
+
+### 实测（S3 `192.168.1.53`，`api.deepseek.com`）
+- `https://www.rfc-editor.org/rfc/rfc9110.html`：接口 1.9 s 回 196,608 B（到 `FETCH_API_BODY_MAX` 上限被截断），自动补 `"}` 收尾保住前缀 → **3,029 B** Markdown，工具结果 3,183 B，**2,221 ms**。模型据此答出「第一节标题是 1. Introduction」。
+- `https://example.com`：1,041 B，928 ms。
+- `https://www.iflytek.com`：1,542 B（本地兜底只有 126 B），675 ms。
+- 尺寸：`esp32-s3-n16r8` RAM 163,168 B（49.8%）/ Flash 2,031,993 B（48.4%）；`esp32-s3-napt` RAM 152,012 B（46.4%）/ Flash 1,870,145 B（44.6%）。主机测试 14/14。
+
+### 未验证
+- 上下文压缩在真板上**一次都没触发**：两次实测 `messages` 只有 5 KB 和 10 KB，离 96 KB 预算很远。`context_core` 有 64 项主机测试，但没有一次真板上的长任务跑到过阈值。
+- Fetch 接口按成功次数计费（5 元/1000 次），板子上没有计数和上限——`/api/status` 看不到今天用了几次。
+
+
 ## 未发布 — V2.0 Phase 3.4（AgentHarness：权限 + 检查点）（`a19798f`）
 
 ### 新增

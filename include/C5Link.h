@@ -147,6 +147,10 @@ class C5Link {
   uint32_t resets_ = 0;
   uint32_t downlink_dropped_ = 0;
   uint32_t next_retry_ms_ = 0;
+  // Start at a value no BeginResult can equal, so the very first failure is
+  // always logged; every identical retry after it is counted, not printed.
+  int logged_result_ = -1;
+  uint32_t quiet_retries_ = 0;
 
   bool sta_state_seen_ = false;
   bool ipinfo_seen_ = false;

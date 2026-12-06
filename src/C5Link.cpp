@@ -138,7 +138,16 @@ void C5Link::begin(CaptureLog* log) {
         // without the coprocessor recover once the part is fitted, instead of
         // needing a reflash or a manual reboot.
         next_retry_ms_ = nowMs() + 5000;
-        logLine("sdio host failed (%u), retry in 5 s", static_cast<unsigned>(last_result_));
+        // Log the first failure and any change of result code, not every retry:
+        // an unwired bench retries forever, and 6 s of "tool result" noise buries
+        // the agent lines the capture is being taken for. The counters in
+        // /api/status still show it is still trying.
+        if (last_result_ != logged_result_) {
+            logged_result_ = last_result_;
+            logLine("sdio host failed (%u), retry in 5 s", static_cast<unsigned>(last_result_));
+        } else {
+            ++quiet_retries_;
+        }
     }
 }
 

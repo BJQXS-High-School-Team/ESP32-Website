@@ -17,6 +17,7 @@
 #include "PsramJson.h"
 #include "PsramString.h"
 #include "harness_core.h"
+#include "context_core.h"
 
 namespace AgentLoop {
 namespace {
@@ -510,6 +511,9 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
   PsramString messages;
+  // Scratch for clipping an oversized tool result. Reserved on first use: most
+  // runs never come close to the budget and must not pay for the buffer.
+  PsramString clipBuf;
   if (!messages.reserve(8192)) {
     emit(ctx, sink, "err", "PSRAM 分配失败，没法开始这一轮");
     emit(ctx, sink, "end", "");
@@ -746,6 +750,41 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       preview.concat(result.c_str(),
                      static_cast<unsigned>(result.length() < 700 ? result.length() : 700));
       emit(ctx, sink, "tool", preview);
+
+      // Context Engine (3.5): a tool result is the first thing this request can
+      // afford to lose - it is the largest part and the least valuable per byte
+      // - so it is clipped BEFORE it is appended, against the room the request
+      // actually has left. The marker carries the dropped byte count, because a
+      // silently shortened result reads to the model as a complete one and it
+      // will happily answer from half a page.
+      if (AI_AGENT_CONTEXT_BUDGET > 0) {
+        constexpr size_t kToolFrame = 64;  // ,{"role":"tool","tool_call_id":"…","content":""}
+        constexpr size_t kEnvelope = 512;   // model/stream/tools/[] around messages
+        const size_t used = messages.length() + kEnvelope;
+        size_t room = 0;
+        if (used + kToolFrame < AI_AGENT_CONTEXT_BUDGET) {
+          room = AI_AGENT_CONTEXT_BUDGET - used - kToolFrame;
+        }
+        if (result.length() > room) {
+          char marker[64];
+          context_marker(result.length(), marker, sizeof(marker));
+          if (room <= CONTEXT_MARKER_ROOM || room + 1 > result.capacity() || !clipBuf.reserve(room + 1)) {
+            // No room left at all: hand the model the marker instead of the
+            // body. Never an empty string - "the tool returned nothing" and
+            // "the result did not fit" must not look the same.
+            result.assign(marker);
+          } else {
+            const size_t keep = room - CONTEXT_MARKER_ROOM;
+            const size_t kept = context_clip(result.c_str(), result.length(), keep, clipBuf.mutableData(),
+                                             room + 1);
+            result.assign(clipBuf.c_str(), kept);
+          }
+          Serial.printf("[agent] tool result clipped to %u B (context %u / %u)\n",
+                        static_cast<unsigned>(result.length()),
+                        static_cast<unsigned>(messages.length()),
+                        static_cast<unsigned>(AI_AGENT_CONTEXT_BUDGET));
+        }
+      }
 
       messages += F(",{\"role\":\"tool\",\"tool_call_id\":\"");
       PsramJson::escapeAppend(messages, calls[i].id.c_str(), calls[i].id.length());

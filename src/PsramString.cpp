@@ -37,10 +37,16 @@ bool present() { return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0; }
 
 bool PsramString::reserve(size_t bytes) {
   if (bytes + 1 <= capacity_) return true;
-  char* fresh = static_cast<char*>(Psram::grow(data_, capacity_, bytes + 1));
+  // Grow geometrically, not to the exact size asked for. A JSON field is read
+  // one character at a time, so exact growth turns a 192 KB page into 192,000
+  // reallocations and ~19 GB of memcpy - which is not slow, it is a hang, and it
+  // fragments the PSRAM it is copying into on the way.
+  size_t want = bytes + 1;
+  if (capacity_ > 0 && want < capacity_ * 2) want = capacity_ * 2;
+  char* fresh = static_cast<char*>(Psram::grow(data_, capacity_, want));
   if (fresh == nullptr) return false;
   data_ = fresh;
-  capacity_ = bytes + 1;
+  capacity_ = want;
   if (length_ == 0) data_[0] = '\0';
   return true;
 }
