@@ -11,6 +11,7 @@
 #include "PortalPages.h"
 
 #include "sched_core.h"
+#include "provider_core.h"
 #include "EventBus.h"
 #include "SystemMonitor.h"
 #include "UserService.h"
@@ -417,66 +418,113 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   }
   payload += F("}]}");
 
+  // One socket reused across attempts: a failed try is closed before the next
+  // connect, because a half-read response cannot be resumed.
   WiFiClientSecure client;
   client.setInsecure();  // no RTC on the board, so no certificate validation
   client.setTimeout(AI_READ_TIMEOUT_MS);
   client.setHandshakeTimeout(15);
 
   const uint32_t started = millis();
-  if (!client.connect(provider.host, provider.port)) {
-    Serial.printf("[ai] history=%u turns\n", static_cast<unsigned>(historyTurns));
-  Serial.printf("[ai] connect %s:%u failed\
-", provider.host, provider.port);
-    emitEvent(sink, "err", String("连不上 ") + provider.host + "（检查上游网络）");
-    emitEvent(sink, "end", "");
-    return false;
-  }
-
-  String head;
-  head.reserve(320);
-  head += F("POST ");
-  head += provider.path;
-  head += F(" HTTP/1.1\r\nHost: ");
-  head += provider.host;
-  head += F("\r\nAuthorization: Bearer ");
-  head += apiKey;
-  head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
-  head += F("Content-Length: ");
-  head += String(payload.length());
-  head += F("\r\nConnection: close\r\n\r\n");
-  client.print(head);
-  client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-  client.flush();
-
   String line;
+  String detail;
   int status = 0;
-  if (!readLine(client, line, AI_READ_TIMEOUT_MS)) {
-    emitEvent(sink, "err", "没有收到 API 响应");
-    emitEvent(sink, "end", "");
-    client.stop();
-    return false;
-  }
-  const int firstSpace = line.indexOf(' ');
-  if (firstSpace > 0) status = line.substring(firstSpace + 1, firstSpace + 4).toInt();
+  provider_error_t failure = PROV_ERR_NETWORK;
+  bool retried = false;
 
-  // Skip headers.
-  while (readLine(client, line, AI_READ_TIMEOUT_MS)) {
-    if (line.length() == 0) break;
-  }
+  for (int attempt = 1;; ++attempt) {
+    detail = "";
+    status = 0;
+    uint32_t retryAfterMs = 0;
+    bool hasRetryAfter = false;
 
-  if (status != 200) {
-    String detail;
-    while (readLine(client, line, 2500) && detail.length() < 500) {
-      detail += line;
-      detail += ' ';
+    if (!client.connect(provider.host, provider.port)) {
+      // Status 0 is the classification's word for "nothing came back".
+      failure = provider_error_classify(0, nullptr, 0);
+      Serial.printf("[ai] connect %s:%u failed (attempt %d, %s)\n", provider.host,
+                    provider.port, attempt, provider_error_name(failure));
+    } else {
+      String head;
+      head.reserve(320);
+      head += F("POST ");
+      head += provider.path;
+      head += F(" HTTP/1.1\r\nHost: ");
+      head += provider.host;
+      head += F("\r\nAuthorization: Bearer ");
+      head += apiKey;
+      head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
+      head += F("Content-Length: ");
+      head += String(payload.length());
+      head += F("\r\nConnection: close\r\n\r\n");
+      client.print(head);
+      client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+      client.flush();
+
+      if (!readLine(client, line, AI_READ_TIMEOUT_MS)) {
+        failure = provider_error_classify(0, nullptr, 0);
+        Serial.printf("[ai] no status line from %s (attempt %d)\n", provider.host, attempt);
+      } else {
+        const int firstSpace = line.indexOf(' ');
+        if (firstSpace > 0) status = line.substring(firstSpace + 1, firstSpace + 4).toInt();
+
+        // Headers. Retry-After is the only one worth keeping: a provider that
+        // says how long to wait knows better than our doubling does.
+        while (readLine(client, line, AI_READ_TIMEOUT_MS)) {
+          if (line.length() == 0) break;
+          if (line.startsWith(F("Retry-After:"))) {
+            String value = line.substring(12);
+            value.trim();
+            hasRetryAfter = provider_retry_after_ms(value.c_str(), &retryAfterMs);
+          }
+        }
+
+        // Classify on the status first: a 401 or a 500 needs no body to be
+        // understood, and only the ambiguous ones (429, 403, 400) are decided by
+        // the text.
+        failure = provider_error_classify(status, nullptr, 0);
+        if (failure != PROV_OK) {
+          while (readLine(client, line, 2500) && detail.length() < 500) {
+            detail += line;
+            detail += ' ';
+          }
+          detail.trim();
+          failure = provider_error_classify(status, detail.c_str(), detail.length());
+          Serial.printf("[ai] provider %d (%s) attempt %d: %s\n", status,
+                        provider_error_name(failure), attempt, detail.c_str());
+        }
+        if (failure == PROV_OK) break;
+      }
     }
-    detail.trim();
-    if (detail.length() == 0) detail = String("HTTP ") + String(status);
-    Serial.printf("[ai] provider %d: %s\n", status, detail.c_str());
-    emitEvent(sink, "err", detail.substring(0, 300));
-    emitEvent(sink, "end", "");
+
     client.stop();
-    return false;
+
+    // A retry only makes sense while nothing has reached the browser and while
+    // the run still has budget: the same total timeout covers every attempt, or
+    // four retries could hold a slot four times as long as one run should.
+    const bool outOfTime =
+        static_cast<int32_t>(millis() - (started + AI_TOTAL_TIMEOUT_MS)) > 0;
+    if (!provider_error_retryable(failure) || attempt >= PROV_RETRY_ATTEMPTS || outOfTime) {
+      String message = provider_error_text(failure);
+      if (detail.length() > 0) {
+        message += F(" · 服务端原文：");
+        message += detail.substring(0, 120);
+      }
+      emitEvent(sink, "err", message);
+      emitEvent(sink, "end", "");
+      return false;
+    }
+
+    const uint32_t waitMs =
+        hasRetryAfter ? retryAfterMs : provider_backoff_ms(failure, attempt);
+    Serial.printf("[ai] %s: retrying in %u ms (attempt %d/%d)\n",
+                  provider_error_name(failure), static_cast<unsigned>(waitMs), attempt,
+                  PROV_RETRY_ATTEMPTS);
+    retried = true;
+    if (waitMs > 0) delay(waitMs);
+  }
+
+  if (retried) {
+    Serial.printf("[ai] recovered after retry (%s)\n", provider_error_name(failure));
   }
 
   size_t emitted = 0;
