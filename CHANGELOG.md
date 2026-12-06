@@ -3,6 +3,27 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 3.4（AgentHarness：权限 + 检查点）（`a19798f`）
+
+### 新增
+- **工具权限**：`protocol/harness_core.c` 把 13 个工具编成 16 位掩码，`harness_default_mask(role)` 按角色算出允许集合，`AgentTools::run()` 在**比较工具名之前**先查掩码——所以以后往表里加工具，天生就受同一道检查，不会漏一个「忘了加权限」的新工具。破坏性工具 `page_remove`/`page_upload`/`log_clear` 只有管理员可调用；`page_write` 保留给普通用户，因为发布页面就是产品本身。角色未知/负数拿到的是受限集合而不是全集——权限检查的失败方向应该是「拒绝」。
+- **检查点**：每账号一个 LittleFS 值（`chk0`..`chk3`），记录账号、会话、第几步、问题原文、正在跑的工具。**每一步开始前写、不是结束后写**：只记完成步的检查点回答不了「死在哪一步」。下次开机把还处于 `running` 的记录改判为 `interrupted`，页面可以显示「上次运行在第 2 步断了」而不是为一个已经不存在的任务转圈。
+- `/api/agent/state` 多了一个 `checkpoint` 字段（两个门户都走 `HarnessStore::attachCheckpoint()`，因为 agent state 有两份构建代码）；`tools/host/run_tests.bat harn` 是第 14 个主机测试套件。
+
+### 修复
+- **`{"confirm": true}` 被读成 false**（板子上实测发现）：`argBool` 走的是 JSON 字符串读取器，模型按 schema 发的布尔字面量读不出来，于是 `log_clear` 回「pass confirm=true to wipe the log」——而参数里明明就是 `true`。新增 `PsramJson::boolValue()` 接受裸 `true`/`false`、带引号的 `"true"` 和 `1`/`0`。
+
+### 实测（S3，`192.168.1.53`）
+- 同一句「调用 log_clear 清空日志」：普通账号 `bob` 拿到 `log_clear({"confirm": true}) -> {"error":"tool not permitted for this account","tool":"log_clear"}`，模型随后把「没有权限」告诉了用户；管理员拿到 `log_clear({"confirm": true}) -> {"ok":true}`。
+- 检查点四条路径：跑完 `{"state":"done","step":1,...}` 并且重启后仍在（时间戳同一对 1796526622/1796526626）；跑到第 2 步时 `{"state":"running","step":2,"tool":"web_search"}`；第 4 秒按复位后重启读到 `{"state":"interrupted","step":2,"tool":"web_search"}`。
+
+### 尺寸
+- `esp32-s3-n16r8` RAM 163,168 B（49.8%），Flash 2,026,949 B（48.3%）；`esp32-s3-napt` RAM 152,012 B（46.4%），Flash 1,865,737 B（44.5%）。主机测试 14 套全过（`harness_core` 120 checks）。
+
+### 未验证
+- 子 Agent 的暂停/取消传播：现在只有一个 Agent，没有子 Agent 可传播，等 Agent 分解之后再补。
+- 检查点只存「形状」，不复活转录：断电后 `/agent` 页面的对话气泡仍然是空的，这是设计取舍（32 KB 转录不该每步重写 flash），但用户可能期待更完整。
+
 ## 未发布 — V2.0 Phase 3.3（SSE v2 断线续传）
 
 ### 修复
