@@ -630,18 +630,48 @@ void adoptTitle(int user, const String& id, const String& question) {
   saveIndexLocked(user);
 }
 
+// Decode %XX, and only when every % in the string is a valid triplet. A query
+// with a stray % is left exactly as sent rather than half-decoded: the bench
+// showed why this cannot be skipped entirely - the page sends
+// `?q=%E5%86%85%E5%AD%98` for 内存 and an undecoded needle matches nothing, so
+// searching Chinese titles found zero results. Decoding all-or-nothing keeps
+// the failure mode "search finds nothing literal" instead of "a byte vanished".
+String urlDecode(const String& in) {
+  if (in.indexOf('%') < 0) return in;
+  for (size_t i = 0; i < in.length(); ++i) {
+    if (in[i] != '%') continue;
+    if (i + 2 >= in.length()) return in;
+    const char hi = in[i + 1];
+    const char lo = in[i + 2];
+    const bool okHi = (hi >= '0' && hi <= '9') || (hi >= 'a' && hi <= 'f') || (hi >= 'A' && hi <= 'F');
+    const bool okLo = (lo >= '0' && lo <= '9') || (lo >= 'a' && lo <= 'f') || (lo >= 'A' && lo <= 'F');
+    if (!okHi || !okLo) return in;
+  }
+  String out;
+  out.reserve(in.length());
+  for (size_t i = 0; i < in.length(); ++i) {
+    if (in[i] != '%') {
+      out += in[i];
+      continue;
+    }
+    const char hex[3] = {in[i + 1], in[i + 2], 0};
+    out += static_cast<char>(strtol(hex, nullptr, 16));
+    i += 2;
+  }
+  return out;
+}
+
 String listJson(int user, const String& query) {
   bool includeArchived = false;
   String needle;
-  // Percent decoding is deliberately absent: `q` is a substring typed into a
-  // local input, and a title containing %3D is a smaller problem than a decoder
-  // that eats a byte it should not.
   const int archivedAt = query.indexOf("archived=");
   if (archivedAt >= 0 && query.substring(archivedAt + 9).toInt() != 0) includeArchived = true;
   const int qAt = query.indexOf("q=");
   if (qAt >= 0) {
     const int end = query.indexOf('&', qAt);
     needle = end < 0 ? query.substring(qAt + 2) : query.substring(qAt + 2, end);
+    needle.replace('+', ' ');
+    needle = urlDecode(needle);
   }
 
   Lock lock(pdMS_TO_TICKS(400));
