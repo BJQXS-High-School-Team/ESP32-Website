@@ -29,6 +29,10 @@ class NetManager {
   String staSsid();
   String staIp();
   int32_t staRssi();
+  // The channel the station is actually on. Reported separately from apChannel()
+  // because the monitor page shows which band carries the uplink, and the AP
+  // channel says nothing about that.
+  uint8_t staChannel();
   StaState staState() const { return state_; }
   const char* staStateText() const;
 

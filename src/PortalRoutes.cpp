@@ -34,6 +34,8 @@
 // /api/status reports the portal's own request timings; the portal instance is
 // private to main.cpp, so it is reached through HttpPortal::active().
 #include "HttpPortal.h"
+#include "MonitorPage.h"
+#include "SystemMonitor.h"
 #include "WebProxy.h"
 
 namespace {
@@ -68,6 +70,118 @@ String jsonString(const String& text) {
     }
   }
   return out;
+}
+
+// One request from the monitor page: the latest sample, the min/max of the
+// window per field, and series only for the fields the page actually draws.
+// `?series=a,b,c` names them; unknown names are skipped rather than failing the
+// request, because a page that asks for a metric from a newer firmware should
+// still get the rest.
+String monitorJson(const String& query) {
+  monitor_sample_t now;
+  SystemMonitor::latest(&now);
+
+  String want;
+  const int at = query.indexOf("series=");
+  if (at >= 0) {
+    want = query.substring(at + 7);
+    const int amp = want.indexOf('&');
+    if (amp >= 0) {
+      want = want.substring(0, amp);
+    }
+  }
+
+  String json;
+  json.reserve(1400);
+  json += F("{\"period_ms\":");
+  json += String((unsigned long)MONITOR_PERIOD_MS);
+  json += F(",\"window\":");
+  json += String((unsigned)monitor_count(SystemMonitor::ring()));
+  json += F(",\"now\":{");
+  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+    if (i != 0) {
+      json += ',';
+    }
+    json += '"';
+    json += monitor_field_name((monitor_field_t)i);
+    json += F("\":");
+    json += String((long)(int32_t)monitor_field(&now, (monitor_field_t)i));
+  }
+  json += F("},\"range\":{");
+  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+    if (i != 0) {
+      json += ',';
+    }
+    int32_t lo = 0, hi = 0, avg = 0;
+    json += '"';
+    json += monitor_field_name((monitor_field_t)i);
+    json += F("\":[");
+    if (monitor_range(SystemMonitor::ring(), (monitor_field_t)i, &lo, &hi, &avg) > 0) {
+      json += String((long)lo);
+      json += ',';
+      json += String((long)hi);
+      json += ',';
+      json += String((long)avg);
+    } else {
+      json += F("null,null,null");
+    }
+    json += ']';
+  }
+  json += '}';
+
+  if (want.length() > 0) {
+    int32_t values[MONITOR_SAMPLES];
+    json += F(",\"series\":{");
+    bool firstField = true;
+    int from = 0;
+    while (from <= (int)want.length()) {
+      int comma = want.indexOf(',', from);
+      if (comma < 0) {
+        comma = want.length();
+      }
+      const String name = want.substring(from, comma);
+      from = comma + 1;
+      monitor_field_t field = MON_FIELD_COUNT;
+      for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+        if (name == monitor_field_name((monitor_field_t)i)) {
+          field = (monitor_field_t)i;
+          break;
+        }
+      }
+      if (field == MON_FIELD_COUNT) {
+        continue;
+      }
+      const size_t n = monitor_series(SystemMonitor::ring(), field, values, MONITOR_SAMPLES);
+      if (!firstField) {
+        json += ',';
+      }
+      firstField = false;
+      json += '"';
+      json += name;
+      json += F("\":[");
+      for (size_t k = 0; k < n; ++k) {
+        if (k != 0) {
+          json += ',';
+        }
+        json += String((long)values[k]);
+      }
+      json += ']';
+    }
+    json += '}';
+  }
+
+  json += F(",\"live\":{\"streams\":");
+  json += String((unsigned)EventServer::activeStreams());
+  json += F(",\"conns\":");
+  http_stats_t hs{};
+  if (HttpPortal* portal = HttpPortal::active()) {
+    portal->stats(&hs);
+  } else {
+    http_stats_reset(&hs);
+  }
+  json += String((unsigned)hs.live);
+  json += F("}}");
+  return json;
 }
 
 String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
@@ -777,6 +891,10 @@ void resolve(const String& method, const String& path, const String& query, cons
     setJson(out, statusJson(net, log, apIp, apSsid));
     return;
   }
+  if (path == "/api/monitor") {
+    setJson(out, monitorJson(query));
+    return;
+  }
   if (path == "/api/scan") {
     if (net == nullptr) {
       setJson(out, F("[]"));
@@ -995,6 +1113,11 @@ void resolve(const String& method, const String& path, const String& query, cons
 
   if (path == "/chat" || path == "/chat/" || path == "/chat.html") {
     out.body = ChatPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
+    cacheFor(out, CACHE_PAGE_S);
+    return;
+  }
+  if (path == "/monitor" || path == "/monitor/") {
+    out.body = MonitorPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
     cacheFor(out, CACHE_PAGE_S);
     return;
   }

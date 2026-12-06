@@ -35,6 +35,9 @@ typedef struct {
   uint32_t conns;     // TCP connections accepted
   uint32_t reused;    // requests that arrived on an already-open connection
   uint32_t max_ms;    // worst request since reset
+  // Live gauge, not a counter: how many sockets the portal is inside right now.
+  // GOAL.md 20 asks for HTTP concurrency, and a lifetime total cannot answer it.
+  uint16_t live;
 } http_stats_t;
 
 void http_stats_reset(http_stats_t* st);

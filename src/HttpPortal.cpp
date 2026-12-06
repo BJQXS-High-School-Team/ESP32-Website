@@ -446,6 +446,14 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
   // whoever actually served a request, including the cleartext-on-:443 path.
   active_ = this;
   ++stats_.conns;
+  // Live gauge for the monitor page. Decremented by the guard rather than at the
+  // end of the function, because serveOne can be left through six paths and a
+  // gauge that leaks by one is worse than no gauge.
+  struct LiveGuard {
+    http_stats_t* st;
+    explicit LiveGuard(http_stats_t* s) : st(s) { ++st->live; }
+    ~LiveGuard() { --st->live; }
+  } liveGuard(&stats_);
 
   const uint8_t* carry = preload;
   size_t carryLen = preloadLen;

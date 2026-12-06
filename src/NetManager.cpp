@@ -417,6 +417,12 @@ String NetManager::staIp() { return staConnected() ? WiFi.localIP().toString() :
 
 int32_t NetManager::staRssi() { return staConnected() ? WiFi.RSSI() : 0; }
 
+uint8_t NetManager::staChannel() {
+  // WiFi.channel() reports the interface that is up; with AP_STA on one radio
+  // both share it, so this is the station's channel whenever the station is up.
+  return staConnected() ? static_cast<uint8_t>(WiFi.channel()) : 0;
+}
+
 const char* NetManager::staStateText() const {
   switch (state_) {
     case kConnecting: return "connecting";

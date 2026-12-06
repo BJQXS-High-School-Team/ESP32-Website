@@ -19,6 +19,10 @@ class TlsPortal {
  public:
   bool begin(CaptureLog* log, NetManager* net, const String& ssid);
   bool ready() const { return ready_; }
+  // Live gauge for the monitor page: how many TLS sessions are being served
+  // right now. The sniffer serves synchronously, so this is 0 or 1 today; it is a
+  // gauge rather than a constant so that stays visible if that changes.
+  uint16_t activeConnections() const { return active_; }
   void serve(WiFiClient& client, const uint8_t* replay, size_t replayLen, const char* sni);
 
  private:
@@ -41,6 +45,9 @@ class TlsPortal {
   NetManager* net_ = nullptr;
   String ssid_;
   bool ready_ = false;
+  // Bumped around serve(); read by the monitor task, so it is a plain counter
+  // rather than something that needs a lock to observe.
+  volatile uint16_t active_ = 0;
 
   mbedtls_ssl_config conf_;
   mbedtls_x509_crt cert_;

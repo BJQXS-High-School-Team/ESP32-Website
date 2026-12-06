@@ -12,6 +12,7 @@
 
 #include "sched_core.h"
 #include "EventBus.h"
+#include "SystemMonitor.h"
 
 namespace {
 
@@ -475,6 +476,10 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   size_t emitted = 0;
   bool sawDone = false;
+  // Time to first token: the gap a user actually feels. Recorded once, on the
+  // first text delta, because reasoning chunks arrive before the answer and are
+  // not what the reader is waiting for.
+  uint32_t firstTextMs = 0;
   while (true) {
     if (static_cast<int32_t>(millis() - (started + AI_TOTAL_TIMEOUT_MS)) > 0) {
       emitEvent(sink, "err", "上游超时，已断开");
@@ -511,12 +516,21 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     String text;
     if (scanJsonString(chunk, "\"content\"", text) && text.length() > 0) {
       emitEvent(sink, "text", text);
+      if (firstTextMs == 0) {
+        firstTextMs = millis() - started;
+      }
       emitted += text.length();
     }
   }
 
   emitEvent(sink, "end", "");
   client.stop();
+  // One record per completed run feeds the monitor page: latency, time to first
+  // token, and an estimate of output tokens from the characters delivered. No
+  // provider used here promises a usage block, so the page labels it an estimate
+  // rather than a bill.
+  SystemMonitor::noteAiRun(millis() - started, firstTextMs,
+                           static_cast<uint32_t>(emitted), !sawDone);
   Serial.printf("[ai] %s %s %u bytes in %lums\n", sawDone ? "done" : "ended", useModel.c_str(),
                 static_cast<unsigned>(emitted),
                 static_cast<unsigned long>(millis() - started));

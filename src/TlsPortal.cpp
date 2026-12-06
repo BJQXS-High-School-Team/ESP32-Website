@@ -134,6 +134,15 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
     return;
   }
 
+  // The gauge counts this call, not the socket: serve() returns on every path
+  // (including the six early stops below), and a scope guard keeps the count
+  // honest without an edit to each exit.
+  struct ActiveGuard {
+    volatile uint16_t* counter;
+    explicit ActiveGuard(volatile uint16_t* c) : counter(c) { ++*counter; }
+    ~ActiveGuard() { --*counter; }
+  } guard(&active_);
+
   Session session;
   session.client = &client;
   session.replay = replay;
