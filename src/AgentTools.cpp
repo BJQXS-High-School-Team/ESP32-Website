@@ -104,7 +104,7 @@ const ToolSpec kTools[] = {
     {"workspace_remove", "Delete a whole app project and every file in it. Ask the user first: it cannot be undone",
      R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
     {"app_publish", "Snapshot a project and put that version live at /a/<project>/ so the user can open it",
-     R"({"type":"object","properties":{"project":{"type":"string"},"label":{"type":"string","description":"what changed in this version, max 32 chars"}},"required":["project"],"additionalProperties":false})"},
+     R"({"type":"object","properties":{"project":{"type":"string"},"label":{"type":"string","description":"what changed in this version, max 32 chars"},"version":{"type":"string","description":"publish an existing version instead of snapshotting again - this is rollback"}},"required":["project"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1301,10 +1301,17 @@ void toolAppPublish(const char* args, size_t argsLen, PsramString& out) {
     return;
   }
   char why[WS_WHY_MAX] = {0};
-  String id;
-  if (!WorkspaceStore::snapshot(index, String(label.c_str()), &id, why, sizeof(why))) {
-    appendRefusal(out, why);
-    return;
+  // 带上 version 就是回滚：把那个版本重新挂到线上，正文来自它的清单，和现在的
+  // 文件无关。不带 version 才是"拍一张照然后发布"。
+  PsramString wanted;
+  argText(args, argsLen, "\"version\"", wanted);
+  String id(wanted.c_str());
+  const bool rollback = id.length() > 0;
+  if (!rollback) {
+    if (!WorkspaceStore::snapshot(index, String(label.c_str()), &id, why, sizeof(why))) {
+      appendRefusal(out, why);
+      return;
+    }
   }
   if (!WorkspaceStore::publish(index, id, why, sizeof(why))) {
     appendRefusal(out, why);
@@ -1314,7 +1321,10 @@ void toolAppPublish(const char* args, size_t argsLen, PsramString& out) {
   PsramJson::escapeAppend(out, id.c_str(), id.length());
   out += F("\",\"url\":\"" SITE_ORIGIN "/a/");
   out += project;
-  out += F("/\",\"hint\":\"把这个链接给用户；改了文件之后要再 app_publish 一次\"}");
+  out += F("/\",\"hint\":\"");
+  out += rollback ? F("这个版本重新上线了；链接里看到的还是当时的正文")
+                  : F("把这个链接给用户；改了文件之后要再 app_publish 一次");
+  out += F("\"}");
 }
 
 void run(const char* name, size_t nameLen, const char* args, size_t argsLen, PsramString& out) {

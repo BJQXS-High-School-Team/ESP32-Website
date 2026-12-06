@@ -448,12 +448,22 @@ namespace PortalRoutes {
 // "no value supplied" and refuse.
 String jsonField(const String& body, const char* key);
 String formValue(const String& body, const char* key);
+String bodyValue(const String& body, const char* key);
+String pickValue(const String& body, const char* first, const char* second);
 
 String jsonQuote(const String& text) { return String(char(34)) + jsonString(text) + char(34); }
 
 // A body can arrive as JSON (/api/* from the page's fetch) or as a form post
 // (the older inputs). Accepting both here keeps each route from repeating the
 // same two-line fallback, and keeps one place wrong if the shape ever changes.
+// 同一个东西有两个叫法时，先认第一个，空了再认第二个。"空的第一个"是常见
+// 情况（客户端只认识其中一个名字），所以不能因为缺一个键就整条请求失败。
+String pickValue(const String& body, const char* first, const char* second) {
+  const String value = bodyValue(body, first);
+  if (value.length() > 0) return value;
+  return bodyValue(body, second);
+}
+
 String bodyValue(const String& body, const char* key) {
   String value = jsonField(body, key);
   if (value.length() == 0) value = formValue(body, key);
@@ -695,13 +705,15 @@ void serveWorkspaceFile(const String& rest, Response& out) {
   }
   PsramString fileBody;
   char why[WS_WHY_MAX] = {0};
-  if (!WorkspaceStore::readFile(index, rel, &fileBody, why, sizeof(why))) {
+  bool drafted = false;
+  if (!WorkspaceStore::readPublished(index, rel, &fileBody, &drafted, why, sizeof(why))) {
     out.code = 404;
     out.reason = "Not Found";
     out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
                         "<body style='font:16px/1.6 system-ui;padding:2rem'>"
                         "<h1>没有这个文件</h1><p>")) +
                PortalPages::jsonEscape(rel) +
+               F("</p><p>") + jsonQuote(String(why)) +
                F("</p><p>项目 " SITE_ORIGIN "/a/") + PortalPages::jsonEscape(name) +
                F("/ 里只有这些文件，看看是不是路径写错了。</p>");
     return;
@@ -1552,8 +1564,10 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (path == "/api/workspace/file") {
       // PUT carries the file in the body, so its project/path come from there too;
       // GET and DELETE address it in the query, where a URL can name it.
-      const String name = put ? bodyValue(body, "name") : formValue(query, "name");
-      const String filePath = put ? bodyValue(body, "path") : formValue(query, "path");
+      // 项目在 body 里叫 name（和 /api/workspace 一致），Agent 工具里叫 project；
+      // 两种都收，不然只有读过源码的人知道该传哪个。
+      const String name = put ? pickValue(body, "name", "project") : formValue(query, "name");
+      const String filePath = put ? pickValue(body, "path", "file") : formValue(query, "path");
       const int index = WorkspaceStore::findProject(name);
       if (index < 0) {
         out.code = 400;

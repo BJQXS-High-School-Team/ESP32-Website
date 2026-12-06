@@ -18,6 +18,8 @@ bool gReady = false;
 // 索引只占一个 storage 值：它本来就是"一条记录一个项目"的纯文本。
 constexpr const char* kIndexName = "wsp";
 constexpr const char* kBlobPrefix = "wsb";
+constexpr const char* kManifestPrefix = "wsm";
+constexpr size_t kManifestMax = 10 * 1024;
 constexpr size_t kNameMax = 48;
 
 struct Lock {
@@ -354,6 +356,91 @@ bool readFile(int index, const String& path, PsramString* out, char* why, size_t
   return true;
 }
 
+bool projectHasVersions(const ws_project_t* proj);
+void manifestName(const char* project, const char* version, char* out, size_t cap);
+
+bool readPublished(int index, const String& path, PsramString* out, bool* drafted,
+                   char* why, size_t whyCap) {
+  if (drafted != nullptr) *drafted = false;
+  if (out == nullptr) return false;
+  Lock lock;
+  if (!lock.held) return false;
+  loadIndexLocked();
+  if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
+    return false;
+  }
+  ws_project_t* proj = &gState.items[index];
+  if (proj->published[0] == '\0') {
+    // 还没发布过：草稿就是内容，不然建完项目到发布之间什么也看不到。
+    if (drafted != nullptr) *drafted = true;
+    return readFile(index, path, out, why, whyCap);
+  }
+
+  char name[kNameMax];
+  manifestName(proj->name, proj->published, name, sizeof(name));
+  char* text = static_cast<char*>(malloc(kManifestMax + 64));
+  if (text == nullptr) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "内存不够读版本清单");
+    return false;
+  }
+  size_t len = 0;
+  const storage_status_t st =
+      StorageService::instance().get(name, text, kManifestMax + 64, &len);
+  if (st != STORAGE_OK) {
+    free(text);
+    // 老版本（5.3 之前发的）没有清单：说实话，别悄悄退回当前文件——那会让
+    // 一个已经发出去的 URL 跟着后续编辑漂移。
+    logLine("manifest missing for published %s", proj->published);
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s",
+                                               "这个版本没有清单，重新发布一次就有了");
+    return false;
+  }
+  text[len] = '\0';
+
+  uint32_t hash = 0;
+  uint32_t bytes = 0;
+  bool found = false;
+  size_t line = 0;
+  while (line < len) {
+    size_t end = line;
+    while (end < len && text[end] != '\n') ++end;
+    const size_t lineLen = end - line;
+    if (lineLen > 0 && text[line] == path[0] && lineLen > path.length() &&
+        text[line + path.length()] == '|' &&
+        memcmp(text + line, path.c_str(), path.length()) == 0) {
+      const char* h = text + line + path.length() + 1;
+      const char* sep = strchr(h, '|');
+      if (sep != nullptr) {
+        hash = static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
+                                             nullptr, 16));
+        bytes = static_cast<uint32_t>(strtoul(sep + 1, nullptr, 10));
+        found = true;
+        break;
+      }
+    }
+    line = end + 1;
+  }
+  free(text);
+  if (!found) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "这个版本里没有这个文件");
+    return false;
+  }
+  if (!out->reserve(static_cast<size_t>(bytes) + 1)) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "内存不够读这个文件");
+    return false;
+  }
+  blobName(hash, name, sizeof(name));
+  size_t got = 0;
+  if (StorageService::instance().get(name, out->mutableData(), out->capacity(), &got) !=
+      STORAGE_OK) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "正文丢了（清单还在）");
+    return false;
+  }
+  out->setLength(got);
+  return true;
+}
+
 bool writeFile(int index, const String& path, const char* data, size_t len, bool* changed,
                char* why, size_t whyCap) {
   if (changed != nullptr) *changed = false;
@@ -408,7 +495,7 @@ bool writeFile(int index, const String& path, const char* data, size_t len, bool
     dropBlobIfUnusedLocked(hash, nullptr, -1);
     return false;
   }
-  if (didChange && oldHash != 0 && oldHash != hash) {
+  if (didChange && oldHash != 0 && oldHash != hash && !projectHasVersions(proj)) {
     const int nowAt = ws_file_find(proj, path.c_str(), path.length());
     dropBlobIfUnusedLocked(oldHash, proj, nowAt);
   }
@@ -487,6 +574,48 @@ bool patchFile(int index, const String& path, const String& oldText, const Strin
   return writeFile(index, path, outBuf.c_str(), outLen, changed, why, whyCap);
 }
 
+// 版本的清单：把"这一刻每个文件的路径、内容哈希、字节数"写成一个值。名字用
+// wsm<版本号>，和正文 blob 一样按名取——发布之后 /a/ 只认这张表，所以改文件
+// 不会再改已经发出去的 URL。
+// 版本号只在项目内唯一（ws_version_add 查的是项目自己的表），所以清单名必须
+// 带上项目名：两个项目在同一秒拍照会拿到同一个 id，光用 id 会互相覆盖清单。
+// 一个项目有过版本，就不能回收它换下来的正文：清单里的哈希还在指着那些
+// blob，回收掉就等于把"发出去的内容"删了（实测过：发布 v1 → 改成 v2 → v1 的
+// 链接 404）。代价是有版本的项目会多占一点 flash，换来的是发布真的冻结。
+bool projectHasVersions(const ws_project_t* proj) {
+  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+    if (proj->versions[v].used) return true;
+  }
+  return false;
+}
+
+void manifestName(const char* project, const char* version, char* out, size_t cap) {
+  snprintf(out, cap, "%s%s-%s", kManifestPrefix, project, version);
+}
+
+bool writeManifestLocked(const ws_project_t* proj, const char* version) {
+  if (proj == nullptr || version == nullptr || version[0] == '\0') return false;
+  char text[kManifestMax];
+  size_t used = 0;
+  used += (size_t)snprintf(text + used, sizeof(text) - used, "v1\n");
+  for (int f = 0; f < WS_MAX_FILES; ++f) {
+    if (!proj->files[f].used) continue;
+    const int wrote = snprintf(text + used, sizeof(text) - used, "%s|%08lx|%lu\n",
+                               proj->files[f].path,
+                               static_cast<unsigned long>(proj->files[f].hash),
+                               static_cast<unsigned long>(proj->files[f].bytes));
+    if (wrote <= 0 || used + (size_t)wrote >= sizeof(text)) return false;
+    used += (size_t)wrote;
+  }
+  char name[kNameMax];
+  manifestName(proj->name, version, name, sizeof(name));
+  if (StorageService::instance().put(name, text, used) != STORAGE_OK) {
+    logLine("manifest write failed: %s (%u bytes)", version, static_cast<unsigned>(used));
+    return false;
+  }
+  return true;
+}
+
 bool snapshot(int index, const String& label, String* outId, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
@@ -504,6 +633,15 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
   base36(static_cast<unsigned long>(now), base, sizeof(base));
   ws_status_t st = WS_ERR_EXISTS;
   char id[WS_VERSION_MAX + 1] = {0};
+  // 版本表满了会挤掉最老的未发布版本；它的清单也要跟着删，否则 flash 上留下
+  // 永远不会被读到、也不会被回收的清单。
+  char before[WS_MAX_VERSIONS][WS_VERSION_MAX + 1];
+  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+    before[v][0] = '\0';
+    if (gState.items[index].versions[v].used) {
+      snprintf(before[v], sizeof(before[v]), "%s", gState.items[index].versions[v].id);
+    }
+  }
   // Two snapshots inside one second would collide on the timestamp alone, and the
   // second one is the one the user just asked for. A one-letter suffix is enough
   // for 26 of them and still fits the 12-character budget.
@@ -514,6 +652,31 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
   }
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
+    return false;
+  }
+  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+    if (before[v][0] == '\0') continue;
+    bool stillThere = false;
+    for (int w = 0; w < WS_MAX_VERSIONS; ++w) {
+      if (gState.items[index].versions[w].used &&
+          strcmp(gState.items[index].versions[w].id, before[v]) == 0) {
+        stillThere = true;
+        break;
+      }
+    }
+    if (!stillThere) {
+      char gone[kNameMax];
+      manifestName(gState.items[index].name, before[v], gone, sizeof(gone));
+      StorageService::instance().erase(gone);
+      logLine("version %s evicted, manifest erased", before[v]);
+    }
+  }
+
+  // 版本先入库，再写清单：ws_version_add 会校验 id，清单要用校验过的 id 命名。
+  // 清单写不进去就说明这个版本发不出去，宁可当场说出来。
+  if (!writeManifestLocked(&gState.items[index], id)) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "写版本清单失败（flash 满？）");
+    saveIndexLocked();
     return false;
   }
   if (outId != nullptr) *outId = id;

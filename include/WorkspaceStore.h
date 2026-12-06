@@ -43,6 +43,13 @@ bool setRoot(int index, const String& root, char* why, size_t why_cap);
 // 文件
 bool listFiles(int index, String* outJson, char* why, size_t why_cap);
 bool readFile(int index, const String& path, PsramString* out, char* why, size_t why_cap);
+
+// 读"用户现在该看到的那一份"：项目发布过，就从发布版本的清单里取正文——那是
+// 当时的内容，之后改文件不该改变这个 URL；没发布过就退回当前文件，让草稿也能
+// 点开看。`drafted` 告诉调用方看到的是哪一种，因为"我改的东西哪去了"和"这个
+// 链接为什么还是旧的"是两个完全不同的困惑。
+bool readPublished(int index, const String& path, PsramString* out, bool* drafted,
+                   char* why, size_t why_cap);
 bool writeFile(int index, const String& path, const char* data, size_t len, bool* changed,
                char* why, size_t why_cap);
 bool removeFile(int index, const String& path, char* why, size_t why_cap);
