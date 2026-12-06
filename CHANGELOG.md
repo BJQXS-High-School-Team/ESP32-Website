@@ -37,6 +37,7 @@ RAM 没变：读回用的是一次性 48 KB PSRAM 缓冲，整个 restore 循环
 - `include/LoginPage.h` + `src/LoginPage.cpp`：一个模板服务两种模式（首次建档 / 登录），模式只写进 `<body data-mode>`，字段由 CSS 显隐，脚本只读该属性决定端点。密码只在"表单 → 板子"这一个方向流动，被拒绝时是横幅里的一句话而不是一次页面刷新，所以名字还在。
 - `/api/login`、`/api/setup`、`/api/logout`、`/api/session`、`/api/users`、`/api/audit` 六条路由，以及 `/login` 页面。Cookie 是 `HttpOnly`：页面没有理由读 token，读不到的脚本也就没法把它交给 agent 发布的页面。
 - `tests/host/auth_core_test.cpp`：19 例 139 断言。
+- `include/AccountsPage.h` + `src/AccountsPage.cpp` + `/accounts`：管理员的账号页。页面不存状态，每次加载读 `/api/users` 与 `/api/audit`，每次写操作后重读——“谁存在”两份副本迟早会不一致，而只有板子上那份能真的让人登录。改密码复用 POST `/api/users` 带 `"action":"pass"`，因为那是同一次 body 解析与同一套错误映射。所有值走 `textContent`：`auth_core` 的名字规则只拒空格、斜杠、冒号与控制符，所以用户名合法地可以含引号或 `<`。
 
 ### 变更
 - `HttpPortal::serveOne`：认证关卡前置到**所有** handler 之前，含 OTA、图片上传、云存档这三个直接读 socket 的路径——写进 `route()` 就等于对它们敞开。三种状态：还没有账号（只放行建档与建会话的端点）、未登录（页面 303 带上原路径，API 回 401 JSON）、已登录（放行，管理员清单收在一个函数里）。
@@ -62,7 +63,7 @@ RAM 增加约 2.3 KB：账号表 4 × 约 180 B、会话表 6 × 48 B、审计�
 - 两套 S3 env 均 SUCCESS。
 
 ### 未验证（2.6）
-- **用户管理页与审计页没有 UI**：路由可用（`/api/users`、`/api/audit`），页面未做。
+- **`/accounts` 只在假 DOM 里跑过**：表格与审计列表用 node + 伪 `fetch` 驱动验证，`node --check` 过；真浏览器里的 cookie 往返、`prompt` 改密、删号确认框都没有实物过一遍。
 - **独立工作区/独立文件空间属于 Phase 3**，本阶段只做了账号维度的预算与并发。
 - **没有任何一步在实物上跑过**：登录流程、Cookie 往返、303 跳转都只有编译期和 node 驱动的 JS 校验。
 - 扣费按输出字符估算（÷3），因为这份代码里没有任何地方解析厂商的 usage 块；页面照此标注为估算。
