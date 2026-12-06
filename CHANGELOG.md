@@ -3,6 +3,43 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 5.5（应用数据：沙箱里的页面能存自己的东西，且只存自己的）
+
+**新增**
+- `protocol/appdata_core.{h,c}`：键名规则、令牌规则、配额判断三段纯逻辑
+  （`APPDATA_KEY_MAX 32`、`APPDATA_VALUE_MAX 8 KB`、`APPDATA_APP_BYTES 32 KB`、`APPDATA_KEYS_MAX 24`）。
+- 每个应用一个 16 位十六进制令牌，存在 `wst<项目>`，由 `/a/` 出货时替换页面里的
+  `__APP_TOKEN__`——令牌跟着页面走，别的应用拿不到它。
+- `GET/PUT/POST/DELETE/OPTIONS /api/appdata`：唯一一个**不需要会话**的接口，
+  靠 `?app=&key=&token=` 认应用。响应带 `Access-Control-Allow-Origin: *`
+  （不透明源只能靠 CORS 把应答交给页面），预检 204。
+- 数据落 `storage_core`，一条记录 `wad<项目>-<8 hex 键哈希>`，格式 `v1\n<键>\n<正文>`；
+  配额每次写入现算（扫描这个应用的记录），不存计数器——会漂的计数器比 24 次读更糟。
+
+**实测（`tools/appdata_check.py`，S3 `192.168.1.53`）**
+- 匿名写读：`PUT /api/appdata {"app":"counter","key":"hits","value":"7"}` → `{"ok":true,"key":"hits","bytes":1}`，
+  再 `GET` → `{"ok":true,"key":"hits","bytes":1,"value":"7"}`，两次都带 `ACAO: *`。
+- 偷别人的：错令牌 / 不带令牌 / 用 counter 的令牌读 probe → 全部 `403 应用的令牌不对`。
+- 规则：`Bad Key` → `400 键名只能用小写字母、数字和 _ . -…`；9000 字节 → `400 一个键最多存 8 KB`；预检 → `204`。
+- 真浏览器：headless Chrome 加载已发布的 `/a/counter/counter.html`，页面自己 `GET` 再 `PUT`，
+  DOM 里读到 `before=7 after=8`，随后从 PC 再读板上是 `value:"8"`——**沙箱页真的能读写自己的数据**。
+- 应用清单：`{"ok":true,"keys":[{"key":"hits","bytes":1}],"bytes":1,"bytes_max":32768,"keys_max":24}`。
+
+**修复（四个，前三个是"端口只写了一半"）**
+1. `GET`/`DELETE` 把 `app`/`key`/`token` 放在**查询串**里，而 `pickValue()` 只读 body，
+   于是同一个路由 `PUT` 能用、`GET` 一律 `404 没有这个应用`。现在 body 空就回落到查询串。
+2. `bodyCap` 对所有非 workspace/ai 请求是 512 字节，8 KB 的值被截断成 JSON 解析失败——
+   而"解析失败"和"存了个空字符串"长得一模一样。现在 `/api/appdata` 用 `APPDATA_VALUE_MAX + 1024`。
+3. 没带 `value` 字段的写入会**默默存一个空串**，现在回 `400 要带 value 字段`。
+4. `StorageService::list()` 是"一行一个名字、每行以 `\n` 结尾"，不是 NUL 分隔；
+   `strlen(listing + pos)` 于是量到整个剩余缓冲，所有名字比对都失败——**PageStore 上个月正是这么坏过一次**。
+   现在 `WorkspaceStore.cpp` 里有个 `nextName()` 用 `memchr` 找行尾。
+
+**未验证 / 已知缺口**
+- 配额是"按应用"，不是"按访问者"：同一个应用的两个访客共享那份数据（这是设计，但没有多访客并发写的验）。
+- 没有 `PATCH`，也没有事务：两个页面同时改同一个键，后写的赢。
+- 只验过 headless Chrome，没有在手机上验过。
+
 ## 未发布 — V2.0 Phase 5.5（应用沙箱：模型写的页面不再拿着访问者的身份说话）
 
 **新增**

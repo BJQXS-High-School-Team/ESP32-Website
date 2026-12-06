@@ -46,6 +46,7 @@
 #include "UiRuntime.h"
 #include "StudioPage.h"
 #include "WorkspaceStore.h"
+#include "appdata_core.h"
 #include "UserService.h"
 #include "WebProxy.h"
 
@@ -738,6 +739,13 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   out.extraHeader = "X-Agent-App: 1\r\n";
   out.extraHeader += kSandboxCsp;
   out.body = String(fileBody.c_str(), static_cast<unsigned int>(fileBody.length()));
+  // 应用存不了东西在浏览器里（沙箱是不透明源，localStorage 会被拒），
+  // 所以它需要自己的那块存储的令牌。令牌按项目一个，只换给这个应用自己的页面：
+  // 打开 A 的访客最多学到 A 的令牌，动不了 B。
+  if (out.body.indexOf("__APP_TOKEN__") >= 0) {
+    const String token = WorkspaceStore::appToken(index);
+    if (token.length() == APPDATA_TOKEN_LEN) out.body.replace("__APP_TOKEN__", token);
+  }
   cacheFor(out, CACHE_EPHEMERAL_S);
 }
 
@@ -1702,6 +1710,119 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.body = F("{\"ok\":false,\"message\":\"工作区没有这个接口\"}");
     return;
   }
+  // ---------------------- 应用数据（5.5） ----------------------
+  //
+  // 沙箱把应用变成不透明源，所以它发过来的是跨源请求：应答必须带 CORS 头，
+  // 否则浏览器拿到了也会把响应体锁起来。这个接口在登录门之外，认的是应用自己的
+  // 令牌——应用是公开的，它的数据也就和它的页面一样公开，但不能跨应用。
+  if (path == "/api/appdata") {
+    // A GET or a DELETE has no body, so the same three values may arrive in the
+    // query string. Reading only the body made every GET answer "没有这个应用"
+    // while the PUT beside it worked — the request was fine, the reader was not.
+    const String app = pickValue(body, "app", "name").length() > 0
+                           ? pickValue(body, "app", "name")
+                           : formValue(query, "app");
+    const String key = pickValue(body, "key", "k").length() > 0 ? pickValue(body, "key", "k")
+                                                                : formValue(query, "key");
+    const String token = pickValue(body, "token", "t").length() > 0
+                             ? pickValue(body, "token", "t")
+                             : formValue(query, "token");
+    const bool options = method.equalsIgnoreCase("OPTIONS");
+    out.extraHeader = "Access-Control-Allow-Origin: *\r\n"
+                      "Access-Control-Allow-Methods: GET, PUT, POST, DELETE, OPTIONS\r\n"
+                      "Access-Control-Allow-Headers: Content-Type\r\n"
+                      "Access-Control-Max-Age: 600\r\n";
+    cacheFor(out, 0);
+    if (options) {
+      out.code = 204;
+      out.reason = "No Content";
+      out.contentType = "text/plain; charset=utf-8";
+      return;
+    }
+
+    const int index = WorkspaceStore::findProject(app);
+    char why[APPDATA_STATUS_MAX];
+    why[0] = '\0';
+    if (index < 0) {
+      out.code = 404;
+      out.reason = "Not Found";
+      out.body = String(F("{\"ok\":false,\"error\":\"app\",\"message\":")) +
+                 jsonQuote(appdata_status_text(APPDATA_ERR_APP)) + F("}");
+      return;
+    }
+    const String expected = WorkspaceStore::appToken(index);
+    if (expected.length() != APPDATA_TOKEN_LEN || token != expected) {
+      out.code = 403;
+      out.reason = "Forbidden";
+      out.body = String(F("{\"ok\":false,\"error\":\"token\",\"message\":")) +
+                 jsonQuote(appdata_status_text(APPDATA_ERR_TOKEN)) + F("}");
+      return;
+    }
+
+    if (path == "/api/appdata" && method.equalsIgnoreCase("GET")) {
+      if (key.length() == 0) {
+        out.body = WorkspaceStore::appDataJson(index);
+        return;
+      }
+      PsramString value;
+      if (!WorkspaceStore::appDataGet(index, key, &value, why, sizeof(why))) {
+        out.code = 404;
+        out.reason = "Not Found";
+        out.body = String(F("{\"ok\":false,\"error\":\"key\",\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("这个键还没有值")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"key\":")) + jsonQuote(key) + F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(value.length()));
+      out.body += F(",\"value\":");
+      out.body += jsonQuote(String(value.c_str(), static_cast<unsigned int>(value.length())));
+      out.body += '}';
+      return;
+    }
+
+    if (path == "/api/appdata" && (method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("POST"))) {
+      // An empty value is a legal thing to store, so "no value at all" has to be
+      // told apart from "an empty one"; otherwise a truncated body silently
+      // overwrites a key with nothing.
+      if (body.indexOf("\"value\"") < 0 && body.indexOf("\"v\"") < 0) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"error\":\"value\",\"message\":")) +
+                   jsonQuote(String("要带 value 字段（存空字符串就写两对引号）")) + F("}");
+        return;
+      }
+      const String value = pickValue(body, "value", "v");
+      if (!WorkspaceStore::appDataSet(index, key, value.c_str(), value.length(), why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"error\":\"write\",\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("写不进去")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"key\":")) + jsonQuote(key) + F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(value.length()));
+      out.body += '}';
+      return;
+    }
+
+    if (path == "/api/appdata" && method.equalsIgnoreCase("DELETE")) {
+      if (!WorkspaceStore::appDataRemove(index, key, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"error\":\"delete\",\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("删不掉")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"removed\":")) + jsonQuote(key) + F("}");
+      return;
+    }
+
+    out.code = 405;
+    out.reason = "Method Not Allowed";
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET / PUT / DELETE /api/appdata\"}");
+    return;
+  }
+
   if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
     return;

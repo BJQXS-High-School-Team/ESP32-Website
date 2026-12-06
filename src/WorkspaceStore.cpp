@@ -5,6 +5,7 @@
 
 #include "PsramString.h"
 #include "StorageService.h"
+#include "appdata_core.h"
 #include "workspace_core.h"
 
 namespace {
@@ -771,6 +772,290 @@ String projectsJson() {
 
 const ws_state_t* core() {
   return &gState;
+}
+
+// ------------------------------ 应用数据（5.5） ------------------------------
+
+namespace {
+
+constexpr const char* kTokenPrefix = "wst";
+constexpr const char* kDataPrefix = "wad";
+
+void whySay(char* why, size_t cap, const char* text) {
+  if (why != nullptr && cap > 0) snprintf(why, cap, "%s", text);
+}
+
+// 键名先过 appdata_core 的规则，落盘时再压成 8 位十六进制：
+// `wad` + 项目名（≤20）+ `-` + 8 = 最坏 32 字节，存储名字上限是 48。
+uint32_t keyHash(const String& key) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < key.length(); ++i) {
+    h ^= static_cast<uint8_t>(key[i]);
+    h *= 16777619u;
+  }
+  return h;
+}
+
+void dataNameFor(const char* project, const String& key, char* out, size_t cap) {
+  snprintf(out, cap, "%s%s-%08lx", kDataPrefix, project,
+           static_cast<unsigned long>(keyHash(key)));
+}
+
+void tokenNameFor(const char* project, char* out, size_t cap) {
+  snprintf(out, cap, "%s%s", kTokenPrefix, project);
+}
+
+// 值的第一行是键名，后面才是正文：列表只能给出名字（哈希过），
+// 所以"这个文件是哪个键"只能靠它自己写下来。
+bool readDataRecord(const char* name, String* key, PsramString* value) {
+  constexpr size_t kMax = APPDATA_VALUE_MAX + APPDATA_KEY_MAX + 64;
+  char* raw = static_cast<char*>(malloc(kMax));
+  if (raw == nullptr) return false;
+  size_t len = 0;
+  const storage_status_t st = StorageService::instance().get(name, raw, kMax, &len);
+  bool ok = false;
+  if (st == STORAGE_OK && len > 4 && strncmp(raw, "v1\n", 3) == 0) {
+    const char* start = raw + 3;
+    const char* nl = static_cast<const char*>(memchr(start, '\n', len - 3));
+    if (nl != nullptr) {
+      if (key != nullptr) *key = String(start, static_cast<unsigned int>(nl - start));
+      if (value != nullptr) {
+        value->assign(nl + 1, static_cast<size_t>(len - 3 - (nl - start) - 1));
+      }
+      ok = true;
+    }
+  }
+  free(raw);
+  return ok;
+}
+
+// 列表是"一行一个名字、每行以 \n 结尾"，不是 NUL 分隔的。把 listing+pos 直接当
+// C 字符串用，strlen 会一路读到缓冲区末尾，于是所有名字都比对失败——
+// PageStore 上个月正是这么坏过一次（每个页面都是 invalid-name）。
+bool nextName(const char* listing, size_t listed, size_t* pos, char* out, size_t cap) {
+  while (*pos < listed) {
+    const char* line = listing + *pos;
+    const char* nl = static_cast<const char*>(memchr(line, '\n', listed - *pos));
+    const size_t len = nl != nullptr ? static_cast<size_t>(nl - line) : listed - *pos;
+    *pos += len + 1;
+    if (len == 0 || len >= cap) continue;
+    memcpy(out, line, len);
+    out[len] = '\0';
+    return true;
+  }
+  return false;
+}
+
+// 这个项目已经用了多少字节、多少个键。不存计数器而是每次算：
+// 计数器漂了没人会发现，扫描只有二十几次读，换来一个不会说谎的数。
+void usedByAppLocked(const char* project, uint32_t* bytes, uint16_t* keys) {
+  *bytes = 0;
+  *keys = 0;
+  char listing[4096];
+  size_t listed = 0;
+  if (StorageService::instance().list(listing, sizeof(listing), &listed) != STORAGE_OK) return;
+  char prefix[40];
+  snprintf(prefix, sizeof(prefix), "%s%s-", kDataPrefix, project);
+  const size_t prefixLen = strlen(prefix);
+  size_t pos = 0;
+  char name[STORAGE_NAME_MAX];
+  while (nextName(listing, listed, &pos, name, sizeof(name))) {
+    if (strlen(name) == prefixLen + 8 && strncmp(name, prefix, prefixLen) == 0) {
+      String key;
+      PsramString value;
+      if (readDataRecord(name, &key, &value)) {
+        *bytes += static_cast<uint32_t>(value.length());
+        ++*keys;
+      }
+    }
+  }
+}
+
+const ws_state_t* projectAt(int index) {
+  const ws_state_t* state = WorkspaceStore::core();
+  if (state == nullptr || index < 0 || index >= WS_MAX_PROJECTS) return nullptr;
+  if (!state->items[index].used) return nullptr;
+  return state;
+}
+
+}  // namespace
+
+String appToken(int index) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return String();
+  const char* project = state->items[index].name;
+  char name[STORAGE_NAME_MAX];
+  tokenNameFor(project, name, sizeof(name));
+  char stored[APPDATA_TOKEN_LEN + 8];
+  size_t len = 0;
+  if (StorageService::instance().get(name, stored, sizeof(stored) - 1, &len) == STORAGE_OK &&
+      len > 0) {
+    stored[len] = '\0';
+    if (appdata_token_ok(stored, len)) return String(stored);
+  }
+  // 第一次发页面时才生成：没人打开过的项目不该占一个存储项。
+  char fresh[APPDATA_TOKEN_LEN + 1];
+  snprintf(fresh, sizeof(fresh), "%08lx%08lx", static_cast<unsigned long>(esp_random()),
+           static_cast<unsigned long>(esp_random()));
+  if (StorageService::instance().put(name, fresh, APPDATA_TOKEN_LEN) != STORAGE_OK) {
+    logLine("token for %s could not be persisted", project);
+  }
+  return String(fresh);
+}
+
+bool appDataSet(int index, const String& key, const char* data, size_t len, char* why,
+                size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_APP));
+    return false;
+  }
+  if (!appdata_key_ok(key.c_str(), key.length())) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_KEY));
+    return false;
+  }
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return false;
+  }
+  const char* project = state->items[index].name;
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(project, key, name, sizeof(name));
+
+  uint32_t used = 0;
+  uint16_t keys = 0;
+  usedByAppLocked(project, &used, &keys);
+
+  PsramString old;
+  String oldKey;
+  bool replacing = false;
+  if (readDataRecord(name, &oldKey, &old)) {
+    if (oldKey != key) {
+      // 哈希撞车：两个键落到同一个存储名。宁可拒绝，也不能悄悄覆盖别人的值。
+      whySay(why, why_cap, "键名和另一个键的存储名撞了，换一个键名");
+      return false;
+    }
+    replacing = true;
+    // 替换时先减掉旧值，否则一个 8 KB 的键改两次就说"满了"。
+    used = used >= old.length() ? used - static_cast<uint32_t>(old.length()) : 0;
+    keys = keys > 0 ? static_cast<uint16_t>(keys - 1) : 0;
+  }
+
+  const appdata_status_t fit = appdata_check_write(len, used, keys, replacing);
+  if (fit != APPDATA_OK) {
+    whySay(why, why_cap, appdata_status_text(fit));
+    return false;
+  }
+
+  PsramString record;
+  if (!record.reserve(len + key.length() + 8)) {
+    whySay(why, why_cap, "内存不够，先别存这么大的值");
+    return false;
+  }
+  record.append("v1\n", 3);
+  record.append(key.c_str(), key.length());
+  record.append("\n", 1);
+  record.append(data, len);
+  if (StorageService::instance().put(name, record.data(), record.length()) != STORAGE_OK) {
+    whySay(why, why_cap, "写 flash 失败（满了？）");
+    return false;
+  }
+  logLine("app %s key %s %u B", project, key.c_str(), static_cast<unsigned>(len));
+  return true;
+}
+
+bool appDataGet(int index, const String& key, PsramString* out, char* why, size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_APP));
+    return false;
+  }
+  if (!appdata_key_ok(key.c_str(), key.length())) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_KEY));
+    return false;
+  }
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return false;
+  }
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(state->items[index].name, key, name, sizeof(name));
+  String storedKey;
+  if (!readDataRecord(name, &storedKey, out) || storedKey != key) {
+    whySay(why, why_cap, "这个键还没有值");
+    return false;
+  }
+  return true;
+}
+
+bool appDataRemove(int index, const String& key, char* why, size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_APP));
+    return false;
+  }
+  if (!appdata_key_ok(key.c_str(), key.length())) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_KEY));
+    return false;
+  }
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return false;
+  }
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(state->items[index].name, key, name, sizeof(name));
+  const storage_status_t st = StorageService::instance().erase(name);
+  if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
+    whySay(why, why_cap, "删不掉这个键");
+    return false;
+  }
+  return true;
+}
+
+String appDataJson(int index) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return String(F("{\"ok\":false,\"message\":\"没有这个应用\"}"));
+  char listing[4096];
+  size_t listed = 0;
+  StorageService::instance().list(listing, sizeof(listing), &listed);
+  char prefix[40];
+  snprintf(prefix, sizeof(prefix), "%s%s-", kDataPrefix, state->items[index].name);
+  const size_t prefixLen = strlen(prefix);
+
+  String out(F("{\"ok\":true,\"keys\":["));
+  bool first = true;
+  uint32_t total = 0;
+  size_t pos = 0;
+  char name[STORAGE_NAME_MAX];
+  while (nextName(listing, listed, &pos, name, sizeof(name))) {
+    if (strlen(name) == prefixLen + 8 && strncmp(name, prefix, prefixLen) == 0) {
+      String key;
+      PsramString value;
+      if (readDataRecord(name, &key, &value)) {
+        if (!first) out += ',';
+        first = false;
+        out += F("{\"key\":\"");
+        // jsonEscape 只转义、不加引号——和 PortalRoutes 的 jsonString 一样，引号得自己写。
+        jsonEscape(out, key.c_str(), key.length());
+        out += '"';
+        out += F(",\"bytes\":");
+        out += String(static_cast<unsigned long>(value.length()));
+        out += '}';
+        total += static_cast<uint32_t>(value.length());
+      }
+    }
+  }
+  out += F("],\"bytes\":");
+  out += String(static_cast<unsigned long>(total));
+  out += F(",\"bytes_max\":");
+  out += String(static_cast<unsigned long>(APPDATA_APP_BYTES));
+  out += F(",\"keys_max\":");
+  out += String(static_cast<unsigned long>(APPDATA_KEYS_MAX));
+  out += '}';
+  return out;
 }
 
 void persist(const char* why) {

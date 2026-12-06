@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "appdata_core.h"
 #include "AgentLoop.h"
 #include "AgentSession.h"
 #include "AgentServer.h"
@@ -654,9 +655,12 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // A published app is meant to be opened by the phone next to the board, so /a/
     // joins the public list: the workspace behind it stays admin-only, the result
     // of publishing it does not.
+    // `/api/appdata` belongs here for the same reason `/a/` does: a published
+    // app has no session and cannot get one (the sandbox took the cookie away),
+    // so it authenticates with its own per-project token inside the route.
     const bool openPath = path == "/login" || path == "/api/login" || path == "/api/setup" ||
                           path == "/ca.crt" || path == "/favicon.ico" || path == "/a" ||
-                          path.startsWith("/a/");
+                          path == "/api/appdata" || path.startsWith("/a/");
 
     const String cookieToken = cookieValue(request, "sid");
     int user = -1;
@@ -799,7 +803,12 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   // the 512-byte default is the shape of a settings form, not of an app.
   const bool workspaceCall = path.startsWith("/api/workspace");
   size_t bodyCap = 512;
-  if (workspaceCall) {
+  if (path == "/api/appdata") {
+    // A value is capped at 8 KB and arrives as JSON, so the default 512 would
+    // truncate every save into a parse failure — and a parse failure looked
+    // exactly like "store an empty string".
+    bodyCap = APPDATA_VALUE_MAX + 1024;
+  } else if (workspaceCall) {
     bodyCap = WS_HTTP_BODY_MAX;
   } else if (aiCall || agentCall) {
     bodyCap = AI_CHAT_BODY_MAX;

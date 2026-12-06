@@ -66,6 +66,16 @@ String projectsJson();
 // 发布出来的应用用这一条找：名字 → 项目下标，找不到返回 -1。
 int findProject(const String& name);
 
+// 应用数据（5.5）：沙箱把应用和门户隔开之后，这是它唯一能存东西的地方。
+// 令牌按项目一个，存在 `wst<项目>` 里，`/a/` 发页面时把 `__APP_TOKEN__` 换掉，
+// 所以应用 A 拿不到应用 B 的令牌，也就动不了 B 的数据。
+String appToken(int index);
+bool appDataSet(int index, const String& key, const char* data, size_t len,
+                char* why, size_t why_cap);
+bool appDataGet(int index, const String& key, PsramString* out, char* why, size_t why_cap);
+bool appDataRemove(int index, const String& key, char* why, size_t why_cap);
+String appDataJson(int index);
+
 const ws_state_t* core();
 // 索引变过以后调一次。落盘失败只记日志，不把内存里的改动回滚——
 // 回滚会让用户刚打出来的东西凭空消失，而这正是"保存失败"最不该做的事。
