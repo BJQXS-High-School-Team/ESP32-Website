@@ -3,7 +3,7 @@
 对齐 `GOAL.md` §24 的七个阶段。本文件把每个阶段变成**可验收的交付物**：
 每条都有"怎么算完成"和"用什么命令/实测证明"。没有实测证据的条目不得标完成。
 
-图例：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 完成且有证据 · `[!]` 被阻塞（写明阻塞原因）
+图例：`[ ]` 未开始 · `[~]` 进行中（**阶段标题用 `[~]` 表示"有落地也有已知缺口"**，每行的 `✅`/`❌` 就是缺口清单） · `[x]` 完成且有证据 · `[!]` 被阻塞（写明阻塞原因）
 
 ---
 
@@ -33,7 +33,9 @@
 
 ---
 
-## Phase 1 — 双 SoC 基础  `[~] 1.1–1.4 已落地（1.3/1.4 只到代码层，无实物）`
+## Phase 1 — 双 SoC 基础  `[~]`
+
+1.1–1.4 有实物证据（SDIO 通信 2026-12-08 在真板上打通：20 MHz 1-bit、`state=ready`、协议帧双向流动、`drop=0`/`crc=0`）；1.5（三条射频路径互不干扰）、1.6（域名分流 + 60 s 回落）、1.8（吞吐/延迟表）**缺真实流量证据**；1.7 有复位重试与"连续 32 次读失败自动降级"，但**没做 20 次复位回归**。IP over SDIO 的转发本身还等着一次 ping/iperf。
 
 目标：S3 与 C5 能各自独立编译、上电互通、C5 提供一条可用的 5 GHz 上行。
 
@@ -42,7 +44,7 @@
 | 1.1 | 移除 TFT/触摸 | **完成**（commit `8533262`）：`lib_deps` 去 3 个显示库；`TftUi/TouchInput` 四个文件删除；`AgentTools::begin(log,net)` 无 TftUi 参数；两套 env 构建通过 —— n16r8 flash 1,796,397 B / RAM 132,400 B、napt 1,716,405 B / 121,612 B（对比 1,879,713/163,840 与 1,794,629/153,028：−83,316/−31,440 与 −78,224/−31,416）；`screen_text` 换成 `agent_note`（写进抓包环），工具目录仍能解析 | 无 |
 | 1.2 | C5 独立工程可编译 | **编译通过**：`cmake -S firmware/c5 -B firmware/c5/build -G Ninja -DIDF_TARGET=esp32c5` + `cmake --build` → `esp32c5_coproc.bin` 910,864 B（app 分区 41% 空闲）、bootloader 0x5670 B；`proto_codec.h` 的尺寸断言（ack 4 / state 44 / scan 42 / connect 104 / ipinfo 20 / stats 32）全部通过。**待办**：烧录验证，并把当前按 2 MB 假定的 `--flash_size` 并进 S3 的 16 MB 分区方案 | 0.5 |
 | 1.3 | SDIO 链路层 | **代码落地**（commit `2464bb3`）。S3 侧 `protocol/c5link_core.c` 状态机 + `src/C5Link.cpp` SDMMC host。PC 侧 12 个用例（握手/版本不匹配/探测超时/退避/坏帧/判定门控/重启重协商）全 PASS。n16r8 flash **1,819,781 B (57.8%)** / RAM **133,856 B (40.8%)**，napt **1,741,025 B (55.3%)** / **123,052 B (37.6%)**。| 1.2 |
-| 1.4 | 数据面（IP over SDIO） | **代码落地，待实物。** `protocol/proto_data.{h,c}`（分片/重组，15 个 PC 用例）+ `C5Netif`（lwIP netif）。C5 侧 `esp_wifi_internal_reg_rxcb` 接收 + `PROTO_MSG_DATA` 双向转发。验收仍未达成：从 S3 `ping` 通 C5、`iperf`/对拉并记录吞吐与延迟（**实测**），以及 "HELLO 交换 + 双向 1 Hz 心跳 30 min 无丢帧"。n16r8 flash **1,843,121 B (58.6%)** / RAM **147,768 B (45.1%)**，napt **1,762,597 B (56.0%)** / **136,964 B (41.8%)**。**2026-12-06 再测（时钟阶梯 + 总线探针）**：把 40 MHz 一次尝试改成阶梯 400 kHz → 1M → 4M → 10M → 20M → 40M，第一级跑 1-bit 并打开主机内部上拉（杜邦线没有外部电阻，CMD/DAT 必须有人拉住），返回码改用 `esp_err_to_name()` 打印（裸 `3` 是误打，`0x107` 才是 TIMEOUT）。新增 `GET /api/c5/probe?mode=high|low|float|pulse`：用上下拉读数判总线 + 单级 1-bit init，结论文字直接说清“哪几根能确定通”。**结论**：`down=000001`（C5 运行）说 D3 这根通、C5 在跑——SD 模式下从机会把 D3 拉高来声明自己用 SD 而不是 SPI；CMD/D0–D2 读低**不能**说明没接（这几根的上拉在主机侧），CLK 是纯输入探不到。但 400 kHz/1-bit 仍然 `ESP_ERR_TIMEOUT`，所以问题在 CMD/CLK/D0 三根线的接法或时序，不在速度。**自动探测已默认关闭**（`kAutoProbe = false`）：实测每一轮阶梯都会让 core 0 的 IDLE0 饿死 5 s 触发 task watchdog 重启（串口 `task_wdt ... IDLE0 (CPU 0) ... CPU 0: net`），一块自检都不能自检的板子不该自己重启；要看链路就显式调 `/api/c5/probe`。S3 侧引脚 14/15/2/4/12/13 ↔ C5 侧 9/10/8/7/14/13，只有 D3 同号，逐根核对时按这张表。 | 1.3 |
+| 1.4 | 数据面（IP over SDIO） | **通信已在实物上打通（2026-12-08），转发还差一次真实流量验证。** 链路 20 MHz 1-bit：`state=ready`、`tx/rx` 持续增长、`drop=0`、`crc=0`（`docs/SDIO-DATAPATH-DEBUG.md` 第 10–12 节）。 `protocol/proto_data.{h,c}`（分片/重组，15 个 PC 用例）+ `C5Netif`（lwIP netif）。C5 侧 `esp_wifi_internal_reg_rxcb` 接收 + `PROTO_MSG_DATA` 双向转发。验收仍未达成：从 S3 `ping` 通 C5、`iperf`/对拉并记录吞吐与延迟（**实测**），以及 "HELLO 交换 + 双向 1 Hz 心跳 30 min 无丢帧"。n16r8 flash **1,843,121 B (58.6%)** / RAM **147,768 B (45.1%)**，napt **1,762,597 B (56.0%)** / **136,964 B (41.8%)**。**2026-12-06 再测（时钟阶梯 + 总线探针）**：把 40 MHz 一次尝试改成阶梯 400 kHz → 1M → 4M → 10M → 20M → 40M，第一级跑 1-bit 并打开主机内部上拉（杜邦线没有外部电阻，CMD/DAT 必须有人拉住），返回码改用 `esp_err_to_name()` 打印（裸 `3` 是误打，`0x107` 才是 TIMEOUT）。新增 `GET /api/c5/probe?mode=high|low|float|pulse`：用上下拉读数判总线 + 单级 1-bit init，结论文字直接说清“哪几根能确定通”。**结论**：`down=000001`（C5 运行）说 D3 这根通、C5 在跑——SD 模式下从机会把 D3 拉高来声明自己用 SD 而不是 SPI；CMD/D0–D2 读低**不能**说明没接（这几根的上拉在主机侧），CLK 是纯输入探不到。但 400 kHz/1-bit 仍然 `ESP_ERR_TIMEOUT`，所以问题在 CMD/CLK/D0 三根线的接法或时序，不在速度。**自动探测已默认关闭**（`kAutoProbe = false`）：实测每一轮阶梯都会让 core 0 的 IDLE0 饿死 5 s 触发 task watchdog 重启（串口 `task_wdt ... IDLE0 (CPU 0) ... CPU 0: net`），一块自检都不能自检的板子不该自己重启；要看链路就显式调 `/api/c5/probe`。S3 侧引脚 14/15/2/4/12/13 ↔ C5 侧 9/10/8/7/14/13，只有 D3 同号，逐根核对时按这张表。**（2026-12-07/08 修正：上面这段的结论有一半是错的。** 引脚按 `GOAL.md` §3 改成 S3 = CLK 11 / CMD 12 / D0 10 / D1 9 / D2 13 / D3 14；真正的病根是**从机固件三处缺陷**（心跳被 `link_host_ready()` 锁死、TX 槽不 4 字节对齐、每次 HELLO 都回 `RESET_NOTICE`）加**主机从未使能 function 1**，不是接线。改正后 1-bit 一次就通，20 MHz 也站得住；4-bit 仍是余量问题，见 `docs/SDIO-DATAPATH-DEBUG.md` 第 10–12 节。**）** | 1.3 |
 | 1.5 | 双独立射频验证 | 同时：S3 AP 服务本机网页 + S3 STA 连 2.4 GHz + C5 STA 连 5 GHz，三条路径互不干扰；记录 RSSI/信道/丢包 | 1.4 |
 | 1.6 | 网络抽象 `UpstreamRouter` | 按域名/端口选择出口；C5 掉线自动回落 S3 STA 并在 60 s 内恢复 | 1.5 |
 | 1.7 | C5 复位与自愈 | GPIO42 硬件复位后链路在 5 s 内回到 READY；连续 20 次复位无卡死 | 1.3 |
@@ -97,7 +99,7 @@
 
 ---
 
-## Phase 4 — Intelligent UI  `[ ]`
+## Phase 4 — Intelligent UI  `[~]`（4.1–4.5 全部落地：schema/校验、25 个组件、受限表达式、状态绑定、Canvas 增量重绘）
 
 | # | 任务 | 验收标准 |
 |---|---|---|
