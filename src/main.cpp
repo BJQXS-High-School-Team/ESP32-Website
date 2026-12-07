@@ -158,6 +158,16 @@ void taskNet(void*) {
   }
 }
 
+// 定时同步跑在自己的任务上：一轮要开一条 TLS 会话、二十几秒里一直在读写 flash，
+// 挂在 net 任务上会把上行链路和 C5 的轮询一起冻住。优先级压到 1（比 net 低），
+// 真正要紧的活儿永远抢在它前面。
+void taskCloud(void*) {
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    CloudSync::poll();
+  }
+}
+
 }  // namespace
 
 void setup() {
@@ -308,6 +318,8 @@ void setup() {
   // reset every minute or so with no panic message, which is what a stack
   // overflow looks like when the reset wins the race with the console).
   xTaskCreatePinnedToCore(taskNet, "net", 8192, nullptr, 2, nullptr, 0);
+  // 定时同步（Phase 6.8c）：默认关，/api/cloud/auto 打开后才真的干活。
+  xTaskCreatePinnedToCore(taskCloud, "cloud", 12288, nullptr, 1, nullptr, 0);
 
   selfTestStart();
 

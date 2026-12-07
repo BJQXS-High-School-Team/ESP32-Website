@@ -9,6 +9,7 @@
 #include "Cloud.h"
 #include "Config.h"
 #include "PsramString.h"
+#include "StorageService.h"
 #include "SyncStore.h"
 #include "cloudlink_core.h"
 #include "sync_core.h"
@@ -35,6 +36,14 @@ int gLastDeleted = 0;
 int gLastConflicts = 0;
 bool gLastOk = false;
 char gLastWhy[128] = {0};
+
+// 定时同步的开关。默认 0（关）；开机从 `cauto` 里读回来。
+uint32_t gAutoMinutes = 0;
+// 下一轮的到时时刻（millis 基准，允许回绕比较）。
+uint32_t gAutoNextAt = 0;
+
+constexpr uint32_t kAutoMaxMinutes = 1440;  // 一天；再长就没人记得它在跑
+constexpr const char* kAutoName = "cauto";
 
 void logLine(const char* fmt, ...) {
   char buf[160];
@@ -752,9 +761,98 @@ String statusJson() {
   json += String(gLastConflicts);
   json += F(",\"why\":\"");
   json += gLastWhy;
-  json += F("\"}}");
+  json += F("\"},\"auto\":{\"minutes\":");
+  json += String(static_cast<unsigned long>(gAutoMinutes));
+  json += F(",\"nextIn\":");
+  json += String(static_cast<unsigned long>(autoNextInSeconds()));
+  json += F("}}");
   return json;
 }
 
-void begin(CaptureLog* log) { gLog = log; }
+void scheduleAuto() {
+  if (gAutoMinutes == 0) {
+    gAutoNextAt = 0;
+    return;
+  }
+  gAutoNextAt = millis() + gAutoMinutes * 60000UL;
+}
+
+void loadAuto() {
+  gAutoMinutes = 0;
+  char buf[24] = {0};
+  size_t len = 0;
+  if (StorageService::instance().get(kAutoName, buf, sizeof(buf) - 1, &len) != STORAGE_OK) return;
+  buf[len] = '\0';
+  const long minutes = strtol(buf, nullptr, 10);
+  if (minutes > 0 && static_cast<uint32_t>(minutes) <= kAutoMaxMinutes) {
+    gAutoMinutes = static_cast<uint32_t>(minutes);
+  }
+}
+
+void begin(CaptureLog* log) {
+  gLog = log;
+  loadAuto();
+  scheduleAuto();
+  if (gAutoMinutes > 0) {
+    logLine("auto sync every %u min", static_cast<unsigned>(gAutoMinutes));
+  }
+}
+
+uint32_t autoMinutes() { return gAutoMinutes; }
+
+uint32_t autoNextInSeconds() {
+  if (gAutoMinutes == 0 || gAutoNextAt == 0) return 0;
+  const int32_t left = static_cast<int32_t>(gAutoNextAt - millis());
+  if (left <= 0) return 0;
+  return static_cast<uint32_t>(left / 1000);
+}
+
+bool setAutoMinutes(uint32_t minutes, char* why, size_t whyCap) {
+  if (minutes > kAutoMaxMinutes) {
+    setWhy(why, whyCap, "分钟数上限 1440（一天）");
+    return false;
+  }
+  char buf[24];
+  const int n = snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(minutes));
+  if (StorageService::instance().put(kAutoName, buf, static_cast<size_t>(n)) != STORAGE_OK) {
+    setWhy(why, whyCap, "这个设置写不进 flash");
+    return false;
+  }
+  gAutoMinutes = minutes;
+  scheduleAuto();
+  logLine("auto sync set to %u min%s", static_cast<unsigned>(minutes),
+          minutes == 0 ? " (off)" : "");
+  return true;
+}
+
+// 到点了就自己跑一轮。三道闸和手动同步一样，只是理由写进日志而不是回答体：
+// 内存不够、模型正在跑、没配令牌——这些时候"等下一拍"比"跑到一半失败"好，
+// 失败会在表里留下"这一条动过"的假记录，下一轮就变成冲突。
+void poll() {
+  if (gAutoMinutes == 0 || gAutoNextAt == 0) return;
+  if (static_cast<int32_t>(millis() - gAutoNextAt) < 0) return;
+  scheduleAuto();  // 先排下一轮：这一轮失败也不能让定时器停住
+  if (!ready()) {
+    logLine("auto sync skipped: no device token or no sync table");
+    return;
+  }
+  if (AiClient::runBusy()) {
+    logLine("auto sync skipped: a model turn is running");
+    return;
+  }
+  const uint32_t heap = ESP.getFreeHeap();
+  if (heap < 45000) {
+    logLine("auto sync skipped: heap %u B", static_cast<unsigned>(heap));
+    return;
+  }
+  Stats st;
+  char why[96] = {0};
+  const bool ok = run(&st, why, sizeof(why));
+  if (ok) {
+    logLine("auto sync ok: pushed %d, pulled %d, deleted %d, conflicts %d",
+            st.pushed, st.pulled, st.deleted, st.conflicts);
+  } else {
+    logLine("auto sync failed: %s", why[0] != '\0' ? why : "没给理由");
+  }
+}
 }  // namespace CloudSync

@@ -2129,6 +2129,33 @@ void resolve(const String& method, const String& path, const String& query, cons
       return;
     }
 
+    if (path == "/api/cloud/auto" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      // 定时同步的开关。0 = 关。上限在 CloudSync 里（一天），这里只负责把 400 说清楚。
+      // 这里数的是**数字**而不是字符串：{"minutes":5} 才是人写的形状，
+      // jsonNumber 认它，bodyValue 只认带引号的那种。
+      const long minutes = jsonNumber(body, "minutes", -1);
+      if (minutes < 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 minutes（0 表示关掉，上限 1440）\"}");
+        return;
+      }
+      char why[96] = {0};
+      if (!CloudSync::setAutoMinutes(static_cast<uint32_t>(minutes), why, sizeof(why))) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"}");
+        return;
+      }
+      out.body = F("{\"ok\":true,\"minutes\":");
+      out.body += String(static_cast<unsigned long>(CloudSync::autoMinutes()));
+      out.body += F(",\"nextIn\":");
+      out.body += String(static_cast<unsigned long>(CloudSync::autoNextInSeconds()));
+      out.body += F("}");
+      return;
+    }
+
     if (path == "/api/cloud/backup" &&
         (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
       char why[96] = {0};
@@ -2247,7 +2274,7 @@ void resolve(const String& method, const String& path, const String& query, cons
     }
 
     out.code = 405;
-    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]、GET /api/cloud/conflicts、POST /api/cloud/resolve\"}");
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]、GET /api/cloud/conflicts、POST /api/cloud/resolve、POST /api/cloud/auto\"}");
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {

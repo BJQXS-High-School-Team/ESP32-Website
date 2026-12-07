@@ -146,6 +146,42 @@ String page(bool secure, const String& err) {
             "cfLoad();\n"
             "</script>");
 
+  body += F("<h2>定时同步 <span id=atCount class=dim></span></h2>"
+            "<div class=note>让它自己跑，而不是每次想起来点一下。默认关：一轮同步要开一条 TLS "
+            "会话（约 38 KB 内部内存），它得和模型回合、备份导出一起分这点内存。"
+            "模型正在跑、内存不够时会自己跳过并在日志里说明原因。</div>"
+            "<div class=row><label>每 <input id=atMinutes type=number min=0 max=1440 step=5 "
+            "style='width:5em'> 分钟</label>"
+            "<button class=ghost id=atSave>保存</button>"
+            "<button class=ghost id=atOff>关掉</button>"
+            "<span id=atMsg class=dim></span></div>");
+
+  body += F("<script>\n"
+            "var atMinutes=document.getElementById('atMinutes'),atMsg=document.getElementById('atMsg'),"
+            "atCount=document.getElementById('atCount');\n"
+            "function atSay(t){ atMsg.textContent=t; }\n"
+            "function atShow(j){\n"
+            "  if(!j){ return; }\n"
+            "  var a=j.auto||{}; atMinutes.value=a.minutes||0;\n"
+            "  atCount.textContent = a.minutes ? ('（每 '+a.minutes+' 分钟，下一轮约 '+a.nextIn+' 秒后）') : '（关着）';\n"
+            "}\n"
+            "function atPost(n){\n"
+            "  atSay('正在保存…');\n"
+            "  fetch('/api/cloud/auto',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({minutes:n})})\n"
+            "   .then(function(r){return r.json();})\n"
+            "   .then(function(j){ if(j.ok){ atSay(n?('已设为每 '+n+' 分钟'):'已关掉');"
+            " fetch('/api/cloud').then(function(r){return r.json();}).then(atShow); }"
+            " else { atSay(j.message||'没保存成功'); } })\n"
+            "   .catch(function(){ atSay('网络断了，再试一次'); });\n"
+            "}\n"
+            "document.getElementById('atSave').addEventListener('click',function(){"
+            " atPost(parseInt(atMinutes.value||'0',10)||0); });\n"
+            "document.getElementById('atOff').addEventListener('click',function(){ atPost(0); });\n"
+            "fetch('/api/cloud').then(function(r){return r.json();}).then(atShow)"
+            ".catch(function(){ atSay('读不到同步状态'); });\n"
+            "</script>");
+
   body += F("<h2>服务器上的页面");
   if (listed) {
     body += F("（");

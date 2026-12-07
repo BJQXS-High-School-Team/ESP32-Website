@@ -63,5 +63,17 @@ String conflictsJson();
 // 别的记录一概不碰，所以它可以在整轮同步跑不了的情况下把一条死结解开。
 bool resolve(const char* key, bool keepLocal, char* why, size_t whyCap);
 
+// 定时同步（Phase 6.8c）。默认关闭：一轮同步要开一条 TLS 会话（约 38 KB 内部
+// RAM），它得和模型回合、备份导出、上行流量一起分这点内存。让人先决定它值不值。
+//
+// 配置存在 `cauto` 这个对象里（一行十进制分钟数，0 = 关）。它不是可同步对象，
+// 所以这个开关只属于这台板子——"我多久自己跑一次"不是数据，是使用方式。
+uint32_t autoMinutes();
+bool setAutoMinutes(uint32_t minutes, char* why, size_t whyCap);
+// 距下一轮还有多少秒（0 = 没排），给 /api/cloud 用。
+uint32_t autoNextInSeconds();
+// 由 taskCloud 每 5 秒调一次：到点了就自己跑一轮，条件不满足就说明原因。
+void poll();
+
 String statusJson();
 }  // namespace CloudSync
