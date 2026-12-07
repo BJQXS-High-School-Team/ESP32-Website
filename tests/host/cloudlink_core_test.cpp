@@ -62,7 +62,7 @@ static void test_status() {
   checkStr(cl_status_name(static_cast<cl_status_t>(99)), "?", "name out of range");
 
   check(std::strlen(cl_status_text(CL_ERR_FORMAT)) > 8, "format text is a sentence");
-  check(why_says(cl_status_text(CL_ERR_FULL), "96"), "full text names the cap");
+  check(why_says(cl_status_text(CL_ERR_FULL), "400"), "full text names the cap");
   check(std::strlen(cl_status_text(CL_ERR_NAME)) > 8, "name text is a sentence");
 
   cl_list_t l;
@@ -283,7 +283,7 @@ static void test_list_refusals() {
       "\",\"version\":1,\"mtime\":1}],\"quota\":{\"objects\":1}}";
   expect_list_refused(badQuota, "quota missing fields", "配额");
 
-  // 97 条：板子一次只装得下 96 条
+  // 多一条就到顶：板子一次只装得下 CL_REMOTE_MAX 条
   std::string many = "{\"ok\":true,\"objects\":[";
   for (int i = 0; i < CL_REMOTE_MAX + 1; ++i) {
     if (i > 0) many += ",";
@@ -294,9 +294,9 @@ static void test_list_refusals() {
     many += "\",\"bytes\":1,\"version\":1,\"mtime\":1700000000,\"deleted\":false}";
   }
   many += "]}";
-  expect_list_refused(many, "97 objects", "96");
+  expect_list_refused(many, "too many objects", "400");
 
-  // 边界另一侧：96 条正好装得下
+  // 边界另一侧：正好装得下
   std::string full = "{\"ok\":true,\"objects\":[";
   for (int i = 0; i < CL_REMOTE_MAX; ++i) {
     if (i > 0) full += ",";
@@ -309,8 +309,8 @@ static void test_list_refusals() {
   full += "]}";
   cl_list_t l32;
   char why32[CL_WHY_MAX];
-  check(cl_parse_list(full.data(), full.size(), &l32, why32, sizeof(why32)), "96 objects fit");
-  checkEq(l32.count, CL_REMOTE_MAX, "96 objects counted");
+  check(cl_parse_list(full.data(), full.size(), &l32, why32, sizeof(why32)), "a full list fits");
+  checkEq(l32.count, CL_REMOTE_MAX, "a full list is counted");
 
   // count 和数组长度可以不一致：数组才是事实，count 一律不信
   const std::string lying = std::string("{\"ok\":true,\"count\":99,\"objects\":[{\"key\":\"a\","

@@ -28,7 +28,7 @@ const char* cl_status_text(cl_status_t s) {
     case CL_ERR_FORMAT:
       return "云端这份清单读不懂（格式不对）";
     case CL_ERR_FULL:
-      return "云端清单超过 96 条，这块板子一次只能处理这么多";
+      return "云端清单超过 400 条，这块板子一次只能处理这么多";
     case CL_ERR_NAME:
       return "这个对象名云端不收";
     case CL_ERR_SIZE:
@@ -48,7 +48,7 @@ static const char* const kWhyName = "这个对象名云端不收";
 static const char* const kWhyNameLong = "对象名太长（云端允许的名字比这块板子长）";
 static const char* const kWhyHash = "云端清单里的哈希不是 64 位十六进制";
 static const char* const kWhyNoHash = "云端说这个对象有正文，却没给哈希";
-static const char* const kWhyFull = "云端清单超过 96 条，这块板子一次只能处理这么多";
+static const char* const kWhyFull = "云端清单超过 400 条，这块板子一次只能处理这么多";
 static const char* const kWhyQuota = "云端清单里的配额读不懂";
 static const char* const kWhyFailed = "云端回了失败，没给清单";
 static const char* const kWhyNoVersion = "云端说写成了，却没给版本号";

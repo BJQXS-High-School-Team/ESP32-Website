@@ -21,6 +21,13 @@
 `jsonNumber(body, "minutes", -1)`（同文件里为 `?n=` 之类准备的数字读法）。这条写在这儿是因为
 它很容易再犯：**字符串字段用 `bodyValue`，数字字段用 `jsonNumber`**。
 
+**再加一条（同轮发现）**：清单上限从 96 抬到 400，和服务器 `LIST_LIMIT` 对齐。
+`tools/conflict_resolve_check.py` 突然报「云端清单超过 96 条」，一查是云端一个账号攒到 97 个
+对象（含墓碑与别的设备写的），而**把 32 个多余键删成墓碑之后计数还是 97** —— 墓碑也占清单。
+清单是"云端有什么"，表是"板子跟踪什么"，前者天然更大；原来的两个 96 是拍脑袋对齐的。
+新工具 `tools/cloud_prune.py`（按板子的记录清单当保留集，把云端多出来的键标墓碑，默认只看，
+`--apply` 才动手）就是这个场景的运维手段。
+
 **实测**：`tools/autosync_check.py` 14 项全过（含"复位后间隔还是那个数"）、
 `tools/cloud_page_check.py` 15 项全过、`tools/regress.py` 87 项、宿主 24 套、
 `esp32-s3-n16r8` RAM 52.2% / Flash 56.6%、`esp32-s3-napt` SUCCESS（Flash 51.4%，2,154,533 B）。
