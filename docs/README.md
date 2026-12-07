@@ -35,6 +35,24 @@
 | [`../firmware/c5/README.md`](../firmware/c5/README.md) | C5 独立工程怎么编、SDIO 从机引脚（硅片固定）、烧录方式 |
 | [`../cloud/README.md`](../cloud/README.md) | 云后端怎么装、怎么开账号与设备令牌、有哪些子命令、数据和备份放在哪 |
 
+## 验证与运维脚本（`tools/`）
+
+这些不是单元测试，是"对着这块真板子问一遍"的脚本；每一个都自己造数据、自己收拾。
+
+| 脚本 | 回答什么 |
+| --- | --- |
+| `regress.py` | 87 项功能回归：公共面、认证、工作区、应用数据、知识库、同步、工作流、备份、应用管理、七个页面 |
+| `stability.py` / `stability_report.py` | 长跑采样（每 60 s 一行 CSV）与读成结论（时长、重启、free 斜率、最低水位） |
+| `cloudsync_check.py` | 云同步六个场景：推、改、拉、冲突、墓碑、备份 |
+| `conflict_resolve_check.py` | 冲突清单与两种解决方向，外加四种拒绝路径 |
+| `autosync_check.py` / `cloud_page_check.py` | 定时同步的开关语义（含重启后不丢）与 `/cloud` 页上的控件 |
+| `backup_check.py` / `backup_page_check.py` | 备份导出 → 改文件 → 恢复 → 读回；以及 `/backup` 页的四个按钮 |
+| `cloud_smoke.py` | 公网全链路 24 项（服务器侧，不需要板子） |
+| `cloud_prune.py` | 云端对象收拢到板子真的在跟踪的那些键（默认只看，`--apply` 才动手） |
+| `powerloss_check.py` | 断电实验：写到一半断电，读回来只能是完整旧值或完整新值 |
+| `route_timing.py` / `mem_probe.py` / `security_probe.py` | 路由耗时、堆水位归因、登录耗时与响应头 |
+| `c5_probe.py` / `c5_build.py` / `c5_flash.py` | C5 链路探测（`high/low/float/pulse/trace/climb/climb4/opwalk`）、编 C5 固件、烧 C5 |
+
 ## 截图
 
 `docs/*.png` 是各页面的实拍（`chat-page.png`、`ai-page.png`、`agent-page*.png`、`config-page.png`、`web-proxy*.png`、`ota-page.png`、`ui-preview.png`），
