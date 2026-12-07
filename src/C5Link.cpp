@@ -1382,12 +1382,16 @@ int C5Link::rawSend(const uint8_t* frame, size_t len) {
     // 过一次 `/api/c5/disconnect` 右后于一次扫描报 502「断开命令没发出去」——那不是我
     // 们的状态机坏了，只是排队排满了。数据帧不重试：让它掉，TCP 自己重传更便宜。
     const bool control = frame[0] != PROTO_MSG_DATA;
-    const int tries = control ? 3 : 1;
+    // 三次不够：C5 推一批扫描事件时，最多 16 帧要把主机的 rx 令牌用光，而令牌要靠
+    // C5 真把帧收走才还回来（一次 flash 写 + 一次 interrupt）。2026-12-08 实测
+    // scan 之后紧接着 connect 连续 3×20 ms 都回 NOT_FOUND，所以改成按时间预算重试：
+    // 8 次 × 25 ms ≈ 175 ms，比"发不出去就报错"更接近真相，又不至于把 http 任务扣住。
+    const int tries = control ? 8 : 1;
     esp_err_t err = ESP_FAIL;
     for (int attempt = 0; attempt < tries; ++attempt) {
         err = essl_send_packet(static_cast<essl_handle_t>(essl_), padded, whole, kSendWaitMs);
         if (err == ESP_OK) return 0;
-        if (attempt + 1 < tries) delay(20);
+        if (attempt + 1 < tries) delay(25);
     }
     if (err != ESP_OK) {
         // Tell token starvation apart from a dead bus: ESP_ERR_NOT_FOUND is the
@@ -1495,6 +1499,11 @@ int C5Link::scanEntries(proto_scan_entry_t* out, int max) const {
 }
 
 bool C5Link::connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len) {
+    // 换一个 AP 就从"没有 IP"重新开始：上一张网拿到的地址留着，界面会把
+    // "还在连"读成"已经拿到了"——实测正是它让 5 GHz 那一节读到了上一次的
+    // 192.168.1.63，而这时 C5 还在 phase 1。
+    ipinfo_seen_ = false;
+    memset(&ipinfo_, 0, sizeof(ipinfo_));
     return started_ && c5link_send_connect(&core_, ssid, ssid_len, pass, pass_len, nowMs());
 }
 

@@ -2612,9 +2612,14 @@ if (path == "/api/c5/probe") {
     // 推 STA 状态）。没人问过就直接读，界面永远看到 seen:false——分不清"没连上"
     // 和"还没问过"。所以缺什么就在这次请求里补问一次：发命令不阻塞，下一次读
     // 就有答案，而这一拍仍然如实回答 seen:false。
-    if (link.ready() && !(ip_seen && sta_seen && stats_seen)) {
+    // 还有第二种"看到过但没用"：连上之前问过一次，C5 老实回了 0.0.0.0，快照就
+    // 从此记得"IP 是零"。所以已连上却读到零时要再问一遍——否则界面会一直说
+    // "连上了，没有 IP"，而真实情况是"它拿到 IP 了，我们没再问"。没连上时不再
+    // 反复问：C5 在没连上时只会回零，问了也白问，还白占一次 CMD53。
+    const bool want_ip = !ip_seen || (ip.ip == 0 && sta_seen && sta.state == PROTO_STA_PHASE_CONNECTED);
+    if (link.ready() && (!sta_seen || want_ip || !stats_seen)) {
       if (!sta_seen) link.requestState();
-      if (!ip_seen) link.requestIpInfo();
+      if (want_ip) link.requestIpInfo();
       if (!stats_seen) link.requestStats();
     }
     String json = F("{\"ok\":true,\"ready\":");

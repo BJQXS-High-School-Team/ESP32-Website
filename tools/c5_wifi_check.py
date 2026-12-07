@@ -5,6 +5,7 @@ Phase 1.5 要证明的是"S3 的 2.4 GHz 与 C5 的 5 GHz 各自独立干活"。
 得先能回答"C5 现在连到哪、附近有哪些 5 GHz"——这正是这四条路由存在的理由。
 """
 import json
+import os
 import sys
 import time
 import http.cookiejar
@@ -92,6 +93,38 @@ def main():
     five = [it for it in items if it.get('band') == '5']
     check('  扫到 5 GHz（C5 的独门本事）', len(five) > 0,
           ', '.join('%s %ddBm ch%s' % (it.get('ssid'), it.get('rssi'), it.get('channel')) for it in five[:4]))
+
+    # 真的连一个 5 GHz AP：凭据只从环境变量来，仓库里不留密码。
+    #   PowerShell: $env:C5_SSID='CU_kA5u_5G'; $env:C5_PASS='...'; python tools\c5_wifi_check.py
+    ssid = os.environ.get('C5_SSID', '')
+    password = os.environ.get('C5_PASS', '')
+    got = None
+    if ssid:
+        st, body = call('/api/c5/connect', {'ssid': ssid, 'pass': password})
+        check('POST /api/c5/connect', st == 200, '%s %s' % (st, body[:60]))
+        for _ in range(20):
+            time.sleep(1.0)
+            st, body = call('/api/c5/wifi')
+            if st != 200:
+                continue
+            w = json.loads(body)
+            sta, ipx = w.get('sta') or {}, w.get('ip') or {}
+            # 先等"连上"（phase 2），再等 DHCP 给地址。只等 IP 会读到上一张网留下的
+            # 值：connect 之后 C5 还在 phase 1，而快照里那个地址是真的，只是不是这次的。
+            if int(sta.get('phase') or 0) == 2 and (ipx.get('ip') or '0.0.0.0') != '0.0.0.0':
+                got = (sta, ipx)
+                break
+        check('  连上并拿到 IP', got is not None, json.dumps(got[1] if got else {}, ensure_ascii=False))
+        if got:
+            sta, ipx = got
+            check('  频段是 5 GHz', sta.get('band') == '5',
+                  'band=%s ch=%s rssi=%s ssid=%s' % (sta.get('band'), sta.get('channel'),
+                                                     sta.get('rssi'), sta.get('ssid')))
+            check('  SSID 是我们指定的那个', sta.get('ssid') == ssid, str(sta.get('ssid')))
+            check('  IP 不是零且网关可读', (ipx.get('gateway') or '0.0.0.0') != '0.0.0.0',
+                  '%s/%s gw %s' % (ipx.get('ip'), ipx.get('netmask'), ipx.get('gateway')))
+    else:
+        print('(跳过 5 GHz 连接：设了 C5_SSID / C5_PASS 才跑这一节)')
 
     st, body = call('/api/c5/disconnect', {})
     check('POST /api/c5/disconnect', st == 200, '%s %s' % (st, body[:60]))
