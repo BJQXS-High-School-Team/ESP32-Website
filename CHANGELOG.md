@@ -1,3 +1,32 @@
+## 未发布 — V2.0 Phase 1.6（出口能指名了，C5 那条路还差一层 L3）
+
+**做了什么**：同一个 /24 里有两条路（S3 自己的 STA 与 C5 的 STA），
+lwIP 的 `ip4_route()` 只看目的地址，分不出来。`UpstreamRouter` 把连接在
+`tcp_connect()` 之前 `tcp_bind()` 到上行租约 —— `ip4_route_src()` 按源地址
+精确命中 netif，这是唯一可靠的钉法。规则按域名后缀给 `c5`/`default`，
+存 flash 对象 `uroute`；接口 `GET|POST|PUT /api/net/routes`、
+`GET /api/c5/fetch?url=…&egress=c5|default`（诊断用，一次一条）。
+
+**量到的**：`egress=default` → 200 / 13–45 ms / 138 B，对端（PC 上的服务，
+日志记来访源地址）看到 `192.168.1.53`；C5 连上 5 GHz 前后都一样。
+`egress=c5` → 502「4000 ms 内没有回应」，但对端日志里也没有这一条：
+S3 → SDIO → C5 是通的（C5 串口 `uplink data: 58 B handed to the radio`），
+死在以太网头这一层。两次尝试（自编单播目的地址；广播目的地址 + C5 改源
+地址）都到不了 —— 站台接口发"别人的帧"，AP 不投递。**没通的部分如实
+留在 ROADMAP 1.6 与 `docs/SDIO-DATAPATH-DEBUG.md` §13。**
+
+**顺手修掉三个真缺陷**
+
+| 缺陷 | 症状 | 修法 |
+| --- | --- | --- |
+| `C5Netif::output()` 的分片缓冲开在 tcpip 线程栈上（1024 B / 栈只有 2560 B） | 第一次真的经 C5 发包：`A stack overflow in task tiT has been detected` + `\|<-CORRUPTED` backtrace，整机重启 | 缓冲挪到文件级 `gFragPayload`（只有 tcpip 线程跑这条路） |
+| 上行地址按 DHCP 的 `/24` 装到 c5 netif | `ip4_route()` 先命中 c5 netif，本机自己的请求被吞：同一条 default 路径从 18 ms 变 4 秒超时 | 改 `/32` 主机路由：`ip4_route_src()` 仍按源地址命中，其他主机归 STA |
+| `fetch()` 超时路径先删信号量、再抛 abort 回调 | tcpip 线程可能在删除的同一刻 `xSemaphoreGive` 同一个句柄 | 信号量只创建一次、开始前排空；超时用 `tcpip_callback_with_block(…, 1)` 等 abort 真做完 |
+
+**C5 侧**：`handle_data` 的三条失败分支现在会说话（帧没解码 / 负载太短 /
+射频拒收，各限流），`net_sta_transmit_frame()` 会把 Ethernet 源地址改成
+自己的 STA MAC。这些日志是上面 13.3 那条证据的来源。
+
 # CHANGELOG
 
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。

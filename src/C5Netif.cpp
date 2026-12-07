@@ -19,6 +19,7 @@ extern "C" {
 #include "lwip/def.h"
 #include "lwip/etharp.h"
 #include "lwip/ip.h"
+#include "lwip/mem.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
@@ -43,6 +44,10 @@ TaskHandle_t gInputTask = nullptr;
 // stack) and a full 1518-byte frame does not fit there with the rest of the call
 // chain. Only the tcpip thread ever runs netifOutput(), so one buffer is enough.
 uint8_t gTxFrame[1518];
+// Same argument, one layer down: the fragment payload used to live on the
+// tcpip thread's stack (1024 B out of a 2560 B stack) and overflowed it the
+// first time a connection really went out the C5. Measured 2026-12-08.
+uint8_t gFragPayload[PROTO_MAX_PAYLOAD];
 inline uint8_t* txFrame() { return gTxFrame; }
 
 // Counters live here rather than in the object so the static trampolines can
@@ -118,7 +123,17 @@ err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* 
   // one output at a time, so one buffer is enough; a heap allocation per packet
   // would fragment a board that runs for weeks.
   uint8_t* frame = txFrame();
-  static const uint8_t kDst[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
+  // Broadcast, because this interface has no ARP and the header needs *some*
+  // destination. Both choices were measured on 2026-12-08 and both failed to
+  // reach a host on the same /24: an invented unicast (02:C5:00:00:00:02) and
+  // this broadcast, with the C5 stamping its own station MAC as the source.
+  // The C5's own log says the frame was handed to the radio (`58 B handed to
+  // the radio`), so the loss is past that point: the frame is L2-forwarded out
+  // of a station interface, and an AP will not deliver a station's frame
+  // addressed to somebody else. The real fix is L3: give the C5 an input netif
+  // for SDIO frames and turn on IP_FORWARD + NAPT, so its own stack writes the
+  // ethernet header (see ROADMAP Phase 1.6).
+  static const uint8_t kDst[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
   memcpy(frame, kDst, 6);
   memcpy(frame + 6, nif->hwaddr, 6);
   // 0x0800: IPv4. IPv6 would be 0x86DD, but this interface only ever carries
@@ -241,10 +256,11 @@ bool C5Netif::output(const uint8_t* frame, size_t len) {
       [](void* raw, const proto_data_hdr_t* hdr, const uint8_t* bytes, size_t n) -> bool {
         auto* c = static_cast<Ctx*>(raw);
         // Header and body go to the link as one payload, exactly the shape the
-        // C5's handle_data reads back.
-        uint8_t payload[PROTO_MAX_PAYLOAD];
+        // C5's handle_data reads back. The buffer is file scope on purpose: see
+        // gFragPayload's comment (this runs on the tcpip thread).
+        uint8_t* payload = gFragPayload;
         const size_t total = PROTO_DATA_HDR_LEN + n;
-        if (total > sizeof(payload)) return false;
+        if (total > sizeof(gFragPayload)) return false;
         memcpy(payload, hdr, PROTO_DATA_HDR_LEN);
         if (n > 0) memcpy(payload + PROTO_DATA_HDR_LEN, bytes, n);
         if (!c->self->sendFragmentPayload(payload, total)) {
@@ -319,6 +335,82 @@ void C5Netif::poll() {
   if (expired > 0) {
     stats_.reassembly_timeout += (uint32_t)expired;
   }
+
+  // The C5 knows the lease its radio got; lwIP needs the same address on this
+  // netif or nothing can be routed out of it. Poll rather than hook the event:
+  // the event arrives on the link task anyway, and the lease can change without
+  // any event we would otherwise hear (re-association, DHCP renewal).
+  if (link_ != nullptr) {
+    proto_ipinfo_t info{};
+    if (link_->ipInfo(&info) && info.ip != 0) {
+      const uint32_t mask = info.netmask != 0 ? info.netmask : 0x00FFFFFFu;
+      setUplinkAddr(info.ip, mask, info.gateway != 0 ? info.gateway : info.ip);
+    }
+  }
+}
+
+void C5Netif::setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw) {
+  (void)mask;
+  (void)gw;
+  // Host route on purpose: see this function's comment block in the header.
+  // The lease's real mask would make this netif answer ip4_route() for every
+  // host on the uplink's subnet and swallow the board's own traffic.
+  const uint32_t host_mask = IPADDR_BROADCAST;
+  mask = host_mask;
+  gw = 0;
+  up_ip_ = ip;
+  up_mask_ = mask;
+  up_gw_ = gw;
+  if (netif_ == nullptr) return;
+  if (ip == applied_ip_ && mask == applied_mask_ && gw == applied_gw_) return;
+
+  // netif_set_addr belongs to the tcpip thread: it walks the interface list and
+  // can wake sockets. poll() runs on the link task, so the change is handed over
+  // instead of applied here.
+  struct Fix {
+    struct netif* nif;
+    ip4_addr_t ip;
+    ip4_addr_t mask;
+    ip4_addr_t gw;
+  };
+  auto* fix = static_cast<Fix*>(mem_malloc(sizeof(Fix)));
+  if (fix == nullptr) return;
+  fix->nif = static_cast<struct netif*>(netif_);
+  ip4_addr_set_u32(&fix->ip, ip);
+  ip4_addr_set_u32(&fix->mask, mask);
+  ip4_addr_set_u32(&fix->gw, gw);
+  applied_ip_ = ip;
+  applied_mask_ = mask;
+  applied_gw_ = gw;
+  if (tcpip_callback(
+          [](void* arg) {
+            auto* f = static_cast<Fix*>(arg);
+            netif_set_addr(f->nif, &f->ip, &f->mask, &f->gw);
+            mem_free(f);
+          },
+          fix) != ERR_OK) {
+    mem_free(fix);
+    applied_ip_ = 0;
+    applied_mask_ = 0;
+    applied_gw_ = 0;
+    return;
+  }
+  if (log_ != nullptr) {
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip);
+    // Big-endian on the wire, so the first byte is the first octet.
+    log_->add(CAP_HTTP, String("c5"), String("netif"), 0,
+              String("uplink addr ") + String(b[0]) + "." + String(b[1]) + "." + String(b[2]) +
+                  "." + String(b[3]),
+              0);
+  }
+}
+
+bool C5Netif::uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const {
+  if (up_ip_ == 0) return false;
+  if (ip != nullptr) *ip = up_ip_;
+  if (mask != nullptr) *mask = up_mask_;
+  if (gw != nullptr) *gw = up_gw_;
+  return true;
 }
 
 void C5Netif::inputTask(void* arg) {

@@ -60,6 +60,7 @@
 #include "workflow_core.h"
 #include "appdata_core.h"
 #include "UserService.h"
+#include "UpstreamRouter.h"
 #include "WebProxy.h"
 
 namespace {
@@ -2686,6 +2687,132 @@ if (path == "/api/c5/probe") {
     json += String(link.scanAtMs());
     json += F("}}");
     out.body = json;
+    return;
+  }
+
+  // ---------------------- 出口选择（1.6） ----------------------
+  //
+  // 两块板子的射频最后挂在同一个 /24 上（S3 的 STA 与 C5 的 STA 从同一台路由器
+  // 各拿一个租约），所以"这一包走哪条路"没法用目的地址回答。规则表按域名后缀
+  // 决定，绑定源地址把决定钉在连接上。
+  if (path == "/api/net/routes") {
+    UpstreamRouter& router = UpstreamRouter::instance();
+    if (method == "GET") {
+      out.body = router.statusJson();
+      return;
+    }
+    if (method == "POST" || method == "PUT") {
+      String host = bodyValue(body, "host");
+      host.trim();
+      if (host.isEmpty()) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":\"要带 host（域名后缀，例如 api.deepseek.com）\"}"));
+        return;
+      }
+      if (bodyValue(body, "clear") == "1" || body.indexOf("\"clear\":true") >= 0) {
+        char why[96] = {0};
+        if (!router.clearRule(host.c_str(), why, sizeof(why))) {
+          out.code = 400;
+        out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}");
+          return;
+        }
+        out.body = String(F("{\"ok\":true,")) + router.statusJson().substring(1);
+        return;
+      }
+      String pick = bodyValue(body, "egress");
+      pick.trim();
+      pick.toLowerCase();
+      if (pick != "c5" && pick != "default") {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5 或 default\"}"));
+        return;
+      }
+      char why[96] = {0};
+      if (!router.setRule(host.c_str(), pick == "c5" ? UpstreamRouter::Egress::C5
+                                                     : UpstreamRouter::Egress::Default,
+                          why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,")) + router.statusJson().substring(1);
+      return;
+    }
+    out.code = 405;
+    out.reason = "Method Not Allowed";
+    out.body = String(F("{\"ok\":false,\"message\":\"GET 看规则，POST {\\\"host\\\",\\\"egress\\\":\\\"c5\\\"|\\\"default\\\"} 设置，"
+                        "{\\\"host\\\",\\\"clear\\\":1} 删除\"}"));
+    return;
+  }
+
+  // GET /api/c5/fetch?url=http://192.168.1.1/&egress=c5
+  //
+  // 这一条不是为了"抓网页"，是为了让"经 C5 出去的包真的到了对端"这件事有证据：
+  // 对端的日志里看到的源地址必须是 C5 的租约，而不是 S3 自己的。
+  if (path == "/api/c5/fetch") {
+    if (method != "GET") {
+      out.code = 405;
+    out.reason = "Method Not Allowed";
+      out.body = String(F("{\"ok\":false,\"message\":\"用 GET，参数 url=http://IPv4[:端口]/路径 与可选的 egress=c5|default|auto\"}"));
+      return;
+    }
+    const String url = formValue(query, "url");
+    if (url.isEmpty()) {
+      out.code = 400;
+        out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"要带 url（http://IPv4[:端口]/路径）\"}"));
+      return;
+    }
+    String pick = formValue(query, "egress");
+    pick.trim();
+    pick.toLowerCase();
+    UpstreamRouter::Egress want = UpstreamRouter::Egress::C5;
+    if (pick == "default") {
+      want = UpstreamRouter::Egress::Default;
+    } else if (pick == "auto") {
+      // 按规则表选：域名后缀匹配不上就走默认出口。
+      want = UpstreamRouter::instance().choose(url.c_str(), 80);
+    } else if (!pick.isEmpty() && pick != "c5") {
+      out.code = 400;
+        out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5、default 或 auto\"}"));
+      return;
+    }
+    UpstreamRouter::FetchResult res{};
+    char why[128] = {0};
+    const bool ok = UpstreamRouter::instance().fetch(url.c_str(), want, &res, why, sizeof(why));
+    String json = String(F("{\"ok\":")) + (ok ? "true" : "false");
+    json += F(",\"egress\":\"");
+    json += res.egress;
+    json += F("\",\"fell_back\":");
+    json += res.fell_back ? "true" : "false";
+    json += F(",\"source\":\"");
+    json += res.source;
+    json += F("\",\"code\":");
+    json += String(res.status);
+    json += F(",\"bytes\":");
+    json += String(res.bytes);
+    json += F(",\"ms\":");
+    json += String(res.ms);
+    if (res.first_line[0] != '\0') {
+      json += F(",\"first_line\":\"");
+      json += jsonString(res.first_line);
+      json += '"';
+    }
+    if (!ok) {
+      json += F(",\"message\":\"");
+      json += jsonString(why);
+      json += '"';
+      out.code = 502;
+      out.reason = "Bad Gateway";
+    }
+    json += '}';
+    out.body = json;
+    out.maxAge = 0;
     return;
   }
 

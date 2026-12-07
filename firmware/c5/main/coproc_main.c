@@ -231,11 +231,16 @@ static void handle_data(const link_frame_t* frame) {
     const uint8_t* payload = NULL;
     size_t plen = 0;
     if (!proto_decode(frame->data, frame->len, NULL, NULL, &payload, &plen)) {
-        ++s_data_bad;
+        if (++s_data_bad <= 5 || s_data_bad % 64 == 0) {
+            ESP_LOGW("c5data", "uplink data: frame did not decode (len=%u, bad=%u)",
+                     (unsigned)frame->len, (unsigned)s_data_bad);
+        }
         return;
     }
     if (plen < PROTO_DATA_HDR_LEN) {
-        ++s_data_bad;
+        if (++s_data_bad <= 5) {
+            ESP_LOGW("c5data", "uplink data: payload too short (%u)", (unsigned)plen);
+        }
         return;
     }
     proto_data_hdr_t hdr;
@@ -250,7 +255,20 @@ static void handle_data(const link_frame_t* frame) {
     }
     // Complete frame: hand it to the radio. A transmit failure is counted by
     // net_sta; the fragment is already gone from the S3's point of view.
-    (void)net_sta_transmit_frame(out, out_len);
+    const esp_err_t tx = net_sta_transmit_frame(out, out_len);
+    if (tx != ESP_OK) {
+        static uint32_t fails;
+        if (++fails <= 5 || fails % 64 == 0) {
+            ESP_LOGW("c5data", "uplink data: radio refused %u B -> 0x%x (fails=%u)",
+                     (unsigned)out_len, (unsigned)tx, (unsigned)fails);
+        }
+    } else {
+        static uint32_t oks;
+        if (++oks <= 5) {
+            ESP_LOGI("c5data", "uplink data: %u B handed to the radio (ok #%u)", (unsigned)out_len,
+                     (unsigned)oks);
+        }
+    }
 }
 
 // Half-assembled packets from a peer that went away are useless and, worse,

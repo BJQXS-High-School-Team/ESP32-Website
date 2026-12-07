@@ -499,3 +499,66 @@ rst:0xc (RTC_SW_CPU_RST)
 - `climb4` 量完会把总线让出来（`tryStart(0, true, true)` 的 `leaveDown`），测完用
   `GET /api/c5/probe?mode=pulse` 重新建链，或者直接复位板子。
 
+## 13. Phase 1.6：出口选择（`UpstreamRouter`）——钉住出口做到了，C5 那条路还差一层 L3
+
+### 13.1 为什么需要它
+
+C5 连上 5 GHz 之后，S3 自己那条 STA 和 C5 的 STA **在同一个 /24 里**
+（`192.168.1.53` 与 `192.168.1.63`）。lwIP 的 `ip4_route()` 只看目的地址，
+两条路对它没有区别，所以"这个域名走 C5"没法用路由表表达。
+
+### 13.2 钉法：绑源地址，不是加路由
+
+`ip4_route_src()` 会先按**源地址**找 netif：源地址属于哪个 netif，就从哪个
+netif 出去。所以 `UpstreamRouter::fetch()` 在 `tcp_connect()` 之前
+`tcp_bind()` 到上行租约，出口就被钉死了。规则表按域名后缀给出
+`c5`/`default`，存 flash 对象 `uroute`（一行 `host=c5`），接口是
+`GET|POST|PUT /api/net/routes`；实测入口是
+`GET /api/c5/fetch?url=http://…&egress=c5|default`。
+
+### 13.3 证据（对端在 PC 上，日志记来访源地址）
+
+| 请求 | 结果 | 对端看到的源地址 |
+| --- | --- | --- |
+| `egress=default`，C5 未连 | 200 / 36 ms / 138 B | `192.168.1.53`（S3 的 STA） |
+| `egress=default`，C5 已连（`/32` 修好之后） | 200 / 13–45 ms / 138 B | `192.168.1.53` |
+| `egress=c5` | 502「4000 ms 内没有回应」 | 对端日志里**没有这一条** |
+
+第三行的上半段是通的：C5 串口打出
+`I (100704) c5data: uplink data: 58 B handed to the radio (ok #4)`，
+说明 S3 → SDIO → C5 的分片重组完成、帧交给了射频。
+
+### 13.4 为什么到不了对端（两次否定结果）
+
+S3 这个 netif **没有 ARP**（`netifOutput()` 的注释解释了为什么），以太网头
+是它自己编的。两次尝试：
+
+1. 自编单播目的地址 `02:C5:00:00:00:02` —— 那不是任何人的 MAC，AP 丢掉；
+2. 广播目的地址 `ff:ff:ff:ff:ff:ff` + C5 在 `net_sta_transmit_frame()` 里
+   把源地址改成自己的 STA MAC —— 仍然到不了。
+
+站台接口把"别人的帧"发出去，AP 不会当它是这个站台的流量来投递。
+**结论：这一层缺的是 L3**——要让 C5 有一个接收 SDIO 帧的 netif，打开
+`CONFIG_LWIP_IP_FORWARD` + NAPT，由它自己的协议栈写以太网头、自己 ARP。
+这才是 1.6 剩下的全部工作。
+
+### 13.5 顺带修掉的两个真缺陷
+
+1. **tcpip 线程栈溢出**（会让整机重启）
+   `C5Netif::output()` 的 lambda 在 tcpip 线程的栈上开了
+   `uint8_t payload[PROTO_MAX_PAYLOAD]`（1024 B），而
+   `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE = 2560`。第一次真的经 C5 发包就
+   `***ERROR*** A stack overflow in task tiT has been detected.` +
+   `|<-CORRUPTED` 的 backtrace。缓冲挪到文件级 `gFragPayload`
+   （只有 tcpip 线程跑这条路，一个缓冲够用）。
+2. **路由被上行 netif 抢走**（会让本机断网）
+   上行地址原来按 DHCP 给的 `/24` 装到 c5 netif 上，于是
+   `ip4_route()` 对 `192.168.1.50` 先命中 c5 netif，本机自己的请求被它
+   吞掉：同一条 `egress=default` 从 18 ms 变成 4 秒超时。改成 **`/32`
+   主机路由**（`setUplinkAddr()` 里忽略 mask、网关留 0）：`ip4_route_src()`
+   仍然按源地址精确命中它，其他主机依旧归 STA。
+3. 还有一处不是缺陷但值得记：`fetch()` 超时路径原来"先删信号量、再抛
+   `tcpip_callback` 去 abort"，tcpip 线程可能在删除的同一刻 `xSemaphoreGive`
+   同一个句柄。现在信号量只创建一次、每次开始前排空，超时用
+   `tcpip_callback_with_block(abortCallback, &gJob, 1)` 等 abort 真的做完。
+

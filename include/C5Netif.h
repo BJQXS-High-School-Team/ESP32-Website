@@ -67,6 +67,12 @@ class C5Netif {
 
   uint16_t mtu() const { return kMtu; }
 
+  // The uplink's own address as the C5 reported it (its DHCP lease), kept in
+  // network byte order. This is what makes the interface routable: a connection
+  // bound to this address is the only one lwIP can be sure leaves through the C5.
+  void setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw);
+  bool uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const;
+
  private:
   // 1500 is the ethernet MTU and what every AP client will negotiate; the extra
   // 18 bytes of L2 header make up the 1518-byte frames the reassembler accepts.
@@ -79,6 +85,14 @@ class C5Netif {
 
   bool started_ = false;
   void* netif_ = nullptr;  // struct netif*, held as void* to keep lwIP out of the header
+  // What the C5's lease said, and what we last handed to lwIP. Kept apart so
+  // poll() only pays for netif_set_addr when the answer actually changed.
+  uint32_t up_ip_ = 0;
+  uint32_t up_mask_ = 0;
+  uint32_t up_gw_ = 0;
+  uint32_t applied_ip_ = 0;
+  uint32_t applied_mask_ = 0;
+  uint32_t applied_gw_ = 0;
   C5Link* link_ = nullptr;
   CaptureLog* log_ = nullptr;
   proto_data_reasm_t reasm_{};

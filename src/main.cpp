@@ -36,6 +36,7 @@
 #include "TlsPortal.h"
 #include "TlsSniffer.h"
 #include "UserService.h"
+#include "UpstreamRouter.h"
 #include "WebProxy.h"
 
 #if CAPTURE_NAPT
@@ -291,6 +292,10 @@ void setup() {
     Serial.println("[c5] uplink netif unavailable - AP clients stay offline");
   }
 #endif
+  // Phase 1.6: the egress chooser needs both halves, and it has to be armed even
+  // when the C5 is absent - its whole job is to say "go out through the S3
+  // instead" in that case.
+  UpstreamRouter::instance().begin(&C5Link::instance(), &c5netifInstance(), &gLog);
 
   // ------------------------------ services ---------------------------------
   gDns.begin(&gLog);

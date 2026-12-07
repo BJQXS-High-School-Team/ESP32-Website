@@ -339,8 +339,25 @@ void net_sta_counters(net_counters_t* out) {
 // there is no ethernet netif to inject into: the frame goes out as a raw 802.11
 // data frame sourced from our own station MAC, which is what a transparent
 // proxy built on the station interface can do.
+// The S3's netif has no ARP, so the ethernet header it builds cannot carry a
+// usable source address. The radio will not send a frame whose source is not
+// this station, so the address is stamped in here, once, at bring-up.
+static uint8_t s_sta_mac[6];
+static bool s_sta_mac_ready;
+
+static void ensure_sta_mac(void) {
+    if (s_sta_mac_ready) return;
+    if (esp_wifi_get_mac(WIFI_IF_STA, s_sta_mac) == ESP_OK) s_sta_mac_ready = true;
+}
+
 esp_err_t net_sta_transmit_frame(const uint8_t* frame, size_t len) {
     if (frame == NULL || len < 14) return ESP_ERR_INVALID_ARG;
+    ensure_sta_mac();
+    if (s_sta_mac_ready) {
+        // Bytes 6..11 are the source address; the buffer is this link's scratch
+        // space, so patching in place is what the caller expects.
+        memcpy((uint8_t*)frame + 6, s_sta_mac, 6);
+    }
     if (s_state != PROTO_STA_PHASE_CONNECTED) return ESP_ERR_INVALID_STATE;
     // Wired: the SDIO receive path delivers frames that must never be larger
     // than the 802.11 MTU plus the ethernet header.
