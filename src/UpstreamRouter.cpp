@@ -439,8 +439,11 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
     return false;
   }
   if (actual == Egress::C5) {
+    // Not ip_addr_set_ip4_u32(): the prebuilt lwIP headers in the napt env wrap
+    // it in a form that trips -Werror=address. Writing the V4 field directly is
+    // the same thing without the macro.
     ip_addr_t src;
-    ip_addr_set_ip4_u32(&src, uplink);
+    ip4_addr_set_u32(ip_2_ip4(&src), uplink);
     // Binding the lease is the route decision: ip4_route_src() then has exactly
     // one netif that owns this address.
     if (tcp_bind(pcb, &src, 0) != ERR_OK) {
@@ -462,7 +465,7 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
   tcp_sent(pcb, onSent);
 
   ip_addr_t dst_addr;
-  ip_addr_set_ip4_u32(&dst_addr, ip4_addr_get_u32(&dst));
+  ip4_addr_set_u32(ip_2_ip4(&dst_addr), ip4_addr_get_u32(&dst));
   const err_t started_err = tcp_connect(pcb, &dst_addr, port, onConnected);
   if (started_err != ERR_OK) {
     gJob.pcb = nullptr;
