@@ -2377,11 +2377,21 @@ if (path == "/api/c5/probe") {
     return;
   }
   const String mode = formValue(query, "mode");
+  // A link that is up but cannot answer is exactly the case the probe is for, so
+  // take the bus back instead of refusing. Only a READY link is left alone: tearing
+  // one of those down would break a working uplink to run a diagnostic.
+  // float / release / climb 是三种"改变链路本身"的模式：它们本来就要先把总线拿下来，
+  // 所以"链路正通着"不是拒绝它们的理由。其余模式都是在测一条活着的总线，上行好时
+  // 才该拒绝。
+  const bool changes_link = mode == "float" || mode == "release" || mode == "climb";
   if (C5Link::instance().started()) {
-    out.code = 409;
-    out.body = F("{\"ok\":false,\"message\":\"链路已经起来了，先别探\"}");
-    out.maxAge = 0;
-    return;
+    if (C5Link::instance().ready() && !changes_link) {
+      out.code = 409;
+      out.body = F("{\"ok\":false,\"message\":\"链路已经起来了，先别探\"}");
+      out.maxAge = 0;
+      return;
+    }
+    C5Link::instance().end();
   }
   // hold / wait 是秒表上的旋钮：从机卡住时，20 ms 的复位脉冲和 2.2 s 的等待
   // 都不够，而这两个数字只有现场能定。上限 10 s，免得有人把它当定时器用。
@@ -2389,8 +2399,16 @@ if (path == "/api/c5/probe") {
   uint32_t wait = static_cast<uint32_t>(formValue(query, "wait").toInt());
   if (hold > 10000) hold = 10000;
   if (wait > 10000) wait = 10000;
+  // from / count 只给 pinmap 用，别的地方传 0 就是默认值。
+  int from = formValue(query, "from").toInt();
+  int count = formValue(query, "count").toInt();
+  if (from < 0) from = 0;
+  if (count < 0) count = 0;
+  const String pinList = formValue(query, "pins");
+  const int d0Pin = formValue(query, "d0").toInt();
   out.body = String(F("{\"ok\":true,\"result\":")) +
-             C5Link::instance().probe(mode, hold, wait) + "}";
+             C5Link::instance().probe(mode, hold, wait, from, count, pinList,
+                                      d0Pin > 0 ? d0Pin : 10) + "}";
   out.contentType = "application/json; charset=utf-8";
   out.maxAge = 0;
   return;

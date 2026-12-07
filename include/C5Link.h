@@ -93,7 +93,9 @@ class C5Link {
   // the link is up.
   // holdMs / waitMs: 0 表示用默认的 kResetHoldMs / kBootWaitMs。给它们一个
   // 出口，是为了在不重刷固件的前提下复现"人手拔电重插"（从机卡住时要按得住）。
-  String probe(const String& mode, uint32_t holdMs = 0, uint32_t waitMs = 0);
+  // from/count 只给 pinmap 用：一次请求测不完 120 组，剩下的用 next 接着测。
+  String probe(const String& mode, uint32_t holdMs = 0, uint32_t waitMs = 0, int from = 0,
+               int count = 0, const String& pinList = String(), int d0Pin = 10);
   c5link_state_t state() const { return c5link_state(&core_); }
   const char* stateName() const { return c5link_state_name(state()); }
   bool ready() const { return c5link_is_ready(&core_); }
@@ -153,6 +155,11 @@ class C5Link {
   static uint32_t nowMs();
 
   bool started_ = false;
+    // The controller is not free just because the link is down: a probe that
+    // failed half way still holds it, and sdmmc_host_init() then answers
+    // ESP_ERR_INVALID_STATE forever. Everything that takes the host must be
+    // able to give it back, so the state lives here instead of in the call stack.
+    bool host_inited_ = false;
   BeginResult last_result_ = kOk;
   c5link_t core_{};
   CaptureLog* log_ = nullptr;
@@ -191,7 +198,14 @@ class C5Link {
   proto_link_stats_t remote_stats_{};
 
   void logLine(const char* fmt, ...);
-  BeginResult tryStart();
+  // climb=true 时不接受第一级成功：每过一级就拆掉重来，爬到第一级失败为止，
+  // 最后再用剩下的最好那一级把链路建起来（用户 1M 起逐级上调的要求）。
+  BeginResult tryStart(int firstRung = 0, bool climb = false);
+  // climb 时每一级的结果（0 = 成功），给 probe 的 JSON 用。最多 8 级。
+  int rung_khz_[8] = {};
+  int rung_width_[8] = {};
+  int rung_err_[8] = {};
+  int rung_count_ = 0;
   // 打开 SDIO function 1（CCCR FN_ENABLE 的 bit1 + FBR 块大小）。枚举和
   // essl_sdio_init_dev() 都不碰这一步，缺了它第一条 CMD53 就回 0x107。
   bool openFunction1(void* card);

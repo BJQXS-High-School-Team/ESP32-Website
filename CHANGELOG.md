@@ -3,6 +3,29 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.4c（SDIO 数据面：链路真的通了，代价是 1-bit）
+
+两条板子之间的 sdio 从 2026-12-06 起一直"能枚举、读得到、写不进去"。这一轮把它拆完了：
+
+- **五处真缺陷**：C5 的心跳被"主机先握手"门住（互相等死）；C5 的发送槽位步长 1035 字节导致
+  绝大多数槽位不满足 4 字节 DMA 对齐（串口每 15 s 报 30 条 `sdio_slave_send_queue` 错误）；
+  主机侧的 `essl_sdio_init()` 从来没人调用，function 1 根本没使能；`tryStart()` 先初始化控制器
+  再放复位线、失败后控制器不释放；从机在每个 HELLO 回包里都带 `RESET_NOTICE`，把主机永远按在
+  握手状态（实测 C5 每 1.5 s 一条 `host handshake, seq N`）。
+- **能用的档位是 1-bit**：同一时钟下读全对、写一律 `INVALID_CRC` → `TIMEOUT`；采样沿、帧长补齐
+  都不是原因。1-bit 立刻双向全通。爬梯实测 4/10/20/40 MHz 都能枚举，但 40 MHz 重新枚举会失败，
+  所以开机稳定落在 **20 MHz 1-bit**（`[c5] sdio link up: 20000 kHz 1-bit`）。
+- **还没修完的一件**：`C5LINK_AUTOSTART 1` 时日志出现 `uplink netif up, mtu 1500` 之后，
+  `GET /api/backup/export` 会挂住（>90 s 不返回，随后会话 401）。设回 0 之后同一条导出
+  19.4 s、89 项、`X-Backup-Left-Out: 0`，`tools/regress.py` **87 项全绿**。所以这一版把
+  `C5LINK_AUTOSTART` 定在 **0**，链路用 `/api/c5/probe` 手动拉起，netif 的相互作用留给下一轮。
+- 顺带：`/api/c5/probe` 在链路 ready 时不再拒绝 `float` / `release` / `climb`（这三种模式本来
+  就要先把总线拿下来）；发送失败会打 `[c5] send type=… -> <err>`，不用再猜 errno。
+- 验证：宿主 `ALL HOST TESTS PASSED (24 suite(s)`；`esp32-s3-n16r8` 与 `esp32-s3-napt` 都 SUCCESS。
+
+❌ 4-bit 写方向为什么不通没查清（等 PCB 的短走线再验）；❌ 上行 netif 与备份导出的冲突没修；
+❌ C5 的 WiFi 还没有一帧真实业务跑过（链路只验到心跳、状态、握手）。
+
 ## 未发布 — V2.0 Phase 6.8c（推上去的包，现在能取回来）
 
 6.8 留了一条 ❌：备份能推到云端，却没有办法从云端拿回来。服务器早就有

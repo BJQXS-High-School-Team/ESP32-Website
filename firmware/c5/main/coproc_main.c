@@ -18,6 +18,9 @@
 #include "proto_codec.h"
 #include "proto_data.h"
 #include "sdio_link.h"
+#include "wiretest.h"
+// 临时开关：1 时 app_main 只跑接线诊断，不建 SDIO 链路。查完改回 0。
+#define C5_WIRETEST 0
 
 static const char* TAG = "coproc";
 
@@ -93,7 +96,15 @@ static void handle_hello(uint16_t seq, const uint8_t* payload, size_t len) {
 
     proto_ack_t ack = {.status = PROTO_OK, .reserved = 0, .detail = PROTO_VERSION};
     link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_ACK, seq, &ack, sizeof(ack), 100);
-    send_event(PROTO_MSG_RESET_NOTICE, NULL, 0);
+    // Once per boot, not on every HELLO. Sending it with every handshake put the
+    // host back to HANDSHAKING microseconds after it reached READY, so its next tick
+    // probed again: measured 2026-12-07, one handshake every 1.5 s for minutes, rx/tx
+    // climbing, state never staying at ready.
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        send_event(PROTO_MSG_RESET_NOTICE, NULL, 0);
+    }
     send_state_event();
 }
 
@@ -302,6 +313,10 @@ static void dispatch_task(void* arg) {
 void app_main(void) {
     ESP_LOGI(TAG, "ESP32-C5 coprocessor booting");
 
+#if C5_WIRETEST
+    wiretest_run();  // 不返回
+#endif
+
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -330,12 +345,18 @@ void app_main(void) {
 
     // Heartbeats are driven from here rather than from a timer callback so the
     // 500 ms cadence stays visible in the task list.
+    //
+    // Not gated on link_host_ready(): that flag means "the host has said hello",
+    // and the host cannot say hello until it has seen traffic from us. The SDIO
+    // host side (vendor/essl) refuses to write a packet while the slave has no
+    // send buffer outstanding, so waiting for a hello before speaking is a
+    // deadlock - measured 2026-12-07: host read PKT_LEN as 0 forever, its first
+    // write came back failed, and the link sat in "up but silent". Speaking first
+    // costs one frame per 500 ms and breaks the cycle.
     for (;;) {
-        if (link_host_ready()) {
-            proto_ack_t ack = {.status = PROTO_OK, .reserved = 0, .detail = 0};
-            link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
-                          sizeof(ack), 20);
-        }
+        proto_ack_t ack = {.status = PROTO_OK, .reserved = 0, .detail = 0};
+        link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
+                      sizeof(ack), 20);
         expire_uplink_reasm();
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_MS));
     }

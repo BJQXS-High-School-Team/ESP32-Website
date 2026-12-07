@@ -333,3 +333,78 @@ bootloader 也没能重新跑起来**。
 
 修好之后按 §5 的三行验收：`sdio fn1: CCCR 0x02=0x02 0x03=0x02 block=512`、
 `sdio fn1: first CMD53 -> ESP_OK, pkt_len=0`、以及每 120 ms 的 `0x107` 消失。
+
+## 10. 数据面通了：链路站住 20 MHz 1-bit（2026-12-07/08 实测）
+
+这一节记的是"从能枚举到能收发"之间真正挡住路的五件事，以及最后留下的一个已知问题。
+
+### 10.1 从机侧：心跳被主机门住了
+
+`firmware/c5/main/coproc_main.c` 的主循环原来是"主机说过 HELLO 才发心跳"，而主机的 HELLO
+又要先发出去才能收到 ACK —— 两边互相等。加上 vendor ESSL 的 `essl_sdio_send_packet()` 在
+发送缓冲不足时回 `ESP_ERR_NOT_FOUND`，主机连 HELLO 都发不出，整个握手就没有起点。
+
+改法：心跳开机就发（500 ms 一帧，代价很小），不再以 `link_host_ready()` 为前提。
+
+### 10.2 从机侧：发送槽位不满足 DMA 对齐
+
+C5 串口每 15 s 报 30 条 `sdio_slave_send_queue(618): buffer to send should be in DMA capable
+memory and aligned to 4 bytes`。根因是 `link_tx_slot_t { uint8_t data[1034]; bool in_use; }`
+的步长是 1035 字节，除第 0 个槽位外全部不对齐。
+
+改法：`data[]` 放前面并加 `__attribute__((aligned(4)))`，结构体和数组都对齐，另加
+`_Static_assert(sizeof(link_tx_slot_t) % 4 == 0, ...)` 把这个约束钉在编译期。
+
+### 10.3 主机侧：function 1 从来没有被使能
+
+`essl_sdio_init_dev()` 是纯内存函数，真正写 CCCR 的 `essl_sdio_init()` 全仓无人调用。
+补上 `C5Link::openFunction1()`：读 CCCR 0x02/0x03 → 写 `0x02 |= BIT(1)` → 有上限地等
+FN_READY → 写 function 1 的块大小 512 并读回。**不**直接调 `essl_init()` 的原因写在
+`vendor/essl/essl_sdio.c:175-181`（等 FN_READY 是无超时 `while`）与 `:220-245`（用
+`ESP_ERROR_CHECK`，会 abort 整块板子）。
+
+### 10.4 主机侧：复位线要先放开，控制器要先收回
+
+`tryStart()` 原来先 `host.init()` 再释放复位，host 初始化一失败 C5 就被永久按在复位里；
+上一次探针失败后 SDMMC 控制器没释放，后续 `sdmmc_host_init()` 一直 `ESP_ERR_INVALID_STATE`。
+改法：进来先 `sdmmc_host_deinit()`（若曾初始化），**先**打复位脉冲再 `host.init()`，`end()`
+不再因为 `started_ == false` 就直接返回。
+
+顺带：帧长 10 字节（8+0+2）交给 ESSL 时会写 12 字节到 `0x1f800 - 10`，越过窗口尾两字节，
+所以 `rawSend()` 先把帧补零到 4 的倍数；从机侧本来就是按 4 字节补齐的。
+
+### 10.5 双方：RESET_NOTICE 的乒乓
+
+从机在**每个** HELLO 的回包里都带一条 `PROTO_MSG_RESET_NOTICE`。主机收到就回
+`HANDSHAKING`，于是下一 tick 又探一次，永远握不完 —— 实测 C5 串口每 1.5 s 一条
+`host handshake, seq N`，主机侧 `state=handshaking`、`rx/tx` 一直在涨但永远到不了 `ready`。
+改法：RESET_NOTICE 每次开机只发一次。
+
+### 10.6 4-bit 写不通，1-bit 全通
+
+同一根总线、同一个时钟：读一路 `ESP_OK`，写一律 `ESP_ERR_INVALID_CRC`（首包）之后
+`ESP_ERR_TIMEOUT`。把从机采样沿从 `PSEND_PSAMPLE` 换成 `NSEND_PSAMPLE`、把帧补到 4 字节，
+症状都不变；换成 1-bit 立刻双向全通（`rx`/`tx` 持续增长、`drop=0`、`crc=0`）。
+两块板现在是杜邦线，4-bit 的写方向余量不够是最合理的解释，等 PCB 再说。
+
+### 10.7 实测（1-bit，`/api/c5/probe?mode=climb`）
+
+| 级别 | 结果 |
+| --- | --- |
+| 1 MHz 1-bit | `ESP_ERR_TIMEOUT`（复位后第一级几乎必败，每次都是 `send_op_cond -> 0x107`） |
+| 4 MHz 1-bit | `ESP_OK` |
+| 10 MHz 1-bit | `ESP_OK` |
+| 20 MHz 1-bit | `ESP_OK` |
+| 40 MHz 1-bit | 爬梯时 `ESP_OK`，但爬完重新枚举会失败 |
+
+所以开机表按"最好优先"排，并把最快的一级写两遍（第一遍交学费），实测开机稳定落在
+`[c5] sdio link up: 20000 kHz 1-bit`，`/api/status` 的 `c5link` 是
+`state=ready, ready=true, tx_dropped=0, crc_errors=0`，`rx/tx` 持续增长。
+
+### 10.8 还留着一个问题：上行 netif 一起来，备份导出会挂住
+
+`C5LINK_AUTOSTART 1` 时日志会出现 `uplink netif up, mtu 1500`，之后
+`GET /api/backup/export` 会一直不返回（实测 >90 s 无响应，紧接着会话也 401）。
+把 `C5LINK_AUTOSTART` 设回 0 之后同一条导出 **19.4 s、89 项、`X-Backup-Left-Out: 0`**，
+`tools/regress.py` 87 项全绿。也就是说：**链路本身是通的，卡的是 netif 接上之后的相互作用**，
+在查清之前 `C5LINK_AUTOSTART` 保持 0，链路用 `/api/c5/probe` 手动拉起。

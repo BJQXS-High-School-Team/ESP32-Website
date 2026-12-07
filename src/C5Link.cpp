@@ -76,8 +76,43 @@ namespace {
 // it is the only way to tell "the command line is bad" apart from "the data lines
 // are bad" - if 1-bit fails on a clock where 4-bit passed card init, the fault is
 // in D1..D3, not in the clock.
-static const struct { int khz; int width; } kSdioLadder[] = {
-    {1000, 1}, {1000, 4}, {4000, 4}, {10000, 4}, {20000, 4}, {40000, 4},
+// Two orders, one ladder of the same five steps.
+//
+// kSdioClimb ascends: this is the measurement order the operator asked for ("从 1M
+// 开始，逐步上调"), and probe?mode=climb reports each rung so the fastest one that
+// works is a number, not a guess.
+//
+// kSdioLadder descends from 20 MHz, not 40: 40 MHz enumerates every time in a climb
+// but has not survived a re-enumeration in three tries (0x107), and boot is exactly a
+// re-enumeration. 20 MHz 4-bit is what the link actually holds.
+//
+// kSdioLadder descends: the boot path wants the best link it can get, so it starts at
+// the fastest rung measured good and falls back. Both lists are 4-bit only: on the
+// 2026-12-07 dev-board pair 1 MHz 1-bit failed (`sdmmc_init_ocr: send_op_cond (1)
+// returned 0x107`) while 1 MHz 4-bit enumerated and climbed all the way to 40 MHz,
+// so a 1-bit rung in the boot path would only cost a second and lie about the cause.
+struct Rung {
+    int khz;
+    int width;
+};
+static const Rung kSdioClimb[] = {
+    // 1-bit, not 4: in 4-bit mode every host->C5 write came back
+    // ESP_ERR_INVALID_CRC / ESP_ERR_TIMEOUT while reads on the same bus were
+    // flawless (2026-12-07, 400 kHz to 20 MHz). The boards are on dupont wires,
+    // so this is the wiring-aware choice until the PCB arrives.
+    {1000, 1}, {4000, 1}, {10000, 1}, {20000, 1}, {40000, 1},
+};
+constexpr size_t kSdioClimbCount = sizeof(kSdioClimb) / sizeof(kSdioClimb[0]);
+static const Rung kSdioLadder[] = {
+    // The first rung after a reset almost always fails (measured every time:
+    // sdmmc_init_ocr send_op_cond -> 0x107), so the slowest 1-bit entry is
+    // listed twice: the first one pays for that and the second one lands.
+    // Best first, because the boot path stops at the first rung that works: the
+    // first rung after a reset almost always fails (sdmmc_init_ocr send_op_cond ->
+    // 0x107, every time), so the fastest entry is listed twice - the first copy pays
+    // for that and the second one lands. 40 MHz is absent on purpose: it enumerates
+    // in a climb but never survives a fresh init (2026-12-07).
+    {20000, 1}, {20000, 1}, {10000, 1}, {4000, 1}, {1000, 1}, {400, 1},
 };
 constexpr size_t kSdioLadderCount = sizeof(kSdioLadder) / sizeof(kSdioLadder[0]);
 // 32 reads in a row that time out: at a 20 ms poll and one 120 ms driver timeout
@@ -106,6 +141,7 @@ constexpr uint32_t kRecvWaitMs = 0;  // polled: never block the link task
 
 // CCCR 里 function 1 的那一位（FN_ENABLE / FN_READY 都用 bit1）。
 // 和 ESSL 自己的定义一致：vendor/essl/essl_sdio.c:40 FUNC1_EN_MASK (BIT(1))。
+constexpr uint8_t kCccrEcsiBit = 0x40;  // CCCR 0x07 bit 6: continuous interrupt
 constexpr uint8_t kCccrFn1Bit = 1u << 1;
 // FN_READY 的等待上限。C5 在 sdio_slave_start() 里就把这一位拉起来了
 // （esp-idf/components/esp_driver_sdio/src/sdio_slave.c:438 ->
@@ -304,6 +340,26 @@ bool C5Link::openFunction1(void* card_ptr) {
         return false;
     }
 
+    // 剩下的三条寄存器不是可选的：vendor 的 essl_sdio_init() 在打开 function 1
+    // 之后还要写 CCCR 0x04（interrupt enable）和 CCCR 0x07（bus width, ECSI），
+    // 并把 function 0 与 function 1 的块大小都设成 512（vendor/essl/essl_sdio.c:183-250）。
+    // 少写这几步时链路能读寄存器、能读第一条包，但对着接收缓冲的读写随后就停住，
+    // 2026-12-07 实测 host 收到 3 帧之后 rx 再也不涨、状态一直是 dead。
+    uint8_t int_en = 0;
+    if (sdmmc_io_read_byte(card, 0, SD_IO_CCCR_INT_ENABLE, &int_en) == ESP_OK) {
+        const uint8_t wanted = static_cast<uint8_t>(int_en | 0x01 | kCccrFn1Bit);
+        sdmmc_io_write_byte(card, 0, SD_IO_CCCR_INT_ENABLE, wanted, &int_en);
+    }
+    uint8_t bus_width = 0;
+    if (sdmmc_io_read_byte(card, 0, SD_IO_CCCR_BUS_WIDTH, &bus_width) == ESP_OK) {
+        sdmmc_io_write_byte(card, 0, SD_IO_CCCR_BUS_WIDTH,
+                            static_cast<uint8_t>(bus_width | kCccrEcsiBit), &bus_width);
+    }
+    sdmmc_io_write_byte(card, 0, SD_IO_CCCR_BLKSIZEL, static_cast<uint8_t>(kFn1BlockSize & 0xFF),
+                        nullptr);
+    sdmmc_io_write_byte(card, 0, SD_IO_CCCR_BLKSIZEH, static_cast<uint8_t>(kFn1BlockSize >> 8),
+                        nullptr);
+
     // function 1 的块大小。写失败不算致命：从机那边的 128 字节缓冲跟块大小无关，
     // 只影响主机这边的切块方式，所以这里只看读回值，不改流程。
     const uint32_t fbr_l = SD_IO_FBR_START * 1 + SD_IO_CCCR_BLKSIZEL;
@@ -317,17 +373,42 @@ bool C5Link::openFunction1(void* card_ptr) {
 
     logLine("sdio fn1: CCCR 0x02=0x%02x 0x03=0x%02x block=%u", fn_enable, fn_ready,
             static_cast<unsigned>(bs_l | (static_cast<unsigned>(bs_h) << 8)));
+    Serial.printf("[c5] fn1 CCCR 0x02=0x%02x 0x03=0x%02x block=%u\\n", fn_enable, fn_ready,
+                  static_cast<unsigned>(bs_l | (static_cast<unsigned>(bs_h) << 8)));
     return true;
 }
 
-C5Link::BeginResult C5Link::tryStart() {
-    // One reset for the whole ladder: the C5's bootloader has to finish before the
-    // first command, and it does not care how many host attempts follow.
+C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
+    // One reset per attempt, driven here rather than assumed: the second call in a
+    // climb (re-opening the best rung) used to only write HIGH, so the slave never
+    // saw a pulse, kept the state five enumerations had left on it, and answered
+    // 0x107 - the log said "climb -> down at 40000 kHz" right after five successes.
+    // Give the host back before taking it: an earlier probe that failed after
+    // sdmmc_host_init() used to leave the controller initialised, and every
+    // later attempt then died at host.init() with ESP_ERR_INVALID_STATE.
+    if (host_inited_) {
+        sdmmc_host_deinit();
+        host_inited_ = false;
+    }
+    // Reset the coprocessor BEFORE the host is set up. The other order looks
+    // tidier but has a hole: if host.init() fails, the line is never released
+    // and the C5 stays held in reset for the rest of the session - measured
+    // 2026-12-07, one failed probe left the whole link silent.
+    if (PIN_C5_RESET >= 0) {
+        pinMode(PIN_C5_RESET, OUTPUT);
+        digitalWrite(PIN_C5_RESET, LOW);
+        delay(kResetHoldMs);
+        digitalWrite(PIN_C5_RESET, HIGH);
+    }
     bool released = false;
+    int best_rung = -1;
+    rung_count_ = 0;
+    const auto* ladder = climb ? kSdioClimb : kSdioLadder;
+    const size_t rungs = climb ? kSdioClimbCount : kSdioLadderCount;
 
-    for (size_t rung = 0; rung < kSdioLadderCount; ++rung) {
-        const int khz = kSdioLadder[rung].khz;
-        const int width = kSdioLadder[rung].width;
+    for (size_t rung = static_cast<size_t>(firstRung); rung < rungs; ++rung) {
+        const int khz = ladder[rung].khz;
+        const int width = ladder[rung].width;
 
         sdmmc_host_t host = SDMMC_HOST_DEFAULT();
         host.flags = (width == 1) ? SDMMC_HOST_FLAG_1BIT : SDMMC_HOST_FLAG_4BIT;
@@ -347,9 +428,14 @@ C5Link::BeginResult C5Link::tryStart() {
         // pull-ups disabled (what this used to do) nothing holds the bus high and the
         // slave's answer has nothing to pull against. 45 kOhm in parallel with any
         // pull-ups the slave has is not a conflict, it is margin.
+        //
+        // TODO(PCB): on the finished board the external pull-ups exist, so this flag
+        // comes off - 45k in parallel with a real 10k just loads the lines. The C5's
+        // SDIO_SLAVE_FLAG_INTERNAL_PULLUP goes off in the same commit (firmware/c5).
         slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
         esp_err_t err = host.init();
+        if (err == ESP_OK) host_inited_ = true;
         if (err != ESP_OK) {
             // sdmmc_host_init_slot() cannot succeed before the host controller
             // exists, and IDF deliberately does not call host.init() for you: the
@@ -364,14 +450,17 @@ C5Link::BeginResult C5Link::tryStart() {
         if (err != ESP_OK) {
             logLine("sdmmc_host_init_slot @%d kHz: %s", khz, esp_err_to_name(err));
             host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
             return kHostInitFailed;
         }
 
         if (!released) {
             released = true;
+            // The line was already released at the top of this function; the wait
+            // is what belongs here, because the C5 needs its boot time counted from
+            // the moment it was let go, not from when the host finished setting up.
             if (PIN_C5_RESET >= 0) {
-                delay(kResetHoldMs);
-                digitalWrite(PIN_C5_RESET, HIGH);
                 delay(kBootWaitMs);
             }
             // One sense per ladder, with pull-ups: the pull-down reading belongs to
@@ -382,6 +471,8 @@ C5Link::BeginResult C5Link::tryStart() {
         sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
         if (card == nullptr) {
             host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
             return kCardInitFailed;
         }
         err = sdmmc_card_init(&host, card);
@@ -393,6 +484,14 @@ C5Link::BeginResult C5Link::tryStart() {
                           esp_err_to_name(err));
             free(card);
             host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
+            if (rung_count_ < 8) {
+                rung_khz_[rung_count_] = khz;
+                rung_width_[rung_count_] = width;
+                rung_err_[rung_count_] = static_cast<int>(err);
+                ++rung_count_;
+            }
             continue;
         }
 
@@ -405,6 +504,8 @@ C5Link::BeginResult C5Link::tryStart() {
             logLine("essl_sdio_init_dev @%d kHz: %s", khz, esp_err_to_name(err));
             free(card);
             host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
             return kEsslInitFailed;
         }
         essl_ = handle;
@@ -420,6 +521,8 @@ C5Link::BeginResult C5Link::tryStart() {
             essl_sdio_deinit_dev(handle);
             free(card);
             host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
             essl_ = nullptr;
             card_ = nullptr;
             return kEsslInitFailed;
@@ -433,10 +536,49 @@ C5Link::BeginResult C5Link::tryStart() {
         esp_err_t probe_err = essl_get_rx_data_size(handle, &pkt_len, 0);
         logLine("sdio fn1: first CMD53 -> %s, pkt_len=%u", esp_err_to_name(probe_err),
                 static_cast<unsigned>(pkt_len));
+        Serial.printf("[c5] fn1 first CMD53 -> %s, pkt_len=%u\\n", esp_err_to_name(probe_err),
+                      static_cast<unsigned>(pkt_len));
 
-        logLine("sdio link up: %d kHz, %d-bit", khz, width);
-        Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
-        return kOk;
+        if (rung_count_ < 8) {
+            rung_khz_[rung_count_] = khz;
+            rung_width_[rung_count_] = width;
+            rung_err_[rung_count_] = 0;
+            ++rung_count_;
+        }
+
+        if (!climb) {
+            logLine("sdio link up: %d kHz, %d-bit", khz, width);
+            Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
+            return kOk;
+        }
+
+        // 爬梯模式：这一级通了不代表下一级也通，所以拆掉重来，把最高能通的那一级
+        // 记住。拆的顺序和失败分支一致：函数 1 → 卡 → 主机控制器。
+        best_rung = static_cast<int>(rung);
+        logLine("rung ok: %d kHz, %d-bit - climbing", khz, width);
+        Serial.printf("[c5] rung ok: %d kHz %d-bit - climbing\n", khz, width);
+        essl_sdio_deinit_dev(handle);
+        free(card);
+        host.deinit();
+        host_inited_ = false;
+        essl_ = nullptr;
+        card_ = nullptr;
+        continue;
+    }
+
+    // 爬梯模式试完所有级：用最后成功的那一级再建一次链路并留在那里。注意不能把
+    // best_rung 直接当成开机阶梯的下标——两张表顺序相反，下标 4 在爬梯表里是
+    // 40 MHz，在开机表里是 1 MHz（实测日志写的就是 "climb -> down at 40000 kHz"
+    // 却去试 1000 kHz）。
+    if (climb && best_rung >= 0) {
+        const int khz = kSdioClimb[best_rung].khz;
+        const int width = kSdioClimb[best_rung].width;
+        for (size_t i = 0; i < kSdioLadderCount; ++i) {
+            if (kSdioLadder[i].khz == khz && kSdioLadder[i].width == width) {
+                return tryStart(static_cast<int>(i), false);
+            }
+        }
+        return kCardInitFailed;
     }
 
     // Every rung failed. The host is already deinitialised by the loop, so all
@@ -444,7 +586,8 @@ C5Link::BeginResult C5Link::tryStart() {
     return kCardInitFailed;
 }
 
-String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
+String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int from, int count,
+                        const String& pinList, int d0Pin) {
     const uint32_t hold = holdMs == 0 ? kResetHoldMs : holdMs;
     const uint32_t wait = waitMs == 0 ? kBootWaitMs : waitMs;
     String out;
@@ -458,51 +601,408 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
     // ESP_ERR_INVALID_STATE instead of a measurement.
     probing_ = true;
 
+    // climb：从 1 MHz 1-bit 起一级一级往上加，记下每一级的结果，最后把链路留在
+    // 最高能通的那一级（用户 2026-12-06 的要求："从 1M 开始，逐步上调"）。
+    // 每一级都要完整复位 + 重新枚举，所以这个模式要几十秒；它只在带板调试时用，
+    // 开机路径还是 tryStart(0, false)——第一级通就停，不拿开机时间去换速度。
+    if (mode == "climb") {
+        const BeginResult res = tryStart(0, true);
+        probing_ = false;
+        out += F("\"mode\":\"climb\",\"rungs\":[");
+        for (int i = 0; i < rung_count_; ++i) {
+            if (i > 0) out += ',';
+            out += F("{\"khz\":");
+            out += rung_khz_[i];
+            out += F(",\"width\":");
+            out += rung_width_[i];
+            out += F(",\"err\":\"");
+            out += esp_err_to_name(static_cast<esp_err_t>(rung_err_[i]));
+            out += F("\"}");
+        }
+        out += F("],\"khz\":");
+        out += sdio_khz_;
+        out += F(",\"width\":");
+        out += sdio_width_;
+        out += F(",\"up\":");
+        out += (res == kOk) ? "true" : "false";
+        out += F(",\"ok\":");
+        out += (res == kOk) ? "true" : "false";
+        out += '}';
+        Serial.printf("[c5] climb -> %s at %d kHz %d-bit\n", (res == kOk) ? "up" : "down",
+                      sdio_khz_, sdio_width_);
+        return out;
+    }
+
+    // pinmap2：把搜索范围放大到"板子上还能当 GPIO 用的其他脚"。
+    //
+    // pinmap 只在 GOAL 表里那六个脚之间换角色，120 组全不中。这有两种解释：接线
+    // 断了一根，或者某根线根本没插在那六个脚上。分辨它们只需要把 CLK/CMD 的候选
+    // 扩到更大一圈，D0 固定在一根已经被证明通了的脚上（下拉测试里读到高的那几根）。
+    // 参数：pins=csv（候选），d0=<脚号>，from/count 分段。
+    if (mode == "pinmap2") {
+        int cand[24];
+        int n = 0;
+        {
+            String list = pinList.length() > 0
+                              ? pinList
+                              : String(F("2,4,5,9,10,11,12,13,14,15,16,17,18,21,38,39,40,41,47,48"));
+            int at = 0;
+            while (at < static_cast<int>(list.length()) && n < 24) {
+                int comma = list.indexOf(',', at);
+                if (comma < 0) comma = list.length();
+                const int v = list.substring(at, comma).toInt();
+                bool dup = false;
+                for (int s = 0; s < n; ++s) {
+                    if (cand[s] == v) dup = true;
+                }
+                if (!dup && v >= 0) cand[n++] = v;
+                at = comma + 1;
+            }
+        }
+        if (n < 2) {
+            out += F("\"mode\":\"pinmap2\",\"error\":\"候选脚不够\",\"ok\":false}");
+            probing_ = false;
+            return out;
+        }
+        const int total = n * (n - 1);
+        int start = from < 0 ? 0 : from;
+        if (start > total) start = total;
+        int chunk = count <= 0 ? 60 : count;
+        if (chunk > 80) chunk = 80;
+        String hits;
+        int tried = 0;
+        int next = start;
+        uint32_t codes[4] = {0, 0, 0, 0};
+        String names[4];
+        const uint32_t t0 = nowMs();
+        for (int idx = start; idx < total && tried < chunk; ++idx) {
+            const int i = idx / (n - 1);
+            int jr = idx % (n - 1);
+            const int j = jr >= i ? jr + 1 : jr;
+            if (cand[i] == d0Pin || cand[j] == d0Pin) {
+                ++tried;
+                next = idx + 1;
+                continue;
+            }
+            sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+            host.flags = SDMMC_HOST_FLAG_1BIT;
+            host.max_freq_khz = 400;
+            host.slot = SDMMC_HOST_SLOT_1;
+            sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+            slot.clk = static_cast<gpio_num_t>(cand[i]);
+            slot.cmd = static_cast<gpio_num_t>(cand[j]);
+            slot.d0 = static_cast<gpio_num_t>(d0Pin);
+            slot.width = 1;
+            slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+            esp_err_t err = host.init();
+            if (err == ESP_OK) err = sdmmc_host_init_slot(host.slot, &slot);
+            if (err == ESP_OK) {
+                sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
+                if (card == nullptr) {
+                    err = ESP_ERR_NO_MEM;
+                } else {
+                    err = sdmmc_card_init(&host, card);
+                    free(card);
+                }
+            }
+            host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
+            ++tried;
+            next = idx + 1;
+            if (err == ESP_OK) {
+                if (hits.length() > 0) hits += ",";
+                hits += String(F("{\"clk\":")) + String(cand[i]) +
+                        F(",\"cmd\":") + String(cand[j]) +
+                        F(",\"d0\":") + String(d0Pin) + "}";
+                Serial.printf("[c5] pinmap2 HIT clk=%d cmd=%d d0=%d\n", cand[i], cand[j], d0Pin);
+            } else {
+                for (int s = 0; s < 4; ++s) {
+                    if (names[s].length() == 0) {
+                        names[s] = esp_err_to_name(err);
+                        codes[s] = 1;
+                        break;
+                    }
+                    if (names[s] == esp_err_to_name(err)) {
+                        ++codes[s];
+                        break;
+                    }
+                }
+            }
+        }
+        out += F("\"mode\":\"pinmap2\",\"pins\":");
+        out += String(n);
+        out += F(",\"d0\":");
+        out += String(d0Pin);
+        out += F(",\"from\":");
+        out += String(start);
+        out += F(",\"tested\":");
+        out += String(tried);
+        out += F(",\"next\":");
+        out += String(next);
+        out += F(",\"done\":");
+        out += (next >= total) ? "true" : "false";
+        out += F(",\"ms\":");
+        out += String(nowMs() - t0);
+        out += F(",\"hits\":[");
+        out += hits;
+        out += F("],\"reasons\":{");
+        bool first = true;
+        for (int s = 0; s < 4; ++s) {
+            if (names[s].length() == 0) continue;
+            if (!first) out += ",";
+            first = false;
+            out += F("\"");
+            out += names[s];
+            out += F("\":");
+            out += String(codes[s]);
+        }
+        out += F("},\"ok\":");
+        out += hits.length() > 0 ? "true" : "false";
+        out += "}";
+        probing_ = false;
+        return out;
+    }
+
+    // pinmap：不信接线表，用卡初始化本身去测每一条线的角色。
+    //
+    // 一根杜邦线插错位置时，"哪个脚是 CLK" 不是问出来的，是试出来的：把 CLK、CMD、
+    // D0 在六个候选脚上的全排列（120 组）逐组做一次 400 kHz 1-bit 的 sdmmc_card_init，
+    // 谁能枚举成功，那一组就是真实接线。D1-D3 不参与——1-bit 模式用不到它们，而它们
+    // 已经在 senseBus 里有了自己的答案。
+    //
+    // 一次失败约 120 ms，120 组会把一个 HTTP 请求拖到十几秒，所以按 from/count 分段：
+    // 回包里的 next 就是下一段的起点，等于 120 表示测完了。
+    if (mode == "pinmap") {
+        static const int cand[] = {9, 10, 11, 12, 13, 14};
+        const int total = 6 * 5 * 4;
+        int start = from < 0 ? 0 : from;
+        if (start > total) start = total;
+        int chunk = count <= 0 ? 40 : count;
+        if (chunk > 60) chunk = 60;
+        String hits;
+        int tried = 0;
+        int next = start;
+        uint32_t codes[4] = {0, 0, 0, 0};
+        String names[4];
+        const uint32_t t0 = nowMs();
+        for (int idx = start; idx < total && tried < chunk; ++idx) {
+            const int i = idx / 20;
+            const int rem = idx % 20;
+            const int jr = rem / 4;
+            const int kr = rem % 4;
+            const int j = jr + (jr >= i ? 1 : 0);
+            int left[4];
+            int n = 0;
+            for (int p = 0; p < 6; ++p) {
+                if (p == i || p == j) continue;
+                left[n++] = p;
+            }
+            const int k = left[kr];
+
+            sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+            host.flags = SDMMC_HOST_FLAG_1BIT;
+            host.max_freq_khz = 400;
+            host.slot = SDMMC_HOST_SLOT_1;
+            sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+            slot.clk = static_cast<gpio_num_t>(cand[i]);
+            slot.cmd = static_cast<gpio_num_t>(cand[j]);
+            slot.d0 = static_cast<gpio_num_t>(cand[k]);
+            slot.width = 1;
+            slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+            esp_err_t err = host.init();
+            if (err == ESP_OK) err = sdmmc_host_init_slot(host.slot, &slot);
+            if (err == ESP_OK) {
+                sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
+                if (card == nullptr) {
+                    err = ESP_ERR_NO_MEM;
+                } else {
+                    err = sdmmc_card_init(&host, card);
+                    free(card);
+                }
+            }
+            host.deinit();
+        host_inited_ = false;
+            host_inited_ = false;
+            ++tried;
+            next = idx + 1;
+            if (err == ESP_OK) {
+                if (hits.length() > 0) hits += ",";
+                hits += String(F("{\"clk\":")) + String(cand[i]) +
+                        F(",\"cmd\":") + String(cand[j]) +
+                        F(",\"d0\":") + String(cand[k]) + "}";
+                Serial.printf("[c5] pinmap HIT clk=%d cmd=%d d0=%d\n", cand[i], cand[j], cand[k]);
+            } else {
+                // 只留四个不同原因：把 120 行失败原因全发回去，等于什么都没说。
+                bool seen = false;
+                for (int s = 0; s < 4; ++s) {
+                    if (names[s].length() == 0) {
+                        names[s] = esp_err_to_name(err);
+                        codes[s] = 1;
+                        seen = true;
+                        break;
+                    }
+                    if (names[s] == esp_err_to_name(err)) {
+                        ++codes[s];
+                        seen = true;
+                        break;
+                    }
+                }
+                (void)seen;
+            }
+        }
+        out += F("\"mode\":\"pinmap\",\"from\":");
+        out += String(start);
+        out += F(",\"tested\":");
+        out += String(tried);
+        out += F(",\"next\":");
+        out += String(next);
+        out += F(",\"done\":");
+        out += (next >= total) ? "true" : "false";
+        out += F(",\"ms\":");
+        out += String(nowMs() - t0);
+        out += F(",\"hits\":[");
+        out += hits;
+        out += F("],\"reasons\":{");
+        bool first = true;
+        for (int s = 0; s < 4; ++s) {
+            if (names[s].length() == 0) continue;
+            if (!first) out += ",";
+            first = false;
+            out += F("\"");
+            out += names[s];
+            out += F("\":");
+            out += String(codes[s]);
+        }
+        out += F("},\"ok\":");
+        out += hits.length() > 0 ? "true" : "false";
+        out += "}";
+        probing_ = false;
+        return out;
+    }
+
     // trace：把 C5 的 D3 当成一根慢速信号看几秒。D3 是从机自己拉起来的（SD 模式
     // 靠它宣布自己是 SD 不是 SPI），所以这条线的形状能分开两种坏法：一直低 = 从机
     // 应用没走到 sdio_slave_start()；先高后低 = 走到了，然后死了（panic 重启）。
-    if (mode == "trace") {
-    const int ms = static_cast<int>(waitMs == 0 ? 8000 : waitMs);
-    const int step = 100;
-    if (PIN_C5_RESET >= 0) {
-    pinMode(PIN_C5_RESET, OUTPUT);
-    digitalWrite(PIN_C5_RESET, LOW);
-    delay(holdMs == 0 ? kResetHoldMs : holdMs);
-    digitalWrite(PIN_C5_RESET, HIGH);
-    }
-    pinMode(PIN_SDIO_D3, INPUT_PULLDOWN);
-    String shape;
-    shape.reserve(ms / step + 2);
-    int first_high = -1;
-    int last_high = -1;
-    for (int t = 0; t < ms; t += step) {
-    const bool high = digitalRead(PIN_SDIO_D3) != 0;
-    shape += high ? '1' : '0';
-    if (high) {
-    if (first_high < 0) first_high = t;
-    last_high = t;
-    }
-    delay(step);
-    }
-    out += F("\"shape\":\"");
-    out += shape;
-    out += F("\",\"firstHighMs\":");
-    out += String(first_high);
-    out += F(",\"lastHighMs\":");
-    out += String(last_high);
-    out += F(",\"verdict\":\"");
-    if (first_high < 0) {
-    out += F("D3 全程没有拉高：C5 的应用没走到 sdio_slave_start（没启动、卡在 bootloader，或者一直复位）");
-    } else if (last_high >= ms - step) {
-    out += F("D3 起来之后一直高：C5 的 SDIO 从机在跑，数据面可以单独查");
-    } else {
-    out += F("D3 起来过又掉了：C5 跑起来之后死了一次（panic 或者复位）");
-    }
-    out += F("\",\"ok\":true}");
-    probing_ = false;
-    return out;
+    // Walk one device op at a time and print every result. A link that enumerates,
+    // opens function 1, answers one CMD53 and then fails every further one looks
+    // like "the bus is broken", but CMD52 and CMD53 fail for different reasons and
+    // only the sequence says which. Reads stay on the two addresses the driver
+    // itself uses, so this walks the real path instead of a synthetic one.
+    if (mode == "opwalk" || mode == "opwalksend") {
+        const bool send_probe = (mode == "opwalksend");
+        const BeginResult began = tryStart(0, false);
+        if (began != kOk && began != kAlreadyStarted) {
+            probing_ = false;
+            return F("{\"mode\":\"opwalk\",\"ok\":false,\"why\":\"link did not come up\"}");
+        }
+        String out = F("{\"mode\":\"opwalk\",\"asked\":\"");
+        out += mode;
+        out += F("\",\"ops\":[");
+        Serial.printf("[c5] opwalk asked mode=%s send=%d\\n", mode.c_str(), (int)send_probe);
+        for (int i = 0; i < 3; ++i) {
+            uint8_t v = 0;
+            const esp_err_t e = sdmmc_io_read_byte(static_cast<sdmmc_card_t*>(card_), 0,
+                                                   SD_IO_CCCR_FN_READY, &v);
+            Serial.printf("[c5] op CMD52 cccr.ready #%d -> %s v=0x%02x\n", i, esp_err_to_name(e), v);
+            if (i) out += ',';
+            out += F("\"cccr");
+            out += String(i);
+            out += F(":");
+            out += F("\"");
+            out += esp_err_to_name(e);
+            out += F("\"");
+        }
+        for (int i = 0; i < 5; ++i) {
+            uint32_t len = 0;
+            const esp_err_t e = essl_get_rx_data_size(static_cast<essl_handle_t>(essl_), &len, 0);
+            Serial.printf("[c5] op CMD53 pkt_len #%d -> %s len=%u\n", i, esp_err_to_name(e),
+                          static_cast<unsigned>(len));
+            out += F(",\"len");
+            out += String(i);
+            out += F(":\"");
+            out += esp_err_to_name(e);
+            out += F("\"");
+        }
+        if (send_probe) {
+            const bool sent = requestState();
+            Serial.printf("[c5] op write state-req -> %s\\n", sent ? "OK" : "failed");
+            out += F(",\"write\":\"");
+            out += sent ? "OK" : "failed";
+            out += F("\"");
+            for (int i = 0; i < 10; ++i) {
+                uint32_t len = 0;
+                const esp_err_t e = essl_get_rx_data_size(static_cast<essl_handle_t>(essl_), &len, 0);
+                Serial.printf("[c5] op CMD53 after-write #%d -> %s len=%u\\n", i, esp_err_to_name(e),
+                              static_cast<unsigned>(len));
+                if (e != ESP_OK) break;
+                out += F(",\"r");
+                out += String(i);
+                out += F(":\"");
+                out += esp_err_to_name(e);
+                out += F("\"");
+                delay(200);
+            }
+        }
+        probing_ = false;
+        out += F("]}");
+        return out;
     }
 
+    // Let the coprocessor run without opening the link. Needed after flashing it: the
+    // programmer leaves its own reset circuit in charge, and the S3 has to take the
+    // line back before the C5 will boot into our firmware.
+    if (mode == "release") {
+        if (PIN_C5_RESET >= 0) {
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, HIGH);
+        }
+        probing_ = false;
+        out += F("\"mode\":\"release\",\"ok\":true,\"held\":\"high\"}");
+        return out;
+    }
+
+    if (mode == "trace") {
+        const int ms = static_cast<int>(waitMs == 0 ? 8000 : waitMs);
+        const int step = 100;
+        if (PIN_C5_RESET >= 0) {
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, LOW);
+            delay(holdMs == 0 ? kResetHoldMs : holdMs);
+            digitalWrite(PIN_C5_RESET, HIGH);
+        }
+        pinMode(PIN_SDIO_D3, INPUT_PULLDOWN);
+        String shape;
+        shape.reserve(ms / step + 2);
+        int first_high = -1;
+        int last_high = -1;
+        for (int t = 0; t < ms; t += step) {
+            const bool high = digitalRead(PIN_SDIO_D3) != 0;
+            shape += high ? '1' : '0';
+            if (high) {
+                if (first_high < 0) first_high = t;
+                last_high = t;
+            }
+            delay(step);
+        }
+        out += F("\"shape\":\"");
+        out += shape;
+        out += F("\",\"firstHighMs\":");
+        out += String(first_high);
+        out += F(",\"lastHighMs\":");
+        out += String(last_high);
+        out += F(",\"verdict\":\"");
+        if (first_high < 0) {
+            out += F("D3 全程没有拉高：C5 的应用没走到 sdio_slave_start（没启动、卡在 bootloader，或者一直复位）");
+        } else if (last_high >= ms - step) {
+            out += F("D3 起来之后一直高：C5 的 SDIO 从机在跑，数据面可以单独查");
+        } else {
+            out += F("D3 起来过又掉了：C5 跑起来之后死了一次（panic 或者复位）");
+        }
+        out += F("\",\"ok\":true}");
+        probing_ = false;
+        return out;
+    }
 
     if (PIN_C5_RESET >= 0) {
         if (mode == "high") {
@@ -522,7 +1022,6 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
             digitalWrite(PIN_C5_RESET, HIGH);
         } else {
             out += "\"error\":\"mode 只能是 high、low、float、pulse 或 trace\"}";
-            probing_ = false;
             probing_ = false;
         return out;
         }
@@ -590,6 +1089,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
     err = sdmmc_host_init_slot(host.slot, &slot);
     if (err != ESP_OK) {
         host.deinit();
+        host_inited_ = false;
         out += "\"slot\":\"";
         out += esp_err_to_name(err);
         out += "\"}";
@@ -600,6 +1100,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
     sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
     if (card == nullptr) {
         host.deinit();
+        host_inited_ = false;
         out += "\"card\":\"no memory\"}";
         probing_ = false;
         return out;
@@ -618,8 +1119,9 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs) {
 }
 
 void C5Link::end() {
-    if (!started_) return;
     started_ = false;
+    // Not gated on started_: a probe that failed after taking the host still has
+    // to give it back, or the next probe cannot take it at all.
     if (essl_ != nullptr) {
         essl_sdio_deinit_dev(static_cast<essl_handle_t>(essl_));
         essl_ = nullptr;
@@ -630,7 +1132,10 @@ void C5Link::end() {
     }
     // SDMMC_HOST_DEFAULT().deinit is this same function; it is called by name
     // here because the driver struct is a local of tryStart().
-    sdmmc_host_deinit();
+    if (host_inited_) {
+        sdmmc_host_deinit();
+        host_inited_ = false;
+    }
 }
 
 // --- pump ------------------------------------------------------------------
@@ -689,8 +1194,27 @@ void C5Link::poll() {
 
 int C5Link::rawSend(const uint8_t* frame, size_t len) {
     if (!started_ || essl_ == nullptr) return -1;
+    // Pad to a whole word before the driver sees it. essl_sdio_send_packet()
+    // writes ceil(len/4)*4 bytes starting at ESSL_CMD53_END_ADDR - len
+    // (vendor/essl/essl_sdio.c:301-309), so a 10-byte frame put two bytes past the
+    // end of the window and came back ESP_ERR_INVALID_CRC / ESP_ERR_TIMEOUT.
+    // Our frames are 8 + payload + 2 bytes, and 8 + 0 + 2 = 10 is exactly the
+    // shape that broke: 2026-12-07, every HELLO failed while reads worked.
+    static uint8_t padded[PROTO_MAX_FRAME + 4];
+    if (len > sizeof(padded)) return -1;
+    memcpy(padded, frame, len);
+    const size_t whole = (len + 3u) & ~(size_t)3u;
+    for (size_t i = len; i < whole; ++i) padded[i] = 0;
+    len = whole;
     const esp_err_t err =
-        essl_send_packet(static_cast<essl_handle_t>(essl_), frame, len, kSendWaitMs);
+        essl_send_packet(static_cast<essl_handle_t>(essl_), padded, len, kSendWaitMs);
+    if (err != ESP_OK) {
+        // Tell token starvation apart from a dead bus: ESP_ERR_NOT_FOUND is the
+        // driver refusing before it touches the hardware, 0x107 is the hardware
+        // itself timing out. They need opposite repairs.
+        Serial.printf("[c5] send type=%u len=%u -> %s\n", frame[0],
+                      (unsigned)len, esp_err_to_name(err));
+    }
     return err == ESP_OK ? 0 : static_cast<int>(err);
 }
 

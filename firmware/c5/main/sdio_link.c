@@ -51,13 +51,23 @@ _Static_assert(SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D3 == 13, "C5 SDIO D3 moved off GP
 // Every send buffer handed to the driver stays owned by it until the matching
 // sdio_slave_send_get_finished() call, so the pool has to be sized with the
 // worst case queue depth in mind (LINK_SEND_QUEUE plus the frames still in flight).
+//
+// The layout answers a hard requirement of sdio_slave_send_queue(): the pointer it
+// is given must be DMA capable AND 32-bit aligned, or it refuses with
+// "buffer to send should be DMA capable and 32-bit aligned" (sdio_slave.c:618).
+// With data[] first and a trailing bool the stride was 1035 bytes, so every slot
+// but the first landed on a misaligned address and the link stayed silent -
+// measured 2026-12-07 on the C5 UART: 30 identical refusals in 15 s.
 typedef struct {
-    uint8_t data[PROTO_MAX_FRAME];
+    uint8_t data[PROTO_MAX_FRAME] __attribute__((aligned(4)));
     bool in_use;
-} link_tx_slot_t;
+} __attribute__((aligned(4))) link_tx_slot_t;
+
+#define TX_SLOT_STRIDE_OK (sizeof(link_tx_slot_t) % 4 == 0)
+_Static_assert(sizeof(link_tx_slot_t) % 4 == 0, "tx slot stride must keep data[] 4-byte aligned");
 
 static DMA_ATTR uint8_t s_recv_buf[LINK_RECV_NUM][LINK_RECV_BUF_SIZE];
-static link_tx_slot_t s_tx_slots[LINK_TX_SLOTS];
+static DMA_ATTR link_tx_slot_t s_tx_slots[LINK_TX_SLOTS];
 
 static QueueHandle_t s_rx_queue;
 static TaskHandle_t s_rx_task;
@@ -260,12 +270,28 @@ esp_err_t link_init(void) {
     if (s_rx_queue == NULL) return ESP_ERR_NO_MEM;
 
     sdio_slave_config_t config = {
-        .timing = SDIO_SLAVE_TIMING_PSEND_PSAMPLE,
+        // NSEND_PSAMPLE, not PSEND_PSAMPLE: the slave samples the host's data on the
+    // negative edge. With PSEND_PSAMPLE the host read our frames fine (reads only
+    // need the slave to drive at the right time) but every host->slave write came
+    // back ESP_ERR_INVALID_CRC / ESP_ERR_TIMEOUT - measured 2026-12-07 at both
+    // 10 MHz 4-bit and 1 MHz 4-bit, so it was not a speed limit. A one-directional
+    // failure like that is a sampling-edge mismatch, not a wiring fault: the same
+    // wires carry our traffic perfectly in the other direction.
+    .timing = SDIO_SLAVE_TIMING_NSEND_PSAMPLE,
         .sending_mode = SDIO_SLAVE_SEND_PACKET,
         .send_queue_size = LINK_SEND_QUEUE,
         .recv_buffer_size = LINK_RECV_BUF_SIZE,
         .event_cb = NULL,
-        .flags = SDIO_SLAVE_FLAG_HIGH_SPEED,
+        // Dev-board bring-up only: with no external resistors the bus floats and the
+        // slave never answers (measured 2026-12-07: without this flag the S3 sat at
+        // `sdmmc_init_ocr: send_op_cond (1) returned 0x107`; with it, 4-bit enumerated
+        // from 1 MHz to 40 MHz).
+        //
+        // TODO(PCB): turn this OFF on the finished board. A PCB carries real pull-ups
+        // on CMD/DAT (10k-47k), and the internal ones (~45k) then just sit in parallel
+        // with them, loading the lines and eating the margin at 40 MHz. Same on the S3
+        // side: drop SDMMC_SLOT_FLAG_INTERNAL_PULLUP in src/C5Link.cpp.
+        .flags = SDIO_SLAVE_FLAG_HIGH_SPEED | SDIO_SLAVE_FLAG_INTERNAL_PULLUP,
     };
 
     esp_err_t err = sdio_slave_initialize(&config);
