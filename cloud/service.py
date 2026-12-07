@@ -331,10 +331,18 @@ def h_sync_list(ctx):
         'SELECT key, hash, bytes, version, mtime, deleted FROM objects '
         'WHERE account_id = ? ORDER BY key LIMIT ?',
         (ctx.account['id'], LIST_LIMIT)).fetchall()
+    # 一页装不下的情况必须说出来。板子拿到一份被截断的清单会以为"云端没有那些对象"，
+    # 于是把自己那几份推上去、把别人的删掉——悄悄截断是这里最坏的失败方式。
+    # 多查一行比 COUNT(*) 便宜，语义也够：还有下一行就是 truncated。
+    more = c.execute(
+        'SELECT 1 FROM objects WHERE account_id = ? ORDER BY key LIMIT 1 OFFSET ?',
+        (ctx.account['id'], LIST_LIMIT)).fetchone()
     quota = ctx.store.quota_of(ctx.account)
     return 200, {
         'ok': True,
         'count': len(rows),
+        'truncated': more is not None,
+        'limit': LIST_LIMIT,
         'objects': [{'key': r['key'], 'hash': r['hash'], 'bytes': r['bytes'],
                      'version': r['version'], 'mtime': r['mtime'],
                      'deleted': bool(r['deleted'])} for r in rows],

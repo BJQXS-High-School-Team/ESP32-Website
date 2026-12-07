@@ -161,6 +161,33 @@ class CloudTest(unittest.TestCase):
         self.assertNotIn('body', entry)
         self.assertNotIn('body', payload)
 
+    def test_listing_says_when_it_is_truncated(self):
+        """A board that receives a silently cut listing would think the missing
+        objects do not exist and push its own copies over them. The page size is
+        a server detail; the truncation is not."""
+        service.create_account(self.store, 'bulk', 'bulk-pass-1', 'user')
+        token = self.login('bulk', 'bulk-pass-1', device='bulk')
+        for i in range(service.LIST_LIMIT + 3):
+            status, _, data = self.put('page.bulk%03d' % i, b'x', token=token)
+            self.assertEqual(status, 200, data)
+        status, _, data = self.call('GET', '/api/v1/sync', token=token)
+        self.assertEqual(status, 200)
+        payload = json.loads(data)
+        self.assertEqual(len(payload['objects']), service.LIST_LIMIT)
+        self.assertTrue(payload['truncated'])
+        self.assertEqual(payload['limit'], service.LIST_LIMIT)
+
+        # 另一侧：正好一页时不能误报。
+        service.create_account(self.store, 'edge', 'edge-pass-1', 'user')
+        edge = self.login('edge', 'edge-pass-1', device='edge')
+        for i in range(service.LIST_LIMIT):
+            status, _, data = self.put('page.edge%03d' % i, b'x', token=edge)
+            self.assertEqual(status, 200, data)
+        status, _, data = self.call('GET', '/api/v1/sync', token=edge)
+        payload = json.loads(data)
+        self.assertEqual(len(payload['objects']), service.LIST_LIMIT)
+        self.assertFalse(payload['truncated'])
+
     def test_identical_write_does_not_burn_a_version(self):
         self.put('page.same', 'unchanged')
         first = json.loads(self.put('page.same', 'unchanged')[2])

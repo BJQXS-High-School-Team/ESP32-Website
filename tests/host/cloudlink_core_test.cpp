@@ -296,6 +296,22 @@ static void test_list_refusals() {
   many += "]}";
   expect_list_refused(many, "too many objects", "400");
 
+  // 服务器一页装不下：清单本身是合法的 JSON，但少了几条，不能拿来做决定。
+  const std::string cut = std::string("{\"ok\":true,\"count\":1,\"truncated\":true,"
+                              "\"objects\":[{\"key\":\"a\",\"hash\":\"") + kHashHello +
+                          "\",\"bytes\":1,\"version\":1,\"mtime\":1700000000}]}";
+  expect_list_refused(cut, "a truncated list", "截断");
+  const std::string whole = std::string("{\"ok\":true,\"count\":1,\"truncated\":false,"
+                                "\"objects\":[{\"key\":\"a\",\"hash\":\"") + kHashHello +
+                            "\",\"bytes\":1,\"version\":1,\"mtime\":1700000000}]}";
+  {
+    cl_list_t lcut;
+    char whyCut[CL_WHY_MAX];
+    check(cl_parse_list(whole.data(), whole.size(), &lcut, whyCut, sizeof(whyCut)),
+          "truncated:false is a whole list");
+    checkEq(lcut.count, 1, "and it still parses");
+  }
+
   // 边界另一侧：正好装得下
   std::string full = "{\"ok\":true,\"objects\":[";
   for (int i = 0; i < CL_REMOTE_MAX; ++i) {

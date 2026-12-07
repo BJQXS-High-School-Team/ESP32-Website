@@ -49,6 +49,10 @@ static const char* const kWhyNameLong = "对象名太长（云端允许的名字
 static const char* const kWhyHash = "云端清单里的哈希不是 64 位十六进制";
 static const char* const kWhyNoHash = "云端说这个对象有正文，却没给哈希";
 static const char* const kWhyFull = "云端清单超过 400 条，这块板子一次只能处理这么多";
+// 服务器一页装不下时说出来的那句话。它和"格式不对"必须分开：前者是数据太多，
+// 后者是数据坏了，处理办法完全不同（一个是去服务器上清，一个是回头查协议）。
+static const char* const kWhyTruncated =
+    "云端一页装不下（清单被截断），先在服务器上清掉不用的对象再同步";
 static const char* const kWhyQuota = "云端清单里的配额读不懂";
 static const char* const kWhyFailed = "云端回了失败，没给清单";
 static const char* const kWhyNoVersion = "云端说写成了，却没给版本号";
@@ -703,6 +707,7 @@ bool cl_parse_list(const char* json, size_t len, cl_list_t* out, char* why, size
   bool ok_seen = false;
   bool ok_value = false;
   bool list_seen = false;
+  bool truncated = false;
   char fail_text[CL_WHY_MAX];
   fail_text[0] = '\0';
 
@@ -732,6 +737,8 @@ bool cl_parse_list(const char* json, size_t len, cl_list_t* out, char* why, size
       if (!read_string(&c, fail_text, sizeof(fail_text), &got, &ovf)) {
         return refuse_list(out, why, why_cap, kWhyShape);
       }
+    } else if (strcmp(name, "truncated") == 0) {
+      if (!read_bool(&c, &truncated)) return refuse_list(out, why, why_cap, kWhyShape);
     } else if (strcmp(name, "objects") == 0) {
       if (list_seen) return refuse_list(out, why, why_cap, kWhyShape);
       list_seen = true;
@@ -766,7 +773,7 @@ bool cl_parse_list(const char* json, size_t len, cl_list_t* out, char* why, size
         return refuse_list(out, why, why_cap, kWhyQuota);
       }
     } else if (!skip_value(&c)) {
-      // count / server / now / truncated：一律跳过。count 和数组长度不一致是允许的，
+      // count / server / now：一律跳过。count 和数组长度不一致是允许的，
       // 数组才是事实，绝不能拿 count 去分配或者截断。
       return refuse_list(out, why, why_cap, kWhyShape);
     }
@@ -781,6 +788,9 @@ bool cl_parse_list(const char* json, size_t len, cl_list_t* out, char* why, size
     return refuse_list(out, why, why_cap, fail_text[0] != '\0' ? fail_text : kWhyFailed);
   }
   if (!list_seen) return refuse_list(out, why, why_cap, kWhyNoList);
+  // 截断的清单等于"云端少了那些对象"——板子会把自己那几份推上去、把别人的删掉。
+  // 宁可整轮不做，也不能拿着半张清单去做决定。
+  if (truncated) return refuse_list(out, why, why_cap, kWhyTruncated);
   return true;
 }
 

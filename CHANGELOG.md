@@ -3,6 +3,24 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.8e（清单被截断时，两边都说实话）
+
+`cloud/service.py` 的 `GET /api/v1/sync` 一页最多 400 条（`LIST_LIMIT`），装不下时**原来悄悄截断**
+——板子会以为缺的那些对象在云端不存在，于是把自己那几份推上去、把别的设备的删掉。这是这份
+协议里最坏的一种失败：不是报错，是看起来成功。
+
+- 服务器：多查一行判断后面还有没有（比 `COUNT(*)` 便宜），回 `"truncated":true` 与 `"limit":400`。
+- 板子：`cl_parse_list()` 见到 `truncated:true` 就整轮不做，理由写成「云端一页装不下（清单被截断），
+  先在服务器上清掉不用的对象再同步」。这句和"格式不对"必须分开——一个是数据太多，一个是数据坏了。
+- 测试：`cloud/tests/test_service.py` 加 `test_listing_says_when_it_is_truncated`（403 个对象 → 一页
+  400 条 + `truncated:true`；正好 400 条 → 不误报），`tests/host/cloudlink_core_test.cpp` 加两条
+  （`truncated:true` 被拒且理由里带"截断"、`truncated:false` 正常解析）→ `PASS cloudlink_core (257 checks)`。
+- 新工具 `tools/cloud_deploy.py`：把 `cloud/` 打包、scp、跑 `install.sh`、回来打一次健康检查（幂等，
+  密码从参数或 `CLOUD_DEPLOY_PASS` 读，不落仓库）。这一轮就是用它在服务器上换掉 `service.py` 的。
+
+**实测**：本地 `Ran 26 tests … OK`；公网 `tools/cloud_smoke.py` 24 项全 PASS；板上这部分固件已编译
+（`esp32-s3-n16r8` RAM 52.2%），**但还没烧**——12 小时长跑（7.4）正在进行，刷机会把 `uptime` 归零。
+
 ## 未发布 — V2.0 Phase 6.8c（同步不必人手点：定时器、三道闸、一个数字框）
 
 前面几轮把同步做成了「能推、能拉、能问、能解」，但每一步都要人去点一下。

@@ -78,7 +78,8 @@ bool cl_key_ok(const char* key, size_t len);
 //
 // 拒绝的情形：不是 JSON 对象、ok:false、没有 objects、objects 是空数组、条目读了一半、
 // 条目里有不认识的字段、名字过不了 cl_key_ok（含比 CL_KEY_MAX 长）、超过
-// CL_REMOTE_MAX 条、哈希不是 64 位十六进制、有正文却没给哈希、配图形状不对。
+// CL_REMOTE_MAX 条、哈希不是 64 位十六进制、有正文却没给哈希、配图形状不对、
+// 服务器说 truncated:true（一页装不下的清单不能拿来决定谁该动）。
 // 注意：cl_parse_list 只回 bool，"清单太长"和"格式不对"的区别看 why 的说法
 // （cl_status_text 为这两种情况分别写好了句子）。
 //
