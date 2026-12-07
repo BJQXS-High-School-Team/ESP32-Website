@@ -75,3 +75,4 @@ tools/cfg.html
 # long-run samples are measurements, not sources
 tools/stability.csv
 tools/regress.log
+tools/stability_run*.csv
