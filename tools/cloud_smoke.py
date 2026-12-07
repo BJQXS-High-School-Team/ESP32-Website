@@ -2,6 +2,13 @@
 
 Run from the Windows box: this is the same path the board takes
 (https -> EdgeOne -> origin :80 -> nginx -> 127.0.0.1:8094).
+
+Both secrets come from the command line, because neither belongs in the repo:
+
+    python tools/cloud_smoke.py <account-password> <device-token>
+
+Without them the run gets as far as "login 200" and then fails at "device token
+works" - that is the script being honest, not the server being down.
 """
 import http.client
 import json
