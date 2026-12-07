@@ -408,3 +408,42 @@ FN_READY → 写 function 1 的块大小 512 并读回。**不**直接调 `essl_
 把 `C5LINK_AUTOSTART` 设回 0 之后同一条导出 **19.4 s、89 项、`X-Backup-Left-Out: 0`**，
 `tools/regress.py` 87 项全绿。也就是说：**链路本身是通的，卡的是 netif 接上之后的相互作用**，
 在查清之前 `C5LINK_AUTOSTART` 保持 0，链路用 `/api/c5/probe` 手动拉起。
+
+## 11. 链路起来之后，备份导出跑不完（2026-12-08）
+
+链路 ready 之后把 `C5LINK_AUTOSTART` 打开，`GET /api/backup/export` 从 18.4 s 变成**跑不完**，而板子本身还活着。这一节把测到的东西写清楚，因为结论不是"哪一行写错了"，而是"两条总线在抢同一段时间"。
+
+### 11.1 实测（同一块板、同一份固件，只切一个宏）
+
+| 条件 | `/api/backup/export` | 之后 |
+| --- | --- | --- |
+| `C5LINK_AUTOSTART 0` | 18.4–18.9 s，10,747 B，头是 `iflytek-backup/1` | 一切正常，`c5link idle` |
+| `C5LINK_AUTOSTART 1`（链路 ready） | 30 s / 45 s / 120 s / 200 s **全部超时**，一个字节都没回来 | 板子仍能服务 `/login`（6,078 B）与 `/favicon.ico`，但会话已经没了 |
+
+"会话没了"是复位造成的：同一个探测脚本里 `uptime` 从 50 掉到 35，说明板子在导出过程中重启过一次，RAM 里的会话随重启消失，于是后续请求全是 401 —— 一开始我把它读成"http 任务被卡死"，是错的。
+
+### 11.2 复现出看门狗 abort（4 秒内）
+
+用裸 socket 发 `GET /api/backup/export`，4 s 后关掉连接，串口立刻给出：
+
+```
+abort() was called at PC 0x42076a68 on core 0
+Backtrace: ... 0x40382921:abort 0x42076a68:task_wdt_isr 0x4207341b:esp_partition_read
+           0x4209dc46:littlefs_esp_part_read 0x4209f57b:lfs_dir_find 0x420a14d7:lfs_getattr_
+           0x420f7d05:stat 0x42051a6d:(anonymous namespace)::fs_size at src/StorageService.cpp:111
+           0x4202232e:BackupStore::exportBundle at src/BackupStore.cpp:212
+           0x42043b83:PortalRoutes::resolve at src/PortalRoutes.cpp:2025 ...
+rst:0xc (RTC_SW_CPU_RST)
+```
+
+`addr2line` 的读法：`task_wdt_isr` 是**任务看门狗**（IDLE0 长时间拿不到时间片就 abort），而它抓到的时候 http 任务正卡在 LittleFS 的一次 `stat` 里 —— 也就是**一次 flash 读等了超过看门狗时限**。SDMMC 的传输入里是关缓存跑的，链路 ready 之后 `C5Link::poll()` 每 20 ms 进一次 SDIO，每个失败的 `essl_send_packet` 还会在 `kSendWaitMs` 里原地等；flash 读要等一个"缓存重新打开"的窗口，窗口不给够，时间就都花在等上。
+
+### 11.3 做过的两处改动
+
+1. `src/C5Link.cpp` 的 `kSendWaitMs` 100 → **5**。理由写在常量旁边：C5 的 rx 令牌耗尽时 `essl_send_packet` 会原地等到超时，而这段时间是关缓存跑的；丢一帧让 TCP 重传比整机重启便宜。改完同一条"导出 120 s"的测试不再复位（`uptime` 持续增长）。
+2. 试过把 `C5LINK_POLL_MS` 20 → 200（更少的 SDIO 抢占），**没有用**：导出仍然跑不完。已回退成 20 ms —— 这条不是参数问题。
+
+### 11.4 还没解决的（明确记成 ❌）
+
+- **导出与 SDIO 抢 flash 窗口**：链路 ready 时备份导出跑不完。下一步要量的不是"多久"，而是"每次 LittleFS 读等窗口等了多久"，然后才谈方案（把 `C5Link::poll()` 挪到低优先级并主动让出、把 SDIO 传输改成中断驱动、或者导出期间临时把链路停掉——最后这条已经在 `/api/c5/probe?mode=float` 里验证过可行）。
+- 4-bit 写方向仍然不通（见 §10），这一轮没有新增证据。

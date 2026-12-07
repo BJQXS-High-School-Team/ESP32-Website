@@ -3,6 +3,12 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.4d（SDIO：导出跑不完的真身是看门狗 abort）
+
+- **不是「http 任务死了」，是板子重启了。** `C5LINK_AUTOSTART 1` 时 `/api/backup/export` 在 30/45/120/200 s 全部超时，而 `/login` 仍能回 6,078 B。用裸 socket 发请求、4 s 后关连接，串口给出一条完整的 abort：`task_wdt_isr` → `esp_partition_read` → `littlefs_esp_part_read` → `lfs_dir_find` → `fs_size (src/StorageService.cpp:111)` → `BackupStore::exportBundle (src/BackupStore.cpp:212)`；同一次探测里 `uptime` 50 → 35，坐实了这次重启。
+- **改了什么。** `src/C5Link.cpp` 的 `kSendWaitMs` 100 → 5：C5 的 rx 令牌耗尽时 `essl_send_packet()` 会关着缓存原地等到超时，一次 100 ms 就足以让 IDLE0 连续拿不到时间片；丢一帧让 TCP 重传，比整机重启便宜。改完同一条导出测试不再复位（`uptime` 持续增长）。
+- **试过但没用。** `C5LINK_POLL_MS` 20 → 200 把 SDIO 抢占降到十分之一，导出仍然跑不完，已回退。留下的 ❌：链路 ready 时备份导出与 flash 读抢窗口，下一步要先量「每次 LittleFS 读等窗口等了多久」，再决定是给 `C5Link::poll()` 降优先级并主动让出、把 SDIO 改中断驱动，还是导出期间临时 `mode=float` 停链路。
+
 ## 未发布 — V2.0 Phase 1.4c（SDIO 数据面：链路真的通了，代价是 1-bit）
 
 两条板子之间的 sdio 从 2026-12-06 起一直"能枚举、读得到、写不进去"。这一轮把它拆完了：

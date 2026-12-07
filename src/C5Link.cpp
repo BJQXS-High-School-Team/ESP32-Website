@@ -136,7 +136,11 @@ constexpr bool kAutoProbe = false;
 
 // essl_send_packet() splits anything larger than the slave's receive buffer
 // into several packets itself, so sends just need a bounded wait.
-constexpr uint32_t kSendWaitMs = 100;
+// 一次发送最多等这么久。C5 的 rx 令牌耗尽时 essl_send_packet 会一直等到超时，
+// 而这段时间 SDMMC 传输入里是关缓存跑的：2026-12-08 实测 100 ms 的等待让 IDLE0
+// 连续拿不到时间片，任务看门狗在 http 任务里 abort 整块板子（export 一跑到
+// 第 4 秒就重启）。丢一帧让 TCP 重传，比整机重启便宜得多。
+constexpr uint32_t kSendWaitMs = 5;
 constexpr uint32_t kRecvWaitMs = 0;  // polled: never block the link task
 
 // CCCR 里 function 1 的那一位（FN_ENABLE / FN_READY 都用 bit1）。
