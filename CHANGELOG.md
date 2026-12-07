@@ -3,6 +3,33 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.5a（C5 的 WiFi 面：先能问，才谈验证）
+
+Phase 1.5 要证明的是"S3 的 2.4 GHz 与 C5 的 5 GHz 各自独立干活"。在那之前，板子得先能回答
+"C5 现在连到哪、附近有哪些 5 GHz"——这四条路由就是为此存在的。
+
+- 新路由（都要求登录）：`GET /api/c5/wifi`（`sta`/`ip`/`remote`/`scan` 四个快照，每块都带
+  `seen`，因为"没连上"和"还没问过"在界面上不是一回事）、`GET|POST /api/c5/scan`（最多 16 个
+  AP，`band` 是 `"5"`/`"2.4"`）、`POST /api/c5/connect`（`{"ssid","pass"}`）、
+  `POST /api/c5/disconnect`。后两条进 `adminOnlyPath()`：改上行等于改网络层。
+- **按需补问**：C5 不会主动报 IP（连上之后也不自动推 STA 状态），原来直接读永远是
+  `seen:false`。现在 `GET /api/c5/wifi` 看到哪块快照缺就顺手 `requestState()` /
+  `requestIpInfo()` / `requestStats()` 一次，下一次读就有答案，而这一拍仍然如实说 `seen:false`。
+- **修一个会永久假死的路径**（`src/C5Link.cpp` 的 `poll()`）：读包时把 `ESP_ERR_TIMEOUT` 当成
+  "队列里没东西"，而按 vendor 源码只有 `ESP_ERR_NOT_FOUND` 是这个意思
+  （`vendor/essl/essl_sdio.c:332`），`ESP_ERR_TIMEOUT` 是读长度那条 CMD53 回了 `0x107`
+  （`:328-331`），是**总线故障**。于是 C5 自己重启之后，S3 会对着一条死总线每 20 ms 读一次、
+  `started_` 永远为真、`state` 永远 `dead`——2026-12-08 实测卡了 80 多秒都没自愈。现在只有
+  `NOT_FOUND` 走"没东西"，其余错误计入 `recv_fails_`，到 32 次就把链路放下让自动探测重来。
+- 实测（真板，`tools/c5_wifi_check.py` **11 项全过**）：`ready`、`20000 kHz x1`；扫描回
+  **16 个 AP，5 个是 5 GHz**（`CU_kA5u_5G −45 dBm ch36`、`WavlnWang −71 dBm ch44`、
+  `CMCC-zGF6-5G −76 dBm ch36`）；`connect` 用错密码时 `sta.phase` 从 `0` 跳到 `1` 并回显 SSID，
+  `disconnect` 回 `0`，全程 `resets=0`、`drop=0`、`crc=0`。
+- **还没做**（不写进验收栏）：拿真凭据连上 5 GHz 并读到它给的 IP；三路并发 1 小时；1.4 那半
+  "流量真的从 C5 出去"仍然没有数字。
+- RAM/Flash：`esp32-s3-n16r8` RAM 52.4% / Flash 56.8%（`2382304 B @0x00020000`）。
+- 回归：`tools/regress.py` **87 项全过**。
+
 ## 未发布 — V2.0 Phase 6.8e（清单被截断时，两边都说实话）
 
 `cloud/service.py` 的 `GET /api/v1/sync` 一页最多 400 条（`LIST_LIMIT`），装不下时**原来悄悄截断**

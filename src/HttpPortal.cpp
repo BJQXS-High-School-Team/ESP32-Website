@@ -285,7 +285,10 @@ bool adminOnlyPath(const String& path) {
          // A backup contains every account's pages, sessions and knowledge, and
          // restoring one replaces them: that is not a user-level act.
          path == "/api/backup" || path.startsWith("/api/backup/") ||
-         path == "/backup" || path.startsWith("/backup/");
+         path == "/backup" || path.startsWith("/backup/") ||
+         // 让 C5 连别的 AP 等于换掉整块板子的上行：这是网络层的决定，和 /api/wifi
+         // 同一类。读状态与扫描留在登录门内（谁都想看信号好不好），改连接只有管理员。
+         path == "/api/c5/connect" || path == "/api/c5/disconnect";
 }
 
 

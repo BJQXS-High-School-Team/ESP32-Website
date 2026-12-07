@@ -2480,10 +2480,206 @@ if (path == "/api/c5/probe") {
   out.body = String(F("{\"ok\":true,\"result\":")) +
              C5Link::instance().probe(mode, hold, wait, from, count, pinList,
                                       d0Pin > 0 ? d0Pin : 10) + "}";
-  out.contentType = "application/json; charset=utf-8";
-  out.maxAge = 0;
-  return;
 }
+
+  // ---------------------- C5 的 WiFi（1.5 / 1.6 的验收入口） ----------------------
+  //
+  // 板子上有两个射频：S3 自己的 2.4 GHz 与 C5 的 5 GHz。上行到底走谁、C5 连到了哪个
+  // AP，光看 /api/status 答不出来——那里只有 SDIO 链路的计数，没有 C5 的 STA 状态。
+  // 这四条路由把 C5 那一半翻出来。
+  //
+  // 扫描是异步的：POST 只把命令发出去，结果靠 C5 的事件一条条回来（快照在
+  // C5Link::scanEntries()），所以客户端要"发一次、过一秒读一次"。
+  if (path == "/api/c5/wifi" || path == "/api/c5/scan" || path == "/api/c5/connect" ||
+      path == "/api/c5/disconnect") {
+    if (UserService::currentUser() < 0) {
+      out.code = 401;
+      out.body = F("{\"ok\":false,\"need_login\":true}");
+      out.maxAge = 0;
+      return;
+    }
+    out.contentType = "application/json; charset=utf-8";
+    out.maxAge = 0;
+    C5Link& link = C5Link::instance();
+    // IPv4 在线上是网络字节序，JSON 里要人看得懂的点分十进制。
+    auto ipText = [](uint32_t v) {
+      char buf[16];
+      snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (unsigned)(v & 0xFF),
+               (unsigned)((v >> 8) & 0xFF), (unsigned)((v >> 16) & 0xFF),
+               (unsigned)((v >> 24) & 0xFF));
+      return String(buf);
+    };
+
+    if (path == "/api/c5/scan" && !post) {
+      proto_scan_entry_t list[C5Link::kScanMax];
+      const int n = link.scanEntries(list, C5Link::kScanMax);
+      String json = F("{\"ok\":true,\"count\":");
+      json += String(n);
+      json += F(",\"at_ms\":");
+      json += String(link.scanAtMs());
+      json += F(",\"items\":[");
+      for (int i = 0; i < n; ++i) {
+        const proto_scan_entry_t& e = list[i];
+        if (i > 0) json += ',';
+        String ssid;
+        const size_t slen = e.ssid_len < sizeof(e.ssid) ? e.ssid_len : sizeof(e.ssid);
+        for (size_t k = 0; k < slen; ++k) ssid += static_cast<char>(e.ssid[k]);
+        json += F("{\"ssid\":\"");
+        json += jsonString(ssid);
+        json += F("\",\"rssi\":");
+        json += String(static_cast<int>(e.rssi));
+        json += F(",\"channel\":");
+        json += String(static_cast<int>(e.channel));
+        json += F(",\"band\":\"");
+        json += e.band == 1 ? "5" : "2.4";
+        json += F("\",\"auth\":");
+        json += String(static_cast<int>(e.authmode));
+        json += '}';
+      }
+      json += F("]}");
+      out.body = json;
+      return;
+    }
+
+    if (path == "/api/c5/scan") {
+      if (!link.ready()) {
+        out.code = 409;
+        out.body = F("{\"ok\":false,\"message\":\"上行链路还没到 READY：先看 /api/status 的 c5link\"}");
+        return;
+      }
+      const bool sent = link.scan();
+      out.code = sent ? 200 : 502;
+      out.body = sent ? String(F("{\"ok\":true,\"sent\":true}"))
+                      : String(F("{\"ok\":false,\"message\":\"扫描命令没发出去\"}"));
+      return;
+    }
+
+    if (path == "/api/c5/connect") {
+      if (!post) {
+        out.code = 405;
+        out.reason = "Method Not Allowed";
+        out.body = F("{\"ok\":false,\"message\":\"只接受 POST：{\\\"ssid\\\":\\\"…\\\",\\\"pass\\\":\\\"…\\\"}\"}");
+        return;
+      }
+      const String ssid = pickValue(body, "ssid", "name");
+      const String pass = pickValue(body, "pass", "password");
+      if (ssid.length() == 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 ssid\"}");
+        return;
+      }
+      if (!link.ready()) {
+        out.code = 409;
+        out.body = F("{\"ok\":false,\"message\":\"上行链路还没到 READY：先看 /api/status 的 c5link\"}");
+        return;
+      }
+      const bool sent = link.connect(ssid.c_str(), ssid.length(), pass.c_str(), pass.length());
+      if (!sent) {
+        out.code = 502;
+        out.body = F("{\"ok\":false,\"message\":\"连接命令没发出去\"}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"sent\":true,\"ssid\":\"")) + jsonString(ssid) + '"' + '}';
+      return;
+    }
+
+    if (path == "/api/c5/disconnect") {
+      if (!post) {
+        out.code = 405;
+        out.reason = "Method Not Allowed";
+        out.body = F("{\"ok\":false,\"message\":\"只接受 POST\"}");
+        return;
+      }
+      const bool sent = link.disconnect();
+      out.code = sent ? 200 : 502;
+      out.body = sent ? String(F("{\"ok\":true,\"sent\":true}"))
+                      : String(F("{\"ok\":false,\"message\":\"断开命令没发出去\"}"));
+      return;
+    }
+
+    // GET /api/c5/wifi：C5 眼里的世界。四个快照都是"到了就存"，没有一个"看到过
+    // 没有"的区分时，界面分不清"没连"和"还没问过"——所以每块都带 seen。
+    proto_sta_state_t sta{};
+    proto_ipinfo_t ip{};
+    proto_link_stats_t remote{};
+    const bool sta_seen = link.staState(&sta);
+    const bool ip_seen = link.ipInfo(&ip);
+    const bool stats_seen = link.remoteStats(&remote);
+    // 这三块都是"C5 主动推、到了就存"，而 C5 并不会主动报 IP（连上之后也不自动
+    // 推 STA 状态）。没人问过就直接读，界面永远看到 seen:false——分不清"没连上"
+    // 和"还没问过"。所以缺什么就在这次请求里补问一次：发命令不阻塞，下一次读
+    // 就有答案，而这一拍仍然如实回答 seen:false。
+    if (link.ready() && !(ip_seen && sta_seen && stats_seen)) {
+      if (!sta_seen) link.requestState();
+      if (!ip_seen) link.requestIpInfo();
+      if (!stats_seen) link.requestStats();
+    }
+    String json = F("{\"ok\":true,\"ready\":");
+    json += link.ready() ? "true" : "false";
+    json += F(",\"state\":\"");
+    json += link.stateName();
+    json += F("\",\"khz\":");
+    json += String(link.sdioKhz());
+    json += F(",\"width\":");
+    json += String(link.sdioWidth());
+
+    json += F(",\"sta\":{\"seen\":");
+    json += sta_seen ? "true" : "false";
+    if (sta_seen) {
+      json += F(",\"phase\":");
+      json += String(static_cast<int>(sta.state));
+      json += F(",\"connected\":");
+      json += sta.state == PROTO_STA_PHASE_CONNECTED ? "true" : "false";
+      json += F(",\"rssi\":");
+      json += String(static_cast<int>(sta.rssi));
+      json += F(",\"channel\":");
+      json += String(static_cast<int>(sta.channel));
+      json += F(",\"band\":\"");
+      json += sta.band == 1 ? "5" : "2.4";
+      json += F("\",\"ssid\":\"");
+      String ssid;
+      const size_t slen = sta.ssid_len < sizeof(sta.ssid) ? sta.ssid_len : sizeof(sta.ssid);
+      for (size_t k = 0; k < slen; ++k) ssid += static_cast<char>(sta.ssid[k]);
+      json += jsonString(ssid);
+      json += '"';
+    }
+    json += '}';
+
+    json += F(",\"ip\":{\"seen\":");
+    json += ip_seen ? "true" : "false";
+    if (ip_seen) {
+      json += F(",\"ip\":\"");
+      json += ipText(ip.ip);
+      json += F("\",\"netmask\":\"");
+      json += ipText(ip.netmask);
+      json += F("\",\"gateway\":\"");
+      json += ipText(ip.gateway);
+      json += F("\",\"dns\":\"");
+      json += ipText(ip.dns_primary);
+      json += '"';
+    }
+    json += '}';
+
+    json += F(",\"remote\":{\"seen\":");
+    json += stats_seen ? "true" : "false";
+    if (stats_seen) {
+      json += F(",\"tx_frames\":");
+      json += String(static_cast<unsigned>(remote.tx_frames));
+      json += F(",\"rx_frames\":");
+      json += String(static_cast<unsigned>(remote.rx_frames));
+      json += F(",\"link_errors\":");
+      json += String(static_cast<unsigned>(remote.link_errors));
+    }
+    json += '}';
+
+    json += F(",\"scan\":{\"count\":");
+    json += String(link.scanCount());
+    json += F(",\"at_ms\":");
+    json += String(link.scanAtMs());
+    json += F("}}");
+    out.body = json;
+    return;
+  }
 
   // ---------------------- 应用管理（6.4） ----------------------
   //

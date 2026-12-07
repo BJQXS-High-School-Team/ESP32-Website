@@ -1291,7 +1291,13 @@ void C5Link::poll() {
         size_t got = 0;
         const esp_err_t err = essl_get_packet(static_cast<essl_handle_t>(essl_), buf, sizeof(buf),
                                               &got, kRecvWaitMs);
-        if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_TIMEOUT) break;  // nothing queued
+        // Only NOT_FOUND means "nothing queued": essl_sdio_get_packet() returns it
+        // when the declared length is smaller than the buffer (vendor/essl/essl_sdio.c:332).
+        // ESP_ERR_TIMEOUT is a *bus* failure -- the CMD53 that reads the length came
+        // back 0x107 (vendor/essl/essl_sdio.c:328-331) -- and treating it as "empty"
+        // is how a card that vanished (C5 rebooted on its own) left this task
+        // polling a dead bus forever with started_ still true and state "dead".
+        if (err == ESP_ERR_NOT_FOUND) break;  // nothing queued
         if (err != ESP_OK) {
             // A broken bus: let the core count it and decide about the reset.
             c5link_on_packet(&core_, nullptr, 0, now);
@@ -1394,6 +1400,21 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
         case C5LINK_EV_RESET_NOTICE:
             logLine("C5 rebooted, renegotiating");
             break;
+        case C5LINK_EV_SCAN_ENTRY:
+            // 扫描结果一条一个事件。这里不做去重：同一 AP 在两个信道上报两次是
+            // 真实情况，界面要能看见。满了就丢新的，但记一条日志，免得"扫到 3 个"
+            // 和"扫到 30 个"看起来一样。
+            if (ev->payload_len >= sizeof(proto_scan_entry_t)) {
+                if (scan_count_ < kScanMax) {
+                    memcpy(&scan_[scan_count_], ev->payload, sizeof(proto_scan_entry_t));
+                    ++scan_count_;
+                } else if (scan_count_ == kScanMax) {
+                    logLine("scan: more than %d APs, the list stops here", kScanMax);
+                    ++scan_count_;  // 只报一次
+                }
+                scan_at_ms_ = nowMs();
+            }
+            break;
         case C5LINK_EV_DATA:
             if (ip_sink_ != nullptr && ev->payload_len > 0) {
                 if (!ip_sink_(ev->payload, ev->payload_len)) {
@@ -1408,7 +1429,19 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
 
 // --- commands --------------------------------------------------------------
 
-bool C5Link::scan() { return started_ && c5link_send_cmd(&core_, PROTO_MSG_CMD_SCAN, nowMs()); }
+bool C5Link::scan() {
+    // 新一次扫描从空清单开始：留着上一次的结果，界面会把它当这次的答案。
+    clearScan();
+    scan_at_ms_ = 0;
+    return started_ && c5link_send_cmd(&core_, PROTO_MSG_CMD_SCAN, nowMs());
+}
+
+int C5Link::scanEntries(proto_scan_entry_t* out, int max) const {
+    if (out == nullptr || max <= 0) return 0;
+    const int n = scan_count_ < max ? scan_count_ : max;
+    for (int i = 0; i < n; ++i) out[i] = scan_[i];
+    return n;
+}
 
 bool C5Link::connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len) {
     return started_ && c5link_send_connect(&core_, ssid, ssid_len, pass, pass_len, nowMs());

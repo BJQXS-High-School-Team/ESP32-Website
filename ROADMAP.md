@@ -45,7 +45,7 @@
 | 1.2 | C5 独立工程可编译 | **编译通过**：`cmake -S firmware/c5 -B firmware/c5/build -G Ninja -DIDF_TARGET=esp32c5` + `cmake --build` → `esp32c5_coproc.bin` 910,864 B（app 分区 41% 空闲）、bootloader 0x5670 B；`proto_codec.h` 的尺寸断言（ack 4 / state 44 / scan 42 / connect 104 / ipinfo 20 / stats 32）全部通过。**待办**：烧录验证，并把当前按 2 MB 假定的 `--flash_size` 并进 S3 的 16 MB 分区方案 | 0.5 |
 | 1.3 | SDIO 链路层 | **代码落地**（commit `2464bb3`）。S3 侧 `protocol/c5link_core.c` 状态机 + `src/C5Link.cpp` SDMMC host。PC 侧 12 个用例（握手/版本不匹配/探测超时/退避/坏帧/判定门控/重启重协商）全 PASS。n16r8 flash **1,819,781 B (57.8%)** / RAM **133,856 B (40.8%)**，napt **1,741,025 B (55.3%)** / **123,052 B (37.6%)**。| 1.2 |
 | 1.4 | 数据面（IP over SDIO） | **通信已在实物上打通（2026-12-08），转发还差一次真实流量验证。** 链路 20 MHz 1-bit：`state=ready`、`tx/rx` 持续增长、`drop=0`、`crc=0`（`docs/SDIO-DATAPATH-DEBUG.md` 第 10–12 节）。 `protocol/proto_data.{h,c}`（分片/重组，15 个 PC 用例）+ `C5Netif`（lwIP netif）。C5 侧 `esp_wifi_internal_reg_rxcb` 接收 + `PROTO_MSG_DATA` 双向转发。验收仍未达成：从 S3 `ping` 通 C5、`iperf`/对拉并记录吞吐与延迟（**实测**），以及 "HELLO 交换 + 双向 1 Hz 心跳 30 min 无丢帧"。n16r8 flash **1,843,121 B (58.6%)** / RAM **147,768 B (45.1%)**，napt **1,762,597 B (56.0%)** / **136,964 B (41.8%)**。**2026-12-06 再测（时钟阶梯 + 总线探针）**：把 40 MHz 一次尝试改成阶梯 400 kHz → 1M → 4M → 10M → 20M → 40M，第一级跑 1-bit 并打开主机内部上拉（杜邦线没有外部电阻，CMD/DAT 必须有人拉住），返回码改用 `esp_err_to_name()` 打印（裸 `3` 是误打，`0x107` 才是 TIMEOUT）。新增 `GET /api/c5/probe?mode=high|low|float|pulse`：用上下拉读数判总线 + 单级 1-bit init，结论文字直接说清“哪几根能确定通”。**结论**：`down=000001`（C5 运行）说 D3 这根通、C5 在跑——SD 模式下从机会把 D3 拉高来声明自己用 SD 而不是 SPI；CMD/D0–D2 读低**不能**说明没接（这几根的上拉在主机侧），CLK 是纯输入探不到。但 400 kHz/1-bit 仍然 `ESP_ERR_TIMEOUT`，所以问题在 CMD/CLK/D0 三根线的接法或时序，不在速度。**自动探测已默认关闭**（`kAutoProbe = false`）：实测每一轮阶梯都会让 core 0 的 IDLE0 饿死 5 s 触发 task watchdog 重启（串口 `task_wdt ... IDLE0 (CPU 0) ... CPU 0: net`），一块自检都不能自检的板子不该自己重启；要看链路就显式调 `/api/c5/probe`。S3 侧引脚 14/15/2/4/12/13 ↔ C5 侧 9/10/8/7/14/13，只有 D3 同号，逐根核对时按这张表。**（2026-12-07/08 修正：上面这段的结论有一半是错的。** 引脚按 `GOAL.md` §3 改成 S3 = CLK 11 / CMD 12 / D0 10 / D1 9 / D2 13 / D3 14；真正的病根是**从机固件三处缺陷**（心跳被 `link_host_ready()` 锁死、TX 槽不 4 字节对齐、每次 HELLO 都回 `RESET_NOTICE`）加**主机从未使能 function 1**，不是接线。改正后 1-bit 一次就通，20 MHz 也站得住；4-bit 仍是余量问题，见 `docs/SDIO-DATAPATH-DEBUG.md` 第 10–12 节。**）** | 1.3 |
-| 1.5 | 双独立射频验证 | 同时：S3 AP 服务本机网页 + S3 STA 连 2.4 GHz + C5 STA 连 5 GHz，三条路径互不干扰；记录 RSSI/信道/丢包 | 1.4 |
+| 1.5 | 双独立射频验证 | **入口已通、验收未过（2026-12-08）。** 已做：`GET /api/c5/wifi`（`sta`/`ip`/`remote`/`scan` 四个快照，缺哪个当次请求补问一次）、`GET|POST /api/c5/scan`（最多 16 个 AP，带 `band` 字段）、`POST /api/c5/connect|disconnect`（管理员）。实测：扫描回 16 个 AP、**5 个是 5 GHz**（`CU_kA5u_5G −45 dBm ch36`、`WavlnWang −71 dBm ch44`、`CMCC-zGF6-5G −76 dBm ch36`）；用**错密码**连 `CU_kA5u_5G` 能看到 `sta.phase 0 → 1`、SSID 回显、随后 `disconnect` 回 0，链路全程 `ready`、`resets=0`。**未做**：拿真凭据连上 5 GHz 并读到 IP、三路并发 1 小时、RSSI/信道/丢包记录 | 1.4 |
 | 1.6 | 网络抽象 `UpstreamRouter` | 按域名/端口选择出口；C5 掉线自动回落 S3 STA 并在 60 s 内恢复 | 1.5 |
 | 1.7 | C5 复位与自愈 | GPIO42 硬件复位后链路在 5 s 内回到 READY；连续 20 次复位无卡死 | 1.3 |
 | 1.8 | 性能基准 | SDIO 4-bit 多个时钟档位下的吞吐/延迟表（真实数字） | 1.4 |
@@ -58,14 +58,16 @@
 
 1.4 的数据面同样是代码：`protocol/proto_data.{h,c}` 分片/重组（15 个用例，含 14→1518 全扫逐字节比对），`src/C5Netif.cpp` 挂 lwIP netif，C5 侧 `esp_wifi_internal_reg_rxcb` 接收 + `PROTO_MSG_DATA` 双向转发。`tests\host\run_tests.bat` 五套全绿。
 
-**没有**做、也不能写进任何"已验证"栏的，全部需要实物：
+**这一段原先写的是"没有做、全部需要实物"，2026-12-08 已经作废**——实物接上了，链路真的起来了。现在的边界是这样：
 
-- 与一颗**真正运行**的 C5 完成 HELLO 交换——至今没有任何硬件被接上这块 S3。上面 17 个用例证明的是状态机与分片器对"假 C5"的行为，不是 SDIO 电气层的行为。
-- 1.4 的验收（S3 `ping` 通 C5、`iperf` 吞吐与延迟）一次都没跑过；`essl_sdio_init_dev()` 在真实总线上能否成功未知。
-- 1.5 的三射频 1 小时长跑；1.6 的 C5 掉线回落；1.7 的 GPIO42 连续 20 次复位；1.8 的时钟档位扫描。这四项都依赖 1.4 实物验证先通过。
-- 因此 1.5–1.8 一个都没开始，阶段退出条件也未评估。
+- 与一颗真正运行的 C5 完成 HELLO 交换 **✅ 已完成**（20 MHz 1-bit 上 `state=ready` 并稳定保持，`tx/rx` 持续增长、`drop=0`、`crc=0`）。这条曾经是整块 Phase 1 的拦路石，现在不是了。
+- 1.4 的验收里，"S3 能通过 C5 上网"这一半 **还没跑过**：哪条目的流量真的从 C5 出去了、吞吐多少，都没有数字。`iperf` 没跑，也没有真实大流量（导出/同步走的是 `LinkQuiet` 静默那条路，不算转发通路的证据）。
+- 1.5 的**入口**已经有了（见 1.5 行）：C5 侧 WiFi 的四条路由能读状态、能扫描、能把 connect/disconnect 送到 C5；扫描实测回 16 个 AP、其中 5 个是 5 GHz（`CU_kA5u_5G -45dBm ch36` 等），connect 用错密码也能看到 `phase 0 → 1` 与 SSID 回显。**缺的是最后一段**：拿真凭据连上一个 5 GHz AP、读到它给的 IP、再证明三路并发。
+- 1.6 的 C5 掉线回落、1.7 的 GPIO42 连续 20 次复位、1.8 的 4-bit 时钟档位吞吐表，仍然一个都没测。
 
-唯一可以当作"实测"读的数字是两套 env 的 flash/RAM 占用，以及主机侧测试的通过套数；其余一律是代码审阅结论。
+**1.8 的前置结论（2026-12-08 实测，写下来免得重复踩）**：4-bit 不是"写方向坏了"，是**余量不够**——同一档 20 MHz 4-bit 两次 `mode=climb4` 的结论会翻面：`rd44`（读令牌计数）与 `wr ring`（写环形区）时好时坏，而枚举、读 `0x60`、写窗口顶部一直稳。所以开机阶梯停在 `kSdioLadder[] = {{20000,1},{20000,1},{10000,1},…}`；PCB 换真实上拉后第一件事是跑同一条 `climb4`。
+
+唯一可以当作"实测"读的数字是：两套 env 的 flash/RAM 占用、主机侧测试的通过套数、以及 Phase 1 那几条真板读数（`20000 kHz 1-bit`、`drop=0`、16 个 AP / 5 个 5 GHz、`phase` 转换）。其余仍是代码审阅结论。
 
 ---
 

@@ -129,6 +129,15 @@ class C5Link {
   bool staState(proto_sta_state_t* out) const;
   bool ipInfo(proto_ipinfo_t* out) const;
   bool remoteStats(proto_link_stats_t* out) const;
+
+  // 最近一次扫描的结果。扫描是"发出去就不管"的命令，结果一条一条异步回来
+  // （C5LINK_EV_SCAN_ENTRY），所以这里留一份快照，让 HTTP 侧能一次读完。
+  // 16 条封顶：一块板子上跑的人看的是"附近有没有 5 GHz"，不是做频谱分析。
+  static const int kScanMax = 16;
+  void clearScan() { scan_count_ = 0; }
+  int scanEntries(proto_scan_entry_t* out, int max) const;
+  uint32_t scanAtMs() const { return scan_at_ms_; }
+  int scanCount() const { return scan_count_; }
   void localStats(proto_link_stats_t* out) const { c5link_counters(&core_, out); }
   uint8_t peerVersion() const { return core_.peer_version; }
   bool versionOk() const { return core_.version_ok; }
@@ -204,6 +213,9 @@ class C5Link {
   proto_sta_state_t sta_state_{};
   proto_ipinfo_t ipinfo_{};
   proto_link_stats_t remote_stats_{};
+  proto_scan_entry_t scan_[kScanMax] = {};
+  int scan_count_ = 0;
+  uint32_t scan_at_ms_ = 0;
 
   void logLine(const char* fmt, ...);
   // climb=true 时不接受第一级成功：每过一级就拆掉重来，爬到第一级失败为止，
