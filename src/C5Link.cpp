@@ -164,10 +164,13 @@ constexpr uint32_t kBootWaitMs = 2200;
 // just poking a bus that is not connected.
 constexpr uint8_t kLadderTries = 3;
 
-// Off by default, and that is a measured decision rather than caution: on this bench
-// every rung times out, and a timed-out rung starves IDLE0 long enough for the task
-// watchdog to reboot the board. /api/c5/probe still runs the whole ladder on demand.
-constexpr bool kAutoProbe = false;
+// 2026-12-08：这里原来硬写 `false`，注释说"每一级都超时，超时会饿死 IDLE0 让看门狗
+// 重启板子"。那句话在旧板上是真的，但病根后来分别是发送等待 100 ms（已改 5 ms）和
+// 备份/同步抢 flash（已用 LinkQuiet 让开），而它同时让 `C5LINK_AUTOSTART 1` 变成一句
+// 空话：链路只在开机那一次 `begin()` 里建起来，之后再掉（C5 自己重启、探针拆过总线）
+// 就永远回不来——Phase 1.7 第一次跑就卡在这里，`state` 停在 idle 直到下一次刷机。
+// 现在让它跟着配置走：配置是唯一的开关，代码不再自作主张。
+constexpr bool kAutoProbe = C5LINK_AUTOSTART != 0;
 
 // essl_send_packet() splits anything larger than the slave's receive buffer
 // into several packets itself, so sends just need a bounded wait.
@@ -251,6 +254,20 @@ void C5Link::begin(CaptureLog* log) {
     last_result_ = tryStart();
     if (last_result_ == kOk) {
         started_ = true;
+        // A link that worked once is not an absent part. retry_ms_ exists for the
+        // bench with no coprocessor fitted, where doubling up to 10 minutes is the
+        // right answer; after a *working* link drops (the C5 rebooted, or a probe
+        // reset it) the next ladder should start in about a second. Without this
+        // reset, a drop inherited whatever backoff the previous failures left
+        // behind and Phase 1.7's "back to READY in 5 s" could never hold.
+        retry_ms_ = 1000;
+        ladder_fails_ = 0;
+        // next_retry_ms_ too: when the ladder gave up it parked this at +25 days
+        // ("until reboot or probe"), and a later successful start (from a probe)
+        // left that value in place — so the first drop after a working link never
+        // re-armed the automatic probe. Phase 1.7 showed it: state went idle and
+        // stayed there.
+        next_retry_ms_ = 0;
         c5link_ops_t ops{};
         ops.send = c5linkBridgeSend;
         ops.reset = c5linkBridgeReset;
@@ -1080,6 +1097,25 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
         return out;
     }
 
+    if (mode == "reset") {
+        // Phase 1.7 的入口：只做一次真正的 GPIO42 复位脉冲，随后立刻放手，让正常的
+        // 自动阶梯把链路重新拉起来。这里刻意不自己建链——1.7 要量的就是"复位之后
+        // 多久回到 READY"，量的是自愈，不是探测脚本的手速。
+        out += F("{\"mode\":\"reset\",\"ok\":true");
+        if (PIN_C5_RESET >= 0) {
+            const uint32_t hold = holdMs == 0 ? kResetHoldMs : holdMs;
+            pinMode(PIN_C5_RESET, OUTPUT);
+            digitalWrite(PIN_C5_RESET, LOW);
+            delay(hold);
+            digitalWrite(PIN_C5_RESET, HIGH);
+            out += F(",\"hold_ms\":");
+            out += String(hold);
+        }
+        out += F(",\"note\":\"复位已发出，链路由自动阶梯重来\"}");
+        probing_ = false;
+        return out;
+    }
+
     if (mode == "trace") {
         const int ms = static_cast<int>(waitMs == 0 ? 8000 : waitMs);
         const int step = 100;
@@ -1254,6 +1290,12 @@ void C5Link::end() {
         sdmmc_host_deinit();
         host_inited_ = false;
     }
+    // Put the state machine back to IDLE as well. Without this the core keeps its
+    // last state, and after a probe tore the bus down `/api/status` still said
+    // `state:"ready", ready:true` with no host controller behind it — which made a
+    // reset test look like it recovered in 200 ms when nothing had been reset at
+    // all (2026-12-08, Phase 1.7's first run).
+    c5link_restart(&core_, nowMs());
 }
 
 // --- pump ------------------------------------------------------------------
@@ -1335,17 +1377,26 @@ int C5Link::rawSend(const uint8_t* frame, size_t len) {
     memcpy(padded, frame, len);
     const size_t whole = (len + 3u) & ~(size_t)3u;
     for (size_t i = len; i < whole; ++i) padded[i] = 0;
-    len = whole;
-    const esp_err_t err =
-        essl_send_packet(static_cast<essl_handle_t>(essl_), padded, len, kSendWaitMs);
+    // 控制帧（一切非 DATA 的）重试三次：它们很小、也不赶时间，而 C5 的 rx 令牌刚被
+    // 一批扫描事件用掉时 `essl_send_packet()` 会回 NOT_FOUND 或超时。2026-12-08 实测
+    // 过一次 `/api/c5/disconnect` 右后于一次扫描报 502「断开命令没发出去」——那不是我
+    // 们的状态机坏了，只是排队排满了。数据帧不重试：让它掉，TCP 自己重传更便宜。
+    const bool control = frame[0] != PROTO_MSG_DATA;
+    const int tries = control ? 3 : 1;
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < tries; ++attempt) {
+        err = essl_send_packet(static_cast<essl_handle_t>(essl_), padded, whole, kSendWaitMs);
+        if (err == ESP_OK) return 0;
+        if (attempt + 1 < tries) delay(20);
+    }
     if (err != ESP_OK) {
         // Tell token starvation apart from a dead bus: ESP_ERR_NOT_FOUND is the
         // driver refusing before it touches the hardware, 0x107 is the hardware
         // itself timing out. They need opposite repairs.
         Serial.printf("[c5] send type=%u len=%u -> %s\n", frame[0],
-                      (unsigned)len, esp_err_to_name(err));
+                      (unsigned)whole, esp_err_to_name(err));
     }
-    return err == ESP_OK ? 0 : static_cast<int>(err);
+    return static_cast<int>(err);
 }
 
 void C5Link::rawReset() {

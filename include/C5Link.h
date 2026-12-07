@@ -103,7 +103,8 @@ class C5Link {
                int count = 0, const String& pinList = String(), int d0Pin = 10);
   c5link_state_t state() const { return c5link_state(&core_); }
   const char* stateName() const { return c5link_state_name(state()); }
-  bool ready() const { return c5link_is_ready(&core_); }
+  // started_ 也算进来：没有主机控制器就没有链路，状态机里残留的 READY 不算数。
+  bool ready() const { return started_ && c5link_is_ready(&core_); }
   bool degraded() const { return state() == C5LINK_DEGRADED; }
 
   // Commands. All return false when the link is not READY, so callers can fall

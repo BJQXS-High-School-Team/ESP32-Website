@@ -115,7 +115,7 @@
 | `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
 | `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | GET/POST | 上游地址、连通性探测、API key（管理员） |
 | `/api/ota`、`/api/ota/pull` | POST | 上传固件 / 从上游拉固件 |
-| `/api/c5/probe` | GET | `?mode=high|low|float|pulse|climb|climb4|trace|pinmap|opwalk`：总线电平 + SDIO 建链 / 逐级测速 / 引脚扫描（管理员）。链路已起时 409 |
+| `/api/c5/probe` | GET | `?mode=high|low|float|pulse|reset|climb|climb4|trace|pinmap|opwalk`：总线电平 + SDIO 建链 / 复位脉冲 / 逐级测速 / 引脚扫描（管理员）。链路已起时 409（`float`/`release`/`reset`/`climb`/`climb4` 例外——它们本来就要动链路） |
 | `/api/c5/wifi` | GET | C5 眼里的世界：`sta`（阶段/SSID/RSSI/信道/频段）、`ip`、`remote`（C5 记的收发与链路错误）、`scan` 计数。缺哪个快照就在这次请求里补问一次 |
 | `/api/c5/scan` | GET/POST | GET 读上一次扫描的快照（`count`/`at_ms`/`items`，最多 16 个 AP）；POST 让 C5 扫一次（链路非 READY 回 409） |
 | `/api/c5/connect`、`/api/c5/disconnect` | POST | `{"ssid":"…","pass":"…"}` / 空 body：改 C5 的上行（管理员——改上行等于改网络层） |

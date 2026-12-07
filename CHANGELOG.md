@@ -3,6 +3,41 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.7（复位之后，链路得自己回来）
+
+验收标准是"GPIO42 硬件复位后 5 s 内回到 READY，连续 20 次无卡死"。第一次跑就发现
+**它根本回不来**：复位之后 `c5link.state` 停在 `idle`，等到下一次刷机都没动静。一路查下来
+是四条各自都足以致命的缺陷，而且第一条把后面三条全遮住了。
+
+- **`/api/c5/probe` 整条路 404**（我自己在 1.5a 里弄坏的）：插 C5 WiFi 路由时补丁锚点把
+  probe 分支的 `out.contentType` / `out.maxAge` / `return;` / 收尾 `}` 一起吃掉了，那条路于
+  是掉到 `/api/` 的兜底 404 上。补回四行，并在 `tools/c5_wifi_check.py` 里加一条"probe 还在"
+  的检查（链路 ready 时应收 409「先别探」而不是 404），让它不能再悄悄消失。
+- **`C5Link::end()` 不重置状态机**：探针把总线拆了，`c5link_is_ready(&core_)` 还留着上一次的
+  READY，于是 `/api/status` 报 `state:"ready", ready:true` 而主机控制器已经不在——第一次
+  "20 次复位"测出来的 200 ms 就是这么来的（什么都没复位）。现在 `end()` 末尾
+  `c5link_restart(&core_, nowMs())`，并且 `ready()` 改成 `started_ && c5link_is_ready(&core_)`。
+- **自动重连从来没被启用**：`src/C5Link.cpp` 里硬写着 `constexpr bool kAutoProbe = false;`
+  （旧板上每级超时会饿死 IDLE0 时的决定），而 `include/Config.h` 的 `C5LINK_AUTOSTART` 是 1。
+  两个开关一个说开一个说关，结果链路只在开机那一次 `begin()` 里建起来。现在
+  `kAutoProbe = C5LINK_AUTOSTART != 0`，配置是唯一开关。
+- **重试计时器只加不清**：`begin()` 成功时不复位 `retry_ms_`（起始 60 s、失败翻倍到 10 分钟）、
+  `ladder_fails_` 与 `next_retry_ms_`（放弃时被停到 +25 天）。所以一条曾经工作过的链路掉线后，
+  下一次尝试可能排在十分钟以后，或者永远不排。现在成功后三者清零、`retry_ms_ = 1000`：
+  "工作过的硬件不是没插的零件"。
+- **控制帧发送加三次重试**：C5 的 rx 令牌刚被一批扫描事件用掉时
+  `essl_send_packet()` 会回 `NOT_FOUND`/超时，实测一次 `/api/c5/disconnect` 紧接扫描之后报
+  502「断开命令没发出去」。控制帧很小、不赶时间，重试三次（间隔 20 ms）；数据帧不重试——
+  让它掉、让 TCP 重传更便宜。
+
+新增 `GET /api/c5/probe?mode=reset`（只打复位脉冲，不自己建链——量的就是自愈）与
+`tools/c5_reset_check.py`。
+
+实测（真板，`python tools/c5_reset_check.py`）：**20 轮全过，最慢 4543 ms / 最快 3943 ms /
+平均 4079 ms**；`uptime` 45→128 s 单调（S3 不重启）；`tx_dropped=0`、`crc_errors=0`；最后一轮
+之后仍是 `state=ready`。`tools/c5_wifi_check.py` **12 项全过**；`tools/regress.py`
+**87 项全过**；宿主 24 套；`esp32-s3-napt` SUCCESS。
+
 ## 未发布 — V2.0 Phase 1.5a（C5 的 WiFi 面：先能问，才谈验证）
 
 Phase 1.5 要证明的是"S3 的 2.4 GHz 与 C5 的 5 GHz 各自独立干活"。在那之前，板子得先能回答

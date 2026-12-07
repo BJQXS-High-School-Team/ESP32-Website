@@ -40,6 +40,12 @@ def main():
     st, _ = call('/api/login', {'user': USER, 'pass': PASS})
     check('login', st == 200, str(st))
 
+    # 之前插 C5 的 WiFi 路由时，锚点把 /api/c5/probe 的收尾三行一起吃掉了，
+    # 那条路由于是掉到 /api/ 的兜底 404 上，而当时没有任何检查碰它。这一条就为了
+    # 让它再也不能悄悄消失：链路 ready 时它该回 409（"先别探"），绝不是 404。
+    st, body = call('/api/c5/probe?mode=high')
+    check('/api/c5/probe 还在', st in (200, 409), '%s %s' % (st, body[:60]))
+
     st, body = call('/api/c5/wifi')
     check('GET /api/c5/wifi', st == 200, str(st))
     wifi = json.loads(body) if st == 200 else {}
