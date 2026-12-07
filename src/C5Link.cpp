@@ -103,15 +103,50 @@ static const Rung kSdioClimb[] = {
     {1000, 1}, {4000, 1}, {10000, 1}, {20000, 1}, {40000, 1},
 };
 constexpr size_t kSdioClimbCount = sizeof(kSdioClimb) / sizeof(kSdioClimb[0]);
+// 4-bit 的第二张表，只给 probe?mode=climb4 用。存在的理由是一个还没答完的问题：
+// 2026-12-07 在 1 MHz 与 10 MHz 的 4-bit 上都试过，读全对、写一律
+// ESP_ERR_INVALID_CRC / ESP_ERR_TIMEOUT。如果 400 kHz 的 4-bit 也写不通，那就是
+// 位宽本身的问题（D1..D3 的某根线或从机的 4-bit 时序），跟速度无关；如果低到
+// 400 kHz 就能写，那就只是杜邦线的边沿余量，等 PCB 短走线自然解决。
+static const Rung kSdioClimb4[] = {
+    {400, 4}, {1000, 4}, {4000, 4}, {10000, 4}, {20000, 4},
+};
+constexpr size_t kSdioClimb4Count = sizeof(kSdioClimb4) / sizeof(kSdioClimb4[0]);
+// vendor/essl/essl_sdio.c:33 的同一个数（它没有导出这个宏）：发送窗口的结束地址，
+// 主机从 0x1f800 - len 开始写。写探针写窗口顶部 12 字节，不碰从机的 send_write_len，
+// 从机只按 PKT_LEN 声明的长度取包，所以这 12 个 0 对它不可见。
+constexpr uint32_t kTxWindowEnd = 0x1f800;
+// vendor/essl/essl_sdio.c:35 的 TX_BUFFER_MAX：发送环形缓冲的跨度，第一包的地址是
+// 窗口尾部往回一整个环。
+constexpr uint32_t kTxRingSize = 0x1000;
+// vendor/essl/essl_sdio.c:22 与 :25 的两个功能 1 寄存器：令牌计数（发送前必读）与
+// 已排队的字节数（接收前必读）。
+constexpr uint32_t kTxTokenAddr = 0x44;
+constexpr uint32_t kTxPktLenAddr = 0x60;
+// JSON 里要写一串 errno 名字：三元表达式会把 const char* 与 const __FlashStringHelper*
+// 混在一起，g++ 直接报 invalid conversion，所以用一个函数统一写。
+static void appendErrName(String& out, int code) {
+    if (code < 0) {
+        out += F("n/a");
+    } else {
+        out += esp_err_to_name(static_cast<esp_err_t>(code));
+    }
+}
 static const Rung kSdioLadder[] = {
-    // The first rung after a reset almost always fails (measured every time:
-    // sdmmc_init_ocr send_op_cond -> 0x107), so the slowest 1-bit entry is
-    // listed twice: the first one pays for that and the second one lands.
-    // Best first, because the boot path stops at the first rung that works: the
-    // first rung after a reset almost always fails (sdmmc_init_ocr send_op_cond ->
-    // 0x107, every time), so the fastest entry is listed twice - the first copy pays
-    // for that and the second one lands. 40 MHz is absent on purpose: it enumerates
-    // in a climb but never survives a fresh init (2026-12-07).
+    // 1-bit only, and that is a measurement rather than caution. probe?mode=climb4
+    // (2026-12-08) separates the two directions on the same bus:
+    //   - CMD53 reads work at every clock and both widths (0x60 PKT_LEN always answers);
+    //   - CMD53 writes to the top of the send window answer at 1/4/10/20 MHz 4-bit;
+    //   - writes into the ring (the address essl_sdio_send_packet() actually uses) and
+    //     the read of 0x44 (the tx token counter it must do before every send,
+    //     vendor/essl/essl_sdio.c:278, :380) are intermittent: OK on some inits,
+    //     ESP_ERR_TIMEOUT on others, worst at 10 MHz and no better at 20.
+    // Intermittent on the address the protocol needs is the same as broken, so the
+    // boot path stays 1-bit until the boards are on a PCB with real pull-ups - the
+    // 45 kOhm internal ones are what the 4-bit margin is missing (TODO(PCB) above).
+    // Best first: the boot path stops at the first rung that works, and the first rung
+    // after a reset almost always fails (send_op_cond -> 0x107), so the fastest entry
+    // is listed twice. 40 MHz is absent because it never survived a re-enumeration.
     {20000, 1}, {20000, 1}, {10000, 1}, {4000, 1}, {1000, 1}, {400, 1},
 };
 constexpr size_t kSdioLadderCount = sizeof(kSdioLadder) / sizeof(kSdioLadder[0]);
@@ -382,7 +417,7 @@ bool C5Link::openFunction1(void* card_ptr) {
     return true;
 }
 
-C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
+C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) {
     // One reset per attempt, driven here rather than assumed: the second call in a
     // climb (re-opening the best rung) used to only write HIGH, so the slave never
     // saw a pulse, kept the state five enumerations had left on it, and answered
@@ -407,8 +442,10 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
     bool released = false;
     int best_rung = -1;
     rung_count_ = 0;
-    const auto* ladder = climb ? kSdioClimb : kSdioLadder;
-    const size_t rungs = climb ? kSdioClimbCount : kSdioLadderCount;
+    const bool four_bit = climb && climb_style_ == 1;
+    const auto* ladder = climb ? (four_bit ? kSdioClimb4 : kSdioClimb) : kSdioLadder;
+    const size_t rungs =
+        climb ? (four_bit ? kSdioClimb4Count : kSdioClimbCount) : kSdioLadderCount;
 
     for (size_t rung = static_cast<size_t>(firstRung); rung < rungs; ++rung) {
         const int khz = ladder[rung].khz;
@@ -494,6 +531,9 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
                 rung_khz_[rung_count_] = khz;
                 rung_width_[rung_count_] = width;
                 rung_err_[rung_count_] = static_cast<int>(err);
+                rung_write_[rung_count_] = -1;  // 枚举没过，没有写可谈
+                rung_rd44_[rung_count_] = -1;
+                rung_rd60_[rung_count_] = -1;
                 ++rung_count_;
             }
             continue;
@@ -543,10 +583,43 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
         Serial.printf("[c5] fn1 first CMD53 -> %s, pkt_len=%u\\n", esp_err_to_name(probe_err),
                       static_cast<unsigned>(pkt_len));
 
+        // 读通了不代表写能通：4-bit 上读一直是 ESP_OK，写一直是 CRC/超时。这里用
+        // 和数据面完全相同的原语（CMD53 写 function 1 的发送窗口）写 12 个 0，把两个
+        // 方向分开记。
+        // 两个地址都写：0x1f7f4 是窗口顶部（探针用，谁都不看），0x1e800 是
+        // vendor/essl/essl_sdio.c:305-308 给第一包算出来的位置——也就是真正发送时
+        // 会写的那个地址。两个结果分开报，才能回答"4-bit 下写整条总线都不行，还是只有
+        // 发送缓冲区那段不行"。2026-12-08 实测：顶部 OK、环形区 CRC/超时。
+        uint8_t write_probe[12] = {0};
+        const esp_err_t write_err = sdmmc_io_write_bytes(
+            card, 1, kTxWindowEnd - sizeof(write_probe), write_probe, sizeof(write_probe));
+        const esp_err_t ring_err = sdmmc_io_write_bytes(
+            card, 1, kTxWindowEnd - kTxRingSize, write_probe, sizeof(write_probe));
+        // 4-bit 下真正坏掉的那一条：发送前 vendor 要读 fn1 0x44 的令牌计数器
+        // （vendor/essl/essl_sdio.c:380 的 4 字节读），读不出来 send_packet 就直接返回。
+        // 0x60 的 PKT_LEN 读在同一条总线上是好的，所以两个都要量。
+        uint32_t token_reg = 0;
+        const esp_err_t rd_token = sdmmc_io_read_bytes(card, 1, kTxTokenAddr, (uint8_t*)&token_reg,
+                                                      sizeof(token_reg));
+        uint32_t len_reg = 0;
+        const esp_err_t rd_len = sdmmc_io_read_bytes(card, 1, kTxPktLenAddr, (uint8_t*)&len_reg,
+                                                    sizeof(len_reg));
+        last_rd44_ = static_cast<int>(rd_token);
+        last_rd60_ = static_cast<int>(rd_len);
+        logLine("sdio fn1: probe @%d kHz %d-bit -> wr top %s, wr ring %s, rd 0x44 %s, rd 0x60 %s",
+                khz, width, esp_err_to_name(write_err), esp_err_to_name(ring_err),
+                esp_err_to_name(rd_token), esp_err_to_name(rd_len));
+        Serial.printf("[c5] fn1 probe @%d kHz %d-bit -> wr top %s, wr ring %s, rd 0x44 %s, rd 0x60 %s\n",
+                      khz, width, esp_err_to_name(write_err), esp_err_to_name(ring_err),
+                      esp_err_to_name(rd_token), esp_err_to_name(rd_len));
+
         if (rung_count_ < 8) {
             rung_khz_[rung_count_] = khz;
             rung_width_[rung_count_] = width;
             rung_err_[rung_count_] = 0;
+            rung_write_[rung_count_] = static_cast<int>(write_err);
+            rung_rd44_[rung_count_] = static_cast<int>(rd_token);
+            rung_rd60_[rung_count_] = static_cast<int>(rd_len);
             ++rung_count_;
         }
 
@@ -574,9 +647,10 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb) {
     // best_rung 直接当成开机阶梯的下标——两张表顺序相反，下标 4 在爬梯表里是
     // 40 MHz，在开机表里是 1 MHz（实测日志写的就是 "climb -> down at 40000 kHz"
     // 却去试 1000 kHz）。
-    if (climb && best_rung >= 0) {
-        const int khz = kSdioClimb[best_rung].khz;
-        const int width = kSdioClimb[best_rung].width;
+    if (climb && !leaveDown && best_rung >= 0) {
+        const Rung* table = four_bit ? kSdioClimb4 : kSdioClimb;
+        const int khz = table[best_rung].khz;
+        const int width = table[best_rung].width;
         for (size_t i = 0; i < kSdioLadderCount; ++i) {
             if (kSdioLadder[i].khz == khz && kSdioLadder[i].width == width) {
                 return tryStart(static_cast<int>(i), false);
@@ -609,6 +683,40 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
     // 最高能通的那一级（用户 2026-12-06 的要求："从 1M 开始，逐步上调"）。
     // 每一级都要完整复位 + 重新枚举，所以这个模式要几十秒；它只在带板调试时用，
     // 开机路径还是 tryStart(0, false)——第一级通就停，不拿开机时间去换速度。
+    // climb4：同一件事，但每一级都是 4-bit，量完就把总线让出来（leaveDown）。
+    // 它回答的是"4-bit 的写到底有没有一个能通的速度"，不是"现在该用哪一级"。
+    if (mode == "climb4") {
+        climb_style_ = 1;
+        const BeginResult res = tryStart(0, true, true);
+        climb_style_ = 0;
+        probing_ = false;
+        out += F("\"mode\":\"climb4\",\"rungs\":[");
+        for (int i = 0; i < rung_count_; ++i) {
+            if (i > 0) out += ',';
+            out += F("{\"khz\":");
+            out += rung_khz_[i];
+            out += F(",\"width\":");
+            out += rung_width_[i];
+            out += F(",\"err\":\"");
+            out += esp_err_to_name(static_cast<esp_err_t>(rung_err_[i]));
+            out += F("\",\"wr\":\"");
+            appendErrName(out, rung_write_[i]);
+            out += F("\",\"rd44\":\"");
+            appendErrName(out, rung_rd44_[i]);
+            out += F("\",\"rd60\":\"");
+            appendErrName(out, rung_rd60_[i]);
+            out += F("\"}");
+        }
+        out += F("],\"khz\":");
+        out += sdio_khz_;
+        out += F(",\"width\":");
+        out += sdio_width_;
+        out += F(",\"ok\":");
+        out += (res == kOk || rung_count_ > 0) ? F("true") : F("false");
+        out += F("}");
+        return out;
+    }
+
     if (mode == "climb") {
         const BeginResult res = tryStart(0, true);
         probing_ = false;
@@ -621,6 +729,12 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
             out += rung_width_[i];
             out += F(",\"err\":\"");
             out += esp_err_to_name(static_cast<esp_err_t>(rung_err_[i]));
+            out += F("\",\"wr\":\"");
+            appendErrName(out, rung_write_[i]);
+            out += F("\",\"rd44\":\"");
+            appendErrName(out, rung_rd44_[i]);
+            out += F("\",\"rd60\":\"");
+            appendErrName(out, rung_rd60_[i]);
             out += F("\"}");
         }
         out += F("],\"khz\":");

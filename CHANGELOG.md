@@ -3,6 +3,22 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 1.4f（4-bit 到底坏在哪一步：不是方向，是余量）
+
+- **新探针**：`GET /api/c5/probe?mode=climb4` 一次跑完 400 kHz…20 MHz 的 4-bit，每一级分别记
+  枚举、读 `0x60`、读 `0x44`（发送前必读的令牌计数）、写窗口顶部、写环形区（`0x1f800-0x1000`，
+  也就是真正发数据的位置）五项，JSON 里是 `err`/`wr`/`rd44`/`rd60`（`rung_*_[8]`，
+  `include/C5Link.h`）。量完把总线让出来（`tryStart(0, true, true)` 的 `leaveDown`）。
+- **结论改了**：原来的"4-bit 读全对、写全不通"不成立。实测同一条总线上"读 `0x60`"与"写窗口顶部"
+  一直成功，"读 `0x44`"与"写环形区"时好时坏（2026-12-08 两次 climb4 之间结论就翻面，
+  1 MHz/4 MHz/10 MHz 都出现过 `ESP_ERR_TIMEOUT`，20 MHz 也复现）。`essl_sdio_send_packet()`
+  每发一包必先读 `0x44`（`vendor/essl/essl_sdio.c:278`→`:380`），读不到就直接返回，于是表现成
+  `ESP_ERR_INVALID_CRC` 紧跟一串 `ESP_ERR_TIMEOUT`。
+- **所以开机阶梯保持 1-bit**（`kSdioLadder` 注释里写了全部证据），1-bit 20 MHz 实测
+  `state=ready`、`tx/rx` 持续增长、`drop=0`、`crc=0`、`tools/regress.py` 87 项全绿。
+  物理原因最可能是余量：两侧都靠片内约 45 kΩ 上拉，杜邦线又长。**PCB 回来先跑同一条 climb4**，
+  若 `rd44` 与 `wr ring` 稳定，把 `{20000, 4}` 加进阶梯前面就是 4 倍带宽。
+
 ## 未发布 — V2.0 Phase 1.4d（SDIO：导出跑不完的真身是看门狗 abort）
 
 - **不是「http 任务死了」，是板子重启了。** `C5LINK_AUTOSTART 1` 时 `/api/backup/export` 在 30/45/120/200 s 全部超时，而 `/login` 仍能回 6,078 B。用裸 socket 发请求、4 s 后关连接，串口给出一条完整的 abort：`task_wdt_isr` → `esp_partition_read` → `littlefs_esp_part_read` → `lfs_dir_find` → `fs_size (src/StorageService.cpp:111)` → `BackupStore::exportBundle (src/BackupStore.cpp:212)`；同一次探测里 `uptime` 50 → 35，坐实了这次重启。

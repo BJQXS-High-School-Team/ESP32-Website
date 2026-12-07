@@ -208,11 +208,25 @@ class C5Link {
   void logLine(const char* fmt, ...);
   // climb=true 时不接受第一级成功：每过一级就拆掉重来，爬到第一级失败为止，
   // 最后再用剩下的最好那一级把链路建起来（用户 1M 起逐级上调的要求）。
-  BeginResult tryStart(int firstRung = 0, bool climb = false);
+  // leaveDown=true 只量不建：4-bit 的爬梯（probe?mode=climb4）跑完就把总线让出来，
+  // 不用"最高能通的那一级再开一次"那套逻辑——4-bit 目前每一级都站不住，
+  // 留着链路只会让下一次 probe 从半死状态开始。
+  BeginResult tryStart(int firstRung = 0, bool climb = false, bool leaveDown = false);
   // climb 时每一级的结果（0 = 成功），给 probe 的 JSON 用。最多 8 级。
   int rung_khz_[8] = {};
   int rung_width_[8] = {};
   int rung_err_[8] = {};
+  // 同一级上的"写"结果（CMD53 写 12 字节进发送窗口）。读通写不通是 4-bit 的
+  // 全部症状，所以每一级都要把两个方向分开记：0 = 写也通，-1 = 枚举没过。
+  int rung_write_[8] = {};
+  // 两个功能 1 寄存器的读结果：0x44 令牌计数（发送前必读）、0x60 PKT_LEN。
+  // 4-bit 下 send 失败时，要能一眼看出是"写坏了"还是"读计数器就坏了"。
+  int rung_rd44_[8] = {};
+  int rung_rd60_[8] = {};
+  // 0 = 1-bit 爬梯（默认），1 = 4-bit 爬梯。只影响 climb 模式选哪张表。
+  int climb_style_ = 0;
+  int last_rd44_ = 0;
+  int last_rd60_ = 0;
   int rung_count_ = 0;
   // 打开 SDIO function 1（CCCR FN_ENABLE 的 bit1 + FBR 块大小）。枚举和
   // essl_sdio_init_dev() 都不碰这一步，缺了它第一条 CMD53 就回 0x107。

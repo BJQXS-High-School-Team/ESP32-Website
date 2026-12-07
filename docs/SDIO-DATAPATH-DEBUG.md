@@ -447,4 +447,55 @@ rst:0xc (RTC_SW_CPU_RST)
 ### 11.4 还没解决的（明确记成 ❌）
 
 - ~~导出与 SDIO 抢 flash 窗口~~：已用"导出期间静默链路"解决（见 §11.3 第 3 条）。仍然没做的是更根本的那一层：把 `C5Link::poll()` 挪到低优先级并主动让出、或把 SDIO 传输改成中断驱动，那样普通路由（聊天、工作区）在链路满载时也不必静默。
-- 4-bit 写方向仍然不通（见 §10），这一轮没有新增证据。
+- ~~4-bit 写方向仍然不通~~：已量到具体位置（§12）——不是写方向全坏，而是"写环形区"与"读 0x44 令牌计数"这两项时好时坏，1-bit 稳定，等 PCB 换真实上拉再验。
+
+## 12. 4-bit 到底坏在哪一步：量到了，而且结论和原来的判断不一样
+
+原来那句"4-bit 读全对、写全不通"是错的。`GET /api/c5/probe?mode=climb4` 把每一级的四件事分开量
+（`include/C5Link.h` 的 `rung_write_` / `rung_rd44_` / `rung_rd60_`，JSON 字段 `err` / `wr` / `rd44` / `rd60`）：
+
+1. `sdmmc_card_init` —— 枚举（function 0）；
+2. 读 fn1 `0x60`（`PKT_LEN`，接收前必读）；
+3. 读 fn1 `0x44`（令牌计数，**发送前必读**，`vendor/essl/essl_sdio.c:278` → `:380`）；
+4. CMD53 写 12 字节，两个地址各一次：窗口顶部 `0x1f7f4`（探针用，谁都不看）与环形区
+   `0x1e800`（`essl_sdio_send_packet()` 真正会写的那个地址）。
+
+### 12.1 一次 climb4 的结果（2026-12-08 01:47，dev board + 杜邦线，C5 内部上拉打开）
+
+| kHz | 枚举 | 读 0x60 | 读 0x44 | 写窗口顶部 |
+| --- | --- | --- | --- | --- |
+| 400 | `ESP_ERR_TIMEOUT` | n/a | n/a | n/a |
+| 1000 | OK | OK | **`ESP_ERR_TIMEOUT`** | OK |
+| 4000 | OK | OK | **`ESP_ERR_TIMEOUT`** | OK |
+| 10000 | OK | OK | **`ESP_ERR_TIMEOUT`** | OK |
+| 20000 | OK | OK | OK | OK |
+
+400 kHz 那行是"复位后第一级几乎必败"的老毛病，不是结论。
+
+### 12.2 同一台设备上 20 MHz 4-bit 开机的实测（同一分钟）
+
+```
+[c5] sdmmc_card_init @20000 kHz 4-bit: ESP_ERR_TIMEOUT     ← 第一级，老毛病
+[c5] fn1 first CMD53 -> ESP_OK, pkt_len=16                 ← 读 0x60 通
+[c5] fn1 probe @20000 kHz 4-bit -> wr top ESP_OK, wr ring ESP_ERR_TIMEOUT, rd 0x44 ESP_OK, rd 0x60 ESP_OK
+[c5] sdio link up: 20000 kHz 4-bit
+[c5] send type=209 len=12 -> ESP_ERR_INVALID_CRC
+[c5] send type=209 len=12 -> ESP_ERR_TIMEOUT
+```
+
+### 12.3 结论
+
+- **4-bit 不是"写方向全坏"，是"协议需要的那两个操作时好时坏"**：写环形区与读 `0x44`
+  在同一台设备、同一个时钟上，有的初始化里 `ESP_OK`，有的 `ESP_ERR_TIMEOUT`；
+  窗口顶部的写反而一直成功。两次 climb4 之间这两项的结论就翻过面（见 §12.1 与 §12.2）。
+- `essl_sdio_send_packet()` 每发一包都要先读 `0x44`，读不到就直接返回；所以"坏一次"就等于
+  "这一包发不出去"，表现成 `INVALID_CRC` 紧跟一串 `TIMEOUT`。
+- 1-bit 在 20 MHz 上完全稳定（`state=ready`、`tx/rx` 持续增长、`drop=0`、`crc=0`、
+  `tools/regress.py` 87 项全绿），所以开机阶梯**保持 1-bit**，理由写进
+  `src/C5Link.cpp` 的 `kSdioLadder` 注释。
+- 最可能的物理原因是余量：C5 与 S3 现在都靠片内约 45 kΩ 上拉顶着，杜邦线又长。
+  **PCB 回来后第一件事就是跑 `GET /api/c5/probe?mode=climb4`**：如果那时 1/4/10 MHz 的
+  `rd44` 与 `wr ring` 都稳定 OK，把 `kSdioLadder` 前面加一行 `{20000, 4}` 就能拿回 4 倍带宽。
+- `climb4` 量完会把总线让出来（`tryStart(0, true, true)` 的 `leaveDown`），测完用
+  `GET /api/c5/probe?mode=pulse` 重新建链，或者直接复位板子。
+

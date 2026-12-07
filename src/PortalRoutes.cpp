@@ -2383,7 +2383,8 @@ if (path == "/api/c5/probe") {
   // float / release / climb 是三种"改变链路本身"的模式：它们本来就要先把总线拿下来，
   // 所以"链路正通着"不是拒绝它们的理由。其余模式都是在测一条活着的总线，上行好时
   // 才该拒绝。
-  const bool changes_link = mode == "float" || mode == "release" || mode == "climb";
+  const bool changes_link = mode == "float" || mode == "release" ||
+                            mode == "climb" || mode == "climb4";
   if (C5Link::instance().started()) {
     if (C5Link::instance().ready() && !changes_link) {
       out.code = 409;
