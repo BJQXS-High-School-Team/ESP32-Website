@@ -49,5 +49,19 @@ struct Restore {
 };
 bool restore(int backupId, bool dryRun, Restore* out, char* why, size_t whyCap);
 
+// 等决定的那几条：GET /api/cloud/conflicts 用。只报事实（哪一条、两边各多大、
+// 各自的时间），不替人挑。判定用的是 sync_core 的决定表，与 run() 完全同一套，
+// 所以这里列出来的就是 run() 会跳过的那几条。
+//
+// 用的是表里最后一次同步的结论，不重扫：重扫一次要逐条读正文（板上实测 18 秒），
+// 而这页要在一秒内回答"有几条在等我"。
+String conflictsJson();
+
+// 替人执行一次决定，只动这一条：
+//   keepLocal = true  → 把本地这一份推到云端（base 用表里记的 remote_version）
+//   keepLocal = false → 把云端那一份取下来覆盖本地
+// 别的记录一概不碰，所以它可以在整轮同步跑不了的情况下把一条死结解开。
+bool resolve(const char* key, bool keepLocal, char* why, size_t whyCap);
+
 String statusJson();
 }  // namespace CloudSync

@@ -14,6 +14,12 @@ SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
 ws_state_t gState;
 bool gLoaded = false;
+
+// 应用数据与令牌的名字前缀。项目名最长 20，加前缀与 8 位键哈希仍在存储名字上限内
+// （见 dataNameFor 的注释）。这几个常量要早于 remove() 出现：删项目时顺手把它的
+// 应用数据一起删掉，否则它们会一直躺在 flash 里、还占着同步表的行。
+constexpr const char* kTokenPrefix = "wst";
+constexpr const char* kDataPrefix = "wad";
 bool gReady = false;
 
 // 索引只占一个 storage 值：它本来就是"一条记录一个项目"的纯文本。
@@ -110,6 +116,9 @@ String quoted(const char* text, size_t len) {
 }
 
 size_t sweepOrphanBlobsLocked();  // 定义在下面，loadIndexLocked 里要用
+// 同上：删项目要连应用数据一起删，启动时要扫掉"项目已经不在"的那些。
+const char* eraseAppDataLocked(const char* project);
+size_t sweepOrphanAppDataLocked();
 
 bool loadIndexLocked() {
   if (gLoaded) return true;
@@ -140,6 +149,13 @@ bool loadIndexLocked() {
   const size_t swept = sweepOrphanBlobsLocked();
   if (swept > 0) logLine("swept %u orphaned blob(s) left by an interrupted write",
                         static_cast<unsigned>(swept));
+  // 只在索引读成功时才扫应用数据：读失败时 gState 是空的，照扫会把整块板子的
+  // 应用数据当成"没有项目"的证据全删掉。
+  if (ok) {
+    const size_t appSwept = sweepOrphanAppDataLocked();
+    if (appSwept > 0) logLine("swept %u app-data object(s) whose project is gone",
+                             static_cast<unsigned>(appSwept));
+  }
   return ok;
 }
 
@@ -223,6 +239,102 @@ size_t sweepOrphanBlobsLocked() {
   return erased;
 }
 
+// 项目名长得一样才算在册：`go` 与 `go-fast` 是两个项目，前缀匹配会把前者当成后者。
+bool projectInIndex(const char* name, size_t len) {
+  for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
+    if (!gState.items[p].used) continue;
+    const size_t have = strlen(gState.items[p].name);
+    if (have == len && memcmp(gState.items[p].name, name, len) == 0) return true;
+  }
+  return false;
+}
+
+bool nameIsLowerHex(const char* text, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    const char c = text[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return len > 0;
+}
+
+// 存储里的一行要不要当作"这个项目的应用数据/令牌"，以及它属于哪个项目。
+// wad 的名字形状是 wad + 项目名 + '-' + 8 位小写十六进制；wst 是 wst + 项目名。
+// 返回项目名的长度，0 表示这一行根本不是应用数据/令牌的名字。
+size_t appDataOwner(const char* name, size_t len) {
+  if (len > 3 && memcmp(name, kTokenPrefix, 3) == 0) return len - 3;
+  if (len < 3 + 1 + 9) return 0;
+  if (memcmp(name, kDataPrefix, 3) != 0) return 0;
+  if (name[len - 9] != '-') return 0;
+  if (!nameIsLowerHex(name + len - 8, 8)) return 0;
+  return len - 3 - 9;
+}
+
+// 删项目时连带删掉它的应用数据与令牌。项目名一消失，这些对象就没人认领了：它们
+// 既占着 flash，又占着同步表的行（表只有 SYNC_MAX_RECORDS 行，满了新对象进不来）。
+const char* eraseAppDataLocked(const char* project) {
+  if (project == nullptr || project[0] == '\0') return nullptr;
+  const size_t plen = strlen(project);
+  constexpr size_t kListingCap = 8 * 1024;
+  char* listing = static_cast<char*>(malloc(kListingCap));
+  if (listing == nullptr) return nullptr;
+  size_t listed = 0;
+  size_t erased = 0;
+  if (StorageService::instance().list(listing, kListingCap, &listed) == STORAGE_OK) {
+    size_t pos = 0;
+    while (pos < listed) {
+      const char* nl_at = static_cast<const char*>(memchr(listing + pos, '\n', listed - pos));
+      const size_t len = nl_at == nullptr ? listed - pos : static_cast<size_t>(nl_at - (listing + pos));
+      const char* name = listing + pos;
+      const size_t owner = appDataOwner(name, len);
+      if (owner == plen && memcmp(name + 3, project, plen) == 0) {
+        char scratch[kNameMax];
+        if (len < sizeof(scratch)) {
+          memcpy(scratch, name, len);
+          scratch[len] = '\0';
+          if (StorageService::instance().erase(scratch) == STORAGE_OK) ++erased;
+        }
+      }
+      pos = nl_at == nullptr ? listed : pos + len + 1;
+    }
+  }
+  free(listing);
+  if (erased == 0) return nullptr;
+  static char msg[64];
+  snprintf(msg, sizeof(msg), "also removed %u app-data object(s)", static_cast<unsigned>(erased));
+  return msg;
+}
+
+// 启动时扫一遍"项目已经不在"的应用数据与令牌（删项目没删干净、或者项目创建到一半
+// 断电都会留下它们）。只在索引读成功之后调用：索引读失败时 gState 是空的，照扫会把
+// 整块板子的应用数据当成垃圾。
+size_t sweepOrphanAppDataLocked() {
+  constexpr size_t kListingCap = 8 * 1024;
+  char* listing = static_cast<char*>(malloc(kListingCap));
+  if (listing == nullptr) return 0;
+  size_t listed = 0;
+  size_t erased = 0;
+  if (StorageService::instance().list(listing, kListingCap, &listed) == STORAGE_OK) {
+    size_t pos = 0;
+    while (pos < listed) {
+      const char* nl_at = static_cast<const char*>(memchr(listing + pos, '\n', listed - pos));
+      const size_t len = nl_at == nullptr ? listed - pos : static_cast<size_t>(nl_at - (listing + pos));
+      const char* name = listing + pos;
+      const size_t owner = appDataOwner(name, len);
+      if (owner > 0 && !projectInIndex(name + 3, owner)) {
+        char scratch[kNameMax];
+        if (len < sizeof(scratch)) {
+          memcpy(scratch, name, len);
+          scratch[len] = '\0';
+          if (StorageService::instance().erase(scratch) == STORAGE_OK) ++erased;
+        }
+      }
+      pos = nl_at == nullptr ? listed : pos + len + 1;
+    }
+  }
+  free(listing);
+  return erased;
+}
+
 }  // namespace
 
 namespace WorkspaceStore {
@@ -283,7 +395,11 @@ bool remove(int index, char* why, size_t whyCap) {
   for (int f = 0; f < WS_MAX_FILES; ++f) {
     if (proj->files[f].used) hashes[f] = proj->files[f].hash;
   }
-  const ws_status_t st = ws_remove(&gState, proj->name, strlen(proj->name));
+  // 名字要在 ws_remove 之前留一份：它会把整个项目结构清掉，之后 proj->name 是空串，
+  // 而清理应用数据正需要这个名字。
+  char projectName[WS_NAME_MAX + 1];
+  snprintf(projectName, sizeof(projectName), "%s", proj->name);
+  const ws_status_t st = ws_remove(&gState, projectName, strlen(projectName));
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
@@ -292,6 +408,10 @@ bool remove(int index, char* why, size_t whyCap) {
   for (int f = 0; f < WS_MAX_FILES; ++f) {
     if (hashes[f] != 0) dropBlobIfUnusedLocked(hashes[f], nullptr, -1);
   }
+  // 应用数据（wad<项目>-<8hex>）与令牌（wst<项目>）是独立对象：项目没了，它们就是
+  // 没人认领的垃圾，既占 flash，又占同步表的行（96 行满了新对象就进不来）。
+  const char* swept = eraseAppDataLocked(projectName);
+  if (swept != nullptr) logLine("%s: %s", projectName, swept);
   return true;
 }
 

@@ -3,6 +3,33 @@
 格式：日期 + 版本 + 变更。每次让 flash/RAM 增长超过 3% 的提交必须写明前后数值。
 「实测」= 有命令输出或仪器读数；「计划」= 尚未验证。
 
+## 未发布 — V2.0 Phase 6.8b（冲突：谁改的、拿哪一份，得有人回答）
+
+上一版把"两边都改过"如实记下来了，然后什么也没做——计数加一，谁也不覆盖。这一版把那句话变成
+可以回答的问题：`/cloud` 页列出每一条冲突，一行两个按钮，「用本地」把手上这份推上去（带 `base=`
+云端当前版本，先到先得），「用云端」把对面那份取回来。
+
+**判断为什么要现问云端**：同步表里存的 `remote_hash` 是"上一次成功同步时云端的样子"。云端后来
+改了，表里不会知道；于是 `sync_decide(&stored_rec)` 判成 `PUSH`，而 `run()` 拿现取清单判成
+`CONFLICT`——界面上「有 1 条冲突」、点开是空的、点按钮被回一句「这一条现在不是冲突」。现在
+`conflictsJson()` 与 `resolve()` 都先取一次清单（只有元数据，几百毫秒），用与 `run()` 同一个
+`cl_plan()` 判，`base=` 也用清单里的真版本号。
+
+**顺带修掉的三个真缺陷**
+
+| 症状 | 真身 | 修法 |
+| --- | --- | --- |
+| `POST /api/cloud/sync` 200 秒不返回，之后板子重启 | `task_wdt: Task watchdog got triggered … abort()`，回溯 `lfs_crc ← lfs_dir_fetchmatch ← stat`：几十秒纯 flash 读取中间没有阻塞点，IDLE0 拿不到时间片 | 长循环里给一拍 `delay(1)`（`SyncStore::scanLocked`/`exportBundle`、`BackupStore::exportBundle`/`apply`），**不是** SDIO 的锅 |
+| 同步说"成功，跳过 52 条"，新写的应用数据永远推不上去 | 同步表只进不出：两边都删干净的记录永远占着行，96 行满了 `sync_upsert` 失败被静默 `continue` | `scanLocked()` 退休"两边都没了"的行；表满时至少打三行日志 |
+| 删掉的项目，它的应用数据还在 | `wad<项目>-<8hex>` 与 `wst<项目>` 是独立对象，`remove()` 只删正文与索引 | `remove()` 连带删；开机时扫掉「项目已经不在」的那些（只在索引读成功时扫） |
+
+**实测**：`tools/conflict_resolve_check.py` 26 项全绿（造冲突 → 列出 → 两个方向各解一次 →
+不再列入 → 未知键 502 / 非法 pick 400 / 缺 key 400 / `GET` 405）；`tools/regress.py`
+`REGRESS OK 87 checks`；板上 `esp32-s3-n16r8` RAM 171,116 B（52.2%）/ Flash 2,369,929 B（56.5%）。
+
+**❌ 还是没有**：冲突只能一条一条点，没有"整棵树"视图；`resolve` 一次只动一条，没有批量；
+冲突不参与统计，也没有通知。
+
 ## 未发布 — V2.0 Phase 1.4f（4-bit 到底坏在哪一步：不是方向，是余量）
 
 - **新探针**：`GET /api/c5/probe?mode=climb4` 一次跑完 400 kHz…20 MHz 的 4-bit，每一级分别记

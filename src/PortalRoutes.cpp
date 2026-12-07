@@ -2203,8 +2203,51 @@ void resolve(const String& method, const String& path, const String& query, cons
       return;
     }
 
+    // 等决定的那几条。只列出来，不替人挑：一条可能是别人的新改动，另一条可能是
+    // 自己刚写的，同一个按钮盖下去总有一条是错的。
+    if (path == "/api/cloud/conflicts" && method.equalsIgnoreCase("GET")) {
+      out.body = CloudSync::conflictsJson();
+      return;
+    }
+
+    // 替人执行一次决定：body {"key":"…","pick":"local"|"remote"}。只动这一条，
+    // 所以整轮同步卡在冲突上时也能一条一条解开。
+    if (path == "/api/cloud/resolve" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      const String key = bodyValue(body, "key");
+      const String pick = bodyValue(body, "pick");
+      const bool keepLocal = pick.equalsIgnoreCase("local");
+      if (key.length() == 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 key（哪一条冲突）\"}");
+        return;
+      }
+      if (!keepLocal && !pick.equalsIgnoreCase("remote")) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"pick 只能是 local 或 remote\"}");
+        return;
+      }
+      char why[128] = {0};
+      const bool ok = CloudSync::resolve(key.c_str(), keepLocal, why, sizeof(why));
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"key\":\"");
+      out.body += jsonString(key);
+      out.body += F("\",\"kept\":\"");
+      out.body += keepLocal ? F("local") : F("remote");
+      out.body += F("\"");
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
     out.code = 405;
-    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]\"}");
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]、GET /api/cloud/conflicts、POST /api/cloud/resolve\"}");
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {

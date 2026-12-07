@@ -241,7 +241,12 @@ void scanLocked() {
         STORAGE_OK) {
       size_t pos = 0;
       char name[kNameMax + 1];
+      int fullWarned = 0;
       while (nextName(listing.c_str(), listed, &pos, name, sizeof(name))) {
+    // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
+    // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
+    // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+    delay(1);
         const size_t nlen = strlen(name);
         if (!SyncStore::syncable(name, nlen)) continue;
         PsramString body;
@@ -249,7 +254,17 @@ void scanLocked() {
         const uint32_t hash = hashOf(body.c_str(), body.length());
         sync_record_t* r = sync_find(&gState, name, nlen);
         if (r == nullptr) {
-          if (sync_upsert(&gState, name, nlen, &r) != SYNC_OK) continue;  // 表满：扫到这就够
+          if (sync_upsert(&gState, name, nlen, &r) != SYNC_OK) {
+            // 表满：这一条既不会被推上去，也不会被当成"云端多了一条"。悄悄跳过是最
+            // 坏的——2026-12-08 实测板上 96/96 行、云端只有 47 个对象，而统计里写的
+            // 是"同步成功"。所以至少说三句。
+            if (fullWarned < 3) {
+              logLine("sync table full (%u records) - %s has nowhere to go",
+                      static_cast<unsigned>(SYNC_MAX_RECORDS), name);
+              ++fullWarned;
+            }
+            continue;
+          }
           r->local_hash = hash;
           r->local_mtime = nowEpoch();
           r->bytes = static_cast<uint32_t>(body.length());
@@ -287,6 +302,22 @@ void scanLocked() {
     r->bytes = 0;
     r->local_mtime = now;
     logLine("%s disappeared - tombstoned", r->key);
+  }
+
+  // 两边都删干净的记录该退休：墓碑已经推上去、云端也回执了，这一行再也没有信息。
+  // 不退休的话表会只进不出——96 行满了以后新对象永远进不来（每一条都"表满"），
+  // 而界面上显示的是"同步成功，跳过了 52 条"。全零就是"这一行空着"。
+  int retired = 0;
+  for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    sync_record_t* r = &gState.items[i];
+    if (!r->used) continue;
+    if (r->local_hash != 0 || !r->local_deleted) continue;
+    if (r->remote_hash != 0 && !r->remote_deleted) continue;  // 云端还在：留着提醒对面
+    memset(r, 0, sizeof(*r));
+    ++retired;
+  }
+  if (retired > 0) {
+    logLine("retired %d finished record(s); the table now has room", retired);
   }
 }
 
@@ -428,6 +459,10 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
   size_t bodyBytes = 0;
   size_t skipped = 0;
   for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
+    // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
+    // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
+    // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+    delay(1);
     const sync_record_t* r = &gState.items[i];
     if (!r->used) continue;
     if (r->local_hash == 0 && !r->local_deleted) continue;

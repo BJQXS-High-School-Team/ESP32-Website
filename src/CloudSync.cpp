@@ -51,6 +51,27 @@ void setWhy(char* why, size_t cap, const char* text) {
   snprintf(why, cap, "%s", text == nullptr ? "" : text);
 }
 
+// 键名进 JSON 前要转义：storage 允许 '"' 和 '\\' 出现在名字里（只禁 / \\ 空格 *
+// 控制字符与非 ASCII），而这个页面是给浏览器看的。规则与 PortalRoutes::jsonString
+// 一致：引号与反斜杠转义，控制字符走 \u00XX。
+void appendJsonString(String& out, const char* text) {
+  out += '"';
+  for (const char* p = text; p != nullptr && *p != '\0'; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c < 0x20) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "\\u%04x", c);
+      out += buf;
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  out += '"';
+}
+
 String encode(const char* key) {
   char buf[CL_URL_MAX];
   const size_t n = cl_encode_key(key, strlen(key), buf, sizeof(buf));
@@ -512,6 +533,201 @@ bool restore(int backupId, bool dryRun, Restore* out, char* why, size_t whyCap) 
   logLine("restore from cloud id %d: %u bytes, +%u ~%u =%u !%u%s", backupId, (unsigned)total,
           (unsigned)added, (unsigned)overwritten, (unsigned)skipped, (unsigned)refused,
           dryRun ? " (dry run)" : "");
+  return true;
+}
+
+// 现取云端清单：冲突是"云端此刻 vs 我此刻"的关系，本地表里那一行回答不了 ——
+// 表里的 remote_hash 是上一次成功同步时云端的样子，云端后来又改了它不会知道。
+// 一次 GET 只有几百毫秒，而错的答案会让人点"用本地"覆盖掉别人的改动。
+bool fetchRemoteList(cl_list_t** out, char* why, size_t whyCap) {
+  *out = nullptr;
+  if (!Cloud::apiConfigured()) {
+    setWhy(why, whyCap, "没配设备令牌（include/Secrets.h 里的 SECRET_CLOUD_DEVICE_TOKEN）");
+    return false;
+  }
+  PsramString list;
+  int status = 0;
+  String err;
+  if (!Cloud::apiGet(String(F("/api/v1/sync")), list, status, err)) {
+    setWhy(why, whyCap, err.c_str());
+    return false;
+  }
+  if (status == 401) {
+    setWhy(why, whyCap, "云端不认这个设备令牌（被吊销了？去服务器 device-add 一个）");
+    return false;
+  }
+  if (status != 200) {
+    char msg[64];
+    snprintf(msg, sizeof(msg), "云端清单回 %d", status);
+    setWhy(why, whyCap, msg);
+    return false;
+  }
+  cl_list_t* cloudPtr = cloudList();
+  if (cloudPtr == nullptr) {
+    setWhy(why, whyCap, "内存不足，清单放不下");
+    return false;
+  }
+  cl_init(cloudPtr);
+  char parseWhy[CL_WHY_MAX] = {0};
+  if (!cl_parse_list(list.c_str(), list.length(), cloudPtr, parseWhy, sizeof(parseWhy))) {
+    setWhy(why, whyCap, parseWhy);
+    return false;
+  }
+  *out = cloudPtr;
+  return true;
+}
+
+// 用 cl_plan 数冲突：与 run() 同一把尺子（sync_decide 只认一份，cl_plan 把云端那
+// 一遍摊成右半边再交给它）。顺手把 JSON 行拼出来。
+int conflictsInto(const cl_list_t& cloud, const sync_state_t& table, String& items) {
+  int waiting = 0;
+  for (uint16_t i = 0; i < table.count; i++) {
+    const sync_record_t& rec = table.items[i];
+    if (!rec.used) continue;
+    const cl_remote_t* rem = cl_find(&cloud, rec.key, strlen(rec.key));
+    if (cl_plan(&rec, rem) != static_cast<uint8_t>(SYNC_CONFLICT)) continue;
+    ++waiting;
+    if (items.length() > 0) items += ',';
+    items += F("{\"key\":");
+    appendJsonString(items, rec.key);
+    items += F(",\"bytes\":");
+    items += String(static_cast<unsigned long>(rem != nullptr && rem->bytes > 0 ? rem->bytes : rec.bytes));
+    items += F(",\"local\":");
+    items += String(static_cast<unsigned long>(rec.local_mtime));
+    items += F(",\"remote\":");
+    items += String(static_cast<unsigned long>(rem == nullptr ? rec.remote_mtime : rem->mtime));
+    items += F(",\"version\":");
+    items += String(static_cast<long>(rem == nullptr ? rec.remote_version : rem->version));
+    items += F("}");
+  }
+  return waiting;
+}
+
+String conflictsJson() {
+  String json;
+  json.reserve(512);
+  char why[96] = {0};
+  cl_list_t* cloud = nullptr;
+  const sync_state_t* table = SyncStore::snapshot();
+  // 取不到清单就说"不知道"，不要回一个空表：空的读起来像"没有冲突"。
+  if (!fetchRemoteList(&cloud, why, sizeof(why)) || table == nullptr) {
+    json += F("{\"ok\":false,\"waiting\":0,\"items\":[],\"message\":\"");
+    appendJsonString(json, why[0] != '\0' ? why : "同步表读不出来");
+    json += F("\"}");
+    return json;
+  }
+  String items;
+  items.reserve(384);
+  const int waiting = conflictsInto(*cloud, *table, items);
+  json += F("{\"ok\":true,\"waiting\":");
+  json += String(waiting);
+  json += F(",\"items\":[");
+  json += items;
+  json += F("]}");
+  return json;
+}
+
+// 一条一条解，而不是"全部用本地覆盖"：冲突的形态不一样，同一秒钟里一条可能是
+// 别人的新改动、另一条是自己刚写的。批量按钮看起来省事，代价是替人做了它没看见
+// 的那个决定。
+bool resolve(const char* key, bool keepLocal, char* why, size_t whyCap) {
+  if (key == nullptr || key[0] == '\0') {
+    setWhy(why, whyCap, "要带 key（哪一条冲突）");
+    return false;
+  }
+  if (!ready()) {
+    setWhy(why, whyCap, "没配设备令牌，或者同步表没起来");
+    return false;
+  }
+  const sync_state_t* table = SyncStore::snapshot();
+  const sync_record_t* found =
+      table == nullptr ? nullptr : sync_find_const(table, key, strlen(key));
+  if (found == nullptr) {
+    setWhy(why, whyCap, "同步表里没有这一条");
+    return false;
+  }
+  // 拷一份：notePushed / notePulled 会改表里的这一条，指针不能跨调用用。
+  const sync_record_t rec = *found;
+  // "是不是冲突"要问云端：表里的 remote_hash 是上一次同步时的样子。这里取一次
+  // 清单，用与 run() 相同的 cl_plan() 判，顺手拿到真正的 remote_version 当 base。
+  cl_list_t* cloud = nullptr;
+  char listWhy[96] = {0};
+  if (!fetchRemoteList(&cloud, listWhy, sizeof(listWhy))) {
+    setWhy(why, whyCap, listWhy);
+    return false;
+  }
+  const cl_remote_t* rem = cl_find(cloud, rec.key, strlen(rec.key));
+  if (cl_plan(&rec, rem) != static_cast<uint8_t>(SYNC_CONFLICT)) {
+    setWhy(why, whyCap, "这一条现在不是冲突，跑一次同步就好");
+    return false;
+  }
+  const int32_t remoteVersion = rem != nullptr ? rem->version : rec.remote_version;
+  const uint32_t remoteMtime = rem != nullptr ? rem->mtime : rec.remote_mtime;
+
+  if (keepLocal) {
+    PsramString body;
+    if (!SyncStore::readObject(rec.key, &body)) {
+      setWhy(why, whyCap, "本地读不出这一条");
+      return false;
+    }
+    const uint32_t mtime = nowEpochish();
+    const String path = String(F("/api/v1/sync/object?key=")) + encode(rec.key) + F("&base=") +
+                        String(static_cast<long>(remoteVersion)) + F("&mtime=") +
+                        String(static_cast<unsigned long>(mtime));
+    PsramString reply;
+    int status = 0;
+    String err;
+    if (!Cloud::apiPut(path, body.c_str(), body.length(), reply, status, err)) {
+      setWhy(why, whyCap, err.c_str());
+      logLine("resolve %s: %s", rec.key, err.c_str());
+      return false;
+    }
+    if (status == 409) {
+      setWhy(why, whyCap, "云端这一条在我们决定之后又变了，刷新一下再决定");
+      return false;
+    }
+    if (status != 200) {
+      char msg[64];
+      snprintf(msg, sizeof(msg), "云端回了 %d", status);
+      setWhy(why, whyCap, msg);
+      return false;
+    }
+    const long version = readNumber(reply.c_str(), reply.length(), "version");
+    SyncStore::notePushed(rec.key, foldedHash(body.c_str(), body.length()),
+                          static_cast<uint32_t>(body.length()),
+                          static_cast<int32_t>(version > 0 ? version : rec.remote_version + 1),
+                          mtime);
+    logLine("resolve %s: kept the local copy, cloud is now v%ld", rec.key, version);
+    return true;
+  }
+
+  PsramString body;
+  int status = 0;
+  String err;
+  const String path = String(F("/api/v1/sync/object?key=")) + encode(rec.key);
+  if (!Cloud::apiGet(path, body, status, err)) {
+    setWhy(why, whyCap, err.c_str());
+    logLine("resolve %s: %s", rec.key, err.c_str());
+    return false;
+  }
+  if (status == 404) {
+    setWhy(why, whyCap, "云端这一条已经不在了，跑一次同步会把它按墓碑处理");
+    return false;
+  }
+  if (status != 200) {
+    char msg[64];
+    snprintf(msg, sizeof(msg), "云端回了 %d", status);
+    setWhy(why, whyCap, msg);
+    return false;
+  }
+  // 版本号与时间用现取清单里的：表里那个是上一次同步的值，用它当 base 会让下一次
+  // PUT 撞 409，用它当 pulled 的版本会让清单永远落后一轮。
+  if (!SyncStore::notePulled(rec.key, body.c_str(), body.length(),
+                             foldedHash(body.c_str(), body.length()), remoteVersion, remoteMtime)) {
+    setWhy(why, whyCap, "云端这一份写不回本地");
+    return false;
+  }
+  logLine("resolve %s: took the cloud copy, %u bytes", rec.key, (unsigned)body.length());
   return true;
 }
 

@@ -96,6 +96,56 @@ String page(bool secure, const String& err) {
     body += F("</div>");
   }
 
+  // 冲突：只列出来，不替人挑。判定来自 /api/cloud/conflicts（与同步共用同一套
+  // 决定表），每行两个按钮，一次只动这一个键，别的记录不碰。
+  body += F("<h2>同步冲突 <span id=cfCount class=dim></span></h2>"
+            "<div class=note>两边都改过的那几条。<b>用本地</b> 把板子这一份推上去，"
+            "<b>用云端</b> 把服务器那一份拿下来覆盖本地。一次只动一行。</div>"
+            "<div id=cfList class=note>读中…</div>"
+            "<div class=row><button class=ghost id=cfReload>重新读一遍</button>"
+            "<span id=cfMsg class=dim></span></div>");
+
+  body += F("<script>\n"
+            "var cfList=document.getElementById('cfList'),cfCount=document.getElementById('cfCount'),"
+            "cfMsg=document.getElementById('cfMsg');\n"
+            "function cfSay(t){ cfMsg.textContent=t; }\n"
+            "function cfBytes(n){ return n>=1024 ? Math.round(n/102.4)/10+' KB' : n+' B'; }\n"
+            "function cfWhen(s){ if(!s) return '未知'; var d=new Date(s*1000); return d.toLocaleString(); }\n"
+            "function cfRow(it){\n"
+            "  var row=document.createElement('div'); row.className='row';\n"
+            "  var name=document.createElement('code'); name.textContent=it.key;\n"
+            "  var meta=document.createElement('span'); meta.className='dim';\n"
+            "  meta.textContent=cfBytes(it.bytes)+' · 本地 '+cfWhen(it.local)+' · 云端 '+cfWhen(it.remote);\n"
+            "  function pick(which,label){\n"
+            "    var b=document.createElement('button'); b.className='ghost'; b.textContent=label;\n"
+            "    b.addEventListener('click',function(){\n"
+            "      b.disabled=true; cfSay('正在处理 '+it.key+' …');\n"
+            "      fetch('/api/cloud/resolve',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({key:it.key,pick:which})})\n"
+            "       .then(function(r){return r.json();})\n"
+            "       .then(function(j){ if(j.ok){ cfSay('已用'+(which==='local'?'本地':'云端')+'解掉 '+it.key);"
+            " cfLoad(); } else { cfSay(j.why||'没解掉'); b.disabled=false; } })\n"
+            "       .catch(function(){ cfSay('网络断了，再试一次'); b.disabled=false; });\n"
+            "    });\n"
+            "    return b;\n"
+            "  }\n"
+            "  row.appendChild(name); row.appendChild(meta);\n"
+            "  row.appendChild(pick('local','用本地')); row.appendChild(pick('remote','用云端'));\n"
+            "  return row;\n"
+            "}\n"
+            "function cfLoad(){\n"
+            "  cfMsg.textContent='';\n"
+            "  fetch('/api/cloud/conflicts').then(function(r){return r.json();}).then(function(j){\n"
+            "    cfCount.textContent = j.waiting ? '（'+j.waiting+' 条）' : '（没有）';\n"
+            "    cfList.textContent='';\n"
+            "    if(!j.waiting){ cfList.textContent='两边一致，没有等决定的条目。'; return; }\n"
+            "    j.items.forEach(function(it){ cfList.appendChild(cfRow(it)); });\n"
+            "  }).catch(function(){ cfList.textContent='读不到冲突清单'; });\n"
+            "}\n"
+            "document.getElementById('cfReload').addEventListener('click',cfLoad);\n"
+            "cfLoad();\n"
+            "</script>");
+
   body += F("<h2>服务器上的页面");
   if (listed) {
     body += F("（");

@@ -216,6 +216,10 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
   size_t pos = 0;
   char name[BK_NAME_MAX];
   while (nextName(listing, listed, &pos, name, sizeof(name))) {
+    // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
+    // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
+    // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+    delay(1);
     const size_t nameLen = std::strlen(name);
     if (nameLen == 0 || !backupable(name, nameLen)) continue;
     size_t got = 0;
@@ -385,6 +389,10 @@ bool apply(bool dryRun, size_t* added, size_t* overwritten, size_t* skipped, siz
   size_t stepCount = 0;
 
   for (uint16_t i = 0; i < archive.count; ++i) {
+    // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
+    // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
+    // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+    delay(1);
     const bk_entry_t* e = &archive.entries[i];
     const char* bytes = nullptr;
     size_t len = 0;
