@@ -1144,9 +1144,15 @@ void C5Link::end() {
 
 // --- pump ------------------------------------------------------------------
 
+void C5Link::quiet(bool on) {
+    quiet_depth_ += on ? 1 : -1;
+    if (quiet_depth_ < 0) quiet_depth_ = 0;
+}
+
 void C5Link::poll() {
     const uint32_t now = nowMs();
 
+    if (quiet_depth_ > 0) return;  // 备份/同步正在动 flash，这一拍不碰总线。
     if (!started_) {
         // A probe owns the host controller while it runs; starting a ladder in the
         // middle of one is how two callers ended up fighting over sdmmc_host_init.

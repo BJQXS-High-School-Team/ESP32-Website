@@ -5,10 +5,19 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "C5Link.h"
 #include "CaptureLog.h"
 #include "StorageService.h"
 
 namespace {
+// 导出/扫描要把每个对象的正文读一遍，中间只要有一次 flash 读等窗口等到看门狗
+// 时限，整块板子就重启（2026-12-08 实测 abort 落在 fs_size，经 /api/sync/export
+// 复现）。这期间让 SDIO 链路安静：上行晚几秒，比同步做到一半重启好。
+struct LinkQuiet {
+  LinkQuiet() { C5Link::instance().quiet(true); }
+  ~LinkQuiet() { C5Link::instance().quiet(false); }
+};
+
 
 SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
@@ -221,6 +230,7 @@ void loadLocked() {
 // 只有"内容和上次记的不一样"才推 local_mtime：文件系统没有可信的 mtime，
 // 每次扫描都盖一个新时间戳，墓碑比较就永远判"刚刚改过"。
 void scanLocked() {
+  LinkQuiet linkQuiet;
   static bool seen[SYNC_MAX_RECORDS];
   memset(seen, 0, sizeof(seen));
 
@@ -385,6 +395,7 @@ String statusJson(bool scan) {
 }
 
 bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why, size_t whyCap) {
+  LinkQuiet linkQuiet;
   if (out == nullptr) {
     setWhy(why, whyCap, "没有地方放这份包");
     return false;

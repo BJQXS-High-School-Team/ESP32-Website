@@ -49,12 +49,18 @@ def check(ok, what, detail=''):
     return ok
 
 
+# 一个请求最多等这么久：导出类路由是这条链路上最慢的东西。
+EXPORT_TIMEOUT = 120
+
 # ---------------------------------------------------------------- transport
 def raw(method, path, body=None, cookie=None, ctype='application/json', tries=4):
     last = None
     for _ in range(tries):
         try:
-            c = http.client.HTTPConnection(HOST, 80, timeout=25)
+            # 导出类请求要逐个对象读 flash，实测 /api/sync/export 18 s、
+            # /api/backup/export 25 s（2026-12-08，上行链路开着）。25 s 的连接
+            # 超时会让探针自己先放弃，于是一次成功的导出被记成超时。
+            c = http.client.HTTPConnection(HOST, 80, timeout=EXPORT_TIMEOUT)
             hdrs = {}
             if cookie:
                 hdrs['Cookie'] = cookie

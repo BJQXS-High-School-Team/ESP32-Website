@@ -82,6 +82,11 @@ class C5Link {
   // Drains the receive queue, then advances the state machine. Call it from one
   // dedicated task; it is cheap but not reentrant.
   void poll();
+  // 备份导出/恢复期间把链路安静下来：SDMMC 传输入是关缓存跑的，一次 flash 读
+  // 等不到窗口就会被任务看门狗抓走（2026-12-08 实测 abort 落在
+  // `fs_size (src/StorageService.cpp:111)`）。quiet(true) 只是让 poll() 不再
+  // 碰总线；从机那边的发送缓冲会自然堆着，恢复之后照常读走。
+  void quiet(bool on);
   void end();
 
   bool started() const { return started_; }
@@ -155,6 +160,9 @@ class C5Link {
   static uint32_t nowMs();
 
   bool started_ = false;
+  // 计数而不是布尔：SyncStore::exportBundle 里还会调 scanLocked()，内层退出时
+  // 不能把外层的静默一起撤掉（2026-12-08 实测外层导出因此被重新打断）。
+  int quiet_depth_ = 0;
     // The controller is not free just because the link is down: a probe that
     // failed half way still holds it, and sdmmc_host_init() then answers
     // ESP_ERR_INVALID_STATE forever. Everything that takes the host must be

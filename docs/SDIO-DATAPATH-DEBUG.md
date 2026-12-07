@@ -442,8 +442,9 @@ rst:0xc (RTC_SW_CPU_RST)
 
 1. `src/C5Link.cpp` 的 `kSendWaitMs` 100 → **5**。理由写在常量旁边：C5 的 rx 令牌耗尽时 `essl_send_packet` 会原地等到超时，而这段时间是关缓存跑的；丢一帧让 TCP 重传比整机重启便宜。改完同一条"导出 120 s"的测试不再复位（`uptime` 持续增长）。
 2. 试过把 `C5LINK_POLL_MS` 20 → 200（更少的 SDIO 抢占），**没有用**：导出仍然跑不完。已回退成 20 ms —— 这条不是参数问题。
+3. **真正解决它的改动**：导出/扫描期间把链路静默（`C5Link::quiet(true)`，`poll()` 直接返回不碰总线）。`src/BackupStore.cpp` 的 `exportBundle()`/`apply()` 与 `src/SyncStore.cpp` 的 `exportBundle()`/`scanLocked()` 各持一个 `LinkQuiet` 守卫，析构时恢复。计数而不是布尔：`SyncStore::exportBundle()` 内部还会调 `scanLocked()`，内层退出不能把外层的静默撤掉。实测（上行开着、`C5LINK_AUTOSTART 1`）：`/api/sync/export` 18.19/18.04 s（12,114 B）、`/api/backup/export` 25.30/26.40 s（11,450 B），`uptime` 66 → 110 一路增长、没有重启，`tools/regress.py` **87 项全绿**。代价只是上行晚十几秒，那段窗口内 C5 的发送缓冲会堆着，恢复后照常读走。
 
 ### 11.4 还没解决的（明确记成 ❌）
 
-- **导出与 SDIO 抢 flash 窗口**：链路 ready 时备份导出跑不完。下一步要量的不是"多久"，而是"每次 LittleFS 读等窗口等了多久"，然后才谈方案（把 `C5Link::poll()` 挪到低优先级并主动让出、把 SDIO 传输改成中断驱动、或者导出期间临时把链路停掉——最后这条已经在 `/api/c5/probe?mode=float` 里验证过可行）。
+- ~~导出与 SDIO 抢 flash 窗口~~：已用"导出期间静默链路"解决（见 §11.3 第 3 条）。仍然没做的是更根本的那一层：把 `C5Link::poll()` 挪到低优先级并主动让出、或把 SDIO 传输改成中断驱动，那样普通路由（聊天、工作区）在链路满载时也不必静默。
 - 4-bit 写方向仍然不通（见 §10），这一轮没有新增证据。

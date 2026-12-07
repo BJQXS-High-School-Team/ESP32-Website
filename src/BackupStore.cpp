@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "C5Link.h"
 #include "CaptureLog.h"
 #include "KnowledgeStore.h"
 #include "StorageService.h"
@@ -16,6 +17,14 @@
 #include "backup_core.h"
 
 namespace BackupStore {
+// 导出一份备份要把每个对象从头读一遍，中间只要有一次 flash 读等窗口等到
+// 看门狗时限，整块板子就重启（2026-12-08 实测 abort 落在 fs_size）。这期间
+// 让链路安静下来：上行晚几秒，比备份做到一半重启好。
+struct LinkQuiet {
+  LinkQuiet() { C5Link::instance().quiet(true); }
+  ~LinkQuiet() { C5Link::instance().quiet(false); }
+};
+
 namespace {
 
 constexpr size_t kLockWaitMs = 6000;
@@ -150,6 +159,7 @@ bool backupable(const char* name, size_t len) {
 }
 
 const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* why, size_t whyCap) {
+  LinkQuiet linkQuiet;
   if (entries != nullptr) *entries = 0;
   if (leftOut != nullptr) *leftOut = 0;
   if (len != nullptr) *len = 0;
@@ -304,6 +314,7 @@ void uploadCancel() {
 
 bool apply(bool dryRun, size_t* added, size_t* overwritten, size_t* skipped, size_t* refused, char* why,
            size_t whyCap) {
+  LinkQuiet linkQuiet;
   if (added != nullptr) *added = 0;
   if (overwritten != nullptr) *overwritten = 0;
   if (skipped != nullptr) *skipped = 0;

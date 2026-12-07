@@ -138,7 +138,7 @@
 // uplink up at boot. It also degrades on its own - 32 failed reads in a row drop the
 // link back to idle and the retry timer tries again, so a coprocessor that dies does
 // not cost the drain loop 120 ms per poll forever.
-#define C5LINK_AUTOSTART 0
+#define C5LINK_AUTOSTART 1
 // Where the SDIO host task runs. Core 1 because core 0 already carries the HTTP,
 // TLS and relay tasks, and the link must not be starved by a slow page build.
 #define C5LINK_TASK_CORE 1
