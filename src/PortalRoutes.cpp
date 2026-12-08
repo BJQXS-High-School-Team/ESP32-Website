@@ -1,5 +1,12 @@
 #include "PortalRoutes.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <errno.h>
+
 #include <WiFi.h>
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
@@ -7,6 +14,7 @@
 #include "Config.h"
 #if C5LINK_ENABLED
 #include "C5Link.h"
+#include "C5Netif.h"
 #endif
 #include "AiKey.h"
 #include "AiProvider.h"
@@ -64,6 +72,21 @@
 #include "WebProxy.h"
 
 namespace {
+
+// "http://192.168.1.50:8099/x" -> "192.168.1.50". Only what this file needs: the
+// egress rules match host suffixes, so the host has to be pulled out of the URL
+// before choose() sees it (the whole URL never ends with a rule).
+String urlHostOf(const String& url) {
+  const int scheme = url.indexOf("://");
+  const int from = scheme < 0 ? 0 : scheme + 3;
+  const int slash = url.indexOf('/', from);
+  const int end = slash < 0 ? static_cast<int>(url.length()) : slash;
+  const int colon = url.indexOf(':', from);
+  if (colon >= 0 && colon < end) {
+    return url.substring(from, colon);
+  }
+  return url.substring(from, end);
+}
 
 // Mark a fully rendered page as cacheable. Call it after out.body is final: the
 // ETag is a hash of the bytes we are about to send, so anything that changes the
@@ -374,6 +397,28 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += '}';
   }
   json += '}';
+  // The uplink netif's own counters. Without this the downlink (SDIO -> lwIP)
+  // is visible through c5link and the uplink (lwIP -> SDIO) is not, which is
+  // exactly the direction that was silently losing frames on 2026-12-08.
+  {
+    C5Netif::Stats st{};
+    c5netifInstance().stats(&st);
+    json += F(",\"c5netif\":{\"up\":");
+    json += c5netifInstance().started() ? F("true") : F("false");
+    json += F(",\"tx_frames\":");
+    json += String(static_cast<unsigned long>(st.tx_frames));
+    json += F(",\"tx_dropped\":");
+    json += String(static_cast<unsigned long>(st.tx_dropped));
+    json += F(",\"rx_frames\":");
+    json += String(static_cast<unsigned long>(st.rx_frames));
+    json += F(",\"rx_dropped\":");
+    json += String(static_cast<unsigned long>(st.rx_dropped));
+    json += F(",\"reassembly_ok\":");
+    json += String(static_cast<unsigned long>(st.reassembly_ok));
+    json += F(",\"reassembly_timeout\":");
+    json += String(static_cast<unsigned long>(st.reassembly_timeout));
+    json += '}';
+  }
 #endif  // C5LINK_ENABLED
   // The filesystem, as the board sees it. available/mounted are two different
   // questions: available is "this build has storage at all" (false in the napt
@@ -2690,11 +2735,44 @@ if (path == "/api/c5/probe") {
     return;
   }
 
+
   // ---------------------- 出口选择（1.6） ----------------------
   //
   // 两块板子的射频最后挂在同一个 /24 上（S3 的 STA 与 C5 的 STA 从同一台路由器
   // 各拿一个租约），所以"这一包走哪条路"没法用目的地址回答。规则表按域名后缀
   // 决定，绑定源地址把决定钉在连接上。
+  if (path == "/api/net/route") {
+    // Diagnostic: which netif would lwIP pick for this destination? The socket
+    // layer answers EHOSTUNREACH immediately when ip4_route() returns NULL, and
+    // that is invisible from outside, so this prints the decision itself.
+    const String ip = formValue(query, "ip");
+    if (ip.isEmpty()) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"要带 ip（例如 10.7.0.1）\"}"));
+      return;
+    }
+    ip4_addr_t dst;
+    if (ip4addr_aton(ip.c_str(), &dst) == 0) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"ip 看起来不是一个 IPv4 地址\"}"));
+      return;
+    }
+    const String nif = UpstreamRouter::instance().routeProbe(ip4_addr_get_u32(&dst));
+    String answer = String(F("{\"ok\":true,\"ip\":\"")) + ip + F("\",\"netif\":");
+    if (nif.isEmpty()) {
+      answer += F("null");
+    } else {
+      answer += '"';
+      answer += nif;
+      answer += '"';
+    }
+    answer += '}';
+    out.body = answer;
+    return;
+  }
+
   if (path == "/api/net/routes") {
     UpstreamRouter& router = UpstreamRouter::instance();
     if (method == "GET") {
@@ -2710,7 +2788,10 @@ if (path == "/api/c5/probe") {
         out.body = String(F("{\"ok\":false,\"message\":\"要带 host（域名后缀，例如 api.deepseek.com）\"}"));
         return;
       }
-      if (bodyValue(body, "clear") == "1" || body.indexOf("\"clear\":true") >= 0) {
+      // jsonNumber, not bodyValue: bodyValue() only looks at quoted strings, so
+      // {"clear":1} used to fall through to the egress check below and answer
+      // "egress 只能是 c5 或 default" for a request that had no egress at all.
+      if (jsonNumber(body, "clear", 0) != 0 || body.indexOf("\"clear\":true") >= 0) {
         char why[96] = {0};
         if (!router.clearRule(host.c_str(), why, sizeof(why))) {
           out.code = 400;
@@ -2774,8 +2855,10 @@ if (path == "/api/c5/probe") {
     if (pick == "default") {
       want = UpstreamRouter::Egress::Default;
     } else if (pick == "auto") {
-      // 按规则表选：域名后缀匹配不上就走默认出口。
-      want = UpstreamRouter::instance().choose(url.c_str(), 80);
+      // 规则表按主机名匹配，所以先把 URL 里的主机摘出来：整串传给 choose()
+      // 时后缀永远对不上（"http://192.168.1.50:8099/x" 结尾不是规则）。
+      const String host = urlHostOf(url);
+      want = UpstreamRouter::instance().choose(host.c_str(), 80);
     } else if (!pick.isEmpty() && pick != "c5") {
       out.code = 400;
         out.reason = "Bad Request";

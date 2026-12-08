@@ -290,9 +290,16 @@ void C5Link::begin(CaptureLog* log) {
             if (retry_ms_ > 600000) retry_ms_ = 600000;
         }
         if (ladder_fails_ >= kLadderTries) {
-            next_retry_ms_ = nowMs() + 0x7FFFFFFFu;  // stop; a reboot or a probe resumes
-            logLine("sdio: %u ladders failed, giving up until reboot or /api/c5/probe",
-                    static_cast<unsigned>(ladder_fails_));
+            // Slow down, do not stop. A bench that has just been rewired looks
+            // exactly like a board whose coprocessor was absent at boot, and the
+            // coprocessor can also come back on its own (a browned-out C5 reboots
+            // into its application after a while). Parking the timer at +25 days
+            // meant the board never noticed: measured 2026-12-08, the C5 was back
+            // and answering, and this board stayed "idle" until it was rebooted.
+            next_retry_ms_ = nowMs() + 600000;
+            ladder_fails_ = 0;
+            logLine("sdio: %u ladders failed, now one attempt every 10 min",
+                    static_cast<unsigned>(kLadderTries));
         }
         // Log the first failure and any change of result code, not every retry:
         // an unwired bench retries forever, and 6 s of "tool result" noise buries
@@ -670,6 +677,18 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         const int width = table[best_rung].width;
         for (size_t i = 0; i < kSdioLadderCount; ++i) {
             if (kSdioLadder[i].khz == khz && kSdioLadder[i].width == width) {
+                return tryStart(static_cast<int>(i), false);
+            }
+        }
+        // 40 MHz 在爬梯里每次都通、在开机阶梯里故意没有（见 kSdioLadder 的注释：
+        // 重新枚举它就回 0x107），所以"最后成功的那一级"可能压根不在开机表里。
+        // 以前这里直接 return kCardInitFailed，实测 `probe?mode=climb` 报
+        // rungs 全 OK、`up:false`、链路留在 idle，而且 retry 计时器要等 10 分钟。
+        // 改成退到开机表里"不高于实测最好那级"的第一项。
+        for (size_t i = 0; i < kSdioLadderCount; ++i) {
+            if (kSdioLadder[i].width == width && kSdioLadder[i].khz <= khz) {
+                logLine("climb: %d kHz is not in the boot ladder, staying at %d kHz", khz,
+                        kSdioLadder[i].khz);
                 return tryStart(static_cast<int>(i), false);
             }
         }

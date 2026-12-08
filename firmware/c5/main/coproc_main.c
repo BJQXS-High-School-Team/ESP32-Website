@@ -18,6 +18,8 @@
 #include "proto_codec.h"
 #include "proto_data.h"
 #include "sdio_link.h"
+#include "tcp_relay.h"
+#include "uplink_netif.h"
 #include "wiretest.h"
 // 临时开关：1 时 app_main 只跑接线诊断，不建 SDIO 链路。查完改回 0。
 #define C5_WIRETEST 0
@@ -70,7 +72,17 @@ static void send_state_event(void) {
 // Called by net_sta on every Wi-Fi state transition. It runs in the event task
 // context, so it must stay bounded; a 50 ms queue wait covers a momentarily full
 // send queue without stalling the Wi-Fi stack.
-static void on_sta_change(void) { send_state_event(); }
+//
+// The NAPT switch rides along here because it is only meaningful while there is
+// a lease to translate to: enabling it earlier makes lwIP translate to an empty
+// address, and leaving it on after a disconnect would translate to an address
+// the radio no longer holds.
+static void on_sta_change(void) {
+    send_state_event();
+    proto_sta_state_t st;
+    net_sta_state(&st);
+    uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
+}
 
 // --- scan streaming -------------------------------------------------------
 
@@ -220,14 +232,29 @@ static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const
 // Network -> S3. Called by net_sta's forwarder once the frame is out of the
 // driver's buffer, so the pointer is safe to copy from and the Wi-Fi stack is
 // already free.
-static void on_uplink_frame(const uint8_t* frame, size_t len) {
+//
+// Also called from the private netif's output (uplink_netif.c) on the tcpip
+// thread: with NAPT on, that is how a reply gets back to the S3.
+void c5_send_uplink_frame(const uint8_t* frame, size_t len) {
     if (!link_host_ready()) return;  // nobody to send to; the S3 will re-handshake
     proto_data_fragment(next_packet_id(), frame, len, emit_downlink_fragment, NULL);
+}
+
+static void on_uplink_frame(const uint8_t* frame, size_t len) {
+    c5_send_uplink_frame(frame, len);
 }
 
 // S3 -> network. `frame->data` holds the whole PROTO frame, so the payload has
 // to be decoded out of it before the fragment header can be read.
 static void handle_data(const link_frame_t* frame) {
+    // A DATA frame that arrives and then goes nowhere is the expensive kind of
+    // silence, so the arrival itself is counted. 2026-12-08: the S3 showed six
+    // frames leaving its uplink netif while the radio counters never moved, and
+    // there was no way to tell "never arrived" from "arrived, not reassembled".
+    static uint32_t s_data_seen;
+    if (++s_data_seen <= 5 || s_data_seen % 32 == 0) {
+        ESP_LOGI("c5data", "data frame #%u: %u B", (unsigned)s_data_seen, (unsigned)frame->len);
+    }
     const uint8_t* payload = NULL;
     size_t plen = 0;
     if (!proto_decode(frame->data, frame->len, NULL, NULL, &payload, &plen)) {
@@ -251,21 +278,32 @@ static void handle_data(const link_frame_t* frame) {
     if (!proto_data_reasm_feed(&s_uplink_reasm, &hdr, payload + PROTO_DATA_HDR_LEN,
                                plen - PROTO_DATA_HDR_LEN, (uint32_t)(esp_log_timestamp()),
                                &out, &out_len)) {
+        // Not an error: a multi-fragment frame is still being collected. Only
+        // worry when the counter keeps climbing without a completed frame, which
+        // is why the running total is printed.
+        static uint32_t s_data_partial;
+        if (++s_data_partial <= 5 || s_data_partial % 32 == 0) {
+            ESP_LOGI("c5data", "fragment did not complete a frame (partial=%u, ok=%u)",
+                     (unsigned)s_data_partial, (unsigned)s_uplink_reasm.packets_ok);
+        }
         return;
     }
-    // Complete frame: hand it to the radio. A transmit failure is counted by
-    // net_sta; the fragment is already gone from the S3's point of view.
-    const esp_err_t tx = net_sta_transmit_frame(out, out_len);
-    if (tx != ESP_OK) {
+    // Complete frame: hand it to our own IP stack. The station's L2 transmit is
+    // not used any more - an AP will not deliver a station's frame to somebody
+    // else, which is why three different destination MACs all vanished on
+    // 2026-12-08. Here the frame only has to reach lwIP: forwarding plus NAPT
+    // makes it the C5's own traffic.
+    const esp_err_t rx = uplink_netif_input(out, out_len);
+    if (rx != ESP_OK) {
         static uint32_t fails;
         if (++fails <= 5 || fails % 64 == 0) {
-            ESP_LOGW("c5data", "uplink data: radio refused %u B -> 0x%x (fails=%u)",
-                     (unsigned)out_len, (unsigned)tx, (unsigned)fails);
+            ESP_LOGW("c5data", "uplink data: lwIP refused %u B -> 0x%x (fails=%u)",
+                     (unsigned)out_len, (unsigned)rx, (unsigned)fails);
         }
     } else {
         static uint32_t oks;
         if (++oks <= 5) {
-            ESP_LOGI("c5data", "uplink data: %u B handed to the radio (ok #%u)", (unsigned)out_len,
+            ESP_LOGI("c5data", "uplink data: %u B handed to lwIP (ok #%u)", (unsigned)out_len,
                      (unsigned)oks);
         }
     }
@@ -355,6 +393,27 @@ void app_main(void) {
         ESP_LOGE(TAG, "Wi-Fi station init failed: %s", esp_err_to_name(err));
     }
 
+    // After net_sta_init because the netif_add has to run on the tcpip thread,
+    // and that thread is started by esp_netif_init() inside net_sta_init.
+    err = uplink_netif_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "private netif failed: %s", esp_err_to_name(err));
+    } else {
+        // A lease can already be in hand (fast reconnect on a warm boot), in
+        // which case the state change that would have enabled NAPT happened
+        // before the netif existed.
+        proto_sta_state_t st;
+        net_sta_state(&st);
+        uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
+    }
+    // The relay is what the S3 actually dials when a request has to leave
+    // through this chip; forwarding packets instead needs the S3 to route an
+    // off-subnet address into this netif, which its lwIP cannot do (see
+    // tcp_relay.h).
+    err = tcp_relay_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "relay failed: %s", esp_err_to_name(err));
+    }
     // The reassembler has to be clean before the first fragment can arrive.
     proto_data_reasm_init(&s_uplink_reasm);
     net_sta_set_rx_cb(on_uplink_frame);

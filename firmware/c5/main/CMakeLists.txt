@@ -3,6 +3,8 @@ idf_component_register(
         "coproc_main.c"
         "sdio_link.c"
         "net_sta.c"
+        "uplink_netif.c"
+        "tcp_relay.c"
         "wiretest.c"
     INCLUDE_DIRS
         "."
@@ -13,6 +15,7 @@ idf_component_register(
         nvs_flash
         esp_driver_sdio
         esp_driver_gpio
+        lwip
 )
 
 # Wire codec, compiled from the shared top-level protocol/ directory so that the

@@ -86,7 +86,12 @@ err_t C5Netif::netifInit(struct netif* nif) {
   // neighbours to resolve; there are none here, so `output` stays ours.
   // NETIF_FLAG_UP is not set here: netif_set_up does that and keeps the flag and
   // the internal state in step.
-  nif->flags = NETIF_FLAG_LINK_UP | NETIF_FLAG_ETHERNET;
+  // NETIF_FLAG_ETHARP has to be set even though nothing ever resolves: in this
+  // lwIP, ethernet_input() drops every IPv4 frame on a netif without it
+  // (`if (!(netif->flags & NETIF_FLAG_ETHARP)) goto free_and_return;`), which
+  // looks exactly like "the uplink never answered". Outbound stays ours because
+  // netifOutput() is assigned above and lwIP calls netif->output() blindly.
+  nif->flags = NETIF_FLAG_LINK_UP | NETIF_FLAG_ETHERNET | NETIF_FLAG_ETHARP;
   nif->hwaddr_len = 6;
   // A MAC that cannot collide with a real station: locally administered bit set,
   // and the last bytes spell the uplink it belongs to. Nothing routes on this
@@ -189,12 +194,13 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   ip4_addr_t ip = {};
   ip4_addr_t mask = {};
   ip4_addr_t gw = {};
-  // A link address is required for ip4_addr to be usable, but nothing may
-  // actually be routed to it: the uplink's real address lives on the C5. Using
-  // the documentation range keeps it from colliding with an AP client subnet.
-  IP4_ADDR(&ip, 192, 0, 2, 1);
+  // The private side of the C5: it owns 10.7.0.1 and NATs us out of its 5 GHz
+  // station interface. A /30 leaves exactly one usable neighbour, which is the
+  // point - nothing else may ever be routed through this link except through
+  // UpstreamRouter's binding.
+  IP4_ADDR(&ip, 10, 7, 0, 2);
   IP4_ADDR(&mask, 255, 255, 255, 252);
-  IP4_ADDR(&gw, 192, 0, 2, 1);
+  IP4_ADDR(&gw, 10, 7, 0, 1);
 
   struct netif* added = netif_add(nif, &ip, &mask, &gw, nullptr, netifInit, tcpip_input);
   if (added == nullptr) {
@@ -209,6 +215,10 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   // a property of being added to lwIP.
   netif_set_up(added);
   netif_ = added;
+  // Publish the address the router binds to. It is fixed, not negotiated: the
+  // C5 hands us 10.7.0.1 as the next hop and translates whatever we send, so
+  // there is nothing to learn from the air any more.
+  setUplinkAddr(ip4_addr_get_u32(&ip), ip4_addr_get_u32(&mask), ip4_addr_get_u32(&gw));
 
   if (gInputTask == nullptr) {
     // The input task exists because injecting from the SDIO poll task would put
@@ -336,28 +346,20 @@ void C5Netif::poll() {
     stats_.reassembly_timeout += (uint32_t)expired;
   }
 
-  // The C5 knows the lease its radio got; lwIP needs the same address on this
-  // netif or nothing can be routed out of it. Poll rather than hook the event:
-  // the event arrives on the link task anyway, and the lease can change without
-  // any event we would otherwise hear (re-association, DHCP renewal).
-  if (link_ != nullptr) {
-    proto_ipinfo_t info{};
-    if (link_->ipInfo(&info) && info.ip != 0) {
-      const uint32_t mask = info.netmask != 0 ? info.netmask : 0x00FFFFFFu;
-      setUplinkAddr(info.ip, mask, info.gateway != 0 ? info.gateway : info.ip);
-    }
-  }
+  // The address on this netif is now a fixed private one (10.7.0.2/30), not the
+  // lease the C5 holds. Since Phase 1.6's L3 step the C5 runs a private netif
+  // for us (10.7.0.1) and NATs us out of its station interface, so adopting the
+  // lease here would point our route at an address that is no longer ours: the
+  // C5's own stack owns it.
 }
 
 void C5Netif::setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw) {
-  (void)mask;
-  (void)gw;
-  // Host route on purpose: see this function's comment block in the header.
-  // The lease's real mask would make this netif answer ip4_route() for every
-  // host on the uplink's subnet and swallow the board's own traffic.
-  const uint32_t host_mask = IPADDR_BROADCAST;
-  mask = host_mask;
-  gw = 0;
+  // The link to the C5 is an ordinary ethernet segment as far as lwIP is
+  // concerned: the C5 runs a netif of its own (10.7.0.1) that answers ARP and
+  // NATs us out of its station interface, so the mask and the gateway are kept
+  // as given. ip4_route() only treats a netif as "the way out" when it *is*
+  // netif_default, so a non-zero gateway here cannot swallow the board's own
+  // traffic; UpstreamRouter swaps the default for the duration of one request.
   up_ip_ = ip;
   up_mask_ = mask;
   up_gw_ = gw;

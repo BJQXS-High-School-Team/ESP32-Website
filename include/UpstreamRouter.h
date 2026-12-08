@@ -55,6 +55,11 @@ class UpstreamRouter {
 
   String statusJson() const;
 
+  // Diagnostic: ask lwIP which netif it would use for this destination, from
+  // the tcpip thread (ip4_route asserts core-locked). Returns "" when lwIP says
+  // there is no route at all.
+  String routeProbe(uint32_t dest_be) const;
+
  private:
   UpstreamRouter() = default;
 

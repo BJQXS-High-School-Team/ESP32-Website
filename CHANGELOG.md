@@ -1,3 +1,35 @@
+## 未发布 — V2.0 Phase 1.6（出口能指名了：C5 自己拨号，S3 只报门牌）
+
+**做了什么**
+
+- 出口规则表：按域名后缀给 `c5`/`default`，存 flash 对象 `uroute`，重启不丢；
+  `GET|POST|PUT /api/net/routes`、`GET /api/net/route?ip=`（在 tcpip 线程里问
+  lwIP 会选哪个 netif）、`GET /api/c5/fetch?url=…&egress=c5|default|auto`。
+- **C5 侧从"转发"改成"中继"**：新 `firmware/c5/main/tcp_relay.c` 在
+  `10.7.0.1:1080` 收一行 `CONNECT ip:port`，用 STA 去拨，然后当哑管道；新
+  `firmware/c5/main/uplink_netif.c` 提供 `10.7.0.1/30` 的私有 netif（S3 是
+  `10.7.0.2/30`），`handle_data()` 把 SDIO 上来的帧喂给 C5 的 lwIP。放弃转发的
+  理由写进了 `docs/SDIO-DATAPATH-DEBUG.md` §14：Arduino 核这份 lwIP 没有
+  `LWIP_HOOK_IP4_ROUTE_SRC`，临时换 `netif_default` 会让板子重启。
+
+**三个真缺陷**
+
+| 症状 | 真因 | 修法 |
+|---|---|---|
+| 目的地是 `1.0.7.10` 而不是 `10.7.0.1` | lwIP 的地址字段是网络序，`0x0A070001` 在线上是 `1.0.7.10` | 三处常量改成 `0x0100070A`，并各写一行注释 |
+| 每个 IPv4 帧都被默默丢掉，一帧日志都没有 | `ethernet_input()` 对 `ETHTYPE_IP` 先判 `NETIF_FLAG_ETHARP`，没有就 `goto free_and_return` | C5 的 `uplink_init` 与 S3 的 `C5Netif` 都挂上 `NETIF_FLAG_ETHARP`（出方向仍是自定义 `output`，ARP 不必真的解析） |
+| `connect()` 立刻失败，`errno 113`，`tx_frames` 不动 | `ip4_route_src_hook()` 在源地址 `0.0.0.0` 时返回 NULL → `tcp_connect()` 返回 `ERR_RTE` | 拨号前 `bind(fd, 10.7.0.2:0)` |
+
+**实测**：`python tools/egress_check.py` → `EGRESS OK`，对端分别看到
+`192.168.1.53`（默认出口）与 `192.168.1.63`（经 C5）；default 162 B / 18 ms、
+c5 157 B / 74 ms、`1.1.1.1` 301 / 381 B / 661 ms；C5 串口
+`in #1 58 B → out #1 58 B → pipe open → pipe closed: 88 B up, 150 B down`。
+规则表也验过：设规则后 `egress=auto` 走 C5，`clear` 之后回默认。
+
+**顺带修掉的两个小 bug**：`{"host":…,"clear":1}` 以前不生效（`bodyValue()` 只认
+带引号的字符串，数字读成空，于是请求掉进 `egress` 校验回 400）；`egress=auto`
+以前把整个 URL 传给 `choose()`，后缀永远匹配不上，规则对真实请求从不生效。
+
 ## 未发布 — V2.0 Phase 1.6（出口能指名了，C5 那条路还差一层 L3）
 
 **做了什么**：同一个 /24 里有两条路（S3 自己的 STA 与 C5 的 STA），

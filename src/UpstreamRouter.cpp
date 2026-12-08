@@ -9,6 +9,8 @@
 
 #include "UpstreamRouter.h"
 
+#include <WiFi.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +23,16 @@
 
 extern "C" {
 #include "lwip/ip4_addr.h"
+#include "lwip/netif.h"
+#include "lwip/etharp.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "lwip/pbuf.h"
-#include "lwip/tcp.h"
 #include "lwip/tcpip.h"
 }
 
@@ -43,161 +53,6 @@ bool readText(const char* name, String* out) {
 
 void writeText(const char* name, const String& text) {
   StorageService::instance().put(name, text.c_str(), text.length());
-}
-
-// The raw-API callbacks run on the tcpip thread and have no context argument
-// beyond what tcp_arg() remembers, so the job lives at file scope and only one
-// fetch may be in flight. That is enough for a diagnostic endpoint and keeps a
-// timed-out fetch from leaving a dangling stack pointer behind.
-struct Job {
-  bool active = false;
-  struct tcp_pcb* pcb = nullptr;
-  ip4_addr_t dst{};
-  uint16_t port = 0;
-  bool connected = false;
-  bool closed = false;
-  bool want_uplink = false;
-  size_t bytes = 0;
-  size_t header_end = 0;   // 0 until the blank line is seen
-  char target[96] = "/";
-  char first_line[64] = {0};
-  char text[kBodyCap + 1] = {0};
-  int err = 0;
-};
-
-Job gJob;
-SemaphoreHandle_t gLock = nullptr;
-// One handle for the life of the program. Deleting it per fetch was the bug:
-// a callback on the tcpip thread can give it at the very moment the fetching
-// task deletes it, and then the heap owns a semaphore that is still in use.
-SemaphoreHandle_t gDone = nullptr;
-
-void captureLine(Job& job, const char* data, size_t len) {
-  if (job.header_end != 0 || job.first_line[0] != '\0') return;
-  size_t i = 0;
-  size_t out = 0;
-  while (i < len && out + 1 < sizeof(job.first_line)) {
-    const char c = data[i++];
-    if (c == '\r' || c == '\n') break;
-    job.first_line[out++] = c;
-  }
-  job.first_line[out] = '\0';
-}
-
-void finish(Job& job) {
-  job.closed = true;
-  if (gDone != nullptr) xSemaphoreGive(gDone);
-}
-
-void closeNow(struct tcp_pcb* pcb, Job& job) {
-  if (pcb == nullptr) return;
-  tcp_arg(pcb, nullptr);
-  tcp_recv(pcb, nullptr);
-  tcp_err(pcb, nullptr);
-  tcp_sent(pcb, nullptr);
-  const err_t err = tcp_close(pcb);
-  if (err != ERR_OK) {
-    // tcp_close refuses while unacked data is queued; abort is the documented
-    // answer, and this connection has already done its job.
-    tcp_abort(pcb);
-  }
-  job.pcb = nullptr;
-  finish(job);
-}
-
-err_t onRecv(void* arg, struct tcp_pcb* pcb, struct pbuf* p, err_t err) {
-  auto* job = static_cast<Job*>(arg);
-  if (job == nullptr) {
-    if (p != nullptr) {
-      tcp_recved(pcb, p->tot_len);
-      pbuf_free(p);
-    }
-    return ERR_OK;
-  }
-  if (err != ERR_OK || p == nullptr) {
-    if (p != nullptr) pbuf_free(p);
-    closeNow(pcb, *job);
-    return ERR_OK;
-  }
-
-  const size_t room = kBodyCap > job->bytes ? kBodyCap - job->bytes : 0;
-  const size_t take = p->tot_len < room ? p->tot_len : room;
-  size_t copied = 0;
-  for (struct pbuf* q = p; q != nullptr && copied < take; q = q->next) {
-    const size_t n = q->len < (take - copied) ? q->len : (take - copied);
-    memcpy(job->text + job->bytes, q->payload, n);
-    copied += n;
-    job->bytes += n;
-  }
-  job->text[job->bytes] = '\0';
-  captureLine(*job, job->text, job->bytes);
-  if (job->header_end == 0) {
-    const char* blank = strstr(job->text, "\r\n\r\n");
-    if (blank != nullptr) job->header_end = (size_t)(blank - job->text) + 4;
-  }
-  tcp_recved(pcb, p->tot_len);
-  pbuf_free(p);
-
-  // One response is all this needs; stop as soon as the first chunk lands.
-  closeNow(pcb, *job);
-  return ERR_OK;
-}
-
-err_t onSent(void* arg, struct tcp_pcb* pcb, uint16_t len) {
-  (void)arg;
-  (void)pcb;
-  (void)len;
-  return ERR_OK;
-}
-
-void onError(void* arg, err_t err) {
-  auto* job = static_cast<Job*>(arg);
-  if (job == nullptr) return;
-  // lwIP has already freed the pcb; touching it here would be a use-after-free.
-  job->pcb = nullptr;
-  job->err = (int)err;
-  finish(*job);
-}
-
-err_t onConnected(void* arg, struct tcp_pcb* pcb, err_t err) {
-  auto* job = static_cast<Job*>(arg);
-  if (job == nullptr) return ERR_VAL;
-  if (err != ERR_OK) {
-    job->pcb = nullptr;
-    job->err = (int)err;
-    finish(*job);
-    return ERR_OK;
-  }
-  job->connected = true;
-
-  char request[224];
-  // "Connection: close" so the far side closes promptly instead of counting on us.
-  // The Host header is the literal address we dialled: this endpoint takes IPv4
-  // literals only (see parseUrl), so there is nothing to resolve a name to.
-  const uint8_t* b = reinterpret_cast<const uint8_t*>(&job->dst);
-  const int n = snprintf(request, sizeof(request),
-                         "GET %s HTTP/1.0\r\nHost: %u.%u.%u.%u\r\nConnection: close\r\n"
-                         "User-Agent: esp32-upstream/1\r\n\r\n",
-                         job->target, b[0], b[1], b[2], b[3]);
-  if (n <= 0) {
-    closeNow(pcb, *job);
-    return ERR_OK;
-  }
-  tcp_write(pcb, request, (uint16_t)n, TCP_WRITE_FLAG_COPY);
-  tcp_output(pcb);
-  return ERR_OK;
-}
-
-void abortCallback(void* arg) {
-  auto* job = static_cast<Job*>(arg);
-  if (job == nullptr || job->pcb == nullptr) return;
-  struct tcp_pcb* pcb = job->pcb;
-  job->pcb = nullptr;
-  tcp_arg(pcb, nullptr);
-  tcp_recv(pcb, nullptr);
-  tcp_err(pcb, nullptr);
-  tcp_abort(pcb);
-  job->closed = true;
 }
 
 // "http://1.2.3.4:8080/path" -> host bytes, port, and the request target. Only
@@ -257,7 +112,6 @@ void UpstreamRouter::begin(C5Link* link, C5Netif* netif, CaptureLog* log) {
   link_ = link;
   netif_ = netif;
   log_ = log;
-  if (gLock == nullptr) gLock = xSemaphoreCreateMutex();
   if (!loaded_) {
     loadRules();
     loaded_ = true;
@@ -389,6 +243,7 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
   if (out == nullptr) return false;
   memset(out, 0, sizeof(*out));
   snprintf(out->egress, sizeof(out->egress), "%s", want == Egress::C5 ? "c5" : "default");
+  out->source[0] = '\0';
 
   ip4_addr_t dst;
   uint16_t port = 0;
@@ -405,108 +260,174 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
     snprintf(out->egress, sizeof(out->egress), "default");
   }
 
-  if (gLock == nullptr) gLock = xSemaphoreCreateMutex();
-  if (gLock == nullptr) {
-    if (why != nullptr) snprintf(why, why_cap, "没有锁可用");
+  const int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (fd < 0) {
+    if (why != nullptr) snprintf(why, why_cap, "开不了 socket（errno %d）", errno);
     return false;
   }
-  if (xSemaphoreTake(gLock, pdMS_TO_TICKS(kFetchTimeoutMs + 2000)) != pdTRUE) {
-    if (why != nullptr) snprintf(why, why_cap, "上一次抓取还没收尾");
-    return false;
-  }
-  struct LockGuard {
-    ~LockGuard() { xSemaphoreGive(gLock); }
-  } guard;
+  struct FdGuard {
+    int fd;
+    ~FdGuard() { close(fd); }
+  } guard{fd};
 
+  // Where the socket actually points. Egress::Default dials the destination
+  // directly; Egress::C5 dials the coprocessor's relay on 10.7.0.1, which is on
+  // our own subnet and therefore always wins ip4_route() without touching
+  // netif_default. See firmware/c5/main/tcp_relay.h for why forwarding packets
+  // was abandoned: this lwIP has no source-address routing, so an off-subnet
+  // address can only be reached by moving the default route, which is the
+  // S3's own way to the LAN.
   const uint32_t started = millis();
-  gJob = Job{};
-  gJob.dst = dst;
-  gJob.port = port;
-  gJob.want_uplink = actual == Egress::C5;
-  snprintf(gJob.target, sizeof(gJob.target), "%s", target);
-  if (gDone == nullptr) gDone = xSemaphoreCreateBinary();
-  if (gDone == nullptr) {
-    if (why != nullptr) snprintf(why, why_cap, "没有信号量可用");
-    return false;
-  }
-  while (xSemaphoreTake(gDone, 0) == pdTRUE) {
-    // A late give from a previous fetch is history, not this fetch's answer.
-  }
-
-  struct tcp_pcb* pcb = tcp_new();
-  if (pcb == nullptr) {
-    if (why != nullptr) snprintf(why, why_cap, "lwIP 没有空闲的 TCP 控制块");
-    return false;
-  }
+  // Network order: the u32 holds the four octets as they sit in memory, so
+  // 10.7.0.1 is 0x0100070A. The dotted spelling 0x0A070001 goes out as
+  // 1.0.7.10 instead, which cost an afternoon of 'the frame never arrives'.
+  const uint32_t relay_addr = 0x0100070Au;  // 10.7.0.1, network order
+  const uint16_t relay_port = 1080;
+  struct sockaddr_in addr {};
+  addr.sin_family = AF_INET;
   if (actual == Egress::C5) {
-    // Not ip_addr_set_ip4_u32(): the prebuilt lwIP headers in the napt env wrap
-    // it in a form that trips -Werror=address. Writing the V4 field directly is
-    // the same thing without the macro.
-    ip_addr_t src;
-    ip4_addr_set_u32(ip_2_ip4(&src), uplink);
-    // Binding the lease is the route decision: ip4_route_src() then has exactly
-    // one netif that owns this address.
-    if (tcp_bind(pcb, &src, 0) != ERR_OK) {
-      tcp_close(pcb);
-      if (why != nullptr) snprintf(why, why_cap, "绑不上上行的地址（lwIP 拒绝了）");
-      return false;
-    }
-    const uint8_t* b = reinterpret_cast<const uint8_t*>(&uplink);
-    snprintf(out->source, sizeof(out->source), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    addr.sin_port = htons(relay_port);
+    addr.sin_addr.s_addr = relay_addr;  // already network order
+    snprintf(out->source, sizeof(out->source), "c5-relay");
   } else {
+    addr.sin_port = htons(port);
+    // ip4_addr_get_u32 already returns the address in network order: htonl()
+    // here would send every packet to a byte-reversed address (only 1.1.1.1,
+    // which reads the same backwards, appeared to work).
+    addr.sin_addr.s_addr = ip4_addr_get_u32(&dst);
     snprintf(out->source, sizeof(out->source), "default");
   }
 
-  gJob.pcb = pcb;
-  gJob.active = true;
-  tcp_arg(pcb, &gJob);
-  tcp_recv(pcb, onRecv);
-  tcp_err(pcb, onError);
-  tcp_sent(pcb, onSent);
+  // A blocking connect with a send timeout: the socket layer answers "did this
+  // connect?" honestly, which both select() and getpeername() got wrong here.
+  struct timeval rtv {};
+  rtv.tv_sec = kFetchTimeoutMs / 1000;
+  rtv.tv_usec = (kFetchTimeoutMs % 1000) * 1000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
 
-  ip_addr_t dst_addr;
-  ip4_addr_set_u32(ip_2_ip4(&dst_addr), ip4_addr_get_u32(&dst));
-  const err_t started_err = tcp_connect(pcb, &dst_addr, port, onConnected);
-  if (started_err != ERR_OK) {
-    gJob.pcb = nullptr;
-    gJob.active = false;
-    tcp_arg(pcb, nullptr);
-    tcp_close(pcb);
-    if (why != nullptr) snprintf(why, why_cap, "tcp_connect 直接就失败了（%d）", (int)started_err);
+  if (actual == Egress::C5) {
+    // Name the source before dialing. ESP-IDF's ip4_route_src_hook() only finds
+    // a netif when the source address is already ours: with an unbound socket
+    // (0.0.0.0) it returns NULL and tcp_connect() bails out with ERR_RTE before
+    // a single frame reaches C5Netif::output() - which is exactly the
+    // "EHOSTUNREACH in 0 ms, tx_frames unchanged" this path kept measuring.
+    struct sockaddr_in local {};
+    local.sin_family = AF_INET;
+    local.sin_port = 0;
+    local.sin_addr.s_addr = 0x0200070Au;  // 10.7.0.2, our end of the /30
+    if (bind(fd, reinterpret_cast<struct sockaddr*>(&local), sizeof(local)) != 0) {
+      if (why != nullptr) snprintf(why, why_cap, "绑不上上行地址（errno %d）", errno);
+      return false;
+    }
+  }
+
+  const int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+  if (rc != 0) {
+    if (why != nullptr) {
+      snprintf(why, why_cap, actual == Egress::C5 ? "连不上协处理器的中继（errno %d）" : "连接失败（errno %d）", errno);
+    }
+    return false;
+  }
+  if (actual == Egress::C5) {
+    // Ask the relay to dial the real destination. One text line in, one out;
+    // after that the socket is a pipe and the far end sees the C5's address.
+    const uint8_t* cb = reinterpret_cast<const uint8_t*>(&dst);
+    char hello[64];
+    const int hn = snprintf(hello, sizeof(hello), "CONNECT %u.%u.%u.%u:%u\r\n", cb[0], cb[1], cb[2],
+                            cb[3], (unsigned)port);
+    if (hn <= 0 || send(fd, hello, (size_t)hn, 0) != hn) {
+      if (why != nullptr) snprintf(why, why_cap, "中继没接话（errno %d）", errno);
+      return false;
+    }
+    char answer[32] = {0};
+    size_t an = 0;
+    while (an + 1 < sizeof(answer)) {
+      const ssize_t r = recv(fd, answer + an, 1, 0);
+      if (r <= 0) break;
+      if (answer[an] == '\n') break;
+      ++an;
+    }
+    if (strncmp(answer, "OK", 2) != 0) {
+      if (why != nullptr) {
+        snprintf(why, why_cap, "协处理器连不上 %s（%s）", target[0] ? target : url,
+                 answer[0] ? answer : "没有回答");
+      }
+      return false;
+    }
+  }
+
+  char request[224];
+  const uint8_t* hb = reinterpret_cast<const uint8_t*>(&dst);
+  const int n = snprintf(request, sizeof(request),
+                         "GET %s HTTP/1.0\r\nHost: %u.%u.%u.%u\r\nConnection: close\r\n"
+                         "User-Agent: esp32-upstream/1\r\n\r\n",
+                         target, hb[0], hb[1], hb[2], hb[3]);
+  if (n <= 0 || send(fd, request, (size_t)n, 0) != n) {
+    if (why != nullptr) snprintf(why, why_cap, "请求没发出去（errno %d）", errno);
     return false;
   }
 
-  const bool signalled = xSemaphoreTake(gDone, pdMS_TO_TICKS(kFetchTimeoutMs)) == pdTRUE;
-  if (!signalled) {
-    // Block until the tcpip thread has actually torn the pcb down. Returning
-    // while it might still call onError()/onRecv() is what made this endpoint
-    // reboot the board.
-    tcpip_callback_with_block(abortCallback, &gJob, 1);
-    gJob.active = false;
+  // One short response is all this reports: the status line and a few hundred
+  // bytes are enough to prove a path works.
+  char text[kBodyCap + 1] = {0};
+  size_t got = 0;
+  while (got < kBodyCap) {
+    const ssize_t r = recv(fd, text + got, kBodyCap - got, 0);
+    if (r > 0) {
+      got += (size_t)r;
+      text[got] = 0;
+      if (strstr(text, "\r\n\r\n") != nullptr) break;
+      continue;
+    }
+    break;
+  }
+  out->ms = millis() - started;
+  out->bytes = (uint32_t)got;
+  if (got == 0) {
     if (why != nullptr) snprintf(why, why_cap, "%u ms 内没有回应", (unsigned)kFetchTimeoutMs);
     return false;
   }
-  gJob.active = false;
-
-  out->ms = millis() - started;
-  out->bytes = (uint32_t)gJob.bytes;
-  snprintf(out->first_line, sizeof(out->first_line), "%s", gJob.first_line);
-  if (!gJob.connected && gJob.err != 0) {
-    if (why != nullptr) snprintf(why, why_cap, "连接失败（lwIP err %d）", gJob.err);
-    return false;
+  size_t line = 0;
+  while (line < got && text[line] != '\r' && text[line] != '\n' &&
+         line + 1 < sizeof(out->first_line)) {
+    out->first_line[line] = text[line];
+    ++line;
   }
-  if (!gJob.connected) {
-    if (why != nullptr) snprintf(why, why_cap, "没连上（超时或对端拒绝）");
-    return false;
-  }
-  const char* space = strchr(gJob.first_line, ' ');
+  out->first_line[line] = '\0';
+  const char* space = strchr(out->first_line, ' ');
   out->status = space != nullptr ? atoi(space + 1) : 0;
   if (out->status == 0) {
-    if (why != nullptr) snprintf(why, why_cap, "回了 %u 字节，但不是 HTTP（%.24s）", (unsigned)gJob.bytes,
-                                 gJob.first_line);
+    if (why != nullptr) snprintf(why, why_cap, "回了 %u 字节，但不是 HTTP（%.24s）", (unsigned)got, out->first_line);
     return false;
   }
   return true;
+}
+
+namespace {
+struct RouteProbe {
+  ip4_addr_t dest;
+  volatile bool done;
+  char name[3];
+};
+
+void route_probe_cb(void* arg) {
+  RouteProbe* probe = static_cast<RouteProbe*>(arg);
+  struct netif* nif = ip4_route(&probe->dest);
+  probe->name[0] = nif ? nif->name[0] : '-';
+  probe->name[1] = nif ? nif->name[1] : '-';
+  probe->name[2] = '\0';
+  probe->done = true;
+}
+}  // namespace
+
+String UpstreamRouter::routeProbe(uint32_t dest_be) const {
+  RouteProbe probe{};
+  ip4_addr_set_u32(&probe.dest, dest_be);
+  probe.done = false;
+  if (tcpip_callback_with_block(route_probe_cb, &probe, 1) != ERR_OK || !probe.done) return String();
+  if (probe.name[0] == '-') return String();
+  return String(probe.name);
 }
 
 String UpstreamRouter::statusJson() const {
@@ -522,6 +443,36 @@ String UpstreamRouter::statusJson() const {
   out += F("\"},\"rules\":");
   String rules = rulesJson();
   out += rules;
-  out += F("}");
+  // Which netif a packet would leave by is the whole question this phase asks,
+  // so the table is part of the answer. `gw` matters more than it looks: lwIP
+  // treats a non-broadcast netif whose gateway equals the destination as a
+  // route, and netif_default catches everything else.
+  out += F(",\"netifs\":[");
+  bool first = true;
+  struct netif* nif = nullptr;
+  for (nif = netif_list; nif != nullptr; nif = nif->next) {
+    if (!first) out += ',';
+    first = false;
+    const ip4_addr_t* a = netif_ip4_addr(nif);
+    const ip4_addr_t* m = netif_ip4_netmask(nif);
+    const ip4_addr_t* g = netif_ip4_gw(nif);
+    char name[3] = {static_cast<char>(nif->name[0]), static_cast<char>(nif->name[1]), 0};
+    out += F("{\"name\":\"");
+    out += name;
+    out += F("\",\"ip\":\"");
+    out += ip4addr_ntoa(a);
+    out += F("\",\"mask\":\"");
+    out += ip4addr_ntoa(m);
+    out += F("\",\"gw\":\"");
+    out += ip4addr_ntoa(g);
+    out += F("\",\"up\":");
+    out += netif_is_up(nif) ? "true" : "false";
+    out += F(",\"link\":");
+    out += netif_is_link_up(nif) ? "true" : "false";
+    out += F(",\"default\":");
+    out += (nif == netif_default) ? "true" : "false";
+    out += '}';
+  }
+  out += F("]}");
   return out;
 }

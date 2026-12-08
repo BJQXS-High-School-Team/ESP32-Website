@@ -562,3 +562,134 @@ S3 这个 netif **没有 ARP**（`netifOutput()` 的注释解释了为什么）�
    同一个句柄。现在信号量只创建一次、每次开始前排空，超时用
    `tcpip_callback_with_block(abortCallback, &gJob, 1)` 等 abort 真的做完。
 
+
+### 13.6 第三次尝试：目的地址换成 BSSID（2026-12-08 第二轮）
+
+13.4 的两条否定结果都发生在 C5 侧还没法给出"这帧到底交给射频没有"的时候。
+这一轮先把**可观测性**补上，再试第三个目的地址：
+
+- `/api/status` 新增 `c5netif` 块（`tx_frames / tx_dropped / rx_frames /
+  rx_dropped / reassembly_ok / reassembly_timeout`）。在这之前只有
+  `c5link` 的方向可见，"lwIP 有没有把这帧交给上行"完全没有数字。
+- C5 侧把 `net_sta_transmit_frame()` 的**目的地址改成 BSSID**
+  （`esp_wifi_sta_get_ap_info()` 拿 `bssid`，`esp_wifi_get_bssid()` 在
+  v5.5 的 C5 头里不存在），源地址仍写自己的 STA MAC；断开时清缓存。
+  理由：BSSID 是"存在且确实能为这帧负责"的唯一地址，AP 收到当作
+  发给自己的流量。
+- C5 的 `handle_data()` 新增三条计数日志：`data frame #N: N B`（帧到了）、
+  `fragment did not complete a frame`（到了但没拼完）、
+  `uplink data: N B handed to the radio (ok #N)`（真的交给射频）。
+
+**实测（关键）**：S3 的 `c5netif.tx_frames` 每次都随抓取增长（21→27→33…，
+`tx_dropped` 始终 0），C5 串口同步打出
+
+```
+I (47415) c5data: data frame #1: 77 B
+I (47416) c5data: uplink data: 58 B handed to the radio (ok #1)
+I (51415) c5data: data frame #3: 73 B
+I (51416) c5data: uplink data: 54 B handed to the radio (ok #3)
+```
+
+也就是说：**SDIO 数据面、分片重组、`esp_wifi_internal_tx()` 全部成功**，
+帧确实交给了 C5 的射频；而对端日志里依旧一条都没有（`tools/egress_check.py`
+打出 `peer saw: [('192.168.1.53', '/probe-default')]`）。三个目的地址
+（自编单播、广播、BSSID）都不行。
+
+**结论不变，而且更硬**：站台接口不能替别人发帧，AP 侧的桥不会把
+"目的 MAC 是自己的单播、目的 IP 却是别的主机"的帧转出去。缺的就是 L3：
+C5 需要一个接收 SDIO 帧的 netif（`esp_netif_receive()` 注入 IP 包），
+打开 `CONFIG_LWIP_IP_FORWARD`（`firmware/c5/sdkconfig` 里已经是 `=y`）
+配合 `CONFIG_LWIP_IPV4_NAPT`，由 `esp_netif_napt_enable(sta_netif)` 把
+S3 的私有源地址 NAT 成 `.63`；S3 侧改用 `10.7.0.2/30`、网关 `10.7.0.1`
+绑源。这样 C5 用的是**自己协议的驱动路径**（DHCP 已证明它通），
+不再是"手编以太网头 + 借用站台身份"。
+
+复现命令：`python -X utf8 tools/egress_check.py`（自带对端 HTTP 服务，
+打印对端看到的源地址与两侧的 netif 计数；`C5_PASS` 环境变量给 C5 的
+Wi-Fi 密码）。
+
+## 14. 第五次尝试：C5 自己拨号（2026-12-08 第四轮，通了）
+
+§13 的路线（S3 造以太网头、C5 原样交给射频）在三种目的地址上全数失败，结论是
+站台接口不能替别人发帧。§14 的头两版想"把 IP 包交给 C5 的 lwIP 再由它 NAT 出去"，
+走到一半发现两个死结：Arduino 核那份 lwIP 没有 `LWIP_HOOK_IP4_ROUTE_SRC`，S3 侧
+**没有办法按源地址选路**；而临时换 `netif_default` 的写法（`DefaultGuard`）实测会
+让板子直接重启（`Backtrace ... |<-CORRUPTED`）。
+
+所以最终的样子是**中继**，不是转发：
+
+```
+S3 ──SDIO──> C5 的私有 netif 10.7.0.1/30 ──> C5 上的 TCP 中继 10.7.0.1:1080 ──5 GHz──> 目的地
+（10.7.0.2/30）                              报一行 CONNECT ip:port，然后当哑管道
+```
+
+出口规则表仍按域名后缀给 `c5`/`default`；`egress=auto` 时命中的是 `c5` 就走中继，
+谁也不需要碰默认路由。
+
+### 14.1 三个真缺陷（每一个都花了时间，每一个都有日志）
+
+1. **字节序**。lwIP 的 `ip4_addr_t.addr` 与 `sin_addr.s_addr` 都是**网络序**：
+   u32 里存的是内存里那四个字节。所以 `10.7.0.1` 必须写 `0x0100070A`，写成
+   "点分十六进制"的 `0x0A070001` 在线上是 `1.0.7.10`。是 C5 的一句
+   `c5net: ip v4 proto 6 dst 1.0.7.10 src 10.7.0.2` 把它揪出来的。
+2. **两侧都必须有 `NETIF_FLAG_ETHARP`**。这份 lwIP 的 `ethernet_input()` 对
+   `PP_HTONS(ETHTYPE_IP)` 先判 `if (!(netif->flags & NETIF_FLAG_ETHARP)) goto
+   free_and_return;`——没有这个标志就把**每一个 IPv4 帧默默丢掉**。表现是
+   "对端没回应"，一帧日志都没有。出方向走的是各自的自定义 `output`（C5 补头后
+   直接交给 SDIO，S3 补头后直接交给 C5），所以 ARP 永远不需要真的解析，但 flag
+   必须挂。
+3. **S3 的路由 hook 只在源地址已属于某个 netif 时才给路由**。
+   `.pio/idf55/esp-idf/components/lwip/port/hooks/lwip_default_hooks.c` 的
+   `ip4_route_src_hook()` 在 `src == 0.0.0.0` 时返回 NULL，`tcp_connect()`
+   （`.pio/idf55/esp-idf/components/lwip/lwip/src/core/tcp.c:1104` 的
+   `if (netif == NULL) return ERR_RTE;`）于是立刻 `ERR_RTE` → `connect()` 返回
+   -1、`errno 113`（EHOSTUNREACH），**一帧都没到 `C5Netif::output()`**。修法是
+   在拨号前 `bind(fd, 10.7.0.2:0)`。
+
+### 14.2 实测（`python tools/egress_check.py`，`C5_PASS=…`）
+
+```
+link ready, board address 192.168.1.53
+fetch default -> 200, 162 B, 18 ms
+c5 wifi {"band":"5","channel":36,"ip":"192.168.1.63"}
+fetch c5 via relay -> 200, 157 B, 74 ms      c5netif tx_frames 7 -> 13
+fetch c5 http://1.1.1.1/ -> 200, 301, 381 B, 661 ms
+EGRESS OK
+peer saw: [('192.168.1.53', '/probe-default'), ('192.168.1.63', '/probe-c5')]
+```
+
+同一时刻 C5 的串口说了一遍完整的话：
+
+```
+c5net: in #1 58 B type 0x0800
+c5net: default netif st
+c5net: out #1 58 B            <- SYN-ACK
+c5relay: pipe open -> 192.168.1.50:8099 (#1)
+c5net: out #3 192 B
+c5relay: pipe closed: 88 B up, 150 B down
+```
+
+也就是说：`egress=default` 的对端看到 S3 自己的 `192.168.1.53`，`egress=c5` 的对端
+看到 C5 的 `192.168.1.63`。这就是"经协处理器出去"这件事唯一的证据形式。
+
+规则表也验过：`POST /api/net/routes {"host":"192.168.1.50","egress":"c5"}` 之后
+`egress=auto` 走中继；`{"host":"…","clear":1}` 之后同一请求回默认出口。
+
+### 14.3 已知边界
+
+- 同 /24 的目的地址在**默认出口**下永远走直连（`ip4_route()` 先按子网匹配）。
+  想让某个同网段主机走 C5，只能用规则表 + `egress=auto`，不能靠改默认路由。
+- 中继是"连上就双向泵"的哑管道，没有并发上限守卫；`TcpRelay` 一次只服务一条
+  连接，第二条会在 `listen` 队列里等第一条结束。
+- `ipport` 规则还没做（现在只按主机后缀匹配）。
+
+### 14.4 怎么复现
+
+```
+# PC 上开一个对端（会记下来访的源地址）
+python tools/egress_check.py          # 需要 C5_PASS 环境变量
+```
+
+C5 固件改完要**两条**命令：`python tools\c5_build.py`、`python tools\c5_flash.py`。
+烧完 C5 常常停在 ROM 下载模式，得从 S3 打一次复位：
+`GET /api/c5/probe?mode=pulse&hold=400&wait=3000`。
