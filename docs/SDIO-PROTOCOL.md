@@ -366,6 +366,6 @@ S3 侧是 `src/UpstreamRouter.cpp:265-369`：C5 不可用就回落到默认出�
 6. ~~`SDIO_SLAVE_FLAG_HIGH_SPEED` 宏值为 0~~ —— **已核实并写进注释（2026-12-09）**：本 IDF（`.pio/idf55/esp-idf/components/esp_driver_sdio/include/driver/sdio_slave.h:53`）里它确实定义为 0，所以放进 `.flags` 是空操作。现在它留在表达式里只作为「本意如此」的记号，旁边的注释说明它不生效，免得下次有人以为自己打开了高速模式。
 7. ~~`sdio_link.c` 的启动日志写死 `4-bit`~~ —— **已改（2026-12-09）**：那行现在只报自己被分到的引脚与接收缓冲，不再声称位宽；位宽是主机侧 climb 的结果，看 `c5link` 的 `khz`/`width` 才准。
 8. **40 MHz 现在是否还是"climb 通、重新枚举失败"**：只有注释与 2026-12-08 的日志，硬件被 12 小时长稳占用，这一轮没有复测。
-9. **中继串行一次一条连接**（`firmware/c5/main/tcp_relay.c:223-230`）是有意限制还是没写完，未确认；`docs/SDIO-DATAPATH-DEBUG.md:678-684` 把它列为"已知边界"。
+9. **中继串行一次一条连接** —— **是有意的，不是没写完（2026-12-09 定论）**：`relay_task()` 就是 `for(;;){ accept(); serve(client); }`（`firmware/c5/main/tcp_relay.c:223-230`），`serve()` 里两条 socket 共用**一个** 1 KiB 栈外静态缓冲（`firmware/c5/main/tcp_relay.c:126`）与一个 `select()` 泵（`firmware/c5/main/tcp_relay.c:136-141`，20 ms 一轮），空闲 20 s 就断（`kPumpIdleMs = 20000`，`firmware/c5/main/tcp_relay.c:26`）。要多条并发连接就得多一份缓冲与一张连接表，而这块板子（C5）上真正需要并发的场景还不存在：S3 侧的 `UpstreamRouter` 一次只走一个请求。**已知后果写清楚**：`listen(fd, 2)`（`firmware/c5/main/tcp_relay.c:213`）意味着第二个连接在 backlog 里等、第三个会被 lwIP 直接拒——表现出来是"偶发连接重置"，不是"变慢"。`docs/SDIO-DATAPATH-DEBUG.md:678-684` 把同一件事列在"已知边界"里，两处现在说法一致。
 
 `ARCHITECTURE.md` 原先与该代码有三处数字冲突（§3.6 的 1200 ms、§3.6 的 40 MHz / 100 ms、§3.7 的 `192.0.2.1/30`），2026-12-09 已按代码改掉（2200 ms、实测 1-bit 20 MHz、`10.7.0.2/30`），现在两份文档对得上。
