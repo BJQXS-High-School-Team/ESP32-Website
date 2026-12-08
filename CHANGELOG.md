@@ -1,3 +1,25 @@
+未发布 — V2.0 页面里写的路径，提交前就知道有没有人服务
+
+`/backup` 那个 `clListBtn` 的教训是"脚本取了个不存在的把手"，只有浏览器抓得到；它的姊妹问题是
+"脚本取了个不存在的路径"——`fetch("/api/zz")` 会拿到 404 页面，`JSON.parse` 抛错，按钮看起来是坏的。
+这两个错误都不该等到有人点。
+
+新工具 `tools/page_route_check.py`（只读、0.1 s）把 14 个 `src/*Page.cpp` 里的 `/api/...` 字面量抽出来，
+逐个问 `src/*.cpp` 有没有分支在服务它（复用 `tools/routes_doc_check.py` 的抽取，所以 `path ==`、
+`path.startsWith`、`"/x" == path` 三种写法都算）。路径后面挂 `?query` 的先切掉再比；用变量拼出来的
+路径列成 `built at runtime`，不猜。现在是 **73 条路径、全部有路由**。
+
+写的时候踩到两个坑，都写进了工具注释和 `docs/README.md`：
+
+- **`src/PortalRoutes.cpp:3346` 的 `if (path.startsWith("/api/"))` 是登录门，不是路由**。第一版把它当成
+  路由前缀，于是任何 `/api/xxx` 都"已服务"——植入 `/api/zz_probe_missing` 自测时**没报错**，才发现。
+  现在显式排除 `/api` 与 `/api/`。
+- 用 `out += "..."` 拼出来的页面（`AppsPage`、`WorkflowsPage`）里，字面量的收尾引号是 C 转义的，
+  抽出来会带一个尾部反斜杠（`/api/logout\`），要 rstrip 掉，否则报两条假缺失。
+
+接进 `tools/after_run_check.py --static` 成第 9 步（`STATIC CHECK OK (9 step(s)`），并在
+`docs/README.md` 的"写文档的约定"里加了第 8 条：页面里写的路径也要真有路由。
+
 未发布 — V2.0 长跑跑完了：7.3 小时、436 个样本、0 次重启
 
 `ROADMAP.md` 的 7.4 行从 `[~]` 改成 `[x]`，`docs/PERFORMANCE.md` 的 6.2 节从"正在跑的那一次，

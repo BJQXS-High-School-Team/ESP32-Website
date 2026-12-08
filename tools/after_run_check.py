@@ -73,6 +73,8 @@ STATIC_STEPS = [
      [PY, '-X', 'utf8', 'tools/admin_gate_scan.py']),
     ('cfgdoc', 'README 配置表的值与 include/Config.h 一致',
      [PY, '-X', 'utf8', 'tools/config_doc_check.py']),
+    ('pageroutes', '页面脚本里每个 /api/ 路径都有路由在服务',
+     [PY, '-X', 'utf8', 'tools/page_route_check.py']),
 ]
 
 

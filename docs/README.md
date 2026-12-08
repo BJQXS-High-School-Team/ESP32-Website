@@ -79,6 +79,7 @@
 | `admin_gate_scan.py` | 管理员门（`src/HttpPortal.cpp:261` 的 `adminOnlyPath()`，30 条相等 + 13 条前缀）与实际服务的 124 条路径对账：每条**能改东西**（分支里看得见 POST/PUT/DELETE）的路由，要么被门守住，要么在 `PUBLIC_WRITES`/`INLINE_ADMIN` 里写清理由；反向也查"守着但没有任何路由匹配"的死条目。道理解释见文件头（只读，0.1 s） |
 | `config_doc_check.py` | `README.md` 配置表的第二列是纯整数/纯字符串时，与 `include/Config.h` 的 `#define` 比一遍；表里写了但 `Config.h` 里没有的宏也报（改名/删掉后的幽灵），同一个宏出现两次也报。中文说明的行不判（机器判不了）。只读，0.1 s |
 | `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
+| `page_route_check.py` | 页面脚本里每个 `/api/` 路径都真有路由在服务。只管「存在」不管方法：`fetch("/api/zz")` 这种点了才死的按钮，只有它能在提交前抓住。路径后面挂 `?query` 的会先切掉再比；用变量拼出来的路径列成 `built at runtime`、不猜。14 个页面、73 条路径，0.1 s（只读）。⚠ `src/PortalRoutes.cpp:3346` 的 `if (path.startsWith("/api/"))` 是登录门不是路由，已排除——不排除的话任何 `/api/x` 都被当成「已服务」（植入式自测第一条就是这么漏过去的） |
 
 ## 截图
 
@@ -94,3 +95,4 @@
 5. **路由表要跟代码对得上**：加了 `path == "/api/..."` 这种分支就补 `ROUTES.md` 一行，删了就删行；跑 `python -X utf8 tools\routes_doc_check.py`，它会同时报"在服务但没写"与"写了但没人服务"两个方向。路径里的尾斜杠与 `?query` 不算差别（`/chat/`、`/cloud/edit?name=` 都算同一条）。
 6. **别写"配好了但没人读"的开关**：加一个 `#define` 就要有人读它，否则 README 的配置表会变成愿望清单。两个脚本是这个约定的检查器：`python -X utf8 tools\config_knob_scan.py`（宏有没有读点）与 `python -X utf8 tools\dead_export_scan.py`（`protocol/*.h` 的导出函数有没有调用点），两者发现问题都以 1 退出。
 7. **别给被 gitignore 的文件标行号**：`sdkconfig.esp32-s3-napt`、`firmware/c5/sdkconfig`、`.pio/` 下的东西都会在 `git clean -xfd` 之后消失，新克隆的人顺着行号什么也找不到。要引就引受版本控制的那份（`sdkconfig.defaults`、`partitions_ota.csv`），或者把全文写进正文并说明"这是构建产物，想要就自己生成"。`docs_link_check.py` 现在会做三次检查：文件在不在、行号有没有越界、**这份文件是不是被 git 忽略**（`.pio/` 下的 SDK 源码算例外，正文里写明位置即可）。
+8. **页面里写的路径也要真有路由**：页面脚本里 `fetch("/api/...")` 的每个路径，先确认 `src/*.cpp` 里有分支在服务它——写错的后果是"按钮点了没反应"，只有浏览器里点一下才发现。`python -X utf8 tools\page_route_check.py` 一秒钟验完（`tools/page_js_check.py` 查的是另一半：取用的 id 存不存在）。

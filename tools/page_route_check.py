@@ -1,14 +1,17 @@
-"""Checks that every /api/ path a page script calls is actually served.
+"""Checks that every /api/ path a page calls is actually served by the firmware.
 
 A page that fetches a path nobody serves fails only in a browser, at the moment
-somebody clicks the button: the fetch resolves to the 404 HTML page, JSON.parse
-throws, and the button looks dead. tools/page_js_check.py catches the other half
-of that mistake (a handle that does not exist); this is the route half.
+somebody clicks the button: the fetch gets the 404 page, `JSON.parse` throws, and
+the button looks dead. tools/page_js_check.py catches the other half of that
+mistake (a handle that does not exist); this is the route half.
 
-The page side is a regex over the string literals inside each page's inline
-script, so the output is a checklist, not a proof: paths assembled at runtime
-from variables are reported as "unknown" instead of guessed. The firmware side
-reuses the extraction in tools/routes_doc_check.py.
+The page side is a regex over the string literals in each `src/*Page.cpp` — those
+files hold page markup and inline script and nothing else, so any `/api/...`
+literal in them is a call the page makes. Paths assembled at runtime from a
+variable are reported as "unknown" rather than guessed. The firmware side reuses
+the route extraction in tools/routes_doc_check.py, so a route counts as served
+whether it is written as `path == "/x"`, `path.startsWith("/x")` or in the
+reversed form.
 """
 import io
 import os
@@ -22,65 +25,22 @@ from routes_doc_check import matches, norm  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = ["src/PortalRoutes.cpp", "src/TlsPortal.cpp", "src/HttpPortal.cpp"]
 
-RAW = re.compile(r'R"([A-Za-z_]*)\((.*?)\)\1"', re.S)
-# `fetch("/api/x"` / `fetch('/api/x'` — anything that is not a plain literal
-# right after the quote (a `+` or a variable) is flagged as dynamic.
-FETCH = re.compile(r"""fetch\(\s*(['"])(/api/[^'"]*)\1""")
-# `api('POST','/api/x'` and `api(\"DELETE\",\"/api/x\"` (the helper every page
-# shares: api(method, path, body)).
-API_CALL = re.compile(r"""\bapi\(\s*(['"])([A-Z]+)\1\s*,\s*(['"])(/api/[^'"]*)\3""")
-# `fetch(path,{method:'POST'})` - look for the method next to the fetch.
-FETCH_METHOD = re.compile(r"""fetch\(\s*(['"])(/api/[^'"]*)\1\s*,\s*\{[^}]*?method\s*:\s*(['"])([A-Z]+)\3""")
-QUERY_TAIL = re.compile(r"^([^'\"`]*)")
+# `if (path.startsWith("/api/"))` at src/PortalRoutes.cpp:3346 is the "every API
+# path needs a login" gate, not a route: it would make every /api/... look served
+# - the planted `/api/zz_probe_missing` passed until this was excluded.
+NOT_A_ROUTE = {"/api", "/api/"}
 
-
-def page_scripts(rel):
-    """Every inline <script> body in one page .cpp, with the line it starts on."""
-    text = io.open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace").read()
-    out = []
-    for m in RAW.finditer(text):
-        body = m.group(2)
-        if "<script" not in body:
-            continue
-        start_line = text.count("\n", 0, m.start()) + 1
-        # The page may open with "<script src=...>" for /ui.js; only the inline
-        # ones carry our own calls.
-        for sm in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", body, re.S):
-            out.append((body[sm.start(1):sm.end(1)], start_line))
-    return out
-
-
-def calls_in(script):
-    """(method, path) pairs the script calls, plus the ones it builds at runtime."""
-    found = []
-    for m in FETCH_METHOD.finditer(script):
-        found.append((m.group(4).upper(), m.group(2), m.start()))
-    for m in FETCH.finditer(script):
-        head = script[max(0, m.start() - 0):m.end()]
-        if head in script:  # noqa: SIM108 - keep it obvious
-            pass
-        found.append(("GET", m.group(2), m.start()))
-    for m in API_CALL.finditer(script):
-        found.append((m.group(2).upper(), m.group(4), m.start()))
-    # Deduplicate: FETCH and FETCH_METHOD both see "fetch('/api/x',{method:'POST'})".
-    seen = set()
-    out = []
-    for method, path, at in found:
-        key = (norm(path), path)
-        if key in seen:
-            continue
-        seen.add(key)
-        # A path that stops at a `?` or a `+` is a prefix, not the whole path.
-        dynamic = ("+" in path) or path.endswith("?") or path.endswith("=")
-        out.append((method, path, at, dynamic))
-    return out
+# A quoted /api/ literal. Stops at the quote; the tail may be `?x=` or `'+v`.
+API_LIT = re.compile(r"""["'](/api/[^"'\n]*)["']""")
+# Method hints, searched in the 160 characters before the literal.
+METHOD_HINT = re.compile(r"""(?:method\s*:\s*['"](\w+)['"]|api\(\s*['"](\w+)['"])""")
 
 
 def static_prefix(path):
     """The part of a page's /api literal that is known before it runs.
 
-    `/api/users?id='+v` and `/api/agent/stop?s='+sid` both name a route and then
-    hang a query on it, so the route is checkable; `/api/'+kind` is not.
+    `/api/users?id=`+v names a route and hangs a query on it, so the route is
+    checkable; `/api/`+kind does not.
     """
     head = path.split("?")[0]
     if "+" in head:
@@ -88,40 +48,60 @@ def static_prefix(path):
     return head
 
 
+def calls(rel):
+    text = io.open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace").read()
+    out = []
+    for m in API_LIT.finditer(text):
+        # Pages built with `out += "..."` arrive with C escaping: the literal
+        # ends as `/api/logout\` because the closing quote was escaped.
+        path = m.group(1).rstrip("\\")
+        if "://" in path:
+            continue
+        before = text[max(0, m.start() - 160):m.start()]
+        hint = list(METHOD_HINT.finditer(before))
+        method = "GET"
+        if hint:
+            method = (hint[-1].group(1) or hint[-1].group(2) or "GET").upper()
+        line = text.count("\n", 0, m.start()) + 1
+        out.append((method, path, line))
+    # The same literal shows up several times per page; one report per path is
+    # enough, but keep every method seen for it.
+    merged = {}
+    for method, path, line in out:
+        key = path
+        merged.setdefault(key, {"methods": set(), "lines": []})
+        merged[key]["methods"].add(method)
+        merged[key]["lines"].append(line)
+    return merged
+
+
 def main():
-    served = served_literals(SOURCES)
+    served = {lit: where for lit, where in served_literals(SOURCES).items()
+              if lit not in NOT_A_ROUTE}
     pages = sorted(
-        os.path.join("src", n) for n in os.listdir(os.path.join(ROOT, "src"))
-        if n.endswith("Page.cpp")
+        "src/" + n for n in os.listdir(os.path.join(ROOT, "src")) if n.endswith("Page.cpp")
     )
-    checked = 0
-    dynamic = []
+    checked = unknown = 0
     missing = []
     for rel in pages:
-        for script, base_line in page_scripts(rel):
-            for method, path, at, dyn in calls_in(script):
-                line = base_line + script.count("\n", 0, at)
-                head = static_prefix(path)
-                if head is None:
-                    dynamic.append((rel, line, method, path))
-                    continue
-                checked += 1
-                if not any(matches(lit, head) for lit in served):
-                    missing.append((rel, line, method, head))
+        for path, info in sorted(calls(rel).items()):
+            head = static_prefix(path)
+            if head is None:
+                unknown += 1
+                print("  built at runtime: %-34s %s:%d" % (path, rel, info["lines"][0]))
+                continue
+            checked += 1
+            if not any(matches(lit, head) for lit in served):
+                missing.append((rel, head, sorted(info["methods"]), info["lines"][0]))
 
-    print("%d page(s), %d fixed /api call(s), %d built at runtime"
-          % (len(pages), checked, len(dynamic)))
+    print("%d page(s), %d fixed /api path(s), %d built at runtime"
+          % (len(pages), checked, unknown))
     if missing:
         print("\nNO ROUTE SERVES THESE (%d):" % len(missing))
-        for rel, line, method, path in missing:
-            print("  %-28s %-6s %s  (%s:%d)" % (path, method, rel, rel, line))
-    if dynamic:
-        print("\nBUILT AT RUNTIME (not checked, listed so a reader can skim):")
-        for rel, line, method, path in dynamic[:40]:
-            print("  %-28s %-6s %s:%d" % (norm(path), method, rel, line))
-    if missing:
+        for rel, head, methods, line in missing:
+            print("  %-34s %-12s %s:%d" % (head, "/".join(methods), rel, line))
         return 1
-    print("PAGE ROUTES OK (%d call(s) reach a served route)" % checked)
+    print("PAGE ROUTES OK (%d path(s) reach a served route)" % checked)
     return 0
 
 
