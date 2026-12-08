@@ -3,7 +3,7 @@
 """烧完板子之后的那一串验收，按顺序跑一遍，一张表收尾。
 
 为什么要有这个：12 小时长稳占着板子的那段时间里，所有"上板才能验"的动作都排在它后面
-（页面巡检、/a/ 沙箱、C5 复位链、技能正文与 C5 告警、回归、云端恢复页）。一轮接一轮手工敲，
+（页面巡检、/a/ 沙箱、C5 复位链、技能正文与 C5 告警、回归、云端恢复页、云端耗时）。一轮接一轮手工敲，
 顺序容易乱，也容易漏——漏掉的那一项不会报错，只会没人知道它没跑过。
 
 这个脚本只负责**跑**与**汇总**，不刷机：刷机是有意为之的动作，得看着串口和分区表做。
@@ -41,6 +41,11 @@ STEPS = [
      [PY, '-X', 'utf8', 'tools/regress.py']),
     ('restore', '云端恢复页（26 项）',
      [PY, '-X', 'utf8', 'tools/cloud_restore_page_check.py']),
+    # Last on purpose: it needs the clock (SNTP) and a working TLS session, both
+    # of which settle a couple of minutes after a flash. The budget encodes the
+    # number the old mirror measured (3,303 ms mean, one handshake per request).
+    ('cloudtime', '云端一条请求的板侧耗时（与 3,303 ms 比）',
+     [PY, '-X', 'utf8', 'tools/cloud_timing.py', '--budget-ms', '2800']),
 ]
 
 

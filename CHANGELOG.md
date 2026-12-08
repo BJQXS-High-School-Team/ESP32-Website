@@ -1,3 +1,25 @@
+## 未发布 — 云端那条路的"之后"不再是眼睛比数字
+
+`tools/cloud_timing.py` 原来只会报毫秒数，谁来读都得先记住"老镜像 3,303 ms"这个数。
+现在它自己带对照：输出固定打一行 `before (one handshake per request): 3303 ms -> now N ms (X%)`，
+再加一行 `first … ms, rest mean … ms` —— 会话复用生效时这一行会明显低于首次（首次要付握手），
+没有复用时两者几乎一样，一眼就能分辨。
+
+`--budget-ms N` 把它变成闸门：均值超过 N 就以 1 退出。`tools/after_run_check.py` 把这一步
+排在最后（`cloudtime`，预算是 2,800 ms），因为它需要 SNTP 校准过的时钟与一条能通的 TLS，
+这两样在刷完机后要一两分钟才稳。
+
+拿现在的板子（还是老镜像）验过这道闸门是活的，也顺手留了今天的基线：
+
+```
+/api/cloud/backups x5: total 17.8 s, min 2929 ms, max 3969 ms, mean 3569 ms
+before (one handshake per request): 3303 ms -> now 3568 ms (108%)
+first 3658 ms, rest mean 3546 ms
+```
+
+`rest mean` 与首次几乎相等，正是"每条请求都重新握手"的样子。带会话复用的镜像烧上去后，
+同一个工具应当给出明显更小的 `rest mean`，那时才把"之后"的数字写进 ROADMAP 7.2。
+
 ## 未发布 — 手机视口跑了一遍：三个复选框和一条内联样式
 
 「UI 在手机上没跑过」这条缺口不需要手机，只需要换一个视口。`tools/pages_browser_check.py`

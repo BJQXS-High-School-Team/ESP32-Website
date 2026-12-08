@@ -13,6 +13,10 @@
     python -X utf8 tools/cloud_timing.py                 # 5 次
     python -X utf8 tools/cloud_timing.py --count 8
     python -X utf8 tools/cloud_timing.py --path /api/cloud/conflicts
+    python -X utf8 tools/cloud_timing.py --budget-ms 2800  # 均值超了就以 1 退出
+
+`--budget-ms` 是给"烧完板子那串验收"用的：老镜像的均值是 3,303 ms（见下面 BEFORE_MS），
+带会话复用的镜像应当低于那个数，把这条写成闸门比靠眼睛比数字可靠。
 
 注意：SNTP 没校准（刚上电 1–2 分钟）时 TLS 握手会失败，报"连不上云端"是时钟问题，
 不是网络；等一会儿再跑。
@@ -24,6 +28,11 @@ import sys
 import time
 
 USER = ("admin", "iflytek2026")
+
+# The mean measured on the 2026-12-08 mirror, which opened one TLS session per
+# request (see ROADMAP 7.2). Printed beside today's number so the output says
+# what it is being compared against, instead of asking the reader to remember.
+BEFORE_MS = 3303
 
 
 def call(board, method, path, body=None, cookie=None, timeout=90):
@@ -60,6 +69,8 @@ def main():
     ap.add_argument("--board", default="192.168.1.53")
     ap.add_argument("--path", default="/api/cloud/backups")
     ap.add_argument("--count", type=int, default=5)
+    ap.add_argument("--budget-ms", type=int, default=0,
+                    help="fail when the mean is above this (0 = just report)")
     args = ap.parse_args()
 
     status, cookie, raw = login(args.board, *USER)
@@ -80,11 +91,21 @@ def main():
     if not times:
         return 1
     total = sum(times)
+    mean = total / len(times)
     print()
     print("%s x%d: total %.1f s, min %.0f ms, max %.0f ms, mean %.0f ms" % (
-        args.path, len(times), total / 1000.0, min(times), max(times), total / len(times)))
+        args.path, len(times), total / 1000.0, min(times), max(times), mean))
+    print("before (one handshake per request): %d ms -> now %d ms (%.0f%%)"
+          % (BEFORE_MS, mean, 100.0 * mean / BEFORE_MS))
+    if len(times) >= 2:
+        print("first %d ms, rest mean %.0f ms" % (
+            times[0], sum(times[1:]) / (len(times) - 1)))
     if bad:
         print("%d of %d not 200" % (bad, len(times)))
+        return 1
+    if args.budget_ms and mean > args.budget_ms:
+        print("mean %.0f ms is above the %d ms budget: the session is not being reused, "
+              "or the network got slower" % (mean, args.budget_ms))
         return 1
     return 0
 
