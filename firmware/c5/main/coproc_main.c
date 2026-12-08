@@ -5,6 +5,7 @@
 // init failure must not leave the link dead (the S3 would conclude the chip is
 // broken and reset it in a loop).
 
+#include <stdarg.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -61,6 +62,64 @@ static void send_event(uint8_t type, const void* payload, size_t len) {
 static void send_ack(uint16_t seq, uint8_t status, uint16_t detail) {
     proto_ack_t ack = {.status = status, .reserved = 0, .detail = detail};
     link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_ACK, seq, &ack, sizeof(ack), 100);
+}
+
+// --- log forwarding ----------------------------------------------------------
+//
+// In the product this chip has no console: COM9 is a dev-only UART, and opening
+// it asserts DTR/RTS and resets the chip, which is exactly what you do not want
+// while chasing a fault. So the lines that matter ride to the S3 as EVT_LOG and
+// land in the capture log beside everything else.
+//
+// Three rules keep that from becoming a liability: only warnings and errors
+// travel (info lines are the ones that repeat, and the S3's capture log is a
+// ring - a chatty coprocessor would push everything else out of it), at most
+// LOG_FWD_PER_SEC lines per second, and never from inside the forwarder itself
+// (sending can log, and a log that logs forever is a hang).
+
+#define LOG_FWD_MAX         120
+#define LOG_FWD_PER_SEC     2
+#define LOG_FWD_LINE        192
+
+static DMA_ATTR uint8_t s_log_scratch[PROTO_MAX_FRAME + 4];
+static char s_log_line[LOG_FWD_LINE];
+static volatile bool s_log_busy;
+static uint32_t s_log_window_ms;
+static int s_log_in_window;
+static uint32_t s_log_forwarded;
+static uint32_t s_log_quiet;  // dropped because it was an info line
+
+static int log_forward_vprintf(const char* fmt, va_list args) {
+    const int n = vsnprintf(s_log_line, sizeof(s_log_line), fmt, args);
+    if (n <= 0 || s_log_busy) return n;
+    if (!link_host_ready()) return n;
+
+    // The default IDF format starts with the level character: "E (1234) tag: ...".
+    // Info lines are the repeat offenders, so they stay on UART only.
+    if (!((s_log_line[0] == 'E' || s_log_line[0] == 'W') && s_log_line[1] == ' ')) {
+        s_log_quiet++;
+        return n;
+    }
+
+    // Tick-based: esp_timer is not in this component's REQUIRES and a one-second
+    // window does not need microsecond truth.
+    const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    if (now - s_log_window_ms >= 1000) {
+        s_log_window_ms = now;
+        s_log_in_window = 0;
+    }
+    if (s_log_in_window >= LOG_FWD_PER_SEC) return n;
+    s_log_in_window++;
+
+    size_t len = (size_t)n < LOG_FWD_LINE ? (size_t)n : LOG_FWD_LINE;
+    while (len > 0 && (s_log_line[len - 1] == '\n' || s_log_line[len - 1] == '\r')) len--;
+    if (len > LOG_FWD_MAX) len = LOG_FWD_MAX;
+
+    s_log_busy = true;
+    link_send_msg(s_log_scratch, sizeof(s_log_scratch), PROTO_MSG_EVT_LOG, 0, s_log_line, len, 20);
+    s_log_busy = false;
+    s_log_forwarded++;
+    return n;
 }
 
 static void send_state_event(void) {
@@ -390,6 +449,12 @@ void app_main(void) {
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SDIO link init failed: %s", esp_err_to_name(err));
     }
+
+    // From here on the chip's own log lines also travel to the S3 (see
+    // log_forward_vprintf). Installed after link_init so the boot lines that
+    // explain a link failure still go to UART; the hook itself drops everything
+    // until the host says hello.
+    esp_log_set_vprintf(log_forward_vprintf);
 
     err = net_sta_init(on_sta_change);
     if (err != ESP_OK) {

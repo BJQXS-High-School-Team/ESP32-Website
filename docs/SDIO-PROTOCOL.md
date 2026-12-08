@@ -112,7 +112,7 @@
 | `0x04` | `RESET_NOTICE` | C5→S3 | 空 | 无 | 每次 C5 上电只发一次（§1.4） |
 | `0x10` | `EVT_STATE` | C5→S3 | 44 B `proto_sta_state_t` | 无 | 关联状态变化时发，以及每次 hello 之后（`firmware/c5/main/coproc_main.c:80-85`、`:120`） |
 | `0x11` | `EVT_SCAN` | C5→S3 | 42 B `proto_scan_entry_t` | 无 | 一条一个 AP；S3 存最多 16 条，第 17 条起只记一条日志（`src/C5Link.cpp:1484-1493`） |
-| `0x12` | `EVT_LOG` | C5→S3 | 无终止符 UTF-8 文本 | 无 | **C5 侧目前没有发送点**（全仓 grep 只命中 `protocol/` 与 `tests/host/`），见 §6.6「未确认」 |
+| `0x12` | `EVT_LOG` | C5→S3 | 无终止符 UTF-8 文本（≤120 B） | 无 | C5 用自己的日志钩子发：`firmware/c5/main/coproc_main.c` 的 `log_forward_vprintf()` 在 `link_init()` 之后装上 `esp_log_set_vprintf()`；**只有 W/E 级别**（I 级留在 UART）、**每秒最多 2 行**、发送期间重入直接丢，S3 侧抄进抓包日志（host `c5`，`src/C5Link.cpp:1465-1476`）。产品上这颗芯片没有控制台：COM9 一打开就按 DTR/RTS 把它复位，所以这些行走链路 |
 | `0x20` | `CMD_SCAN` | S3→C5 | 空 | **两个 `ACK`**，同 seq | 第一个 `{OK, 0}` 表示已受理，扫完再发 `{OK, count}`（`firmware/c5/main/coproc_main.c:123-129`） |
 | `0x21` | `CMD_CONNECT` | S3→C5 | 104 B `proto_connect_req_t` | `ACK{status, detail=esp_err}` | 主机侧只在 `READY` 发；**三处共用同一组上限**（`protocol/proto_codec.h:1-11` 的 `PROTO_SSID_MAX 32` / `PROTO_PASS_MIN 8` / `PROTO_PASS_MAX 63`）：`protocol/c5link_core.c:234-252`、`firmware/c5/main/coproc_main.c:132-146`、`firmware/c5/main/net_sta.c:243-249`。上限不对称是 2026-12-09 之前的事 |
 | `0x22` | `CMD_DISCONNECT` | S3→C5 | 空 | `ACK` | `firmware/c5/main/coproc_main.c:151-154` |
@@ -359,7 +359,7 @@ S3 侧是 `src/UpstreamRouter.cpp:265-369`：C5 不可用就回落到默认出�
 以下几条从代码里读不出来，写在这里而不是猜：
 
 1. **`PROTO_CTRL_RESERVED_SLOTS = 2`**（`protocol/proto_codec.h:21-23`）的注释说"主机永远在 ESSL 发送队列里留 2 个槽给控制帧"，但全仓没有引用点。它是否真的生效、还是只是注释，未确认；要看 `essl_send_packet()` 的令牌判断（`vendor/essl/essl_sdio.c`）才能定。
-2. **`EVT_LOG 0x12` 由谁发**。解码端完整（`protocol/c5link_core.c:191-193`、`src/C5Link.cpp:1465-1476` 会把它抄进抓包日志），但 C5 侧没有任何 `send_event(PROTO_MSG_EVT_LOG, …)` 调用点。是遗漏，还是留给 `wiretest`，未确认。
+2. ~~`EVT_LOG 0x12` 由谁发~~ —— **已接上（2026-12-09）**：`firmware/c5/main/coproc_main.c` 装了一个`esp_log_set_vprintf()` 钩子，把 W/E 级日志按 `EVT_LOG` 发给 S3（每秒最多 2 行、单行 ≤120 B、发送中重入丢弃）。C5 在产品上没有控制台，这一条让「C5 说了什么」不必插 COM9（插上就复位它）。**尚未在硬件上验证**：12 小时长稳占着板子，烧写排在长稳之后。
 3. ~~密码长度上限两侧不一致~~ —— **已确认并统一（2026-12-09）**：原来是 S3 拒 `>63`、C5 收 64、`net_sta_connect()` 又拒 `1..7`，一个 8 字符以下的密码会被 S3 放行、被 C5 拒，看起来像「链路坏了」。现在三条路共用 `protocol/proto_codec.h` 的 `PROTO_SSID_MAX`/`PROTO_PASS_MIN`/`PROTO_PASS_MAX`，规则是 **SSID 1..32 B、密码要么空（开放网络）要么 8..63 B**；63 是线缆字段宽度，64 位十六进制 PSK 放不进去，`POST /api/c5/connect` 直接回一句中文说明，而不是发出去再失败。
 4. **`STA_CONNECT_TIMEOUT_MS = 15000`**（`firmware/c5/main/net_sta.c:22`）无引用点；实际生效的超时来自 IDF 自己的连接过程。
 5. **`net_sta_transmit_frame()` 已无调用者**（定义在 `firmware/c5/main/net_sta.c:383`，`coproc_main.c` 的下行改走 `uplink_netif_input()`）。它是遗留物还是留着给将来的直通模式，未确认；`ARCHITECTURE.md:276` 的接法表里仍写着它，那一行已过时。
