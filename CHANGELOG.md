@@ -1,3 +1,11 @@
+## 未发布 — V2.0 烧完 C5 它自己回来，`/api/c5/probe` 的回复也终于是合法 JSON
+
+两个都出在"烧完 C5 之后它为什么不说话"这条路上，都是这次真去用才发现的。
+
+- **`/api/c5/probe` 的 JSON 一直是坏的。** `C5Link::probe()` 的开头已经写了 `{"mode":"<mode>",`，七个分支随后又各写了一遍 `"mode":"<mode>"`（重复键），而 `reset` 分支还多写了一个 `{` —— 那一份是 `{"mode":"reset",{"mode":"reset","ok":true,…}`，任何 `JSON.parse` 都会抛。现在模式键只在开头写一次，七个分支只追加自己的字段。**这一条还没有在硬件上复验**（12 小时长稳占着板子），但 `tools/c5_flash.py` 从这一版起会对每一条 probe 回复做 `json.loads`，坏的那条会当场打 `<-- NOT JSON`。
+- **`tools/c5_flash.py` 现在负责把 C5 叫醒。** esptool 烧完常把 C5 留在 ROM 下载模式（表现是链路 `state: idle`、串口一片静默，能一直卡着），因为 `float` 之后复位线一直在 esptool 手里。脚本改成：`float` → 烧（**首次失败自动重试一次**，`No serial data received` 是常见现象）→ `release` → `reset`（S3 打 400 ms 脉冲）→ 轮询 `/api/status` 直到 `c5link.ready`（先用自动阶梯，45 s 不成就补一次 `climb`），最后一行只在这条链真的 ready 后打 `C5 READY`。`--check` 只做复位那一半，方便单独验。
+- 实测（`--check`，板子正在跑长稳、没有刷机）：`link now: (True, 'ready')` → `release high` → `reset 400 ms` → `waiting: idle` → `waiting: handshaking` → `link ready` → `C5 READY`，约 6–9 s 回到 READY。
+
 ## 未发布 — V2.0 上游自己报的 token（不再全靠猜）
 
 监控页上的 token 数字以前全是从字符数估的（÷3），因为这份代码里没有任何地方读厂商的 `usage` 块——`SystemMonitor::noteAiCache()` 写了定义却**没有任何调用点**，`tok_in` / `cached` 永远是 0，`cache_pm`（缓存命中率）那条因此从来不会显示。官方端点其实会回报：请求带上 `stream_options.include_usage` 之后，最后那个 chunk 带着 `{"prompt_tokens":23,"completion_tokens":176,"total_tokens":199,"prompt_cache_hit_tokens":…}`（见 [Context Caching](https://api-docs.deepseek.com/guides/kv_cache/) 与 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)）。

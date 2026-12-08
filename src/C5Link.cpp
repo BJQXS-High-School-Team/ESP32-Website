@@ -706,6 +706,9 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
     const uint32_t wait = waitMs == 0 ? kBootWaitMs : waitMs;
     String out;
     out.reserve(160);
+    // The mode goes out once, here: every branch below appends only its own
+    // fields. It used to write "mode" a second time, and the reset branch also
+    // opened a brace, so that one reply was not parseable JSON at all.
     out += "{\"mode\":\"";
     out += mode;
     out += "\",";
@@ -726,7 +729,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
         const BeginResult res = tryStart(0, true, true);
         climb_style_ = 0;
         probing_ = false;
-        out += F("\"mode\":\"climb4\",\"rungs\":[");
+        out += F("\"rungs\":[");
         for (int i = 0; i < rung_count_; ++i) {
             if (i > 0) out += ',';
             out += F("{\"khz\":");
@@ -756,7 +759,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
     if (mode == "climb") {
         const BeginResult res = tryStart(0, true);
         probing_ = false;
-        out += F("\"mode\":\"climb\",\"rungs\":[");
+        out += F("\"rungs\":[");
         for (int i = 0; i < rung_count_; ++i) {
             if (i > 0) out += ',';
             out += F("{\"khz\":");
@@ -814,7 +817,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
             }
         }
         if (n < 2) {
-            out += F("\"mode\":\"pinmap2\",\"error\":\"候选脚不够\",\"ok\":false}");
+            out += F("\"error\":\"候选脚不够\",\"ok\":false}");
             probing_ = false;
             return out;
         }
@@ -884,7 +887,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
                 }
             }
         }
-        out += F("\"mode\":\"pinmap2\",\"pins\":");
+        out += F("\"pins\":");
         out += String(n);
         out += F(",\"d0\":");
         out += String(d0Pin);
@@ -1005,7 +1008,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
                 (void)seen;
             }
         }
-        out += F("\"mode\":\"pinmap\",\"from\":");
+        out += F("\"from\":");
         out += String(start);
         out += F(",\"tested\":");
         out += String(tried);
@@ -1112,7 +1115,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
             digitalWrite(PIN_C5_RESET, HIGH);
         }
         probing_ = false;
-        out += F("\"mode\":\"release\",\"ok\":true,\"held\":\"high\"}");
+        out += F("\"ok\":true,\"held\":\"high\"}");
         return out;
     }
 
@@ -1120,7 +1123,7 @@ String C5Link::probe(const String& mode, uint32_t holdMs, uint32_t waitMs, int f
         // Phase 1.7 的入口：只做一次真正的 GPIO42 复位脉冲，随后立刻放手，让正常的
         // 自动阶梯把链路重新拉起来。这里刻意不自己建链——1.7 要量的就是"复位之后
         // 多久回到 READY"，量的是自愈，不是探测脚本的手速。
-        out += F("{\"mode\":\"reset\",\"ok\":true");
+        out += F("\"ok\":true");
         if (PIN_C5_RESET >= 0) {
             const uint32_t hold = holdMs == 0 ? kResetHoldMs : holdMs;
             pinMode(PIN_C5_RESET, OUTPUT);
