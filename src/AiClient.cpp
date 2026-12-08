@@ -12,6 +12,7 @@
 
 #include "sched_core.h"
 #include "provider_core.h"
+#include "usage_core.h"
 #include "EventBus.h"
 #include "SystemMonitor.h"
 #include "UserService.h"
@@ -403,6 +404,12 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   payload += F("{\"model\":\"");
   payload += useModel;
   payload += F("\",\"stream\":true");
+  // Ask the endpoint to close the stream with a usage object. Only the official
+  // one documents this: a gateway that does not know the field may reject the
+  // whole body, so it rides on the provider flag instead of being always on.
+  if (provider.official) {
+    payload += F(",\"stream_options\":{\"include_usage\":true}");
+  }
   if (AI_MAX_TOKENS > 0) {
     payload += F(",\"max_tokens\":");
     payload += String(AI_MAX_TOKENS);
@@ -589,6 +596,9 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   // first text delta, because reasoning chunks arrive before the answer and are
   // not what the reader is waiting for.
   uint32_t firstTextMs = 0;
+  // Token counts as the provider reported them. Stays zeroed when it reports
+  // nothing, which is the signal to fall back to the character estimate.
+  usage_tokens_t usage = {};
   while (true) {
     if (static_cast<int32_t>(millis() - (started + AI_TOTAL_TIMEOUT_MS)) > 0) {
       emitEvent(sink, "err", "上游超时，已断开");
@@ -618,6 +628,14 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       continue;
     }
 
+    usage_tokens_t got;
+    if (usage_scan(chunk.c_str(), chunk.length(), &got)) {
+      // The final chunk carries the whole object, so the newest one wins. A
+      // provider that only reports completion_tokens still counts: usage.seen is
+      // what decides whether the estimate is used at all.
+      usage = got;
+    }
+
     String think;
     if (scanJsonString(chunk, "\"reasoning_content\"", think) && think.length() > 0) {
       emitEvent(sink, "think", think);
@@ -635,14 +653,17 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   emitEvent(sink, "end", "");
   client->stop();
   // One record per completed run feeds the monitor page: latency, time to first
-  // token, and an estimate of output tokens from the characters delivered. No
-  // provider used here promises a usage block, so the page labels it an estimate
-  // rather than a bill.
+  // token, and the output tokens — the provider's own count when the stream
+  // carried a usage object, the character estimate only when it did not.
   SystemMonitor::noteAiRun(millis() - started, firstTextMs,
-                           static_cast<uint32_t>(emitted), !sawDone);
-  // Book the output against the account's daily budget. Characters, not tokens:
-  // nothing in this file parses a usage block because no provider used here
-  // promises one.
+                           static_cast<uint32_t>(emitted), !sawDone,
+                           usage.seen);
+  if (usage.seen) {
+    SystemMonitor::noteAiUsage(usage.prompt, usage.completion, usage.cached);
+  }
+  // Book the output against the account's daily budget. Still characters, not
+  // tokens: the quota was set in characters and a run must be charged even when
+  // the provider reports nothing (a retry, a gateway, a broken stream).
   UserService::chargeRun(static_cast<uint32_t>(emitted));
   Serial.printf("[ai] %s %s %u bytes in %lums\n", sawDone ? "done" : "ended", useModel.c_str(),
                 static_cast<unsigned>(emitted),

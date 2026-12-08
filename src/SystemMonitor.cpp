@@ -44,9 +44,9 @@ struct AiAgg {
   uint32_t failed;
   uint32_t run_ms_sum;
   uint32_t ttft_ms_sum;
-  uint32_t tok_out;  // estimated from characters
-  uint32_t tok_in;   // only when a provider reports prompt_tokens
-  uint32_t cached;   // only when a provider reports a cache hit
+  uint32_t tok_out;  // the provider's count, or an estimate from characters
+  uint32_t tok_in;   // prompt tokens: only when the provider reports them
+  uint32_t cached;   // prompt tokens that were a cache hit: same condition
   uint32_t last_ms;
   uint32_t last_ttft_ms;
 };
@@ -258,7 +258,8 @@ void latest(monitor_sample_t* out) {
 
 const monitor_t* ring() { return &gRing; }
 
-void noteAiRun(uint32_t total_ms, uint32_t ttft_ms, uint32_t out_chars, bool failed) {
+void noteAiRun(uint32_t total_ms, uint32_t ttft_ms, uint32_t out_chars, bool failed,
+               bool tokens_reported) {
   portENTER_CRITICAL(&gAiLock);
   ++gAi.runs;
   if (failed) {
@@ -266,16 +267,19 @@ void noteAiRun(uint32_t total_ms, uint32_t ttft_ms, uint32_t out_chars, bool fai
   }
   gAi.run_ms_sum += total_ms;
   gAi.ttft_ms_sum += ttft_ms;
-  gAi.tok_out += out_chars / kCharsPerToken;
+  if (!tokens_reported) {
+    gAi.tok_out += out_chars / kCharsPerToken;
+  }
   gAi.last_ms = total_ms;
   gAi.last_ttft_ms = ttft_ms;
   portEXIT_CRITICAL(&gAiLock);
 }
 
-void noteAiCache(uint32_t cached_tokens, uint32_t prompt_tokens) {
+void noteAiUsage(uint32_t prompt_tokens, uint32_t completion_tokens, uint32_t cached_tokens) {
   portENTER_CRITICAL(&gAiLock);
-  gAi.cached += cached_tokens;
   gAi.tok_in += prompt_tokens;
+  gAi.tok_out += completion_tokens;
+  gAi.cached += cached_tokens;
   portEXIT_CRITICAL(&gAiLock);
 }
 

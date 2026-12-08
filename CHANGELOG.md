@@ -1,3 +1,14 @@
+## 未发布 — V2.0 上游自己报的 token（不再全靠猜）
+
+监控页上的 token 数字以前全是从字符数估的（÷3），因为这份代码里没有任何地方读厂商的 `usage` 块——`SystemMonitor::noteAiCache()` 写了定义却**没有任何调用点**，`tok_in` / `cached` 永远是 0，`cache_pm`（缓存命中率）那条因此从来不会显示。官方端点其实会回报：请求带上 `stream_options.include_usage` 之后，最后那个 chunk 带着 `{"prompt_tokens":23,"completion_tokens":176,"total_tokens":199,"prompt_cache_hit_tokens":…}`（见 [Context Caching](https://api-docs.deepseek.com/guides/kv_cache/) 与 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)）。
+
+- 新 `protocol/usage_core.{h,c}`：`bool usage_scan(const char* text, size_t len, usage_tokens_t* out)`。只在 `"usage"` 之后找带引号的键名（这样 `"prompt_tokens"` 不会误中 `"prompt_cache_hit_tokens"`，用户内容里出现 "usage" 也不算计数），只认冒号后**紧跟数字**的形状：`23.5`、`"23"`、`null`、超过 32 位一律判"没报"而不是四舍五入。头文件带 `extern "C"`——漏了会链接失败：`undefined reference to usage_scan(char const*, unsigned int, usage_tokens_t*)`。
+- `src/AiClient.cpp`：只在 `provider.official` 时给请求加 `stream_options.include_usage`（网关不一定认这个字段，不能无条件加，否则一次 400 就把对话打没了）；SSE 循环里命中就记下，收尾时 `noteAiRun(..., tokens_reported)` 跳过字符估算，并调 `SystemMonitor::noteAiUsage()` 真正喂 `tok_in` / `tok_out` / `cached`。
+- `include/SystemMonitor.h` / `src/SystemMonitor.cpp`：`noteAiRun()` 多一个 `bool tokens_reported = false`；删掉从无调用点的 `noteAiCache()`，换成 `noteAiUsage(prompt, completion, cached)`。
+- **扣费不变**：`UserService::chargeRun(emitted)` 仍按输出字符记——配额的单位就是字符，而且网关与重试路径不报 usage，扣费必须在每条路径上都成立。
+- 新宿主测试 `tests/host/usage_core_test.cpp`（18 项：真实末块、缓存明细、空白、`"usage":null`、纯文本 chunk、答案里出现 "usage"、裸计数、字符串/浮点、`null` 入参、只有 completion、32 位边界与溢出、截断、`null` 目的指针）；`tests/host/run_tests.bat` 加第 26 套（`usg`）→ `ALL HOST TESTS PASSED (26 suite(s)`。
+- 两个 env 都过：`esp32-s3-n16r8` RAM 52.4% / Flash 57.3%（2,404,881 B），`esp32-s3-napt` 49.0% / 51.9%。**没有烧板**：12 小时长稳在跑，固件等它跑完一起烧——所以"上游真的会回 usage"这条还差一次上板验证，那时监控页的 `tok_in` / `cache_pm` 才会有数。
+
 ## 未发布 — V2.0 真浏览器里点了一遍（两个只在浏览器里才会犯的错）
 
 新增 `tools/pages_browser_check.py`：登录一次，然后把 15 个页面逐页放进 headless Chrome（走 DevTools 协议），判"不是登录页、正文有字、没有 JS 异常 / console error / `window.onerror`、页面自己的探针成立"，`/backup` 还会真点一次「刷新清单」。它当场抓到两个假 DOM 测试测不到的缺陷：
