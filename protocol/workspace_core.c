@@ -574,6 +574,10 @@ size_t ws_serialize(const ws_state_t* s, char* out, size_t cap) {
     out[0] = '\0';
     return 0;  // 写不下就什么都不留，别留下半截索引
   }
+  // 成功也留个结尾：调用者是按长度落盘的，不需要这个 0，但同一份缓冲区
+  // 一旦被当字符串用（String(buf)、strlen、日志里 %s），没有它就是读出界。
+  // wf_serialize / kb_serialize 一直这么做，这里补齐，三个序列化器一个规矩。
+  out[at] = '\0';
   return at;
 }
 

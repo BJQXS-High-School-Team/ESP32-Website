@@ -1,3 +1,12 @@
+## 未发布 — V2.0 每个往缓冲里写的纯函数都过了一遍"越界扫描"
+
+这些函数被 JSON 生成、索引落盘、状态快照反复调用，传进来的 `cap` 常常是"从上一份输出的尾巴算出来的余量"；少算一格在真机上就是一次随机重启，抓栈时只剩 `CORRUPTED`。所以新测试不测内容对不对，只测一件事：缓冲开成 `cap + 16`、第 `cap` 字节往后全填 `0xEE`，`cap` 从 0 扫到上限，跑完那十六格必须原样。
+
+- 新 `tests/host/guard_sweep_test.cpp`：`context_marker`、`harness_mask_names`（全开 / 全关）、`harness_checkpoint_serialize`、`provider_endpoint`（带不带尾斜杠）、`url_host`（带端口带 query / 裸域）、`kb_serialize`、`wf_serialize`、`ws_serialize`，共 **1852 项**断言。
+- **扫出一个真问题**：`protocol/workspace_core.c` 的 `ws_serialize()` 成功写完时**不留结尾 0**（`wf_serialize` / `kb_serialize` 都留）。今天不算故障——调用者 `src/WorkspaceStore.cpp` 是按返回长度落盘的，解析侧 `ws_parse(text, len)` 也只用长度——但同一份缓冲区一旦被当字符串用（`String(buf)`、`strlen`、日志里 `%s`）就是读出界。已在成功路径补 `out[at] = '\0'`（`at + 1 <= cap` 正是执行到这里的前提）。
+- 其余八个函数在 `cap` 之外一个字节都没碰，包括截断路径。
+- 挂进宿主测试器成第 28 套：`tests\host\run_tests.bat grd` 只跑它，全量 `ALL HOST TESTS PASSED (28 suite(s)`。验证：`esp32-s3-n16r8`（30.9 s）与 `esp32-s3-napt`（41.5 s）都 SUCCESS。**未烧板**：12 小时长稳还在跑。
+
 ## 未发布 — V2.0 调度器挑"哪八条该跑"时越界写了一字节
 
 `protocol/workflow_core.c` 的 `wf_due()` 把到点的工单按 `next_run` 插进调用者的数组，满了就丢掉最晚的那条。插入位置可以是 `cap`（数组已满、新来的比里面都晚），而插入的那行是无条件的 `out[at] = i;` —— 一字节写到调用者缓冲之外。
