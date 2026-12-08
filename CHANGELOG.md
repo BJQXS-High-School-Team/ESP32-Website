@@ -1,3 +1,34 @@
+## 未发布 — V2.0 管理员门与路由表，两份名单第一次对上了
+
+`adminOnlyPath()`（`src/HttpPortal.cpp:261`）是一份手写的名单：30 条 `path == "…"`
+加 13 条 `path.startsWith("…")`。它和"固件实际服务哪些路径"是两份东西，靠人眼同步。
+漏一条的后果是普通账号能改管理员才该改的东西；写成死条目的后果是下一个人以为某处
+被守住了。今天加了个脚本把两份名单对起来（`tools/admin_gate_scan.py`）：
+
+- 从三份源文件里抽出被比较的 124 条路径字面量（正则与 `tools/routes_doc_check.py`
+  同一套），每条只看自己那个分支（到下一条路径字面量或 1.5 KB 为止，不封顶会把
+  `/play/` 之后 23 KB 里十几条别的路由算进它的分支）；
+- 分支里看得见写方法（`put_or_delete`、`post ||`、`if (post`、`if (!post`、
+  `equalsIgnoreCase("POST"…)`…）就算"这条路由能改东西"；
+- 能改东西又不在管理员门下的，必须在两张表里交代：`PUBLIC_WRITES`（登录后就能写）
+  或 `INLINE_ADMIN`（门在分支里）。**7 条公开写路由，每条都写了为什么**：
+  `/api/logout`（自己的会话）、`/api/chat` 与 `/api/chat/clear`（共享聊天室，
+  内容本来就公开在 `/chat` 上）、`/api/sessions`（自己的存档，分支内 401 兜底）、
+  `/api/appdata`（应用自己的令牌，沙箱页面没有会话）、`/api/duel/state` 与
+  `/api/duel/blob`（联机小游戏房间，设计上登录后人人可写）；
+- 反向也查："守着 `/api/` 但没有任何路由匹配"的条目会列出来（当前 0 条）。
+
+顺带把 `adminOnlyPath()` 里一处宽松记下来：`/api/apps` 那条前缀带
+`&& !path.startsWith("/api/apps/error")` 的例外，于是复数形的 `/api/apps/errors`
+（管理员看别人的错误）也被前缀例外放了出来——今天不构成漏洞（`src/PortalRoutes.cpp:3001-3046`
+的分支里还有 `currentUser()` 401 与 `role() != ADMIN` 403 两道闸），但脚本按真实
+行为判，把那两条记在 `INLINE_ADMIN` 里，谁哪天拆掉分支里的闸，`--static` 会先叫。
+
+自测过：植入一条 `if (path == "/api/zz_probe_writes") { if (post || put_or_delete) … }`
+立刻报 `UNCLASSIFIED /api/zz_probe_writes src/PortalRoutes.cpp:3390` 并以 1 退出，
+删掉后回 `ADMIN GATE OK`。它现在是 `tools/after_run_check.py --static` 的第 7 步
+（整串 7 步约 7 s，只读文件），所以"加了路由忘了想权限"这件事不会再靠人记得。
+
 ## 未发布 — V2.0 回滚从来没成功过：版本清单的第一行是格式头
 
 `workspace_rollback` 今天早上才加上，还没在板子上跑过；在宿主上它就已经是坏的，

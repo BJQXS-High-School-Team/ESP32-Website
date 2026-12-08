@@ -69,6 +69,8 @@ STATIC_STEPS = [
      [PY, '-X', 'utf8', 'tools/config_knob_scan.py']),
     ('deadmth', 'include/*.h 的类方法有没有调用点',
      [PY, '-X', 'utf8', 'tools/dead_method_scan.py']),
+    ('gate', '每条能改东西的路由：管理员门或写明理由',
+     [PY, '-X', 'utf8', 'tools/admin_gate_scan.py']),
 ]
 
 
