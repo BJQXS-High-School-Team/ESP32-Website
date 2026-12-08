@@ -5,6 +5,7 @@
 - 新 `tests/host/guard_sweep_test.cpp`：`context_marker`、`harness_mask_names`（全开 / 全关）、`harness_checkpoint_serialize`、`provider_endpoint`（带不带尾斜杠）、`url_host`（带端口带 query / 裸域）、`kb_serialize`、`wf_serialize`、`ws_serialize`，共 **1852 项**断言。
 - **扫出一个真问题**：`protocol/workspace_core.c` 的 `ws_serialize()` 成功写完时**不留结尾 0**（`wf_serialize` / `kb_serialize` 都留）。今天不算故障——调用者 `src/WorkspaceStore.cpp` 是按返回长度落盘的，解析侧 `ws_parse(text, len)` 也只用长度——但同一份缓冲区一旦被当字符串用（`String(buf)`、`strlen`、日志里 `%s`）就是读出界。已在成功路径补 `out[at] = '\0'`（`at + 1 <= cap` 正是执行到这里的前提）。
 - 其余八个函数在 `cap` 之外一个字节都没碰，包括截断路径。
+- 又补了三个入口（同一套扫描，`2257` → `2458` 项）：`context_clip` 的两条截断路径（`keep` 为 0 的对半切、`keep = 40` 的定长切，正文用中文，专挑剪在半个字符上的情形）外加"装得下时必须原样拷贝且 `n == len`"，以及云端的 `cl_encode_key`（key 是本仓库最先碰到中文和空格的字符串，百分号编码后最长三倍）。**这一段顺带证了一件事**：`src/AgentLoop.cpp` 那条"上下文超预算就剪"的逻辑从来没在硬件上触发过，但它的纯逻辑在宿主上是对的——剪完仍是合法 UTF-8、装得下时一字节不改。
 - 挂进宿主测试器成第 28 套：`tests\host\run_tests.bat grd` 只跑它，全量 `ALL HOST TESTS PASSED (28 suite(s)`。验证：`esp32-s3-n16r8`（30.9 s）与 `esp32-s3-napt`（41.5 s）都 SUCCESS。**未烧板**：12 小时长稳还在跑。
 
 ## 未发布 — V2.0 调度器挑"哪八条该跑"时越界写了一字节

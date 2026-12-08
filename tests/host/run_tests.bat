@@ -506,10 +506,12 @@ echo.
 echo == guard_sweep ==
 g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
   tests/host/guard_sweep_test.cpp ^
+  protocol/cloudlink_core.c ^
   protocol/context_core.c ^
   protocol/harness_core.c ^
   protocol/kb_core.c ^
   protocol/provider_core.c ^
+  protocol/sync_core.c ^
   protocol/url_core.c ^
   protocol/workflow_core.c ^
   protocol/workspace_core.c ^

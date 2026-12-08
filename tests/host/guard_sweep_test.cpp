@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "cloudlink_core.h"
 #include "context_core.h"
 #include "harness_core.h"
 #include "kb_core.h"
@@ -66,6 +67,35 @@ void sweep(const char* name, size_t max_cap, Fn fn) {
 void test_context_marker() {
   sweep("context_marker", 80, [](char* out, size_t cap) { return context_marker(12345, out, cap); });
   sweep("context_marker(0)", 40, [](char* out, size_t cap) { return context_marker(0, out, cap); });
+}
+
+void test_context_clip() {
+  // 长的中文正文 + keep = 0（对半切）与 keep = 40（留四十字节）：两条都会走到
+  // 截断路径，而截断路径正是板上从未触发过的那一段。
+  const char* body =
+      "第一段：这是一个足够长的正文，用来让 context_clip 必须真的剪一次，而不是原样拷贝。"
+      "第二段：中文是多字节的，剪在半个字符上就会生出乱码，所以实现要往前找首字节。"
+      "第三段：结尾也要能看出剪过。";
+  const size_t len = std::strlen(body);
+  sweep("context_clip(half)", 200,
+        [body, len](char* out, size_t cap) { return context_clip(body, len, 0, out, cap); });
+  sweep("context_clip(keep 40)", 200,
+        [body, len](char* out, size_t cap) { return context_clip(body, len, 40, out, cap); });
+  // 装得下时必须是原样，一个字节都不动（调用者靠返回值 == len 判断"没剪"）。
+  char same[512];
+  std::memset(same, 0x5A, sizeof(same));
+  const size_t n = context_clip(body, len, 0, same, sizeof(same));
+  check(n == len, "context_clip keeps a body that fits", sizeof(same));
+  check(std::memcmp(same, body, len) == 0, "and copies it verbatim", sizeof(same));
+  check(same[len] == '\0', "and terminates it", sizeof(same));
+}
+
+void test_cl_encode_key() {
+  // 云端对象的 key 里会有中文与空格（备份是"备份/项目 1:第2版"这种），
+  // 编码后最长三倍，CL_URL_MAX 就是按这个算的；装不下时实现承诺回 0 并清空。
+  const char* key = "备份/项目 1:第2版?x=1&y=2";
+  const size_t len = std::strlen(key);
+  sweep("cl_encode_key", 200, [key, len](char* out, size_t cap) { return cl_encode_key(key, len, out, cap); });
 }
 
 void test_harness_mask_names() {
@@ -138,6 +168,8 @@ void test_ws_serialize() {
 
 int main() {
   test_context_marker();
+  test_context_clip();
+  test_cl_encode_key();
   test_harness_mask_names();
   test_checkpoint();
   test_provider_endpoint();
