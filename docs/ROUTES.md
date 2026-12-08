@@ -19,9 +19,9 @@
 | 路径 | 作用 | 门 |
 | --- | --- | --- |
 | `/`、`/dashboard` | 捕获面板：DNS/SNI/HTTP 事件流、堆与存储、AI 调用统计 | 登录 |
-| `/chat` | 局域网聊天室（SSE 流式） | 登录 |
+| `/chat`、`/chat/`、`/chat.html` | 局域网聊天室（SSE 流式）。后两个是旧链接的别名 | 登录 |
 | `/ai` | AI 对话（SSE 流式、图片附件、工具调用） | 登录 |
-| `/agent` | agent 控制台：29 个工具、回合记录、运行队列 | 登录 |
+| `/agent` | agent 控制台：31 个工具、回合记录、运行队列 | 登录 |
 | `/monitor` | 网络监视（STA/AP、中继、DNS 应答） | 登录 |
 | `/setup`、`/config` | 设备配置：Wi-Fi、上游、AI key、站点名 | 管理员 |
 | `/accounts` | 账号与审计尾巴 | 管理员 |
@@ -30,13 +30,13 @@
 | `/workflows` | 定时任务：创建/启停/立即运行/看结果页 | 管理员 |
 | `/apps` | 应用统计：文件数、字节、版本、数据键、最近错误 | 管理员 |
 | `/backup` | 导出整机备份、上传并预演恢复、确认恢复 | 管理员 |
-| `/cloud` | 板载网页仓库（云端书架、编辑、保存） | 登录 |
+| `/cloud`、`/cloud/edit?name=`、`/cloud/load?name=`、`/cloud/save` | 板载网页仓库：书架、编辑器（`edit`，从云端或 PSRAM 取原文）、载入（`load`，落地到 `/p/<名字>` 后 302）、保存（`save` 收表单 POST）。名字为空时 `edit` 302 回 `/cloud` | 登录 |
 | `/play` | 街机厅（遗留演示） | 登录 |
 | `/ota` | 在线升级（上传固件写到空闲 OTA 槽） | 管理员 |
 | `/web`、`/web/r` | 站内代理/重写（遗留） | 登录 |
 | `/p/<名字>` | 已发布的页面（工作流结果、云端书架） | 登录 |
 | `/a/<项目>/<文件>` | 应用沙箱（CSP `sandbox`），`?draft=1` 取草稿 | 公开（草稿仅管理员） |
-| `/ca.crt`、`/favicon.ico`、`/ui.js` | CA 证书、图标、UI 运行时脚本 | 公开 / 登录 |
+| `/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.js` | CA 证书、图标（`.ico` 与 `.svg` 各一份）、UI 运行时脚本 | 公开 / 登录 |
 
 ## API
 
@@ -62,6 +62,8 @@
 | `/api/agent` | POST | agent 回合（SSE，工具调用、会话 id）。body 里 `fetchOnly` 为真时换成聊天形态：小工具集（`AgentTools::catalogFetchOnly()`）、聊天提示词、步数与时长按 `AI_CHAT_*` 走——**不是**跳到 `/api/ai/ping` |
 | `/api/agent/state` | GET/POST | 当前回合状态、运行队列位置 |
 | `/api/agent/reset` | POST | 中止当前回合 |
+| `/api/agent/stop` | POST/PUT | 同 reset，但 `?s=<会话 id>` 只停那个客户端的那一轮（不带 `s` 全停）。回合在独立任务里跑，所以这条在它说话时也能被服务 |
+| `/api/agent/pause` | POST/PUT | 暂停/继续：`{"paused":true}` 或 `?on=1` 开、`?on=0` 关，`?s=` 限定会话。回 `{ok,paused}` |
 | `/api/sessions`、`/api/sessions/turns` | GET/DELETE | 会话与回合记录 |
 
 ### 技能
@@ -97,6 +99,7 @@
 | `/api/backup/apply` | POST/PUT | 应用/预演（`?dry=1` 只报数）；写盘时索引最后写 |
 | `/api/cloud` | GET | 云客户端状态：`configured`、上次结果、计数器 |
 | `/api/cloud/sync` | POST/PUT | 跑一轮同步（push/pull/墓碑/冲突计数） |
+| `/api/cloud/auto` | POST/PUT | 定时同步：`{"minutes":N}`（0 = 关，上限 1440，超了 400） |
 | `/api/cloud/backup` | POST/PUT | 把当前备份推到云端，回 `backupId` |
 | `/api/cloud/backups` | GET | 云端有哪几份包（服务器原样的 JSON：`id`/`label`/`bytes`/`created`） |
 | `/api/cloud/restore` | POST/PUT | `?id=N[&dry=1]`：把云端某一份取回来落地；先整包校验，任何一条不对整体拒绝（`dry=1` 只报数） |
@@ -122,6 +125,8 @@
 | `/api/monitor` | GET | 监视页数据（DNS/中继/STA） |
 | `/api/audit` | GET | 认证审计尾巴（管理员） |
 | `/api/log` | GET | 抓包事件（`?stream=http&n=200`），或 `{"stats":…,"events":[…]}` |
+| `/api/events` | GET | 面板的事件流（SSE，认 `Last-Event-ID` 续传）。流比请求活得久，所以它不走缓冲式路由：socket 交给任务一直写到标签页关闭 |
+| `/api/image` | POST | 上传一张图当附件：body 就是原始字节（`Content-Type` 记下来，JPEG/PNG 都行），1 B 到 320 KB（`IMAGE_MAX_BYTES`），超出 413、没收全 400；回 `{ok,id,bytes,type}`。板上只留最近一张，`/api/ai` 会把当前这张当附件带上 |
 | `/api/clear`、`/api/wipe` | POST | 清日志 / 擦存储（管理员） |
 | `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
 | `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | POST | 上游地址（`{"provider","url"}`）、连通性探测（`{"provider"}`）、API key（`{"key"}`，上限 200 字节）。三个都是 **POST only**，GET 回 405（管理员） |

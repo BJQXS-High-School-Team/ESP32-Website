@@ -1,3 +1,29 @@
+## 未发布 — 路线表第一次有了"和代码对账"的工具
+
+`docs/ROUTES.md` 是所有人调 API 时信任的那张表，也是最容易漂的一份：新加一条
+`if (path == "/api/xxx")` 之后，没有谁会回头去表里补一行。`tools/docs_link_check.py`
+管的是"引用指不指得到"，管不了这件事。
+
+新工具 `tools/routes_doc_check.py`：从 `src/PortalRoutes.cpp`、`src/TlsPortal.cpp`、
+`src/HttpPortal.cpp` 里抽出每一处 `path == "/…"`、`path.startsWith("/…")`、
+`path.endsWith("/…")`（以及字面量在左的 `"/…" == path`），再读 `docs/ROUTES.md` 的表行与
+代码块，两个方向都报：**在服务但表里没有**、**表里有但没人服务**。尾斜杠与 `?query`
+不算差别（`/chat/`、`/cloud/edit?name=` 与代码字面量算同一条），
+`path.startsWith("http://")` 是代理判断、不算路由。
+
+第一次跑就掉出一串真的：
+
+- `/api/events`——面板的 SSE，认 `Last-Event-ID` 续传；它不走缓冲式路由，socket 直接交给任务写到标签页关闭。
+- `/api/image`——图片附件：body 是原始字节，1 B 到 320 KB（`IMAGE_MAX_BYTES`），超出 413、没收全 400，回 `{ok,id,bytes,type}`；板上只留最近一张，`/api/ai` 把它当附件带上。
+- `/api/cloud/auto`——定时同步：`{"minutes":N}`，0 关、上限 1440。
+- `/api/agent/stop`、`/api/agent/pause`——会话级停止/暂停（`?s=<会话 id>`），回合在独立任务里跑，所以这些请求能在它说话时被服务。
+- `/cloud/edit?name=`、`/cloud/load?name=`、`/cloud/save`——网页仓库的编辑器、载入（落地到 `/p/<名字>` 后 302）、保存（表单 POST）。
+- `/chat/`、`/chat.html`——旧链接的别名；`/favicon.svg` 与 `/favicon.ico` 各一份。
+- 还有一处过期的：`/agent` 那行写"29 个工具"，代码里是 31。
+
+全部补进去之后 `ROUTES DOC OK (124 served, 120 documented)`。`docs/README.md` 的工具表与
+"写文档的约定"各加了它一条（约定第 5 条：加了路由分支就补表，跑这个脚本）。
+
 ## 未发布 — 自检脚本不再在 `/apps` 里留下幽灵应用
 
 `tools/app_sandbox_check.py` 跑完会删掉自己那个 `sbxprobe` 项目，但 `GET /api/apps` 里它还挂着：`src/AppManager.cpp` 有意保留"有过错误、项目已不存在"的记录（那正是这一页存在的理由），代价是这条记录一直占着 `APMGR_MAX_APPS`（4 个）的一个槽，而且页面上会显示一个点开就 404 的应用。实测现场：`{"name":"sbxprobe","files":0,"errors":3,"lastError":{"kind":"notfound","text":"请求的文件不在了：index.html"}}`。

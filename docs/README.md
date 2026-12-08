@@ -72,7 +72,8 @@
 | `cloud_timing.py` | 云端请求的板侧耗时：连打 N 次 `GET /api/cloud/backups`（可换 `--path`），逐条报毫秒数；烧板前后各跑一次，比「每条请求一次 TLS 握手」与「一条会话发完」差多少 |
 | `app_sandbox_check.py` | `/a/<项目>/<页>` 是不是真在沙箱里：用一个活会话打开探针页，`self.origin` 必须是 `"null"`、`localStorage` 与 `document.cookie` 必须抛 `SecurityError`、`fetch('/api/status')` 必须被挡；页面自己的脚本仍要能跑。草稿（`?draft=1`）与发布后的公开地址各跑一遍，并验证发布是冻结的（发完再改文件，公开页不能变）。收尾把项目**和**它的 `/apps` 记录一起删掉（`DELETE /api/apps?name=`），再确认列表里不再出现它。36 项 |
 | `page_js_check.py` | 不用板子、不用浏览器，先把每个页面内联脚本过一遍 `node --check`，并把 `getElementById('x')` 与 `id="x"` 对差集。`--all` 扫整个 `src/*Page.cpp`（14 个页面里 12 个能查；由多段插值拼出来的页面会如实报"reconstruct 不了"） |
-| `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：658 条全过（只读，秒级） |
+| `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：652 条全过（只读，秒级） |
+| `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
 
 ## 截图
 
@@ -85,3 +86,4 @@
 2. **没做到的事写成 `❌`**，不要省略——下一轮的人靠这些行决定先做什么。
 3. **改了行为就改对应文档**：路由变了改 `ROUTES.md`，内存结构变了改 `MEMORY-BUDGET.md`，接口变了改 `CLOUD-SYNC-PROTOCOL.md`。
 4. **引用要指得到**：写 `src/Ota.cpp:283` 这种仓库相对路径，别写裸文件名；写完跑 `python -X utf8 tools\docs_link_check.py`，它会把指不到文件和行号越界的地方列出来。仓库外的东西（Arduino 核心里的 `Updater.cpp` 之类）在正文里写清在哪，脚本认得这一个例外。
+5. **路由表要跟代码对得上**：加了 `path == "/api/..."` 这种分支就补 `ROUTES.md` 一行，删了就删行；跑 `python -X utf8 tools\routes_doc_check.py`，它会同时报"在服务但没写"与"写了但没人服务"两个方向。路径里的尾斜杠与 `?query` 不算差别（`/chat/`、`/cloud/edit?name=` 都算同一条）。
