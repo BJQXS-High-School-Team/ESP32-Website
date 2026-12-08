@@ -138,6 +138,49 @@ size_t refresh() {
     return seen;
 }
 
+bool forget(const char* name) {
+    apmgr_state_t* s = state();
+    if (s == nullptr || name == nullptr || name[0] == '\0') return false;
+    if (apmgr_find(s, name) == nullptr) return false;
+    apmgr_remove(s, name);
+    logLine("%s: record dropped", name);
+    return true;
+}
+
+size_t forgetStale() {
+    apmgr_state_t* s = state();
+    if (s == nullptr) return 0;
+    WorkspaceStore::ensureLoaded();
+    const ws_state_t* ws = WorkspaceStore::core();
+    if (ws == nullptr) return 0;
+
+    size_t dropped = 0;
+    // 一次只删一条、再从头上找：apmgr_remove() 会把后面的条目往前挪，边遍历边删会漏。
+    for (int pass = 0; pass < APMGR_MAX_APPS; ++pass) {
+        char victim[APMGR_NAME_MAX + 1] = {0};
+        for (int i = 0; i < APMGR_MAX_APPS; ++i) {
+            const apmgr_app_t& app = s->items[i];
+            if (!app.used) continue;
+            bool alive = false;
+            for (int j = 0; j < WS_MAX_PROJECTS; ++j) {
+                if (!ws->items[j].used) continue;
+                if (strcmp(ws->items[j].name, app.name) == 0) {
+                    alive = true;
+                    break;
+                }
+            }
+            if (alive) continue;
+            snprintf(victim, sizeof(victim), "%s", app.name);
+            break;
+        }
+        if (victim[0] == '\0') break;
+        apmgr_remove(s, victim);
+        logLine("%s: record dropped (project is gone)", victim);
+        ++dropped;
+    }
+    return dropped;
+}
+
 void noteError(const char* app, apmgr_kind_t kind, const char* text, size_t len) {
     apmgr_state_t* s = state();
     if (s == nullptr || app == nullptr || app[0] == '\0') return;

@@ -31,7 +31,7 @@ PY = sys.executable or 'python'
 STEPS = [
     ('pages', '页面真浏览器巡检（15 个页面 + /backup 点一次刷新）',
      [PY, '-X', 'utf8', 'tools/pages_browser_check.py']),
-    ('sandbox', '/a/ 沙箱（草稿与发布两条路，33 项）',
+    ('sandbox', '/a/ 沙箱（草稿与发布两条路，36 项）',
      [PY, '-X', 'utf8', 'tools/app_sandbox_check.py']),
     ('c5reset', 'C5 复位链（release -> reset -> 等到 ready）',
      [PY, '-X', 'utf8', 'tools/c5_flash.py', '--check']),

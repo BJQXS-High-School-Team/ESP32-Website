@@ -1,3 +1,13 @@
+## 未发布 — 自检脚本不再在 `/apps` 里留下幽灵应用
+
+`tools/app_sandbox_check.py` 跑完会删掉自己那个 `sbxprobe` 项目，但 `GET /api/apps` 里它还挂着：`src/AppManager.cpp` 有意保留"有过错误、项目已不存在"的记录（那正是这一页存在的理由），代价是这条记录一直占着 `APMGR_MAX_APPS`（4 个）的一个槽，而且页面上会显示一个点开就 404 的应用。实测现场：`{"name":"sbxprobe","files":0,"errors":3,"lastError":{"kind":"notfound","text":"请求的文件不在了：index.html"}}`。
+
+以前没有删记录的路由，只能重启（记录只在 RAM 里）。现在：
+
+- `AppManager::forget(name)` 与 `AppManager::forgetStale()`（`include/AppManager.h`、`src/AppManager.cpp`）——后者把"项目已经不存在"的记录一次清掉，一次删一条再从头找，因为 `apmgr_remove()` 会把后面的条目往前挪。
+- `DELETE /api/apps?name=<应用>`（没有这条回 404）与 `DELETE /api/apps?stale=1`，都在管理员门后面（`/api/apps/error` 仍按应用令牌开放，那是沙箱页面自报错用的）。
+- 自检脚本收尾改成三步：删项目 → 删记录 → 再 `GET /api/apps` 确认列表里不再出现 `sbxprobe`（33 → 36 项）。旧镜像没有这条路由，会回 405，工具会如实说"405"而不是假装干净。
+
 ## 未发布 — V2.0 云端那条路的「之前」量下来了
 
 `src/Cloud.cpp` 12 月改成了"一条会话发完一轮"，但一直只有"已编未烧板"。要说清它省了什么，得先有板侧的旧数字。

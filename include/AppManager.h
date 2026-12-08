@@ -29,4 +29,12 @@ void noteError(const char* app, apmgr_kind_t kind, const char* text, size_t len)
 String appsJson();
 String errorsJson(const char* app);
 
+// 把一个应用的记录从表里删掉（项目还在也删）。项目被删掉之后，一条“有过错误”的
+// 记录会故意留着——那正是这一页最该看的——代价是它一直占着 APMGR_MAX_APPS 的一个
+// 槽位。这个函数给管理接口和自检脚本一个收尾的办法。
+bool forget(const char* name);
+
+// 把“项目已经不存在”的记录全删掉，返回删了几条。
+size_t forgetStale();
+
 }  // namespace AppManager

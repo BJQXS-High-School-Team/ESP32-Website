@@ -3050,10 +3050,37 @@ if (path == "/api/c5/probe") {
       out.body = AppManager::errorsJson(app.c_str());
       return;
     }
+    // 删掉一条应用记录（项目还在也删）。自检脚本用完就把工作区项目删了，但“有过
+    // 错误”的记录会故意留着，于是表里一直挂着一条打不开的应用、还占着
+    // APMGR_MAX_APPS 的一个槽。这是唯一一条不动 flash 的清理路径。
+    if (put_or_delete) {
+      const String name = formValue(query, "name").length() > 0
+                              ? formValue(query, "name")
+                              : pickValue(body, "name", "app");
+      const bool stale = formValue(query, "stale") == "1" || jsonNumber(body, "stale", 0) != 0;
+      if (name.length() > 0) {
+        if (!AppManager::forget(name.c_str())) {
+          out.code = 404;
+          out.reason = "Not Found";
+          out.body = F("{\"ok\":false,\"dropped\":0,\"message\":\"没有这条记录\"}");
+          return;
+        }
+        out.body = F("{\"ok\":true,\"dropped\":1}");
+        return;
+      }
+      if (stale) {
+        out.body = String("{\"ok\":true,\"dropped\":") + String(AppManager::forgetStale()) + "}";
+        return;
+      }
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = F("{\"ok\":false,\"message\":\"用法：DELETE /api/apps?name=<应用>、DELETE /api/apps?stale=1\"}");
+      return;
+    }
     if (!method.equalsIgnoreCase("GET")) {
       out.code = 405;
       out.reason = "Method Not Allowed";
-      out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/apps、GET /api/apps/errors?app=、POST /api/apps/error\"}");
+      out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/apps、GET /api/apps/errors?app=、POST /api/apps/error、DELETE /api/apps?name=|?stale=1\"}");
       return;
     }
     out.body = AppManager::appsJson();

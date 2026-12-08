@@ -26,8 +26,10 @@ ran, localStorage refused, no readable cookies, opaque origin) supports it.
     python -X utf8 tools/app_sandbox_check.py [--board 192.168.1.53]
 
 Needs Google Chrome (same requirement as ``pages_browser_check.py``) and the
-``websockets`` package. Cleans up its own project; a leftover ``sbxprobe``
-project only means an earlier run died before the last step.
+``websockets`` package. Cleans up its own project *and* its `/apps` record; a
+leftover ``sbxprobe`` project only means an earlier run died before the last
+step. The record cleanup needs ``DELETE /api/apps`` — on a board flashed before
+2026-12-09 that route answers 405, and the tool says so instead of pretending.
 
 This replaces ``tools/sandbox_probe.py``, which published the same probe app but
 only printed the CSP header: the page's script never ran, so it could not tell a
@@ -411,6 +413,25 @@ def main():
         say("FAIL cleanup: deleting %s -> %r %s" % (PROJECT, status, raw[:120]))
     else:
         say("ok   scratch project removed (%d)" % status)
+
+    # The app-management table is the other half of "leave nothing behind": a
+    # record with errors on it outlives its project on purpose (that is what
+    # the /apps page is for), so a scratch app would sit there taking one of
+    # APMGR_MAX_APPS until the next reboot. Drop it and prove it is gone.
+    status, _, raw = call(args.board, "DELETE", "/api/apps?name=" + PROJECT, None, cookie)
+    checks += 1
+    if status != 200:
+        failures.append("cleanup: dropping the %s record -> %r %s" % (PROJECT, status, raw[:120]))
+        say("FAIL cleanup: dropping the %s record -> %r %s" % (PROJECT, status, raw[:120]))
+    else:
+        say("ok   %s record dropped (%s)" % (PROJECT, raw.strip()[:60]))
+    status, _, raw = call(args.board, "GET", "/api/apps", None, cookie)
+    checks += 1
+    if status != 200 or PROJECT in raw:
+        failures.append("cleanup: %s is still in /api/apps -> %r %s" % (PROJECT, status, raw[:160]))
+        say("FAIL cleanup: %s is still in /api/apps" % PROJECT)
+    else:
+        say("ok   /api/apps no longer lists %s" % PROJECT)
 
     print()
     if failures:

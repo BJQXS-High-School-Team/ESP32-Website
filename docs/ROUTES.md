@@ -110,6 +110,7 @@
 | `/api/workflows` | GET/POST/PATCH/DELETE | 列表/创建（`trigger` 为 `manual`/`every`/`daily`）/启停/删除 |
 | `/api/workflows/run` | POST | 立即运行一次，结果写成 `/p/wf-<名字>` |
 | `/api/apps` | GET | 每个项目的文件数、字节、版本、发布状态、数据键、错误计数 |
+| `/api/apps` | DELETE | 删掉一条应用记录：`?name=<应用>` 删指定那条（没有就 404），`?stale=1` 把所有"项目已经不存在"的记录一次删掉。回 `{"ok":true,"dropped":N}`。为什么要它：项目被删之后，一条 `errors > 0` 的记录会故意留着（那正是 `/apps` 该显示的），代价是它一直占着 `APMGR_MAX_APPS` 的一个槽 |
 | `/api/apps/errors` | GET | 某个项目最近 8 条错误 |
 | `/api/apps/error` | POST | 应用自报运行时错误（带应用令牌，沙箱页面用） |
 
