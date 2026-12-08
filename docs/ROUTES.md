@@ -64,6 +64,14 @@
 | `/api/agent/reset` | POST | 中止当前回合 |
 | `/api/sessions`、`/api/sessions/turns` | GET/DELETE | 会话与回合记录 |
 
+### 技能
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/skills` | GET/POST | 目录与开关：`{ok,skills:[{id,name,summary,enabled,edited,bytes,tools}],block?,matched?}`（带 `?q=` 时多出"这个问题会命中哪几条"）；`POST {"id","enabled":false}` 关一条，掩码存 LittleFS 的 `skills`。**正文在这里改不了**，见下一条 |
+| `/api/skills/body` | GET/POST/PUT | 正文：`?id=` 读，回 `{ok,id,name,edited,bytes,max,body}`；`{"id","text"}` 改（上限 1800 字节，存 LittleFS 的 `skb<序号>`），`{"id","reset":true}` 恢复固件里那份。**下一条消息就按新正文走，不用重启**；未知 id 或空正文 400 |
+
+
 ### 工作区、应用与数据
 
 | 路径 | 方法 | 说明 |

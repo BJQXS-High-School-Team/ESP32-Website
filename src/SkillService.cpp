@@ -2,6 +2,7 @@
 
 #include <esp_random.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "Config.h"
@@ -131,6 +132,61 @@ const char* bodyFor(uint8_t index) {
   }
 }
 
+// ------------------------------------------------------- edited bodies (2026-12-09)
+//
+// 一个技能一份正文，存在 LittleFS 的一个值里：`skb<index>`。用序号而不是 id 做名字，
+// 这样改 id 不会失去已编辑的正文；读取时长度说了算（存储里不保证有结尾 0），
+// 上限用 SKILL_BODY_MAX 兜住 —— 页面上挡住一次，这里再挡一次，因为 /api 是能被
+// 直接调的。
+//
+// 为什么不把正文放进系统提示：`skill_load` 一次只取一份，索引里每条约 70 字节。
+// 改正文不会改这个结构，所以"编辑"只是一次 flash 写入，不需要重启、不需要重建目录。
+
+void bodyName(char* out, size_t cap, uint8_t index) {
+  snprintf(out, cap, "skb%u", static_cast<unsigned>(index));
+}
+
+bool readOverride(uint8_t index, String& out) {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return false;
+  char name[8];
+  bodyName(name, sizeof(name), index);
+  // 1.8 KB 的缓冲不放栈上：这条路径跑在 http 任务里，栈只有几 KB。
+  char* buf = static_cast<char*>(malloc(SKILL_BODY_MAX + 1));
+  if (buf == nullptr) return false;
+  size_t got = 0;
+  const storage_status_t st = store.get(name, buf, SKILL_BODY_MAX, &got);
+  const bool ok = (st == STORAGE_OK && got > 0);
+  if (ok) out = String(buf, static_cast<unsigned>(got));
+  free(buf);
+  return ok;
+}
+
+bool resolveBody(uint8_t index, String& out) {
+  if (readOverride(index, out)) return true;
+  const char* builtin = bodyFor(index);
+  if (builtin == nullptr) return false;
+  out = String(builtin);
+  return true;
+}
+
+// 开机扫一遍：列表页要显示"这份正文是改过的、多大"，但列表不该每读一次就翻一遍 flash。
+bool gEdited[SKILLS_MAX];
+uint16_t gEditedBytes[SKILLS_MAX];
+
+void scanOverrides() {
+  for (size_t i = 0; i < SKILLS_MAX; ++i) {
+    gEdited[i] = false;
+    gEditedBytes[i] = 0;
+  }
+  for (size_t i = 0; i < kCatalogSize; ++i) {
+    String body;
+    if (!readOverride(static_cast<uint8_t>(i), body)) continue;
+    gEdited[i] = true;
+    gEditedBytes[i] = static_cast<uint16_t>(body.length() > 0xFFFFu ? 0xFFFFu : body.length());
+  }
+}
+
 // ------------------------------------------------------------- persistence
 //
 // One settings value, one line: "v1|<mask>". A mask rather than a name list so a
@@ -213,8 +269,14 @@ namespace SkillService {
 bool begin(CaptureLog* log) {
   gLog = log;
   load();
+  scanOverrides();
   gReady = true;
-  logLine("%u skills, mask 0x%02X", (unsigned)kCatalogSize, (unsigned)gState.enabled);
+  unsigned edited = 0;
+  for (size_t i = 0; i < kCatalogSize; ++i) {
+    if (gEdited[i]) ++edited;
+  }
+  logLine("%u skills, mask 0x%02X, %u edited body", static_cast<unsigned>(kCatalogSize),
+          static_cast<unsigned>(gState.enabled), edited);
   return true;
 }
 
@@ -248,9 +310,9 @@ String bodyJson(const String& id, size_t maxBytes) {
   if (!skills_is_enabled(&gState, at)) {
     return String(F("{\"ok\":false,\"message\":\"这个技能被停用了\"}"));
   }
-  const char* body = bodyFor(at);
-  if (body == nullptr) return String(F("{\"ok\":false,\"message\":\"技能正文缺失\"}"));
-  const size_t bodyLen = strlen(body);
+  String body;
+  if (!resolveBody(at, body)) return String(F("{\"ok\":false,\"message\":\"技能正文缺失\"}"));
+  const size_t bodyLen = body.length();
   const size_t keep = (maxBytes > 0 && bodyLen > maxBytes) ? maxBytes : bodyLen;
 
   String out;
@@ -266,7 +328,7 @@ String bodyJson(const String& id, size_t maxBytes) {
   out += F("\",\"body\":\"");
   // The body is written by hand with real newlines; escaping it here keeps the
   // writer readable and means one mistake cannot break the JSON.
-  out += jsonEscape(String(body).substring(0, keep));
+  out += jsonEscape(body.substring(0, keep));
   out += F("\"}");
   return out;
 }
@@ -286,8 +348,13 @@ String listJson() {
     out += jsonEscape(kCatalog[i].summary == nullptr ? "" : String(kCatalog[i].summary));
     out += F("\",\"enabled\":");
     out += skills_is_enabled(&gState, at) ? F("true") : F("false");
+    out += F(",\"edited\":");
+    out += gEdited[i] ? F("true") : F("false");
     out += F(",\"bytes\":");
-    out += String((unsigned)(bodyFor(at) == nullptr ? 0 : strlen(bodyFor(at))));
+    const size_t bodyBytes = gEdited[i]
+                                 ? static_cast<size_t>(gEditedBytes[i])
+                                 : (bodyFor(at) == nullptr ? 0 : strlen(bodyFor(at)));
+    out += String(static_cast<unsigned>(bodyBytes));
     out += F(",\"tools\":\"");
     char names[128];
     harness_mask_names(kCatalog[i].tools, names, sizeof(names));
@@ -311,6 +378,94 @@ bool setEnabled(const String& id, bool on, char* why, size_t whyCap) {
   persist();
   logLine("%s %s", on ? "enabled" : "disabled", skills_id(kCatalog, kCatalogSize, (uint8_t)index));
   return true;
+}
+
+bool setBody(const String& id, const String& text, char* why, size_t whyCap) {
+  if (why != nullptr && whyCap > 0) why[0] = '\0';
+  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (index < 0) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个技能");
+    return false;
+  }
+  if (text.length() == 0) {
+    if (why != nullptr && whyCap > 0) {
+      snprintf(why, whyCap, "%s", "正文不能是空的；要恢复内置正文请点「恢复内置」");
+    }
+    return false;
+  }
+  if (text.length() > SKILL_BODY_MAX) {
+    if (why != nullptr && whyCap > 0) {
+      snprintf(why, whyCap, "正文太长：%u 字节，上限 %u 字节", static_cast<unsigned>(text.length()),
+               static_cast<unsigned>(SKILL_BODY_MAX));
+    }
+    return false;
+  }
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "存储没挂上，改了也存不住");
+    return false;
+  }
+  char name[8];
+  bodyName(name, sizeof(name), static_cast<uint8_t>(index));
+  const storage_status_t st = store.put(name, text.c_str(), text.length());
+  if (st != STORAGE_OK) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", storage_status_name(st));
+    return false;
+  }
+  gEdited[index] = true;
+  gEditedBytes[index] = static_cast<uint16_t>(text.length());
+  logLine("body of %s saved (%u B)", skills_id(kCatalog, kCatalogSize, static_cast<uint8_t>(index)),
+          static_cast<unsigned>(text.length()));
+  return true;
+}
+
+bool resetBody(const String& id, char* why, size_t whyCap) {
+  if (why != nullptr && whyCap > 0) why[0] = '\0';
+  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (index < 0) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个技能");
+    return false;
+  }
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "存储没挂上，没有可恢复的正文");
+    return false;
+  }
+  char name[8];
+  bodyName(name, sizeof(name), static_cast<uint8_t>(index));
+  const storage_status_t st = store.erase(name);
+  if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", storage_status_name(st));
+    return false;
+  }
+  gEdited[index] = false;
+  gEditedBytes[index] = 0;
+  logLine("body of %s back to built-in", skills_id(kCatalog, kCatalogSize, static_cast<uint8_t>(index)));
+  return true;
+}
+
+String bodyTextJson(const String& id) {
+  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (index < 0) return String(F("{\"ok\":false,\"message\":\"没有这个技能\"}"));
+  const uint8_t at = static_cast<uint8_t>(index);
+  String body;
+  if (!resolveBody(at, body)) return String(F("{\"ok\":false,\"message\":\"技能正文缺失\"}"));
+  String out;
+  out.reserve(body.length() + 200);
+  out += F("{\"ok\":true,\"id\":\"");
+  out += skills_id(kCatalog, kCatalogSize, at);
+  out += F("\",\"name\":\"");
+  out += skills_name(kCatalog, kCatalogSize, at);
+  out += F("\",\"edited\":");
+  out += gEdited[at] ? F("true") : F("false");
+  out += F(",\"bytes\":");
+  out += String(static_cast<unsigned>(body.length()));
+  out += F(",\"max\":");
+  out += String(static_cast<unsigned>(SKILL_BODY_MAX));
+  out += F(",\"body\":\"");
+  out += jsonEscape(body);
+  out += F("\"}");
+  return out;
 }
 
 }  // namespace SkillService

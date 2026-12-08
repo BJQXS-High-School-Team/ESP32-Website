@@ -17,7 +17,10 @@
 #include "context_core.h"
 #include "harness_core.h"
 #include "kb_core.h"
+#include "proto_codec.h"
 #include "provider_core.h"
+#include "sync_core.h"
+#include "ui_core.h"
 #include "url_core.h"
 #include "workflow_core.h"
 #include "workspace_core.h"
@@ -164,6 +167,117 @@ void test_ws_serialize() {
   sweep("ws_serialize", 400, [&ws](char* out, size_t cap) { return ws_serialize(&ws, out, cap); });
 }
 
+// 二进制出口（帧字节、下标数组）没有"结尾 0"这回事，只查越界。
+template <typename Fn>
+void sweep_bytes(const char* name, size_t max_cap, Fn fn) {
+  for (size_t cap = 0; cap <= max_cap; ++cap) {
+    unsigned char* raw = new unsigned char[cap + kGuard];
+    std::memset(raw, kCanary, cap + kGuard);
+    fn(raw, cap);
+    bool clean = true;
+    for (size_t k = cap; k < cap + kGuard; ++k) {
+      if (raw[k] != kCanary) {
+        clean = false;
+        break;
+      }
+    }
+    check(clean, name, cap);
+    delete[] raw;
+  }
+}
+
+void test_proto_encode() {
+  // 一帧 = 8 字节头 + 载荷 + 2 字节 CRC16。缓冲不够时必须回 0，且一个字节都不许
+  // 溢出去 —— 这条路径的调用者是 C5Link，栈只有 12 KB。
+  uint8_t payload[64];
+  for (size_t i = 0; i < sizeof(payload); ++i) {
+    payload[i] = static_cast<uint8_t>('a' + (i % 26));
+  }
+  sweep_bytes("proto_encode(64 B)", 90, [&payload](unsigned char* out, size_t cap) {
+    return proto_encode(reinterpret_cast<uint8_t*>(out), cap, PROTO_MSG_DATA, 7, payload,
+                        sizeof(payload));
+  });
+  sweep_bytes("proto_encode(empty)", 20, [](unsigned char* out, size_t cap) {
+    return proto_encode(reinterpret_cast<uint8_t*>(out), cap, PROTO_MSG_HEARTBEAT, 1, NULL, 0);
+  });
+}
+
+void test_wf_due() {
+  // 只写下标（uint8_t），一帧最多 WF_MAX 个；上一版在这里越界写过一字节。
+  wf_state_t wf;
+  wf_init(&wf);
+  wf_create(&wf, "a", "甲", WF_EVERY, 5, 0, 1700000000u, -28800);
+  wf_create(&wf, "b", "乙", WF_DAILY, 0, 8 * 60, 1700000000u, -28800);
+  sweep_bytes("wf_due", 12, [&wf](unsigned char* out, size_t cap) {
+    return wf_due(&wf, 1700000600u, out, cap);
+  });
+}
+
+void test_sync_serialize() {
+  // 同步表和队列都要能落盘、能导出；key 里有中文和空格，序列化必须转义。
+  sync_state_t* s = new sync_state_t();
+  sync_queue_t* q = new sync_queue_t();
+  std::memset(s, 0, sizeof(*s));
+  std::memset(q, 0, sizeof(*q));
+  s->count = 2;
+  s->last_sync = 1700000000u;
+  s->total_bytes = 4096;
+  std::snprintf(s->items[0].key, sizeof(s->items[0].key), "备份/项目 1:第2版");
+  s->items[0].used = true;
+  s->items[0].local_hash = 0x11111111u;
+  s->items[0].remote_hash = 0x22222222u;
+  s->items[0].base_hash = 0x11111111u;
+  s->items[0].bytes = 2048;
+  s->items[0].remote_version = 3;
+  std::snprintf(s->items[1].key, sizeof(s->items[1].key), "sess0");
+  s->items[1].used = true;
+  s->items[1].local_deleted = true;
+  s->items[1].local_mtime = 1700000500u;
+  q->count = 1;
+  q->jobs[0].used = true;
+  q->jobs[0].op = SYNC_OP_PUSH;
+  std::snprintf(q->jobs[0].key, sizeof(q->jobs[0].key), "page.demo");
+  q->jobs[0].hash = 0x33333333u;
+  q->jobs[0].attempts = 2;
+
+  sweep("sync_serialize", 400,
+        [s, q](char* out, size_t cap) { return sync_serialize(s, q, out, cap); });
+  sweep("sync_export", 400, [s, q](char* out, size_t cap) { return sync_export(s, q, out, cap); });
+  sweep("sync_conflict_name", 60, [s](char* out, size_t cap) {
+    if (!sync_conflict_name(&s->items[0], out, cap)) return static_cast<size_t>(0);
+    size_t n = 0;
+    while (n < cap && out[n] != '\0') ++n;
+    return n;
+  });
+  delete q;
+  delete s;
+}
+
+void test_ui_to_markdown() {
+  // UI 文档转 Markdown：真机上由 /api/ui/render 之外的路径调用，纯逻辑在这儿验。
+  const char* doc =
+      "{\"v\":1,\"title\":\"演示\",\"root\":{\"t\":\"card\",\"id\":\"root\","
+      "\"props\":{\"text\":\"卡片标题\"},\"children\":["
+      "{\"t\":\"text\",\"id\":\"t1\",\"props\":{\"text\":\"第一行中文内容，长一点。\"}},"
+      "{\"t\":\"text\",\"id\":\"t2\",\"props\":{\"text\":\"第二行\"}}]}}";
+  sweep("ui_to_markdown", 260, [doc](char* out, size_t cap) {
+    return ui_to_markdown(doc, std::strlen(doc), out, cap);
+  });
+}
+
+void test_wf_collect_answer() {
+  // 工作流的答案从 SSE 里捞：剪在半个字符上也得是合法 UTF-8，这是它唯一的出口。
+  const char* sse =
+      "data: {\"choices\":[{\"delta\":{\"content\":\"第一段中文\"}}]}\n\n"
+      "data: {\"choices\":[{\"delta\":{\"content\":\"，第二段。\"}}]}\n\n"
+      "data: [DONE]\n\n";
+  sweep("wf_collect_answer", 120, [sse](char* out, size_t cap) {
+    char err[64];
+    err[0] = '\0';
+    return wf_collect_answer(sse, std::strlen(sse), out, cap, err, sizeof(err));
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -177,6 +291,11 @@ int main() {
   test_kb_serialize();
   test_wf_serialize();
   test_ws_serialize();
+  test_proto_encode();
+  test_wf_due();
+  test_sync_serialize();
+  test_ui_to_markdown();
+  test_wf_collect_answer();
 
   if (gFailed != 0) {
     std::printf("FAIL guard_sweep (%d of %d checks failed)\n", gFailed, gChecks);

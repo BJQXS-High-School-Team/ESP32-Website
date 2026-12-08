@@ -1535,6 +1535,38 @@ void resolve(const String& method, const String& path, const String& query, cons
     }
   }
 
+  // ---- skill bodies (GOAL §12 的"在线编辑", 2026-12-09) ----
+  // 改的是注入系统提示的那几段话，不是脚本：存下来的是文本，下一条消息生效，
+  // 不用重启。改过的存在 LittleFS 的 skb<index> 里，恢复内置就是把这个值删掉。
+  // 写这一段是管理员级的：它改的是每个账号的 Agent 都照着做的指令（见
+  // src/HttpPortal.cpp 的 adminOnlyPath），只读留在这里只是为了别把页面拆成两条路。
+  if (path == "/api/skills/body") {
+    if (post || put_or_delete) {
+      const String id = body.length() > 0 ? jsonField(body, "id") : formValue(query, "id");
+      const bool reset = jsonNumber(body, "reset", 0) != 0 ||
+                         body.indexOf(F("\"reset\":true")) >= 0 ||
+                         formValue(query, "reset") == "1";
+      char why[128] = {0};
+      const bool saved = reset ? SkillService::resetBody(id, why, sizeof(why))
+                               : SkillService::setBody(id, jsonField(body, "text"), why, sizeof(why));
+      if (!saved) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        setJson(out, String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}"));
+        return;
+      }
+      setJson(out, SkillService::bodyTextJson(id));
+      return;
+    }
+    const String json = SkillService::bodyTextJson(formValue(query, "id"));
+    if (json.startsWith(F("{\"ok\":false"))) {
+      out.code = 400;
+      out.reason = "Bad Request";
+    }
+    setJson(out, json);
+    return;
+  }
+
   // ---- conversations (Phase 3.2) ----
   // The store is per account: every call carries the user from the gate, so a
   // second login on the same device cannot list or delete the first one's

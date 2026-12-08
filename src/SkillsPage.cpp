@@ -43,11 +43,22 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
 @@NAV@@
 <div class="wrap">
 <h1>技能</h1>
-<p class="sub">技能是编译进固件的提示词，不是脚本：一台板子没有解释器，所以这里的正文改不了，能改的只是开与关。预览框显示的是「这个问题会让哪几条进入系统提示」——判别只看关键词，同一分高者优先。</p>
+<p class="sub">技能是提示词，不是脚本：板上没有解释器，所以「改技能」改的是注进系统提示的那几段话。开与关、正文都能在下面改——正文存进 LittleFS，下一条消息就按新的走，不用重新烧写；点「恢复内置」就回到固件里那一份。预览框显示的是「这个问题会让哪几条进入系统提示」——判别只看关键词，同一分高者优先。</p>
 
 <div class="card">
   <h2>目录</h2>
   <div id="list"><div class="sub">读取中…</div></div>
+</div>
+
+<div class="card">
+  <h2>正文</h2>
+  <select id="skid" style="width:100%;background:#0a1120;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:9px 11px;font:inherit"></select>
+  <div style="margin-top:10px"><textarea id="sktext" spellcheck="false" style="width:100%;min-height:210px;background:#080e1a;border:1px solid var(--line);color:#cfe0ff;border-radius:8px;padding:11px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical"></textarea></div>
+  <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap">
+    <button class="go" id="skSave">保存</button>
+    <button class="go" id="skReset">恢复内置</button>
+    <span class="sub" id="skcount" style="margin:0"></span>
+  </div>
 </div>
 
 <div class="card">
@@ -64,7 +75,10 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
 (function(){
   var list=document.getElementById('list'), msg=document.getElementById('msg'),
       out=document.getElementById('out'), foot=document.getElementById('foot'),
-      q=document.getElementById('q'), btn=document.getElementById('preview');
+      q=document.getElementById('q'), btn=document.getElementById('preview'),
+      skid=document.getElementById('skid'), sktext=document.getElementById('sktext'),
+      skcount=document.getElementById('skcount'), skSave=document.getElementById('skSave'),
+      skReset=document.getElementById('skReset');
 
   function say(text, ok){
     msg.textContent = text || '';
@@ -101,7 +115,7 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
     body.appendChild(el('div', 'name', s.name));
     body.appendChild(el('div', 'id', s.id));
     body.appendChild(el('div', 'sum', s.summary));
-    body.appendChild(el('div', 'meta', (s.bytes||0) + ' B 正文 · 工具：' + (s.tools || '无')));
+    body.appendChild(el('div', 'meta', (s.bytes||0) + ' B 正文' + (s.edited ? '（改过）' : '') + ' · 工具：' + (s.tools || '无')));
     var sw = el('button', 'sw' + (s.enabled ? ' on' : ''), s.enabled ? '已启用' : '已停用');
     sw.setAttribute('data-id', s.id);
     sw.addEventListener('click', function(){
@@ -119,10 +133,59 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
     return api('GET', '/api/skills').then(function(d){
       list.innerHTML = '';
       (d.skills || []).forEach(function(s){ list.appendChild(row(s)); });
+      var keep = skid.value;
+      skid.innerHTML = '';
+      (d.skills || []).forEach(function(s){
+        var o = document.createElement('option');
+        o.value = s.id;
+        o.textContent = s.name + ' · ' + s.id + (s.edited ? ' ·改过' : '');
+        skid.appendChild(o);
+      });
+      if (keep) skid.value = keep;
       foot.textContent = d.persistent
-        ? '这只开关保存在 LittleFS 上，断电后仍然有效。正文在固件里，要改正文得重新编译烧写。'
-        : '这台设备没有文件系统，开关只在本次开机有效。';
+        ? '开关和改过的正文都存在 LittleFS 上，断电后仍然有效。点「恢复内置」把正文退回固件里的那一份。'
+        : '这台设备没有文件系统，开关和正文的改动只在本次开机有效。';
+      return loadBody();
     }).catch(function(e){ say(e.message, false); });
+  }
+
+  function bodyNote(d){
+    skcount.textContent = (d.bytes||0) + ' / ' + (d.max||0) + ' 字节' + (d.edited ? ' · 改过的' : ' · 固件里的');
+  }
+
+  function loadBody(){
+    var id = skid.value;
+    if (!id) return Promise.resolve();
+    sktext.disabled = true;
+    return api('GET', '/api/skills/body?id=' + encodeURIComponent(id)).then(function(d){
+      sktext.value = d.body || '';
+      bodyNote(d);
+      sktext.disabled = false;
+    }).catch(function(e){ say(e.message, false); sktext.disabled = false; });
+  }
+
+  function saveBody(){
+    var id = skid.value;
+    if (!id) return Promise.resolve();
+    skSave.disabled = true;
+    return api('POST', '/api/skills/body', {id:id, text:sktext.value}).then(function(d){
+      bodyNote(d);
+      say('已保存：' + d.name + ' 的正文 ' + d.bytes + ' 字节，下一条消息就按新的走', true);
+      return load();
+    }).catch(function(e){ say(e.message, false); }).then(function(){ skSave.disabled = false; });
+  }
+
+  function resetBody(){
+    var id = skid.value;
+    if (!id) return Promise.resolve();
+    if (!window.confirm('把这份正文恢复成固件里的内置版本？改过的内容会被删掉。')) return Promise.resolve();
+    skReset.disabled = true;
+    return api('POST', '/api/skills/body', {id:id, reset:true}).then(function(d){
+      sktext.value = d.body || '';
+      bodyNote(d);
+      say('已恢复内置正文', true);
+      return load();
+    }).catch(function(e){ say(e.message, false); }).then(function(){ skReset.disabled = false; });
   }
 
   function preview(){
@@ -138,6 +201,9 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
 
   btn.addEventListener('click', preview);
   q.addEventListener('keydown', function(e){ if (e.key === 'Enter') preview(); });
+  skid.addEventListener('change', loadBody);
+  skSave.addEventListener('click', saveBody);
+  skReset.addEventListener('click', resetBody);
   load();
 })();
 </script>
