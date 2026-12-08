@@ -9,22 +9,29 @@ runs but ``document.cookie``, ``localStorage`` and cookie-bearing
 ``fetch('/api/...')`` no longer reach this board (``src/PortalRoutes.cpp:789``).
 
 That is the claim. This checks it where it can only be checked - in Chrome -
-with a real session cookie already in the browser:
+with a real session cookie already in the browser, on both paths an app can be
+served by:
 
-  1. log in, write a probe page into a scratch project, fetch it over HTTP and
-     read the header that goes out;
-  2. open it in headless Chrome and ask the page itself what it can see.
+  * the draft (``?draft=1``), which is what the studio preview shows, and
+  * the published copy ``/a/<project>/``, which is what a stranger gets.
 
-The decisive check is #11: the browser holds a valid ``sid``, the probe does
-``fetch('/api/status')``, and the answer has to be 401. Without the sandbox the
-same line returns 200 with the visitor's data. Everything else (script ran,
-localStorage refused, no cookies) supports it.
+The published leg also checks that publishing freezes: editing the file after
+the publish must not change what ``/a/<project>/`` serves.
+
+The decisive check is the fetch: the browser holds a valid ``sid``, the probe
+does ``fetch('/api/status')``, and the answer must not be 200. Without the
+sandbox the same line returns the visitor's own data. Everything else (script
+ran, localStorage refused, no readable cookies, opaque origin) supports it.
 
     python -X utf8 tools/app_sandbox_check.py [--board 192.168.1.53]
 
 Needs Google Chrome (same requirement as ``pages_browser_check.py``) and the
 ``websockets`` package. Cleans up its own project; a leftover ``sbxprobe``
 project only means an earlier run died before the last step.
+
+This replaces ``tools/sandbox_probe.py``, which published the same probe app but
+only printed the CSP header: the page's script never ran, so it could not tell a
+working sandbox from a broken one.
 """
 
 import argparse
@@ -44,12 +51,17 @@ import pages_browser_check as pbc  # noqa: E402
 
 USER = ("admin", "iflytek2026")
 PROJECT = "sbxprobe"
-PAGE = "probe.html"
+# The project's start page is ``root`` (``index.html`` by default), and
+# ``/a/<project>/`` serves exactly that file - so the probe has to be the root
+# page for the published leg to be a real visitor URL.
+PAGE = "index.html"
 
 # The probe reports what it can reach. Nothing here is secret: every value is
-# either a fact about the document (did my script run?) or a refusal.
+# either a fact about the document (did my script run? which copy am I?) or a
+# refusal. ``build`` is the marker that tells the draft from the published copy.
 PROBE_HTML = """<!doctype html><meta charset=utf-8><title>sandbox probe</title>
 <body style="font:16px system-ui;padding:1rem">
+<p id="build">%(mark)s</p>
 <p id="ran">booting</p>
 <script>
   document.getElementById('ran').textContent = 'script ran';
@@ -66,6 +78,10 @@ PROBE_HTML = """<!doctype html><meta charset=utf-8><title>sandbox probe</title>
 </script>
 </body>
 """
+
+
+def probe_html(mark):
+    return PROBE_HTML % {"mark": mark}
 
 
 def say(line):
@@ -99,8 +115,14 @@ def login(board, user, password):
     return status, cookie, raw
 
 
-async def browser_checks(board, user, password, failures):
-    """Open the probe with a live session in the browser and ask it questions."""
+async def browser_checks(board, user, password, failures, legs):
+    """Open each app path with a live session in the browser and ask it questions.
+
+    ``legs`` is a list of ``(label, path, expected_build)``. One Chrome, one
+    login, one navigation per leg - so the session cookie is present for both,
+    which is the interesting state: the box has to hold even for a logged-in
+    visitor.
+    """
     checks = 0
     port = pbc.free_port()
     profile = pathlib.Path(tempfile.mkdtemp(prefix="dsh-chrome-sbx-"))
@@ -134,7 +156,8 @@ async def browser_checks(board, user, password, failures):
                     raise RuntimeError(str(res["exceptionDetails"])[:200])
                 return res.get("result", {}).get("value")
 
-            # A session has to be in the browser for check #11 to mean anything.
+            # A session has to be in the browser for the fetch check to mean
+            # anything: without it a 401 would prove nothing.
             await dev.call("Page.navigate", url=base + "/login")
             await dev.drain(1.0)
             creds = json.dumps({"user": user, "pass": password})
@@ -152,81 +175,119 @@ async def browser_checks(board, user, password, failures):
                 say("FAIL the browser could not log in (%r)" % (status,))
                 return checks
 
-            # Same browser, valid cookie, now the app page.
-            await dev.call("Page.navigate", url="%s/a/%s/%s?draft=1" % (base, PROJECT, PAGE))
-            await dev.drain(2.0)
-            events = await dev.drain(0.4)
+            for label, path, want_build in legs:
+                await dev.call("Page.navigate", url=base + path)
+                await dev.drain(2.0)
+                events = await dev.drain(0.4)
 
-            got = await js(
-                "(() => ({ran: (document.getElementById('ran')||{}).textContent || '',"
-                " ls: window.__ls || '', cookie: window.__cookie,"
-                " origin: window.__origin || '',"
-                " nodes: document.querySelectorAll('*').length}))()"
-            )
-            want = [
-                # 7: the document rendered at all
-                ("the app page rendered", got.get("nodes", 0) >= 3, "%r elements" % got.get("nodes")),
-                # 8: its own script still runs - the sandbox is not a no-script box
-                ("the app's own script ran", got.get("ran") == "script ran", "text %r" % got.get("ran")),
-                # 9: opaque origin means no browser storage
-                ("localStorage is refused",
-                 str(got.get("ls", "")).startswith("refused"), "got %r" % got.get("ls")),
-                # 10: and no cookies are readable (reading them throws, which is
-                # the answer we want - "refused:SecurityError", not "")
-                ("document.cookie is refused",
-                 str(got.get("cookie", "")).startswith("refused"), "got %r" % got.get("cookie")),
-                # 11: opaque origin means same-origin reads are never authenticated
-                ("the document has an opaque origin", got.get("origin") == "null",
-                 "origin %r" % got.get("origin")),
-            ]
-            for name, ok, detail in want:
+                got = await js(
+                    "(() => ({ran: (document.getElementById('ran')||{}).textContent || '',"
+                    " build: (document.getElementById('build')||{}).textContent || '',"
+                    " ls: window.__ls || '', cookie: window.__cookie,"
+                    " origin: window.__origin || '',"
+                    " nodes: document.querySelectorAll('*').length}))()"
+                )
+                want = [
+                    # the document rendered at all
+                    ("%s: the app page rendered" % label, got.get("nodes", 0) >= 3,
+                     "%r elements" % got.get("nodes")),
+                    # its own script still runs - the sandbox is not a no-script box
+                    ("%s: the app's own script ran" % label,
+                     got.get("ran") == "script ran", "text %r" % got.get("ran")),
+                    # which copy is this: the published page must be the frozen one
+                    ("%s: serving the %s copy" % (label, want_build),
+                     got.get("build") == want_build, "marker %r" % got.get("build")),
+                    # opaque origin means no browser storage
+                    ("%s: localStorage is refused" % label,
+                     str(got.get("ls", "")).startswith("refused"), "got %r" % got.get("ls")),
+                    # and no cookies are readable (reading them throws, which is
+                    # the answer we want - "refused:SecurityError", not "")
+                    ("%s: document.cookie is refused" % label,
+                     str(got.get("cookie", "")).startswith("refused"),
+                     "got %r" % got.get("cookie")),
+                    # opaque origin means same-origin reads are never authenticated
+                    ("%s: the document has an opaque origin" % label,
+                     got.get("origin") == "null", "origin %r" % got.get("origin")),
+                ]
+                for name, ok, detail in want:
+                    checks += 1
+                    if not ok:
+                        failures.append(name)
+                        say("FAIL %s (%s)" % (name, detail))
+
+                # From an opaque origin this either fails outright (CORS: the
+                # board sends no Access-Control-Allow-Origin) or comes back 401
+                # because no cookie was attached. Either is the point; 200 would
+                # be the bug.
+                reach = await js(
+                    "(async () => {"
+                    "  try { const r = await fetch('/api/status', {credentials:'same-origin'});"
+                    "        return 'status:' + r.status; }"
+                    "  catch (e) { return 'blocked:' + String((e && e.message) || e); }"
+                    "})()",
+                    await_promise=True,
+                )
                 checks += 1
-                if not ok:
-                    failures.append(name)
-                    say("FAIL %s (%s)" % (name, detail))
+                if reach == "status:200":
+                    failures.append("%s: the sandboxed page read /api/status as the visitor" % label)
+                    say("FAIL %s: the sandboxed page read /api/status as the visitor" % label)
+                elif reach != "status:401" and not str(reach).startswith("blocked:"):
+                    failures.append("%s: sandboxed fetch('/api/status') -> %r" % (label, reach))
+                    say("FAIL %s: sandboxed fetch('/api/status') -> %r" % (label, reach))
+                else:
+                    say("ok   %s: sandboxed fetch('/api/status') -> %s" % (label, str(reach)[:90]))
 
-            # From an opaque origin this either fails outright (CORS: the board
-            # sends no Access-Control-Allow-Origin) or comes back 401 because no
-            # cookie was attached. Either is the point; 200 would be the bug.
-            reach = await js(
-                "(async () => {"
-                "  try { const r = await fetch('/api/status', {credentials:'same-origin'});"
-                "        return 'status:' + r.status; }"
-                "  catch (e) { return 'blocked:' + String((e && e.message) || e); }"
-                "})()",
-                await_promise=True,
-            )
-            checks += 1
-            if reach == "status:200":
-                failures.append("the sandboxed page read /api/status as the visitor")
-                say("FAIL the sandboxed page read /api/status as the visitor")
-            elif reach != "status:401" and not str(reach).startswith("blocked:"):
-                failures.append("sandboxed fetch('/api/status') -> %r" % (reach,))
-                say("FAIL sandboxed fetch('/api/status') -> %r" % (reach,))
-            else:
-                say("ok   sandboxed fetch('/api/status') -> %s" % str(reach)[:90])
+                errs = await js("(window.__errs || []).slice(0, 3)") or []
+                checks += 1
+                if errs:
+                    failures.append("%s page errors: %s" % (label, "; ".join(str(e)[:120] for e in errs)))
+                    say("FAIL %s threw: %s" % (label, "; ".join(str(e)[:120] for e in errs)))
 
-            errs = await js("(window.__errs || []).slice(0, 3)") or []
-            checks += 1
-            if errs:
-                failures.append("page errors: %s" % "; ".join(str(e)[:120] for e in errs))
-                say("FAIL the probe page threw: %s" % "; ".join(str(e)[:120] for e in errs))
+                checks += 1
+                noise = [(kind, text) for kind, text in pbc.bad_events(events)]
+                if noise:
+                    failures.append("%s console: %s" % (
+                        label, "; ".join("%s %s" % (k, t[:100]) for k, t in noise)))
+                    say("FAIL %s console: %s" % (
+                        label, "; ".join("%s %s" % (k, t[:100]) for k, t in noise)))
 
-            checks += 1
-            noise = [(kind, text) for kind, text in pbc.bad_events(events)]
-            if noise:
-                failures.append("console: %s" % "; ".join("%s %s" % (k, t[:100]) for k, t in noise))
-                say("FAIL console during the app page: %s" % "; ".join("%s %s" % (k, t[:100]) for k, t in noise))
-
-            for name, ok, detail in want:
-                if ok:
-                    say("ok   %-34s %s" % (name, detail))
+                for name, ok, detail in want:
+                    if ok:
+                        say("ok   %-46s %s" % (name, detail))
     finally:
         chrome.terminate()
         try:
             chrome.wait(timeout=10)
         except Exception:
             chrome.kill()
+    return checks
+
+
+def write_page(board, cookie, mark):
+    return call(
+        board, "PUT", "/api/workspace/file",
+        {"project": PROJECT, "path": PAGE, "text": probe_html(mark)}, cookie,
+    )
+
+
+def csp_checks(head, url, failures):
+    """Two assertions about the header the board sends with an app page."""
+    checks = 0
+    csp = head.get("content-security-policy", "")
+    checks += 1
+    if "sandbox" not in csp:
+        failures.append("%s has no sandbox CSP (got %r)" % (url, csp))
+        say("FAIL %s has no sandbox CSP (got %r)" % (url, csp))
+    else:
+        say("ok   %s carries CSP %r" % (url, csp[:90]))
+    checks += 1
+    # allow-same-origin next to allow-scripts would hand the sandbox back its
+    # origin, and with it the visitor's session. That word must not be there.
+    if "allow-same-origin" in csp:
+        failures.append("%s grants allow-same-origin, which cancels the sandbox" % url)
+        say("FAIL %s grants allow-same-origin, which cancels the sandbox" % url)
+    else:
+        say("ok   %s does not grant allow-same-origin" % url)
     return checks
 
 
@@ -254,39 +315,87 @@ def main():
         failures.append("create project -> %r %s" % (status, raw[:120]))
         return 1
 
-    status, _, raw = call(
-        args.board, "PUT", "/api/workspace/file",
-        {"project": PROJECT, "path": PAGE, "text": PROBE_HTML}, cookie,
-    )
+    status, _, raw = write_page(args.board, cookie, "draft")
     checks += 1
     if status != 200:
         say("FAIL write %s -> %r %s" % (PAGE, status, raw[:160]))
         return 1
     say("ok   probe page written (%d)" % status)
 
-    url = "/a/%s/%s?draft=1" % (PROJECT, PAGE)
-    status, head, html = call(args.board, "GET", url)
+    draft_url = "/a/%s/%s?draft=1" % (PROJECT, PAGE)
+    status, head, html = call(args.board, "GET", draft_url)
     checks += 1
-    if status != 200 or "script ran" not in html and "booting" not in html:
-        say("FAIL GET %s -> %r %r" % (url, status, html[:160]))
+    if status != 200 or ("script ran" not in html and "booting" not in html):
+        say("FAIL GET %s -> %r %r" % (draft_url, status, html[:160]))
         return 1
-    csp = head.get("content-security-policy", "")
-    checks += 1
-    if "sandbox" not in csp:
-        failures.append("the app page has no sandbox CSP (got %r)" % (csp,))
-        say("FAIL the app page has no sandbox CSP (got %r)" % (csp,))
-    else:
-        say("ok   the app page carries CSP %r" % csp[:90])
-    checks += 1
-    # allow-same-origin next to allow-scripts would hand the sandbox back its
-    # origin, and with it the visitor's session. That word must not be there.
-    if "allow-same-origin" in csp:
-        failures.append("the sandbox grants allow-same-origin, which cancels it")
-        say("FAIL the sandbox grants allow-same-origin, which cancels it")
-    else:
-        say("ok   no allow-same-origin (that word would cancel the box)")
+    checks += csp_checks(head, draft_url, failures)
 
-    checks += asyncio.run(browser_checks(args.board, *USER, failures))
+    # Publish what is on disk now, but with the other marker - so the published
+    # leg can tell "the server reads the file each time" from "the server kept a
+    # copy at publish time".
+    status, _, raw = write_page(args.board, cookie, "published")
+    checks += 1
+    if status != 200:
+        say("FAIL rewrite for publish -> %r %s" % (status, raw[:160]))
+        return 1
+    status, _, raw = call(args.board, "POST", "/api/workspace/snapshot",
+                          {"name": PROJECT, "label": "sandbox check"}, cookie)
+    checks += 1
+    version = json.loads(raw).get("id") if raw.strip().startswith("{") else None
+    if status != 200 or not version:
+        failures.append("snapshot -> %r %s" % (status, raw[:160]))
+        say("FAIL snapshot -> %r %s" % (status, raw[:160]))
+        return 1
+    say("ok   snapshot %r" % (version,))
+    status, _, raw = call(args.board, "POST", "/api/workspace/publish",
+                          {"name": PROJECT, "version": version}, cookie)
+    checks += 1
+    if status != 200:
+        failures.append("publish -> %r %s" % (status, raw[:160]))
+        say("FAIL publish -> %r %s" % (status, raw[:160]))
+        return 1
+    say("ok   published version %r" % (version,))
+
+    pub_url = "/a/%s/" % PROJECT
+    status, head, html = call(args.board, "GET", pub_url)
+    checks += 1
+    if status != 200:
+        failures.append("GET %s -> %r %s" % (pub_url, status, html[:120]))
+        say("FAIL GET %s -> %r %s" % (pub_url, status, html[:120]))
+    elif 'id="build"' not in html:
+        failures.append("GET %s did not serve the probe page (%r)" % (pub_url, html[:120]))
+        say("FAIL GET %s did not serve the probe page (%r)" % (pub_url, html[:120]))
+    elif ">published<" not in html:
+        failures.append("the published copy is not the one that was published")
+        say("FAIL the published copy is not the one that was published")
+    else:
+        say("ok   %s serves the published copy, anonymously (%d)" % (pub_url, status))
+    checks += csp_checks(head, pub_url, failures)
+
+    # Editing the file after the publish must not leak into the published copy:
+    # a visitor keeps getting the version the operator pressed publish on. Put
+    # the original draft text back, which also sets up the browser legs below.
+    status, _, raw = write_page(args.board, cookie, "draft")
+    checks += 1
+    if status != 200:
+        say("FAIL post-publish edit -> %r %s" % (status, raw[:160]))
+        return 1
+    status, _, html = call(args.board, "GET", pub_url)
+    checks += 1
+    if status != 200 or ">published<" not in html:
+        failures.append("publishing did not freeze: %s now serves something else" % pub_url)
+        say("FAIL publishing did not freeze: %s no longer serves the published copy" % pub_url)
+    elif ">draft<" in html:
+        failures.append("a later draft edit changed the published copy")
+        say("FAIL a later draft edit changed the published copy")
+    else:
+        say("ok   the published copy stayed frozen after the file changed")
+
+    legs = [
+        ("draft", draft_url, "draft"),
+        ("published", pub_url, "published"),
+    ]
+    checks += asyncio.run(browser_checks(args.board, *USER, failures, legs))
 
     # Leave nothing behind: a scratch project would occupy one of the four slots
     # and the next run of anything that creates projects would trip over it.

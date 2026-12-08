@@ -69,7 +69,7 @@
 | `egress_check.py` | 出口选择真的生效吗：PC 上起一个记源地址的对端，比对"默认出口看到 `192.168.1.53`、C5 出口看到 `192.168.1.63`" |
 | `throughput_check.py` | 两条出口各多快：大块吞吐（kB/s）与小请求延迟，并用对端日志核对源地址 |
 | `pages_browser_check.py` | 真浏览器巡检：把 15 个页面放进 headless Chrome，逐页判"不是登录页、正文有字、没有 JS 异常/console error"，`/backup` 还会真点一次「刷新清单」。假 DOM 测试抓不到的错，它能抓到 |
-| `app_sandbox_check.py` | `/a/<项目>/<页>` 是不是真在沙箱里：用一个活会话打开探针页，`self.origin` 必须是 `"null"`、`localStorage` 与 `document.cookie` 必须抛 `SecurityError`、`fetch('/api/status')` 必须被挡；页面自己的脚本仍要能跑 |
+| `app_sandbox_check.py` | `/a/<项目>/<页>` 是不是真在沙箱里：用一个活会话打开探针页，`self.origin` 必须是 `"null"`、`localStorage` 与 `document.cookie` 必须抛 `SecurityError`、`fetch('/api/status')` 必须被挡；页面自己的脚本仍要能跑。草稿（`?draft=1`）与发布后的公开地址各跑一遍，并验证发布是冻结的（发完再改文件，公开页不能变）。33 项 |
 | `page_js_check.py` | 不用板子、不用浏览器，先把每个页面内联脚本过一遍 `node --check`，并把 `getElementById('x')` 与 `id="x"` 对差集。`--all` 扫整个 `src/*Page.cpp`（14 个页面里 12 个能查；由多段插值拼出来的页面会如实报"reconstruct 不了"） |
 | `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：658 条全过（只读，秒级） |
 
