@@ -40,7 +40,7 @@ C5 负责**一条独立的上行射频**（5 GHz Wi-Fi STA + NAPT 转发），
 | SDIO 承载**原始 IPv4 包**（不是以太网帧、不是自定义 RPC） | Ethernet 帧 + ARP；或应用层 RPC | 裸 IP 省掉 ARP/DHCP 状态机，C5 侧只需 lwIP forward + NAPT，代码量最小；MTU 1500 可切成 2 个 1 KB 协议帧。 |
 | 保留 S3 自己的 STA 与 AP（**双独立射频**，不是把 Wi-Fi 重定向到 C5） | 关闭 S3 射频，全部流量走 C5 | GOAL §4.3 明令禁止重定向式架构；且 AP 必须留在 S3（客户端连的是 S3 的热点）。 |
 | S3 继续 Arduino + 少量 IDF 原生 API，不整体转 IDF | 全量迁移到 ESP-IDF 5.5 + Arduino-as-component | 现有 27.5 K 行业务代码、两套已验证 env、NAPT 补丁都绑定 Arduino 3.2 的预编译库；全量迁移是纯风险没有功能收益。GOAL §4.1 允许混合。 |
-| C5 用**独立 ESP-IDF v5.5.x 工程**（自己的 sdkconfig / 自己的 IDF 树） | PlatformIO `esp32-c5-devkitc-1` 板级支持 | 实测：本机 6.9.0/6.12.0 平台的 `builder/main.py:239,260` 与 `frameworks/espidf.py:69-73` 都把 riscv 工具链硬编码成 `("esp32c3","esp32c6")`，esp32c5 会掉到 `xtensa-esp32c5`；磁盘上也没有任何 `esp32-c5-devkitc-1.json`。改 builder 属于"强行绕过兼容性检查"，GOAL §4.2 禁止。 |
+| C5 用**独立 ESP-IDF v5.5.x 工程**（自己的 sdkconfig / 自己的 IDF 树） | PlatformIO `esp32-c5-devkitc-1` 板级支持 | 实测：本机 6.9.0/6.12.0 平台的 `.pio/coreidf/platforms/espressif32/builder/main.py:239,260` 与 `.pio/coreidf/platforms/espressif32/builder/frameworks/espidf.py:69-73` 都把 riscv 工具链硬编码成 `("esp32c3","esp32c6")`，esp32c5 会掉到 `xtensa-esp32c5`；磁盘上也没有任何 `esp32-c5-devkitc-1.json`。改 builder 属于"强行绕过兼容性检查"，GOAL §4.2 禁止。 |
 | 浏览器持久化主源放在**设备端 LittleFS + 云端**，浏览器只做缓存 | IndexedDB 作为一级存储（GOAL §13.3 原文） | 目标设备实测 `idb: SecurityError`、`BroadcastChannel: NotSupportedError`、无 OffscreenCanvas、剪贴板/摄像头/麦克风全部 NotAllowedError。IndexedDB 在这台设备上**不存在**，必须换方案（§7）。 |
 
 ---

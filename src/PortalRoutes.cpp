@@ -3251,6 +3251,8 @@ if (path == "/api/audit") {
     AgentSession::clear(formValue(query, "s"));
     if (log != nullptr) log->clear();
     // NVS 里的三处：WiFi 凭据（netcfg）、AI key（aikey）、触摸校准（touchcal）。
+    // 前两个是现役的；touchcal 是 TFT 时代留下的命名空间，Phase 1 移除 TFT 之后
+    // 没有任何代码再写它——升级过来的板子可能还存着旧校准，一并清掉。
     // 清完重启一次，让 NetManager 用编译期默认值重新开始。
     bool wifi = false;
     bool aiKey = false;

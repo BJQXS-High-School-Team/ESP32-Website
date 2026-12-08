@@ -27,6 +27,11 @@ DOCS = [
     "docs/PROVIDERS.md",
     "docs/FLASH-AND-OTA.md",
     "docs/PERFORMANCE.md",
+    # 参考性文档：它们讲"现在的代码长什么样"，引用烂了就是错的说明书。
+    # CHANGELOG.md 与 ROADMAP.md 不在这里：那是历史记录，引的是"当时那一行"。
+    "ARCHITECTURE.md",
+    "docs/ROUTES.md",
+    "docs/README.md",
 ]
 
 REF = re.compile(r"([A-Za-z0-9_./\-]+\.(?:c|h|cpp|py|csv|md|ini|js)|(?:[A-Za-z0-9_./\-]*/)?sdkconfig[A-Za-z0-9_.\-]*):(\d+)")

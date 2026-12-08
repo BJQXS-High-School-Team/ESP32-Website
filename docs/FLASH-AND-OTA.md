@@ -19,7 +19,7 @@
 | --- | --- | --- | --- | --- |
 | （bootloader） | — | `0x0` | 15 104 B（n16r8）/ 22 224 B（napt） | 二级 bootloader，不写在 csv 里，由 esptool 直接落到 `0x0`（`.pio/build/esp32-s3-napt/flasher_args.json`） |
 | （分区表） | — | `0x8000` | 3 072 B | 上面这张表本身的二进制，同样不在 csv 里 |
-| `nvs` | data / nvs | `0x9000` | `0x4000`（16 KiB） | 掉电保留的键值：WiFi 凭据 `netcfg`（`ssid`/`pass`）、AI key `aikey`、`touchcal`（`src/PortalRoutes.cpp:3177-3200`） |
+| `nvs` | data / nvs | `0x9000` | `0x4000`（16 KiB） | 掉电保留的键值，只有两个在用：WiFi 凭据 `netcfg`（`ssid`/`pass`/`apssid`/`appass`/`apchan`，`src/NetManager.cpp:25-30`）与 AI 通道 `aikey`（`key`/`keyds`/`base_ds`/`base_cc`，`src/AiProvider.cpp:34-42`）。另有一个 `touchcal` 命名空间是 TFT 时代留下的——Phase 1 移除 TFT 后没有任何代码再写它，只有 `POST /api/wipe?nvs=1` 顺手清（`src/PortalRoutes.cpp:3249-3300`） |
 | `phy_init` | data / phy | `0xd000` | `0x1000`（4 KiB） | 射频校准数据，丢了要重校（`partitions_ota.csv:12-16`） |
 | `otadata` | data / ota | `0xe000` | `0x2000`（8 KiB） | bootloader 的选槽记录；`Update.end()` 改的就是它 |
 | `app0` | app / ota_0 | `0x20000` | `0x400000`（4 MiB） | A 槽：完整 app 镜像 |
@@ -212,7 +212,7 @@ python tools\c5_flash.py --check      # 只做复位那一半，不烧
 
 - **C5 的 WiFi 凭据不持久化**。`net_sta_connect()` 只把 SSID/密码塞进内存里的 `wifi_config_t` 再 `esp_wifi_connect()`，没有一个字节写 NVS（`firmware/c5/main/net_sta.c:243-288`）；`net_sta_disconnect()` 只是把本地缓冲清零（`:290-302`）。所以 **C5 只要复位（含每次烧录、每次 `mode=reset`）就得重新 `POST /api/c5/connect`**。S3 侧热点不会因此断——两条独立的网。
 - **内存里的一切**：聊天记录、AI 看过的那张图、agent 会话、PSRAM 里的页面——重启即空（`README.md:197`）。页面要留下就先让 agent `page_write` 同步到仓库。
-- **清 NVS 才丢的**：`POST /api/wipe?nvs=1` 会清 `netcfg`（WiFi）、`aikey`、`touchcal` 并在 900 ms 后重启（`src/PortalRoutes.cpp:3158-3225`）。不带 `nvs=1` 的 wipe 只清内存。
+- **清 NVS 才丢的**：`POST /api/wipe?nvs=1` 会清 `netcfg`（WiFi 凭据）、`aikey`（AI key 与通道地址）以及 TFT 时代留下的 `touchcal`，然后在 900 ms 后重启（`src/PortalRoutes.cpp:3249-3300`）。三处都是整命名空间 `prefs.clear()`，不依赖键名。不带 `nvs=1` 的 wipe 只清内存。
 - **S3 的 STA 上不了网时的表现**：不影响热点与劫持演示，`uptime` 照常涨（`README.md:237`）。
 
 ### 6.3 升完核对
