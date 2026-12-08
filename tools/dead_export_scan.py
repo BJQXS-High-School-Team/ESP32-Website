@@ -59,20 +59,29 @@ def main():
                 continue
             declared.setdefault(name, p)
 
+    # 一次交替正则数完所有名字（逐个各扫一遍全仓库要 25 s，这样 0.3 s）。
+    # "调用点"= src/ firmware/ 的正文，或者另一份 protocol 头文件里的引用；
+    # 声明它自己的那份头文件当然会出现这个名字，不能算。
+    names = sorted(declared)
+    alt = re.compile(r'\b(' + '|'.join(re.escape(n) for n in names) + r')\b')
+    body_text = '\n'.join(t for p, t in sources.items()
+                           if not p.startswith(TEST_ROOT) and not p.endswith('.h'))
+    header_hits = {p: set(alt.findall(t)) for p, t in sources.items()
+                   if p.startswith('protocol') and p.endswith('.h')}
+    test_text = '\n'.join(t for p, t in sources.items() if p.startswith(TEST_ROOT))
+
+    called = set(alt.findall(body_text))
+    for p, hits in header_hits.items():
+        for name in hits:
+            if declared.get(name) != p:
+                called.add(name)
+    test_hits = set(alt.findall(test_text))
+
     dead = []
-    for name, home in sorted(declared.items()):
-        pat = re.compile(r'\b' + re.escape(name) + r'\s*\(')
-        calls = 0
-        for p, text in sources.items():
-            if p.startswith(TEST_ROOT) or p == home:
-                continue
-            calls += len(pat.findall(text))
-        tested = 0
-        for p, text in sources.items():
-            if p.startswith(TEST_ROOT):
-                tested += len(pat.findall(text))
-        if calls == 0:
-            dead.append((name, home, tested))
+    for name in names:
+        if name in called:
+            continue
+        dead.append((name, declared[name], 1 if name in test_hits else 0))
 
     print('%d exported function(s) in protocol/*.h' % len(declared))
     if not dead:

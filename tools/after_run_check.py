@@ -13,6 +13,11 @@
     python -X utf8 tools/after_run_check.py --list     # 只打印计划
     python -X utf8 tools/after_run_check.py --only regress
     python -X utf8 tools/after_run_check.py --force    # 采样器还在写也照跑（会踢掉 bob）
+    python -X utf8 tools/after_run_check.py --static   # 只跑不碰板子的那一组（长稳期间也能跑）
+
+`--static` 那一组只读文件：页面脚本语法（14 个页面）、路由表对账、文档引用、三个"写了
+但没接上"的扫描器。它们不需要板子，所以**不受采样器守卫限制**——长稳在跑的那几个小时里
+也能随时验一遍，这是当初把它们放进来唯一的原因。
 
 采样器守卫：`tools/stability.csv` 若在最近 180 秒内还被写过，说明长稳还在跑。那时跑
 regress 会每分钟用 bob 登录一次，把采样的会话计数搅乱；默认直接拒绝，除非 `--force`。
@@ -49,6 +54,24 @@ STEPS = [
 ]
 
 
+# 不需要板子的一组。顺序按"越便宜越早"排：页面脚本 1 s、路由对账 1 s、文档引用 2 s，
+# 三个扫描器各 1 s，加起来比一次 regress 便宜两个数量级。
+STATIC_STEPS = [
+    ('pagejs', '14 个页面的内联脚本：语法 + 取用的 id 都存在于 HTML',
+     [PY, '-X', 'utf8', 'tools/page_js_check.py', '--all']),
+    ('routes', 'docs/ROUTES.md 与固件实际服务的路径双向对账',
+     [PY, '-X', 'utf8', 'tools/routes_doc_check.py']),
+    ('links', '每一条 path:line 引用都还指得到东西',
+     [PY, '-X', 'utf8', 'tools/docs_link_check.py']),
+    ('deadfns', 'protocol/*.h 的导出函数有没有调用点',
+     [PY, '-X', 'utf8', 'tools/dead_export_scan.py']),
+    ('knobs', 'include/Config.h 的宏有没有读点',
+     [PY, '-X', 'utf8', 'tools/config_knob_scan.py']),
+    ('deadmth', 'include/*.h 的类方法有没有调用点',
+     [PY, '-X', 'utf8', 'tools/dead_method_scan.py']),
+]
+
+
 def sampler_age_s():
     if not os.path.exists(CSV):
         return None
@@ -65,10 +88,12 @@ def main():
     ap.add_argument('--list', action='store_true', help='只打印计划')
     ap.add_argument('--only', default=None, help='只跑名字里含这段的步骤')
     ap.add_argument('--force', action='store_true', help='采样器还在写也照跑')
+    ap.add_argument('--static', action='store_true', help='只跑不碰板子的那一组')
     ap.add_argument('--timeout', type=int, default=900, help='每步的超时秒数')
     args = ap.parse_args()
 
-    steps = [s for s in STEPS if args.only is None or args.only in s[0]]
+    plan = STATIC_STEPS if args.static else STEPS
+    steps = [s for s in plan if args.only is None or args.only in s[0]]
     if not steps:
         print('没有匹配的步骤：', args.only)
         return 2
@@ -79,7 +104,7 @@ def main():
         return 0
 
     age = sampler_age_s()
-    if age is not None and age < 180 and not args.force:
+    if not args.static and age is not None and age < 180 and not args.force:
         print('采样器还在跑（tools/stability.csv %.0f s 前写过）。' % age)
         print('它会每分钟用 bob 登录一次，和 regress 抢会话；等它停下来，或者加 --force。')
         return 2
@@ -110,8 +135,9 @@ def main():
         if not ok:
             bad += 1
         print('%-*s  %-7s %6.1fs  %s' % (width, name, 'ok' if ok else ('exit %s' % code), took, last))
-    print('\n%s' % ('AFTER RUN OK (%d step(s)' % len(results) if bad == 0
-                    else 'AFTER RUN FAILED (%d of %d step(s)' % (bad, len(results))))
+    label = 'STATIC CHECK' if args.static else 'AFTER RUN'
+    print('\n%s' % ('%s OK (%d step(s)' % (label, len(results)) if bad == 0
+                    else '%s FAILED (%d of %d step(s)' % (label, bad, len(results))))
     return 0 if bad == 0 else 1
 
 

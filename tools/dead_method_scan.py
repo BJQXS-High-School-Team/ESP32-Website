@@ -55,12 +55,16 @@ def main():
 
     src_text = '\n'.join(body.values())
     test_text = '\n'.join(tests.values())
+    names = sorted(declared)
+    # 一次交替正则（339 个名字逐个扫要 23 s）。
+    alt = re.compile(r'\b(' + '|'.join(re.escape(n) for n in names) + r')\s*\(')
+    src_hits = set(alt.findall(src_text))
+    test_hits = set(alt.findall(test_text))
     rows = []
-    for name in sorted(declared):
-        uses = len(re.findall(r'\b' + re.escape(name) + r'\s*\(', src_text))
-        tested = len(re.findall(r'\b' + re.escape(name) + r'\s*\(', test_text))
-        if uses == 0:
-            rows.append((name, ','.join(sorted(declared[name])), tested))
+    for name in names:
+        if name in src_hits:
+            continue
+        rows.append((name, ','.join(sorted(declared[name])), 1 if name in test_hits else 0))
 
     print('%d method name(s) declared in include/' % len(declared))
     if not rows:
