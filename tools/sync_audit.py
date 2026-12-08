@@ -46,3 +46,6 @@ for i, ln in enumerate(recs):
 print("claimed total", pos, "actual", len(body), "leftover", len(body) - pos)
 if len(body) - pos != 0:
     print("MISMATCH at record", drift if drift is not None else len(recs))
+    # 说过 MISMATCH 就得让调用者知道：以前这里打完一行照样 exit 0，
+    # 任何拿退出码当判据的封装都会把它当成通过（2026-12-09 统一过一遍）。
+    sys.exit(1)

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""烧完板子之后的那一串验收，按顺序跑一遍，一张表收尾。
+
+为什么要有这个：12 小时长稳占着板子的那段时间里，所有"上板才能验"的动作都排在它后面
+（页面巡检、C5 复位链、回归、云端恢复页）。一轮接一轮手工敲，顺序容易乱，也容易漏——
+漏掉的那一项不会报错，只会没人知道它没跑过。
+
+这个脚本只负责**跑**与**汇总**，不刷机：刷机是有意为之的动作，得看着串口和分区表做。
+
+用法：
+    python -X utf8 tools/after_run_check.py            # 全跑
+    python -X utf8 tools/after_run_check.py --list     # 只打印计划
+    python -X utf8 tools/after_run_check.py --only regress
+    python -X utf8 tools/after_run_check.py --force    # 采样器还在写也照跑（会踢掉 bob）
+
+采样器守卫：`tools/stability.csv` 若在最近 180 秒内还被写过，说明长稳还在跑。那时跑
+regress 会每分钟用 bob 登录一次，把采样的会话计数搅乱；默认直接拒绝，除非 `--force`。
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+CSV = os.path.join(HERE, 'stability.csv')
+PY = sys.executable or 'python'
+
+STEPS = [
+    ('pages', '页面真浏览器巡检（15 个页面 + /backup 点一次刷新）',
+     [PY, '-X', 'utf8', 'tools/pages_browser_check.py']),
+    ('c5reset', 'C5 复位链（release -> reset -> 等到 ready）',
+     [PY, '-X', 'utf8', 'tools/c5_flash.py', '--check']),
+    ('regress', '功能回归（88 项）',
+     [PY, '-X', 'utf8', 'tools/regress.py']),
+    ('restore', '云端恢复页（26 项）',
+     [PY, '-X', 'utf8', 'tools/cloud_restore_page_check.py']),
+]
+
+
+def sampler_age_s():
+    if not os.path.exists(CSV):
+        return None
+    return time.time() - os.path.getmtime(CSV)
+
+
+def tail(text, n=1):
+    lines = [ln for ln in text.replace('\r', '\n').split('\n') if ln.strip()]
+    return ' / '.join(lines[-n:]) if lines else ''
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--list', action='store_true', help='只打印计划')
+    ap.add_argument('--only', default=None, help='只跑名字里含这段的步骤')
+    ap.add_argument('--force', action='store_true', help='采样器还在写也照跑')
+    ap.add_argument('--timeout', type=int, default=900, help='每步的超时秒数')
+    args = ap.parse_args()
+
+    steps = [s for s in STEPS if args.only is None or args.only in s[0]]
+    if not steps:
+        print('没有匹配的步骤：', args.only)
+        return 2
+
+    if args.list:
+        for name, what, cmd in steps:
+            print('%-8s %-46s %s' % (name, what, ' '.join(cmd[3:])))
+        return 0
+
+    age = sampler_age_s()
+    if age is not None and age < 180 and not args.force:
+        print('采样器还在跑（tools/stability.csv %.0f s 前写过）。' % age)
+        print('它会每分钟用 bob 登录一次，和 regress 抢会话；等它停下来，或者加 --force。')
+        return 2
+
+    results = []
+    for name, what, cmd in steps:
+        print('\n== %s — %s' % (name, what))
+        started = time.time()
+        try:
+            proc = subprocess.run(cmd, cwd=ROOT, capture_output=True,
+                                  text=True, encoding='utf-8', errors='replace',
+                                  timeout=args.timeout)
+            code, out = proc.returncode, (proc.stdout or '') + (proc.stderr or '')
+        except subprocess.TimeoutExpired as exc:
+            code = 'timeout'
+            out = (exc.stdout or '') if isinstance(exc.stdout, str) else ''
+        took = time.time() - started
+        last = tail(out, 2)
+        if out.strip():
+            print(out.rstrip())
+        results.append((name, code, took, last))
+
+    print('\n== 汇总')
+    width = max(len(r[0]) for r in results)
+    bad = 0
+    for name, code, took, last in results:
+        ok = code == 0
+        if not ok:
+            bad += 1
+        print('%-*s  %-7s %6.1fs  %s' % (width, name, 'ok' if ok else ('exit %s' % code), took, last))
+    print('\n%s' % ('AFTER RUN OK (%d step(s)' % len(results) if bad == 0
+                    else 'AFTER RUN FAILED (%d of %d step(s)' % (bad, len(results))))
+    return 0 if bad == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
