@@ -47,7 +47,7 @@
 
 ## 工具清单
 
-模型看到的 29 个工具按 `kTools[]` 的顺序（`src/AgentTools.cpp:44-129`）。名字、参数名与大小写全部逐字照抄；`additionalProperties` 在每一份 schema 里都是 `false`。执行顺序与权限检查见 `run()`（`src/AgentTools.cpp:1471-1681`）。除非另注明，「门」指 `harness_core` 的角色掩码：管理员全部可用，其它账号（含未知角色）是「全表减去 `admin_only_mask()` 的 11 项」（`protocol/harness_core.c:22-46`）。
+模型看到的 31 个工具按 `kTools[]` 的顺序（`src/AgentTools.cpp:44-137`；最后两条 `ota_status`/`ota_pull` 是 2026-12-09 补登记的，见「诚实的缺口」）。名字、参数名与大小写全部逐字照抄；`additionalProperties` 在每一份 schema 里都是 `false`。执行顺序与权限检查见 `run()`（`src/AgentTools.cpp:1471-1681`）。除非另注明，「门」指 `harness_core` 的角色掩码：管理员全部可用，其它账号（含未知角色）是「全表减去 `admin_only_mask()` 的 11 项」（`protocol/harness_core.c:22-46`）。
 
 ### `device_status`
 - 参数：无（`src/AgentTools.cpp:45-46`）。
@@ -182,7 +182,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
     // {"error":"tool not permitted for this account","tool":"<name>"}
 ```
 
-两个实现事实要记住：`0xFFFFFFFF` 表示「没装策略」，此时整段检查跳过（`src/AgentTools.cpp:31-34`）；名字不在 `harness_core` 表里（`index < 0`）时**也跳过检查**、继续往下派发——这正是下面 `ota_*` 那两条分支今天的状态。身份来自启动这一轮的那个已认证请求，整轮固定，工具调用换不了身份（`src/AgentLoop.cpp:515-525`）。
+两个实现事实要记住：`0xFFFFFFFF` 表示「没装策略」，此时整段检查跳过（`src/AgentTools.cpp:31-34`）；名字不在 `harness_core` 表里（`index < 0`）时**也跳过检查**、继续往下派发——2026-12-09 之前 `ota_status`/`ota_pull` 就卡在这里：名字不在 `harness_core` 表里，所以模型既看不见、调用时也跳过权限检查；现在两条都已登记进名称表与掩码。身份来自启动这一轮的那个已认证请求，整轮固定，工具调用换不了身份（`src/AgentLoop.cpp:515-525`）。
 
 ## 安全边界（按代码，不按意图）
 
@@ -207,11 +207,11 @@ if (gAllowMask != 0xFFFFFFFFu) {
 
 ## 诚实的缺口
 
-- **`ota_status` / `ota_pull` 有实现但模型调不到**。两条分支在 `src/AgentTools.cpp:1533-1565`，却不在 `kTools[]`、也不在 `harness_core` 的名称表里，所以模型既看不到也调不动（即便强行调用，`harness_tool_from_name` 返回 -1 会跳过权限检查直接执行——这是个坑，谁把名字加进表里，谁就要同时把它加进掩码）。而 `README.md:348`、`:457` 写着模型能调这两个工具。
+- **`ota_status` / `ota_pull` 曾经有实现但模型调不到（2026-12-09 已修）**。两条分支在 `src/AgentTools.cpp:1542-1575`，此前不在 `kTools[]`、也不在 `harness_core` 的名称表里 ⇒ 模型看不到，且 `harness_tool_from_name` 返回 -1 会**跳过**权限检查（谁把名字加进表里，谁必须同时把它加进掩码，否则等于给普通用户开了一个管理员工具）。现在 `protocol/harness_core.h` 有 `HARNESS_TOOL_OTA_STATUS = 29`、`HARNESS_TOOL_OTA_PULL = 30`、`HARNESS_TOOL_COUNT 31`（附 `#error` 护栏，因为掩码是一位一个 `uint32_t`），名字表与 `admin_only_mask()` 各加两个 bit，`tests/host/harness_core_test.cpp` 把总数、`destructive` 掩码、两个名字的 `name`/`from_name` 往返都钉住了。
 - **`GOAL.md:615-628` 列的五个应用工具不存在**：`file_search`、`workspace_snapshot`、`workspace_rollback`、`app_preview`、`app_unpublish`。全仓 grep 只在 `GOAL.md` 里出现。等价能力散在别处：`app_publish` 带 `version` 就是回滚，快照与发布另有 `/api/workspace/snapshot`、`/api/workspace/publish` 两个管理员端点；`ws_search()` 写好了、有 host 测试，但它只按**文件名**做大小写不敏感子串匹配（正文在存储层，这一层看不到），而且没有暴露成工具（`protocol/workspace_core.c:337`、`protocol/workspace_core.h:132-134`）。
 - **`AI_AGENT_STEP_TIMEOUT_MS`（`include/Config.h:308`）在全仓没有引用点**：`src/`、`include/` 里只有它的定义。真正生效的是读空档 90 s 与写 20 s。`AI_AGENT_ENABLED`（`:302`）与 `AI_AGENT_RESP_MAX`（`:316`）同样是「只有定义」的常量。
-- **`/ai` 的工具表和文档不一致**：README 说只放 `fetch_url`，`catalogFetchOnly()` 实际放 `web_search` + `fetch_url`（`src/AgentTools.cpp:1141-1142`）。本文按代码写。
-- **`README.md` 关于上下文上限的说法已过期**：它写 `AI_AGENT_CONTEXT_BYTES` 为 0（不截），`include/Config.h:347` 是 512 KB。
+- **`/ai` 的工具表**：`catalogFetchOnly()` 放 `web_search` + `fetch_url`（`src/AgentTools.cpp:1141-1142`）；`README.md:167`、`:318` 原来只写 `fetch_url`，已按代码改过。
+- **`README.md` 关于上下文上限**：`AI_AGENT_CONTEXT_BYTES` 是 **512 KB**（`include/Config.h:357`）；README 那两处（`README.md:372`、`:643`）已统一，原来是「为 0、不截」。
 - **`/api/agent/pause` 不解析 JSON**：`body.indexOf("true") >= 0 || query.indexOf("on=1") >= 0`（`src/HttpPortal.cpp:892-898`），body 里任何位置出现 `true` 就算「暂停」。
 - **`admin_only_mask()` 是全局的，不按会话、不按工作区**：`AI_MAX_RUNS` 是 1，工具掩码是 `AgentTools` 里的一个静态变量。`GOAL.md` 要求的「按会话/按工作区独立工具权限」没有实现。
 - **工具结果没有 `blob://` 引用**：`ARCHITECTURE.md:136` 写的是「大于 512 B 落 `blob://`」，实际只有 `context_clip()` 的头+标记+尾截断。
@@ -220,7 +220,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
 
 ## 未确认
 
-- `/api/agent` 是否扣减每日 token/费用额度：`UserService::chargeRun` 只被 `src/AiClient.cpp:667` 调用，而 agent 走的是 `AgentLoop::streamOnce`，两者不共用这条路径——也就是说 `/api/agent` 会占账号 run 槽（`src/AgentServer.cpp:209-213` 的 `RunQuota`）却可能不记账。要定的方法：真板上连跑两轮、对比 `/accounts` 里的今日用量是否增长。
+- `/api/agent` 记不记账：**记了（2026-12-09 修）**。`AgentLoop::run()` 自己读 SSE、不走 `AiClient`，原来确实没人调 `chargeRun`（占了 run 槽却不记账）；现在每轮把 `content.length()` 累加、步数用尽补跑的那次 `tail` 也算、收尾 `UserService::chargeRun(chargedChars)`（`src/AgentLoop.cpp`）。仍未确认的是「字符数 ÷ 3」与上游真实 token 的偏差量级。
 - `AI_AGENT_STEP_TIMEOUT_MS` 是「预留」还是「删漏」：全仓只有定义、没有读点，但它出现在 `README.md:636` 的配置表里。要定的方法：翻 `git log -S AI_AGENT_STEP_TIMEOUT_MS` 看它最后一次被引用是什么时候（本轮按任务约束不写 git 命令）。
 - `docs/ROUTES.md:61` 写「`/api/ai` 的 `fetchOnly` 走 `/api/ai/ping`」：与代码（复用 `AgentLoop::run(..., fetchOnly=true)`）不符，哪边是期望值未确认。
 - `/a/` 的 CSP 绕过没有系统性研究（`docs/SECURITY-AUDIT.md:176` 自述），所以「沙箱用户应用不能做什么」只能按 CSP 语义声明，不能按已测结论声明。

@@ -167,6 +167,8 @@ total 16.5 s, mean 3303 ms
 - **监视页报的 SDIO 频率是写死的。** `MON_SDIO_MHZ` 一直填 40，链路其实跑在 20 MHz。改成读 `C5Link::sdioKhz()`，没锁到卡时如实写 0。
 - **OTA 槽是 4 MiB，四处还写着 3 MB。** 真表是 `partitions_ota.csv` 的 `0x400000`（`app0` 在 `0x20000`、`app1` 在 `0x420000`）。最要紧的是 `tools/publish_fw.py` 的 `SLOT_BYTES` —— 它会拒收 3.5 MB 的镜像，而槽装得下。
 
+文档里还有几句是"修之前"的事实，2026-12-09 一并按代码改了：`docs/AGENT-TOOLS.md` 的"模型看到的 29 个工具"（现在 31）、"`ota_status`/`ota_pull` 有实现但调不到"（已登记进名称表与掩码）、"`/api/agent` 扣不扣额度"（现在按字符扣）、"`/ai` 只放 `fetch_url`"（放 `web_search` + `fetch_url`）、"`README` 说 `AI_AGENT_CONTEXT_BYTES` 为 0"（是 512 KB）。`README.md` 那两处过期说法（`README.md:318`、`:372`）也一起改了。
+
 六份文档（都在 `docs/`，索引已进 `docs/README.md` 的「交付与参考」）：
 
 - `SDIO-PROTOCOL.md` —— 8 字节帧头与 CRC16-CCITT、9 字节分片头与 8 槽位图重组、16 条消息全表（含 `ACK.detail` 的三处语义复用、`CMD_SCAN` 同 seq 两个 ACK）、三张时钟表、数据面为什么最后做成"中继"而不是"转发"。

@@ -315,7 +315,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   - `/api/status` 的 `ai.providers` 会逐条列出通道、当前模型、key 来源（`nvs`/`secrets`）、是否可用；
 - 真正的推理在云端，**API key 只在芯片里**：仓库里 `AI_API_KEY` 是空串，key 通过 `/setup` 页写进板子 NVS（命名空间 `aikey`），或者放在 `include/Secrets.h`（gitignored，见 `include/Secrets.example.h`）**编译进固件**——后者烧完即用，不用再进配置页；`/api/status` 的 `ai.source` 会显示当前生效的是 `nvs` 还是 `secrets`。浏览器只请求 `/api/ai`，永远看不到 key；
 - 链路：浏览器 `POST /api/ai` → 板子用 `WiFiClientSecure` 连所选通道的 443 → 上游 SSE 逐块回传 → 板子转成 `data: {"t":"think|text","d":"…"}` 的 `text/event-stream`（chunked）→ 页面边收边渲染；
-- **联网抓取**（页面开关，默认开）：勾上时 `/api/ai` 不再走纯流式，而是复用 agent 的工具循环（`AgentLoop::run(..., fetchOnly=true)`），工具表里**只放 `fetch_url`**，最多 3 步（`AI_CHAT_TOOL_STEPS`）、总预算 90 s。模型自己决定抓哪个地址；抓回的正文会先丢掉整块 `<script>`/`<style>`、自动解 chunked 帧、上限 6 KB，再回填给模型，最后由流式把结论讲出来，页面在结论上方显示一条「抓取 <url>」提示行。对纯 JS 渲染的站点（百度首页就是）板子会如实回「HTML 里没有可读正文」，不假装抓到了；
+- **联网抓取**（页面开关，默认开）：勾上时 `/api/ai` 不再走纯流式，而是复用 agent 的工具循环（`AgentLoop::run(..., fetchOnly=true)`），工具表里**只放 `web_search` 与 `fetch_url`**，最多 3 步（`AI_CHAT_TOOL_STEPS`）、总预算 90 s。模型自己决定抓哪个地址；抓回的正文会先丢掉整块 `<script>`/`<style>`、自动解 chunked 帧、上限 6 KB，再回填给模型，最后由流式把结论讲出来，页面在结论上方显示一条「抓取 <url>」提示行。对纯 JS 渲染的站点（百度首页就是）板子会如实回「HTML 里没有可读正文」，不假装抓到了；
 - **只在 HTTP 提供**：`https://…/ai` 与 `/api/ai` 都 `302` 到 `http://www.iflytek.com/...`；TLS 通道只用来做「装了 CA 看明文请求」的演示，不承担这些页面；
 - 模型白名单（`src/AiProvider.cpp`）：`commandcode` 通道有 `deepseek/deepseek-v4.1-flash`（默认）、`Qwen/Qwen3.8-Flash`、`z-ai/glm-5.3-flash`、`moonshotai/Kimi-K3`、`tencent/hy4-flash`、`inclusionai/ling-3.1-flash`、`minimax/minimax-m3.1-flash`、`meituan/LongCat-2.0`、`ornith/ornith-1.5-122b`，`gpt-5.x` / `claude-*` 需要 Pro 档，会直接回 `err` 事件；`deepseek` 通道有 `deepseek-chat`、`deepseek-reasoner`；
 - 上游要求先配好 WiFi（`/setup`），没连上游时 `/api/ai` 直接回 503 `上游 WiFi 未连接`；该通道没有 key 时回 503 `还没有 API key`；
@@ -369,8 +369,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   注意：agent 自己的出站流量走 NAPT，**不会**出现在抓包日志里——日志只记经过板子 AP 的请求。
 - 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步等 90 s（流式里是
   「两段增量之间的空档」，不是整段超时）、写 20 s、工具结果截 16 KB，**整轮不限时**（`AI_AGENT_TOTAL_TIMEOUT_MS`
-  为 0；设成正数时，剩余不足 9 s 就不再开新步）；transcript 也不截（`AI_AGENT_CONTEXT_BYTES` 为 0，
-  它在 PSRAM 里，8 MB 够用）；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
+  为 0；设成正数时，剩余不足 9 s 就不再开新步）；transcript 到 `AI_AGENT_CONTEXT_BYTES`（512 KB）就自己收尾、不再接着烧 token；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
 - **能随时停、能中途挂住**：`/api/agent` 现在把 socket 交给一个独立任务（`AgentServer::streamAsync`，
   12 KB 栈），门户立刻回去接下一个请求，所以运行时还能处理控制请求——`POST /api/agent/stop`
   置停止位，`POST /api/agent/pause {"on":true|false}` 置暂停位。停止位在三个地方检查：步与步
