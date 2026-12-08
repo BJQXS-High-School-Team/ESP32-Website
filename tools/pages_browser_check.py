@@ -1,0 +1,328 @@
+r"""Drive a real browser over the board's admin pages and say what broke.
+
+    python -X utf8 tools/pages_browser_check.py [--board 192.168.1.53]
+        [--user admin --pass iflytek2026] [--shots tools\shots] [--keep]
+
+Why this exists: every page-level test in `tools/*.js` runs against a fake DOM,
+so "the script never ran in a browser" was an honest gap in ROADMAP. This tool
+loads each page in headless Chrome through the DevTools protocol, waits for the
+scripts to settle, and reports three things the fake DOM cannot: a real
+exception, a real console error, and a page that stayed on "loading" forever.
+
+Checks per page: the document parsed (not the login form), the body has text,
+none of `Runtime.exceptionThrown` / console `error` / `Log.entryAdded: error`
+fired, and any page-specific probe the table below asks for returns true.
+
+It is read-only: it logs in once, loads pages, clicks at most a couple of
+buttons that only re-read data. Nothing on the board changes.
+"""
+
+import argparse
+import asyncio
+import json
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+try:
+    import websockets
+except ImportError:  # pragma: no cover - the harness does have it
+    print("need the websockets package: python -m pip install websockets")
+    raise SystemExit(2)
+
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# (path, [ (label, js expression that must evaluate truthy) ... ], wait seconds)
+# Keep probes on ids that exist in the source, because a renamed id should fail
+# here rather than quietly pass.
+PAGES = [
+    ("/", [], 2.0),
+    ("/chat", [], 1.5),
+    ("/ai", [], 1.5),
+    ("/agent", [], 1.5),
+    ("/monitor", [], 2.0),
+    ("/config", [], 1.5),
+    ("/accounts", [], 1.5),
+    ("/skills", [], 1.5),
+    ("/studio", [], 1.5),
+    ("/workflows", [("task list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
+    ("/apps", [("app list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
+    ("/backup", [("card agrees with the board", "const c=document.getElementById('clCount');!c||!c.textContent.includes('读取中')")], 2.0),
+    ("/cloud", [], 2.0),
+    ("/play", [], 1.5),
+    ("/ota", [], 1.5),
+]
+
+
+class DevTools:
+    def __init__(self, ws):
+        self.ws = ws
+        self.next_id = 0
+        self.events = []
+
+    async def call(self, method, **params):
+        self.next_id += 1
+        mid = self.next_id
+        await self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+        while True:
+            raw = await asyncio.wait_for(self.ws.recv(), timeout=30)
+            msg = json.loads(raw)
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError("%s -> %s" % (method, msg["error"]))
+                return msg.get("result", {})
+            self.events.append(msg)
+
+    async def drain(self, seconds):
+        """Let events arrive for a while, then hand them back."""
+        end = time.time() + seconds
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                break
+            try:
+                raw = await asyncio.wait_for(self.ws.recv(), timeout=left)
+            except asyncio.TimeoutError:
+                break
+            self.events.append(json.loads(raw))
+        out, self.events = self.events, []
+        return out
+
+
+def start_chrome(port, profile):
+    cmd = [
+        CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        "--disable-background-networking", "--mute-audio",
+        "--user-data-dir=%s" % profile,
+        "--remote-debugging-port=%d" % port,
+        "about:blank",
+    ]
+    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wait_for_devtools(port, seconds=20):
+    end = time.time() + seconds
+    url = "http://127.0.0.1:%d/json/version" % port
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(url, timeout=1) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception:
+            time.sleep(0.2)
+    raise RuntimeError("Chrome did not open the DevTools port")
+
+
+def new_target(port):
+    url = "http://127.0.0.1:%d/json/new?about:blank" % port
+    for method in ("PUT", "GET"):
+        req = urllib.request.Request(url, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError:
+            continue
+    raise RuntimeError("could not open a tab")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def bad_events(events):
+    """Only what a person would call a breakage."""
+    out = []
+    for ev in events:
+        method = ev.get("method")
+        params = ev.get("params", {})
+        if method == "Runtime.exceptionThrown":
+            d = params.get("exceptionDetails", {})
+            text = d.get("exception", {}).get("description") or d.get("text") or "exception"
+            out.append(("exception", text.strip().splitlines()[0][:180]))
+        elif method == "Runtime.consoleAPICalled" and params.get("type") == "error":
+            parts = []
+            for arg in params.get("args", [])[:3]:
+                parts.append(str(arg.get("value", arg.get("description", ""))))
+            out.append(("console", " ".join(parts).strip()[:180]))
+        elif method == "Log.entryAdded":
+            entry = params.get("entry", {})
+            if entry.get("level") == "error":
+                out.append(("log", (entry.get("text") or "")[:180]))
+    return out
+
+
+async def run(args):
+    port = args.port or free_port()
+    profile = pathlib.Path(tempfile.mkdtemp(prefix="dsh-chrome-"))
+    chrome = start_chrome(port, profile)
+    checks = 0
+    failures = []
+    try:
+        wait_for_devtools(port)
+        target = new_target(port)
+        async with websockets.connect(target["webSocketDebuggerUrl"], max_size=1 << 24) as ws:
+            dev = DevTools(ws)
+            for m in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable"):
+                await dev.call(m)
+            #Collect errors thrown while the document parses: Runtime only sees
+            #exceptions once its agent is attached to the page load.
+            await dev.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                source=(
+                    "window.__errs=[];"
+                    "addEventListener('error',function(e){"
+                    "window.__errs.push(String((e&&e.message)||e));});"
+                    "addEventListener('unhandledrejection',function(e){"
+                    "window.__errs.push('rejection: '+String(e&&e.reason));});"
+                ),
+            )
+
+            base = "http://%s" % args.board
+
+            async def goto(url, settle):
+                await dev.call("Page.navigate", url=url)
+                await dev.drain(settle)
+
+            async def js(expr, await_promise=False):
+                res = await dev.call(
+                    "Runtime.evaluate", expression=expr, returnByValue=True,
+                    awaitPromise=await_promise,
+                )
+                if res.get("exceptionDetails"):
+                    raise RuntimeError(str(res["exceptionDetails"])[:200])
+                return res.get("result", {}).get("value")
+
+            await goto(base + "/login", 1.0)
+            creds = json.dumps({"user": args.user, "pass": args.password})
+            login = await js(
+                "(async () => {"
+                "  const r = await fetch('/api/login', {method:'POST',"
+                "    headers:{'Content-Type':'application/json'}, body: %s});"
+                "  return r.status;"
+                "})()" % json.dumps(creds),
+                await_promise=True,
+            )
+            checks += 1
+            if login != 200:
+                print("FAIL login -> status %r (want 200)" % (login,))
+                failures.append("login")
+            else:
+                print("login ok (%s)" % args.user)
+
+            for path, probes, settle in PAGES:
+                events_before = await dev.drain(0.05)
+                await goto(base + path, settle)
+                events = await dev.drain(0.4)
+                info = await js(
+                    "(() => {const b=document.body;"
+                    " return {title: document.title || '',"
+                    " text: (b && b.innerText || '').trim().length,"
+                    " login: !!document.getElementById('pass2'),"
+                    " nodes: document.querySelectorAll('*').length};})()"
+                )
+                label = path
+                problems = []
+                checks += 1
+                sess = await js("fetch('/api/session').then(r => r.status)", await_promise=True)
+                if sess != 200:
+                    problems.append("session gone after the page loaded (status %r)" % (sess,))
+                if info["nodes"] < 30:
+                    problems.append("only %r elements" % info["nodes"])
+                if info["text"] < 120:
+                    problems.append("body text only %r chars" % info["text"])
+                if info["login"]:
+                    problems.append("shows the login form (session lost)")
+                errs = await js("(window.__errs || []).slice(0, 3)") or []
+                for text in errs:
+                    problems.append("page error: %s" % str(text)[:160])
+                for kind, text in bad_events(events_before + events):
+                    problems.append("%s: %s" % (kind, text))
+                for name, expr in probes:
+                    checks += 1
+                    try:
+                        ok = await js(expr)
+                    except RuntimeError as exc:
+                        ok = False
+                        problems.append("%s: probe threw %s" % (name, exc))
+                    if not ok:
+                        problems.append("%s: false" % name)
+
+                # One real click: the cloud backup card must answer on demand.
+                # The cloud shelf lives behind a TLS round trip that currently
+                # takes ~5 s, so poll instead of assuming a fixed settle time.
+                if path == "/backup":
+                    await js("const b=document.getElementById('clList'); if (b) b.click(); true")
+                    clicked = ""
+                    for _ in range(12):
+                        await dev.drain(0.8)
+                        clicked = await js(
+                            "(() => {const i=document.getElementById('clInfo');"
+                            " return i ? String(i.textContent || '').trim() : '';})()"
+                        )
+                        if clicked:
+                            break
+                    checks += 1
+                    if not clicked:
+                        diag = await js(
+                            "(() => ({btn: !!document.getElementById('clList'),"
+                            " info: !!document.getElementById('clInfo'),"
+                            " rows: (document.getElementById('clRows') || {children:[]}).children.length}))()"
+                        )
+                        problems.append("clList click left #clInfo empty (%s)" % (diag,))
+                    elif "失败" in clicked or "连不上" in clicked:
+                        problems.append("clList click reported: %s" % clicked[:80])
+
+                if args.shots:
+                    args.shots.mkdir(parents=True, exist_ok=True)
+                    png = await dev.call("Page.captureScreenshot", format="png")
+                    name = (path.strip("/").replace("/", "_") or "root") + ".png"
+                    (args.shots / name).write_bytes(bytes.fromhex(png["data"]))
+                    checks += 1
+
+                if problems:
+                    failures.append(label)
+                    print("FAIL %-11s [%s] %s" % (label, info["title"][:28], "; ".join(problems)))
+                else:
+                    print("ok   %-11s %4d chars %4d nodes" % (label, info["text"], info["nodes"]))
+
+        print()
+        if failures:
+            print("PAGES FAILED (%d check(s) ran, %d page(s) bad): %s"
+                  % (checks, len(failures), ", ".join(failures)))
+            return 1
+        print("PAGES OK (%d checks)" % checks)
+        return 0
+    finally:
+        chrome.terminate()
+        try:
+            chrome.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            chrome.kill()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--board", default="192.168.1.53")
+    ap.add_argument("--user", default="admin")
+    ap.add_argument("--pass", dest="password", default="iflytek2026")
+    ap.add_argument("--port", type=int, default=0, help="DevTools port (0 = pick a free one)")
+    ap.add_argument("--shots", type=pathlib.Path, default=None, help="also save PNGs here")
+    ap.add_argument("--keep", action="store_true", help="leave Chrome running (debugging)")
+    args = ap.parse_args()
+    if not pathlib.Path(CHROME).exists():
+        print("Chrome not found at %s" % CHROME)
+        return 2
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

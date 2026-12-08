@@ -1,3 +1,12 @@
+## 未发布 — V2.0 真浏览器里点了一遍（两个只在浏览器里才会犯的错）
+
+新增 `tools/pages_browser_check.py`：登录一次，然后把 15 个页面逐页放进 headless Chrome（走 DevTools 协议），判"不是登录页、正文有字、没有 JS 异常 / console error / `window.onerror`、页面自己的探针成立"，`/backup` 还会真点一次「刷新清单」。它当场抓到两个假 DOM 测试测不到的缺陷：
+
+- **`/backup` 的「从云端恢复」卡从来没显示过东西。** `clLoad()` 第一行就用 `clListBtn.disabled`，而 `clListBtn` / `clInfo` / `clRows` / `clMsg` 四个把手从来没在 `var` 链里取过 —— 浏览器抛 `Uncaught ReferenceError: clListBtn is not defined`，脚本在加载那一拍就停了。上一轮提交声称"恢复有页面入口"，其实只验了 HTML 里有那几个 id（`cloud_restore_page_check.py` 26 项全是静态断言），这条结论现在收紧：**静态断言只能证明"页面里写了"，证明不了"浏览器里跑得起来"**。
+- **`/agent` 的状态轮询整段没跑。** URL 助手 `function q(extra)` 与文本框变量 `q` 同名，`q=document.getElementById('q')` 的赋值覆盖了提升的函数，第一次 `q()` 就抛 `Uncaught TypeError: q is not a function`。助手改名 `qs()`（5 处调用）。
+
+验证方式：把板子现在服务的 HTML 取下来，打上同样的补丁，用 Chrome 加载本地副本 —— 改前两页各抛一条，改后干净（离线副本必然有的 CORS / `ERR_FILE_NOT_FOUND` 噪声不算）。两个修复都只改了 `src/BackupPage.cpp` 与 `src/AgentPage.cpp`，`esp32-s3-n16r8` 编译通过；**板上还是旧固件，要等 12 小时长稳跑完一起烧**。
+
 ## 未发布 — V2.0 停止写浏览器缓存（一条都不写）
 
 板子不再给浏览器任何可缓存的副本。`PortalRoutes::Response` 里删掉 `maxAge` 与 `etag` 两个字段，`HttpPortal::route()` 与 `TlsPortal::answer()` 不再接 `If-None-Match`，两条通道的 `304` 分支与 `ETag` 响应头一起删掉，`PortalPages::etagOf()`（32 位 FNV-1a）整个移除，`include/Config.h` 的 `CACHE_PAGE_S` / `CACHE_EPHEMERAL_S` 也删了。每个响应现在都由 `sendResponseData()` 补 `Cache-Control: no-store`（它在 `extraHeader` 自带 `Cache-Control` 时才让步，而目前没有任何路由自带）。

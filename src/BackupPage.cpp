@@ -95,7 +95,11 @@ input[type=file]{font-size:13px;color:var(--dim)}
       expBtn=document.getElementById('export'), bar=document.getElementById('bar'),
       barFill=bar.firstChild, planEl=document.getElementById('plan'),
       pushBtn=document.getElementById('push'), msg3=document.getElementById('msg3'),
-      pushInfo=document.getElementById('pushInfo');
+      pushInfo=document.getElementById('pushInfo'),
+      /* 云端恢复卡自己的四个把手。以前这里没取，clLoad() 在加载时就抛
+         "clListBtn is not defined"，卡片一直是空的。 */
+      clListBtn=document.getElementById('clList'), clInfo=document.getElementById('clInfo'),
+      clRows=document.getElementById('clRows'), clMsg=document.getElementById('clMsg');
   var pending = null;   // 选中的文件，等上传
 
   function say(el, text, ok){
