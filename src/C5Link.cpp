@@ -497,7 +497,7 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         // TODO(PCB): on the finished board the external pull-ups exist, so this flag
         // comes off - 45k in parallel with a real 10k just loads the lines. The C5's
         // SDIO_SLAVE_FLAG_INTERNAL_PULLUP goes off in the same commit (firmware/c5).
-        slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+        slot.flags = SDIO_INTERNAL_PULLUP ? SDMMC_SLOT_FLAG_INTERNAL_PULLUP : 0;
 
         esp_err_t err = host.init();
         if (err == ESP_OK) host_inited_ = true;

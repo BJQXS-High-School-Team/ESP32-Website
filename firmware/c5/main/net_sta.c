@@ -21,7 +21,9 @@
 
 static const char* TAG = "net_sta";
 
-#define STA_CONNECT_TIMEOUT_MS 15000
+// No connect timeout here: esp_wifi_connect() reports through the event handler
+// and IDF owns the retry timing (a local 15 s constant was measured once and never
+// read, so it is gone rather than left as a second, wrong source of truth).
 #define STA_MAX_RETRY          5
 
 static esp_netif_t* s_netif;

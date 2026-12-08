@@ -29,6 +29,18 @@
 
 
 
+## 未发布 — V2.0 上拉变成一句话，而不是两个仓库里各找一个 flag
+
+成品板上要关掉 C5 的内部上拉（操作者 2026-12-08 的要求，`TODO(PCB)` 一直写着）。写着是一回事，好不好做是另一回事：那条要求横跨两个代码库、两个驱动、四个 flag 位置，注释里互相指着对方——真到换板那天，漏一个的后果是"高速下偶发 CRC"，而那种症状不会指向拉电阻。
+
+- S3 侧：`include/Config.h` 新增 `SDIO_INTERNAL_PULLUP`（现在 1），`src/C5Link.cpp` 的 `slot.flags = SDIO_INTERNAL_PULLUP ? SDMMC_SLOT_FLAG_INTERNAL_PULLUP : 0;`。
+- C5 侧：`firmware/c5/main/sdio_link.c` 新增 `C5_SDIO_INTERNAL_PULLUP`（现在 1），`.flags` 里两项都挂这个名字。
+- 两处注释都写明：**两个开关要一起翻，别的什么都不用动**；以及为什么现在必须是 1（杜邦线没有电阻，关掉的话总线漂着，从机答不出来——2026-12-07 实测 `send_op_cond (1) returned 0x107`）。
+- 顺手删掉 `STA_CONNECT_TIMEOUT_MS`：定义了 15000，全仓零引用，真实的连接超时由 IDF 决定。没人读的超时值是第二个、也是错的那个真相来源。
+- `SDIO_SLAVE_FLAG_HIGH_SPEED` 在这份 IDF 里确实定义为 0（`sdio_slave.h:53`），本来就是个空操作；它留在表达式里只当"本意如此"的记号，旁边注释说清它不生效。
+
+三套都编过（n16r8 / napt / C5 `0xecde0`），`docs/SDIO-PROTOCOL.md` §6.6 的九条「未确认」现在只剩两条真的需要硬件（40 MHz 是否仍重枚举失败、中继是否故意串行）。**没烧板**：12 小时长稳占着板子。
+
 ## 未发布 — V2.0 删掉那段教错路的代码
 
 `net_sta_transmit_frame()` 一天寿命、零调用者。它是为"C5 替 S3 发帧"这个想法写的——就是 2026-12-08 花掉一整天、最后用三种目的地址（自编单播、广播、BSSID）证否的那个想法。中继落地之后下行早就走 `uplink_netif_input()` 了。

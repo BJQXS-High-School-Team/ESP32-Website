@@ -124,6 +124,16 @@
 // the pin map (include/C5Link.h) on purpose: a board without the coprocessor
 // fitted still boots, logs why, and retries - it just never gets a C5 uplink.
 #define C5LINK_ENABLED 1
+// Host-side pull-ups on CMD/DAT. ON for the dev board: the link runs over dupont
+// wires with no resistors, and with the host's weak internal pull-ups disabled
+// nothing holds the bus high, so the slave's answer has nothing to pull against
+// (measured 2026-12-07: `sdmmc_init_ocr: send_op_cond (1) returned 0x107`).
+//
+// TODO(PCB): set this to 0 on the finished board. It has 10k-47k pull-ups of its
+// own, and 45k in parallel just loads the lines and eats the margin at high clock.
+// The C5 end has the matching switch: C5_SDIO_INTERNAL_PULLUP in
+// firmware/c5/main/sdio_link.c. Flip both together, nothing else changes.
+#define SDIO_INTERNAL_PULLUP 1
 // Autostart on: the data plane answers now (2026-12-07: 4-bit enumerated 1 MHz to
 // 40 MHz, function 1 opened, link held at 20 MHz), so the board can bring its own
 // uplink up at boot. It also degrades on its own - 32 failed reads in a row drop the

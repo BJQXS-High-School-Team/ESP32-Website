@@ -27,6 +27,15 @@
 
 static const char* TAG = "sdio_link";
 
+// 1: the dev board's wires have no external resistors, so both ends enable their
+// own weak pull-ups (~45k) to keep CMD/DAT idling high. 0 (TODO(PCB)): a real board
+// carries 10k-47k resistors, and the internal ones in parallel only load the lines
+// and eat the margin at high clock. The S3 end has the matching switch:
+// SDIO_INTERNAL_PULLUP in include/Config.h.
+#ifndef C5_SDIO_INTERNAL_PULLUP
+#define C5_SDIO_INTERNAL_PULLUP 1
+#endif
+
 // The board's wiring, asserted against the chip defaults so a future chip
 // revision with a different slot-0 mapping fails the build instead of failing
 // mysteriously on the bench.
@@ -291,7 +300,11 @@ esp_err_t link_init(void) {
         // on CMD/DAT (10k-47k), and the internal ones (~45k) then just sit in parallel
         // with them, loading the lines and eating the margin at 40 MHz. Same on the S3
         // side: drop SDMMC_SLOT_FLAG_INTERNAL_PULLUP in src/C5Link.cpp.
-        .flags = SDIO_SLAVE_FLAG_HIGH_SPEED | SDIO_SLAVE_FLAG_INTERNAL_PULLUP,
+        // Flip C5_SDIO_INTERNAL_PULLUP to 0 (top of this file) once the board
+        // has real pull-ups; nothing else needs to change. HIGH_SPEED is 0 in
+        // this IDF version and stays here as documentation of intent.
+        .flags = SDIO_SLAVE_FLAG_HIGH_SPEED |
+                 (C5_SDIO_INTERNAL_PULLUP ? SDIO_SLAVE_FLAG_INTERNAL_PULLUP : 0),
     };
 
     esp_err_t err = sdio_slave_initialize(&config);

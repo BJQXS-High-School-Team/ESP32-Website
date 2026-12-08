@@ -361,9 +361,9 @@ S3 侧是 `src/UpstreamRouter.cpp:265-369`：C5 不可用就回落到默认出�
 1. ~~`PROTO_CTRL_RESERVED_SLOTS = 2`~~（`protocol/proto_codec.h:23`）全仓没有引用点：本固件的下行发送走自己的 `slot_acquire()`（FreeRTOS 队列，`firmware/c5/main/sdio_link.c`），**不经过 ESSL**，所以这个常量谁也没有遵守。留着它只会让人以为有个配额在起作用——2026-12-09 的结论是「它描述的是一个不存在的机制」。暂不删，先把注释改成实话：它不是本固件的行为。
 2. ~~`EVT_LOG 0x12` 由谁发~~ —— **已接上（2026-12-09）**：`firmware/c5/main/coproc_main.c` 装了一个`esp_log_set_vprintf()` 钩子，把 W/E 级日志按 `EVT_LOG` 发给 S3（每秒最多 2 行、单行 ≤120 B、发送中重入丢弃）。C5 在产品上没有控制台，这一条让「C5 说了什么」不必插 COM9（插上就复位它）。**尚未在硬件上验证**：12 小时长稳占着板子，烧写排在长稳之后。
 3. ~~密码长度上限两侧不一致~~ —— **已确认并统一（2026-12-09）**：原来是 S3 拒 `>63`、C5 收 64、`net_sta_connect()` 又拒 `1..7`，一个 8 字符以下的密码会被 S3 放行、被 C5 拒，看起来像「链路坏了」。现在三条路共用 `protocol/proto_codec.h` 的 `PROTO_SSID_MAX`/`PROTO_PASS_MIN`/`PROTO_PASS_MAX`，规则是 **SSID 1..32 B、密码要么空（开放网络）要么 8..63 B**；63 是线缆字段宽度，64 位十六进制 PSK 放不进去，`POST /api/c5/connect` 直接回一句中文说明，而不是发出去再失败。
-4. **`STA_CONNECT_TIMEOUT_MS = 15000`**（`firmware/c5/main/net_sta.c:22`）无引用点；实际生效的超时来自 IDF 自己的连接过程。
+4. ~~`STA_CONNECT_TIMEOUT_MS = 15000` 无引用点~~ —— **已删除（2026-12-09）**：实际生效的超时来自 IDF 自己的连接过程，留一个没人读的超时值只会成为第二个、也是错的那个真相来源。
 5. ~~`net_sta_transmit_frame()` 已无调用者~~ —— **已删除（2026-12-09）**：它连同只服务于它的`s_peer_mac`/`ensure_peer_mac()`/`s_sta_mac`/`ensure_sta_mac()` 一起拿掉了。留着它的代价是下一个读代码的人会以为「站台能替别人发帧」——那正是 2026-12-08 花掉一整天的那个假设。想找回来看 git 历史即可；`ARCHITECTURE.md` 的接法表也改成 `uplink_netif_input()`。
-6. **`SDIO_SLAVE_FLAG_HIGH_SPEED` 在这份 IDF 里宏值为 0**（`docs/SDIO-DATAPATH-DEBUG.md:77-84` 记的是 `.pio/idf55/esp-idf/components/esp_driver_sdio/include/driver/sdio_slave.h:52-53`），所以 `.flags` 里它实际是空操作。是否仍如此，未确认——要看当前 IDF 版本的头文件。
+6. ~~`SDIO_SLAVE_FLAG_HIGH_SPEED` 宏值为 0~~ —— **已核实并写进注释（2026-12-09）**：本 IDF（`.pio/idf55/esp-idf/components/esp_driver_sdio/include/driver/sdio_slave.h:53`）里它确实定义为 0，所以放进 `.flags` 是空操作。现在它留在表达式里只作为「本意如此」的记号，旁边的注释说明它不生效，免得下次有人以为自己打开了高速模式。
 7. ~~`sdio_link.c` 的启动日志写死 `4-bit`~~ —— **已改（2026-12-09）**：那行现在只报自己被分到的引脚与接收缓冲，不再声称位宽；位宽是主机侧 climb 的结果，看 `c5link` 的 `khz`/`width` 才准。
 8. **40 MHz 现在是否还是"climb 通、重新枚举失败"**：只有注释与 2026-12-08 的日志，硬件被 12 小时长稳占用，这一轮没有复测。
 9. **中继串行一次一条连接**（`firmware/c5/main/tcp_relay.c:223-230`）是有意限制还是没写完，未确认；`docs/SDIO-DATAPATH-DEBUG.md:678-684` 把它列为"已知边界"。
