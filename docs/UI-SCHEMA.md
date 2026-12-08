@@ -207,7 +207,7 @@
 ## 六、生命周期
 
 1. **谁写**：只有模型写。人在 `/studio` 里编排的是**应用**（项目、文件、版本、发布，路由见 [`src/PortalRoutes.cpp`](../src/PortalRoutes.cpp):1490-1493，管理员门），不是 schema；`/studio` 的 API 全是 `/api/workspace*`（[`src/StudioPage.cpp`](../src/StudioPage.cpp):200、:219、:240、:258、:267、:276、:303、:313、:335 全是 `/api/workspace*` 调用），与 schema 无关。schema 的写入门就是 `ui_render` 工具自己——先校验，通过才让模型把同一份文档放进回答。
-2. **存在哪**：**不存**。板子不落盘、不进 LittleFS、不进 RAM 缓存；浏览器侧只有状态进 `localStorage`。所以「发布的 schema」在当前实现里不存在——它每次都是回答正文的一部分。
+2. **存在哪**：**没有「schema 仓库」这种东西**——`ui_core` 不落盘、不缓存、没有 `/api/ui/*`，一份文档只在两个地方以「文字」的形式存在：浏览器手里的回答正文，和（`/ai` 上的）会话转录。**但会话转录是落盘的**：`src/AiServer.cpp:385` 把回答当一轮对话交给 `SessionStore`，进 LittleFS，单轮截 4 KB、整份 48 KB（`src/SessionStore.cpp:556-559`、`include/Config.h:193`）——细节与后果见 §7「schema 会被存下来」。`/agent` 的转录只在内存（`AI_AGENT_CONTEXT_BYTES`）。
 3. **怎么到浏览器**：` ```ui ` 围栏 → 页面 `md()` 识别 `lang==='ui'` → 调 `mountUi(box, body)` → `JSON.parse` → `window.UIRender.mount()`（src/AiPage.cpp:288-300、:379-407）。
 4. **渲染失败时**：页面把原文退回成 `<pre><code>`，下面加一行「UI 没能渲染：<原因>」（src/AiPage.cpp:295-299，颜色 `#d29922`）。运行时保证「不留半张卡片」：整棵树先在游离节点上建好，成功才挂进文档（src/UiRuntime.cpp:1151-1168）；重绘失败时保留上一张好面板并置 `ctl.error`（:1213-1219）。
 5. **`ui_render` 拒绝时**：返回 `{"ok":false,"error":"<错误名>","message":"<中文原因>","markdown":"<等价 Markdown>","hint":"…"}`（[`src/AgentTools.cpp`](../src/AgentTools.cpp):1088-1099），并在串口打一行 `[agent] ui_render refused: <名字> (<原因>)`（:1100）。`markdown` 是同一棵树的宽松遍历（`ui_to_markdown()`，protocol/ui_core.c:1464-1512），上限 `AI_AGENT_UI_MARKDOWN_MAX` = 6 KB（[`include/Config.h`](../include/Config.h):317-321）；装不下就返回空串，让模型明说而不是给半份。
@@ -233,6 +233,11 @@
 - **数值范围不校验**：`max < min`、`height: 999999`、`cols: -3` 都能过校验，只在前端被 `Math.max/min` 夹一下。
 - 表达式两端语法不一致（§4.5）：服务端窄、前端宽。
 
+**schema 会被存下来（2026-12-09 补）**
+
+- `/ai` 上 schema 是模型的回答，回答会被当成一轮对话存进 LittleFS（`src/AiServer.cpp:385` → `src/SessionStore.cpp:270`），**单轮硬截 4 KB**（`SESS_TURN_BYTES`，`src/SessionStore.cpp:556-559`）、整份会话 48 KB（`SESS_TRANSCRIPT_BYTES`，`include/Config.h:193`）。所以：① 一份 4 KB 以上的文档**在重新打开的会话里是残缺的**，界面也重建不出来（渲染那一屏时用的是浏览器手里的完整文本，不读存档）；② **不要往 schema 里放密钥、令牌、隐私**——它和普通回答一样落盘回放。
+- `/agent` 那条路不一样：`AgentLoop` 的转录只在内存里（上限 `AI_AGENT_CONTEXT_BYTES` 512 KB），不经过 `SessionStore`；页面刷新后拿不回上一次的文档。
+
 **没在真机 / 真浏览器上跑过**
 
 - [`ROADMAP.md`](../ROADMAP.md):109（那一轮的记录）写着「❌ 未在真实浏览器里看过（只有假 DOM 与线上字节，没跑过真机截图）」。真机证据目前只到「`ui_render` 回 ok + 用板子发出的 `/ui.js` 字节在 headless Chrome 里画出内容」（[`CHANGELOG.md`](../CHANGELOG.md):1319 的 `tools/check_ui45.py`，`UI45 OK`）。
@@ -252,8 +257,9 @@
 以下几条读代码读不出来，或者需要硬件/浏览器才能定：
 
 1. **目标设备上 2000 点 `chart` 的实际帧率**。要定论得在真机浏览器里跑 `tools/fps_bench.py` 同款测量——本次任务不允许碰硬件。
-2. **`localStorage` 在目标浏览器里跨会话是否真的保住状态**。ARCHITECTURE.md:384 的目标设备实测里写着「localStorage 跨退出不保」，与 src/AiPage.cpp:386-393 的恢复逻辑矛盾；要定论得在目标浏览器里关掉再开一次页面。
-3. **`uir-submit` 在真实输入下的行为**（键盘回车是否触发）。代码里只有按钮的 `click` 监听（src/UiRuntime.cpp:643-652），页面上没有 `<form>` 元素也没有 `submit` 事件；浏览器上回车是否会走别的路径，未确认。
+2. **`localStorage` 在目标设备上跨退出是否真保住** —— **桌面 Chrome 上量过了（2026-12-09，在 `http://192.168.1.53/` 这个源上写一个键再读）**：写完立刻读、刷新、开第二个标签页、**关掉整个浏览器再用同一个 profile 启动**，四次都读得到值（`v1`）。所以 `src/AiPage.cpp:386-393` 的恢复逻辑在桌面上是对的。**`ARCHITECTURE.md:387` 那句「localStorage 跨退出不保」不是矛盾，是另一台机器**：它引自 `LEGACY_INVENTORY.md:163`（Blackmi PAD 实测「64 Ki 字符可写，但重启后标记消失」），那台设备这一轮没有复测。结论按设备分开写：桌面 Chrome 保、旧 PAD 不保、**当前手机未验**（没有设备）。**陷阱**：`localStorage` 按源隔离，`http://192.168.1.53/`、`http://esp32.local/`、AP 模式下的 `http://192.168.4.1/` 是三个不同的仓库，换一种方式访问板子，界面状态就"丢了"（其实还在另一个源里）——换地址排查"状态丢了"之前先想这一条。
+3. ~~`uir-submit` 在真实输入下的行为（键盘回车是否触发）~~ —— **定了（2026-12-09，读码即结论）**：不会触发。`form` 组件渲染的是 `div.uir-col` 加一个按钮（`src/UiRuntime.cpp:643-652`），**没有 `<form>` 元素**、也没有任何 `keydown`/`submit` 监听（全文件只有 `click`、`input`、`change`）；浏览器的隐式提交要求输入框有 form owner，没有 form 时回车不产生 submit 事件。也就是说：要提交只能点那个按钮，回车在输入框里什么都不会发生（也不会有副作用）。
+
 4. **`accordion`/`timeline` 在真机上的实际表现**。CHANGELOG.md:1396 记过「标记挂在源节点上、却从元素上读」这个 bug，src/UiRuntime.cpp:609-642 现在遍历源节点，但修复后没有新的真机证据。
 5. **同一份 schema 在 `/ai` 与 `/agent` 两个页面上是否渲染得完全一样**。两边 `mountUi()` 是两份拷贝（src/AiPage.cpp:379-407、src/AgentPage.cpp:208-219），只看代码看不出差异，需要两页各跑一次同一份文档。
-6. **板子侧有没有把 schema 字节留在任何地方**（日志、会话存档）。`ui_core` 全程零分配、不落盘（protocol/ui_core.h:9-16），但会话与 `/api/agent/state`（[`docs/ROUTES.md`](ROUTES.md):63）是否需要复核，未确认。
+6. ~~板子侧有没有把 schema 字节留在任何地方~~ —— **会留，而且会截断（2026-12-09 查到）**：`ui_core` 自己不落盘，但 schema 是**模型的回答**，`/ai` 在收到回答后把它当成一轮对话存起来——`src/AiServer.cpp:385` 的 `SessionStore::appendTurn(user, sessionId, "assistant", answer, 0)`，落盘在 `src/SessionStore.cpp:270` 的 `writeTranscript()`（LittleFS），再通过会话接口回放。两处上限要注意：**单轮 4 KB**（`SESS_TURN_BYTES`，`src/SessionStore.cpp:556-559` 会 `len = SESS_TURN_BYTES` 硬截，注释写明「别让一次回答填满分区」）、**整份会话 48 KB**（`SESS_TRANSCRIPT_BYTES`，超了从头丢整条记录）。后果有两条：① 一份超过 4 KB 的 schema（本文件允许到 32 KB）**在存下来的会话里是被切断的**，重新打开那个会话看不到完整文档，界面也重建不出来——想在事后回看，就别把文档做那么大；② **别在 schema 里放密钥或隐私**：它和普通回答一样进 flash。`/agent` 那条路不同：`AgentLoop` 有自己的转录（内存里，上限 `AI_AGENT_CONTEXT_BYTES` 512 KB），**不经过 `SessionStore`**，所以 agent 的 UI 文档只在本次运行的内存里。

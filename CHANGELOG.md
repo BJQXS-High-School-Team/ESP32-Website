@@ -1,3 +1,26 @@
+## 未发布 — 界面文档其实会落盘，而且 4 KB 就截断（顺手把「未确认」的三条定了）
+
+`docs/UI-SCHEMA.md` 的 §8 里挂着六条「未确认」。这一轮定了三条，其中一条是**文档写错了**：
+
+- **schema 会留在板子上，不是「不存」**。§1 原来写「板子不落盘、不进 LittleFS」，实际情况是
+  `/ai` 把模型回答当成一轮对话存起来（`src/AiServer.cpp:385` → `src/SessionStore.cpp:270` 的
+  `writeTranscript()`），**单轮硬截 4 KB**（`SESS_TURN_BYTES`，`src/SessionStore.cpp:556-559`
+  的 `len = SESS_TURN_BYTES`）、整份会话 48 KB（`include/Config.h:193`）。后果两条：一份 4 KB
+  以上的文档在重新打开的会话里是残缺的（渲染那一屏用的是浏览器手里的完整正文，不读存档）；
+  **别往 schema 里放密钥**——它和普通回答一样落盘、一样被会话接口回放。`/agent` 那条路不同，
+  `AgentLoop` 的转录只在内存（512 KB），刷新页面拿不回来。§1、§7、§8 三处都改了。
+- **`uir-submit` 不吃回车**（读码即结论）：`form` 渲染的是 `div.uir-col` 加一个按钮
+  （`src/UiRuntime.cpp:643-652`），没有 `<form>`、也没有任何 `keydown`/`submit` 监听，
+  浏览器不会给没有 form owner 的输入框派发隐式提交。要提交只能点按钮。
+- **`localStorage` 在桌面 Chrome 上跨退出是保住的**（2026-12-09 在 `http://192.168.1.53/`
+  这个源上测：写完即读、刷新、第二个标签页、**关掉浏览器用同一 profile 重启**，四次都读得到）。
+  `ARCHITECTURE.md:387` 的「跨退出不保」不是矛盾——它引自 `LEGACY_INVENTORY.md:163` 在
+  Blackmi PAD 上的实测，那台机器这轮没复测。另外补了个真陷阱：`localStorage` 按源隔离，
+  用 IP、用 `esp32.local`、用 AP 模式的 `192.168.4.1` 是三个仓库，换地址访问「状态丢了」先想这条。
+  手机上仍未验（没有设备）。
+
+剩下三条（真机 `chart` 帧率、`accordion`/`timeline` 的真机表现、一份文档在两个页面渲染是否一致）仍要设备。
+
 ## 未发布 — 网关其实一直在报 usage（量了一次，改成事实）
 
 `docs/PROVIDERS.md` 里有两格标着「未确认」：`api.commandcode.ai` 会不会带 `usage`、
