@@ -71,7 +71,7 @@
 | `pages_browser_check.py` | 真浏览器巡检：把 15 个页面放进 headless Chrome，逐页判"不是登录页、正文有字、没有 JS 异常/console error"，`/backup` 还会真点一次「刷新清单」。假 DOM 测试抓不到的错，它能抓到。`--mobile [WxH]` 换个 390×844 的触摸视口再跑一遍，另判"文档不横向滚动、`button/select/input/textarea` 不小于 24×24 CSS px、带 `<meta name=viewport>`"（纯文本行内链接按 WCAG 2.2 豁免，不算） |
 | `cloud_timing.py` | 云端请求的板侧耗时：连打 N 次 `GET /api/cloud/backups`（可换 `--path`），逐条报毫秒数；烧板前后各跑一次，比「每条请求一次 TLS 握手」与「一条会话发完」差多少。输出里固定带一行与 **3,303 ms**（2026-12-08 老镜像的均值）的对比与「首次 / 其余均值」，加了 `--budget-ms 2800` 就是一道闸门：均值超了以 1 退出（`after_run_check.py` 用的就是这个数） |
 | `app_sandbox_check.py` | `/a/<项目>/<页>` 是不是真在沙箱里：用一个活会话打开探针页，`self.origin` 必须是 `"null"`、`localStorage` 与 `document.cookie` 必须抛 `SecurityError`、`fetch('/api/status')` 必须被挡；页面自己的脚本仍要能跑。草稿（`?draft=1`）与发布后的公开地址各跑一遍，并验证发布是冻结的（发完再改文件，公开页不能变）。收尾把项目**和**它的 `/apps` 记录一起删掉（`DELETE /api/apps?name=`），再确认列表里不再出现它。36 项 |
-| `page_js_check.py` | 不用板子、不用浏览器，先把每个页面内联脚本过一遍 `node --check`，并把 `getElementById('x')` 与 `id="x"` 对差集。`--all` 扫整个 `src/*Page.cpp`（14 个页面里 12 个能查；由多段插值拼出来的页面会如实报"reconstruct 不了"） |
+| `page_js_check.py` | 不用板子、不用浏览器，先把每个页面内联脚本过一遍 `node --check`，并把 `getElementById('x')` 与 `id="x"` 对差集。`--all` 扫整个 `src/*Page.cpp`，**14 个页面全部能查**：三种写法（raw string、`out += "…"` 拼接、`kScript[]` 字面量块）各走一条抽取路径，字面量之间只有注释时不算"重建不了"（2026-12-09 把旧的 `check_page_js.py` 并进来了） |
 | `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：652 条全过（只读，秒级） |
 | `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
 

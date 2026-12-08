@@ -1,3 +1,28 @@
+## 未发布 — V2.0 页面脚本检查器只剩一个，14 个页面全都查得了
+
+仓库里有两个干同一件事的工具：`tools/check_page_js.py`（130 行，按页面名挑，
+`python tools/check_page_js.py ai`）和 `tools/page_js_check.py`（159 行，按路径或
+`--all`）。它们各缺一半——前者能读 `src/AgentPage.cpp` 那种
+`const char kScript[] = "…" "…"` 的字面量块，后者能扫所有 raw string 并把
+`getElementById('x')` 与 `id="x"` 对差集。结果是谁都不全：`--all` 报
+"14 个页面里 12 个能查"，另外两个（`AgentPage`、`OtaPage`）如实说查不了。
+
+现在只剩 `tools/page_js_check.py`，三条抽取路径按页面写法选：
+
+- raw string（`R"PAGE(… )PAGE"`、`R"HTML(… )HTML"` 等）；
+- `out += "…";` 一串相邻字面量（`src/OtaPage.cpp`）；
+- `kScript[]` 字面量块（`src/AgentPage.cpp`），按行走到收尾的 `";` 再 C 反转义。
+
+顺手修了「重建不了」的一个误判：字面量之间夹一段 `//` 注释，旧规则按原始间距算，
+一段两行的说明就判成"有别的代码插在中间、不敢拼"。注释是编译器丢掉、浏览器从没
+见过的东西，现在先把注释剥掉再量间距——真插了函数调用仍然拒绝拼。
+
+`python -X utf8 tools/page_js_check.py --all` → `PAGE JS OK (14 page(s)`，其中
+`AgentPage.cpp ok 10701 B, 1 script(s), 10 id(s)`、`OtaPage.cpp ok 2477 B` 是第一次
+真的被检查到。范围要说清：它管语法和"取了个不存在的 id"，不管运行期
+（12 月 `/agent` 那个 `q` 被同名变量覆盖的 `TypeError` 仍然只有真浏览器抓得到，
+`tools/pages_browser_check.py` 就是干那个的）。
+
 ## 未发布 — V2.0 工具表把 uint32 用完的那天，补上 GOAL 缺的五个工具
 
 `GOAL.md:615-628` 的「应用工具」一节列过十二个名字，板子上只有七个。剩下五个
