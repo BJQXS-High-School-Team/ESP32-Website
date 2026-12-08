@@ -125,6 +125,8 @@ bool request(const char* method, const String& path, const char* body, size_t le
     }
 
     resp.clear();
+    status = 0;
+    bool sawStatus = false;  // 这一轮到底收没收到状态行：决定失败后还敢不敢重试
     const uint32_t deadline = millis() + CLOUD_TIMEOUT_MS;
     String line;
     auto readLine = [&](String& out) -> bool {
@@ -172,6 +174,7 @@ bool request(const char* method, const String& path, const char* body, size_t le
       } else {
         const int sp = line.indexOf(' ');
         status = sp > 0 ? line.substring(sp + 1, sp + 4).toInt() : 0;
+        sawStatus = true;
         headText += line;
         headText += F("\r\n");
         while (readLine(line) && !line.isEmpty()) {
@@ -215,8 +218,13 @@ bool request(const char* method, const String& path, const char* body, size_t le
         }
         whole = false;  // 块尾的 trailer 我们没读，连接不能复用
       } else {
+        // keep 为真已经蕴含"这条响应有 Content-Length 且不是 chunked"（见 http_may_keep_alive），
+        // 所以正文边界是已知的：按 declared 读，一个字节不多等。以前这里写 declared == 0 就
+        // 一直读到断开，于是 Content-Length: 0 的空正文会白等四秒、还把会话丢掉；
+        // 空正文也是完整正文，照样可以接着用这条连接。
+        const bool known = keep;
         size_t got = 0;
-        while (declared == 0 || got < declared) {
+        while (!known || got < declared) {
           if (static_cast<int32_t>(millis() - deadline) >= 0) break;
           if (!gSession.available()) {
             if (!gSession.connected()) break;
@@ -230,7 +238,7 @@ bool request(const char* method, const String& path, const char* body, size_t le
           resp.append(buf, static_cast<size_t>(n));
           got += static_cast<size_t>(n);
         }
-        whole = declared > 0 && got == declared;
+        whole = known && got == declared;
       }
 
       if (keep && whole) {
@@ -244,7 +252,10 @@ bool request(const char* method, const String& path, const char* body, size_t le
 
     if (ok) return true;
     if (!wantReuse) return false;
-    // 复用失败：对端可能已经关掉这条连接，换一条新的再试一次（最多三轮）。
+    // 复用失败：对端多半已经把这条空闲连接关掉了，换一条新的再试一次（最多三轮）。
+    // 但只在"一个响应字节都没收到"时才敢重试——收到状态行之后再断，服务端可能已经把
+    // 请求做完了，重试会让它做第二遍（创建备份这类 POST 不是幂等的），那种情况宁可报错。
+    if (sawStatus) return false;
   }
   if (err.isEmpty()) err = F("服务器没有响应");
   return false;
