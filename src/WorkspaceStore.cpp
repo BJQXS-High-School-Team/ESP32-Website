@@ -198,25 +198,10 @@ bool hashInPublishedManifestLocked(uint32_t hash) {
       continue;
     }
     text[len] = '\0';
-    size_t line = 0;
-    while (line < len) {
-      size_t end = line;
-      while (end < len && text[end] != '\n') ++end;
-      const char* bar = static_cast<const char*>(memchr(text + line, '|', end - line));
-      if (bar != nullptr) {
-        const char* h = bar + 1;
-        const char* sep = static_cast<const char*>(memchr(h, '|', end - (h - text)));
-        if (sep != nullptr) {
-          const uint32_t seen =
-              static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
-                                            nullptr, 16));
-          if (seen == hash) {
-            free(text);
-            return true;
-          }
-        }
-      }
-      line = end + 1;
+    // 解析交给 protocol/workspace_core.c 那一份（它认格式头、也校验每一行）。
+    if (ws_manifest_has_hash(text, len, hash)) {
+      free(text);
+      return true;
     }
   }
   free(text);
@@ -623,29 +608,13 @@ bool readPublished(int index, const String& path, PsramString* out, bool* drafte
 
   uint32_t hash = 0;
   uint32_t bytes = 0;
-  bool found = false;
-  size_t line = 0;
-  while (line < len) {
-    size_t end = line;
-    while (end < len && text[end] != '\n') ++end;
-    const size_t lineLen = end - line;
-    if (lineLen > 0 && text[line] == path[0] && lineLen > path.length() &&
-        text[line + path.length()] == '|' &&
-        memcmp(text + line, path.c_str(), path.length()) == 0) {
-      const char* h = text + line + path.length() + 1;
-      const char* sep = strchr(h, '|');
-      if (sep != nullptr) {
-        hash = static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
-                                             nullptr, 16));
-        bytes = static_cast<uint32_t>(strtoul(sep + 1, nullptr, 10));
-        found = true;
-        break;
-      }
-    }
-    line = end + 1;
-  }
+  const int look = ws_manifest_lookup(text, len, path.c_str(), path.length(), &hash, &bytes);
   free(text);
-  if (!found) {
+  if (look < 0) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "这个版本的清单读不懂");
+    return false;
+  }
+  if (look == 0) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "这个版本里没有这个文件");
     return false;
   }
@@ -951,55 +920,20 @@ bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap
   }
   text[len] = '\0';
 
+  // 解析交给 protocol/workspace_core.c 那一份。它认第一行的 "v1" 格式头，
+  // 而这里原来的紧循环把表头当坏行——所以 2026-12-09 之前 workspace_rollback
+  // 在任何真实清单上都回"清单读不懂"（`writeManifestLocked()` 就写那行表头）。
   ws_file_t fresh[WS_MAX_FILES];
-  memset(fresh, 0, sizeof(fresh));
-  int count = 0;
-  uint32_t now = 0;
-  size_t line = 0;
-  bool bad = false;
-  while (line < len && !bad) {
-    size_t end = line;
-    while (end < len && text[end] != '\n') ++end;
-    if (end > line) {
-      const char* bar = static_cast<const char*>(memchr(text + line, '|', end - line));
-      const char* pathAt = text + line;
-      if (bar == nullptr || static_cast<size_t>(bar - pathAt) == 0 ||
-          static_cast<size_t>(bar - pathAt) > WS_PATH_MAX) {
-        bad = true;
-        break;
-      }
-      const char* h = bar + 1;
-      const char* sep = static_cast<const char*>(memchr(h, '|', end - (h - text)));
-      if (sep == nullptr || count >= WS_MAX_FILES) {
-        bad = true;
-        break;
-      }
-      const uint32_t hash =
-          static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
-                                        nullptr, 16));
-      const uint32_t bytes = static_cast<uint32_t>(strtoul(sep + 1, nullptr, 10));
-      if (hash == 0 || bytes > kFileMax) {
-        bad = true;
-        break;
-      }
-      if (now == 0) now = nowEpoch();
-      fresh[count].used = true;
-      snprintf(fresh[count].path, sizeof(fresh[count].path), "%.*s",
-               static_cast<int>(bar - pathAt), pathAt);
-      fresh[count].bytes = bytes;
-      fresh[count].hash = hash;
-      fresh[count].mtime = now;
-      ++count;
-    }
-    line = end + 1;
-  }
+  const int count = ws_manifest_parse(text, len, fresh, WS_MAX_FILES, kFileMax);
   free(text);
-  if (bad || count == 0) {
+  if (count <= 0) {
     if (why != nullptr && whyCap > 0) {
       snprintf(why, whyCap, "%s", count == 0 ? "这个版本的清单是空的" : "这个版本的清单读不懂");
     }
     return false;
   }
+  const uint32_t now = nowEpoch();
+  for (int i = 0; i < count; ++i) fresh[i].mtime = now;
 
   uint32_t old[WS_MAX_FILES];
   int oldCount = 0;
@@ -1007,7 +941,6 @@ bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap
     if (proj->files[f].used && proj->files[f].hash != 0) old[oldCount++] = proj->files[f].hash;
   }
   memcpy(proj->files, fresh, sizeof(fresh));
-  if (now == 0) now = nowEpoch();
   proj->updated = now;
   // 清单里没有的旧正文现在可能没人要了；hashStillUsedLocked 会替发布清单说话。
   for (int i = 0; i < oldCount; ++i) dropBlobIfUnusedLocked(old[i], nullptr, -1);

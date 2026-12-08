@@ -463,6 +463,107 @@ void test_null_safety() {
   checkStr(std::string(ws_content_type(NULL, 3)), "application/octet-stream", "a null path is binary");
 }
 
+int manifestCount(const char* text, ws_file_t* out, int maxFiles, uint32_t maxBytes) {
+  return ws_manifest_parse(text, std::strlen(text), out, maxFiles, maxBytes);
+}
+
+// 版本清单：`v1` 表头 + 每行 `路径|十六进制 hash|字节数`。
+// 这里的重点不是"能读出来"，而是"读不懂的时候必须回 -1"——回滚会照着它
+// 覆盖工作区的文件表，装一半比不装更糟。
+void test_manifest() {
+  const char* real = "v1\nindex.html|0a1b2c3d|1234\nassets/app.js|0000000f|56\n";
+  const size_t realLen = std::strlen(real);
+  ws_file_t f[WS_MAX_FILES];
+
+  checkEq(manifestCount(real, f, WS_MAX_FILES, 64 * 1024), 2, "a real manifest parses");
+  checkStr(f[0].path, "index.html", "first path");
+  checkEq(static_cast<long>(f[0].hash), 0x0a1b2c3dL, "first hash");
+  checkEq(static_cast<long>(f[0].bytes), 1234, "first byte count");
+  checkStr(f[1].path, "assets/app.js", "second path (a subdirectory)");
+  checkEq(static_cast<long>(f[1].bytes), 56, "second byte count");
+  check(f[0].used && f[1].used, "both entries are marked used");
+
+  // 表头正是那个缺陷所在：回滚原来的紧循环把它当成坏行，于是任何真实清单
+  // （writeManifestLocked 每份都写这一行）都回"清单读不懂"。
+  checkEq(manifestCount("v1\n", f, WS_MAX_FILES, 1024), 0, "a header alone is an empty manifest");
+  checkEq(manifestCount("", f, WS_MAX_FILES, 1024), 0, "empty text is an empty manifest");
+  checkEq(manifestCount("v1\n\nindex.html|0a1b2c3d|12\n", f, WS_MAX_FILES, 1024), 1,
+          "a blank line is skipped");
+  checkEq(manifestCount("v1\nindex.html|0a1b2c3d|12", f, WS_MAX_FILES, 1024), 1,
+          "the last line without its newline still counts");
+  checkEq(manifestCount("v1\na.html|ABCDEF01|1\n", f, WS_MAX_FILES, 1024), 1,
+          "uppercase hex is a hash too");
+  checkEq(static_cast<long>(f[0].hash), 0xABCDEF01L, "uppercase hex value");
+
+  checkEq(manifestCount("v1\nno bar here\n", f, WS_MAX_FILES, 1024), -1,
+          "a line without a bar is refused");
+  checkEq(manifestCount("v1\na.html|0a1b2c3d\n", f, WS_MAX_FILES, 1024), -1,
+          "a line without a byte count is refused");
+  checkEq(manifestCount("v1\n/abs.html|0a1b2c3d|1\n", f, WS_MAX_FILES, 1024), -1,
+          "an absolute path is refused");
+  checkEq(manifestCount("v1\n../x.html|0a1b2c3d|1\n", f, WS_MAX_FILES, 1024), -1,
+          "a path that escapes the project is refused");
+  checkEq(manifestCount("v1\n|0a1b2c3d|1\n", f, WS_MAX_FILES, 1024), -1, "an empty path is refused");
+  checkEq(manifestCount("v1\nx|0a1b2c3d|\n", f, WS_MAX_FILES, 1024), -1,
+          "an empty byte count is refused");
+  checkEq(manifestCount("v1\nx.html|zz|1\n", f, WS_MAX_FILES, 1024), -1,
+          "a hash with a non-hex letter is refused");
+  checkEq(manifestCount("v1\nx.html||1\n", f, WS_MAX_FILES, 1024), -1, "an empty hash is refused");
+  checkEq(manifestCount("v1\nx.html|00000000|1\n", f, WS_MAX_FILES, 1024), -1,
+          "hash zero is refused (it is also the empty-blob name)");
+  checkEq(manifestCount("v1\nx.html|123456789|1\n", f, WS_MAX_FILES, 1024), -1,
+          "a hash wider than 32 bits is refused");
+  checkEq(manifestCount("v1\nx.html|0a1b2c3d|12x\n", f, WS_MAX_FILES, 1024), -1,
+          "a byte count with a letter is refused");
+  checkEq(manifestCount("v1\nx.html|0a1b2c3d|-1\n", f, WS_MAX_FILES, 1024), -1,
+          "a negative byte count is refused");
+  checkEq(manifestCount("v1\nx.html|0a1b2c3d|1048577\n", f, WS_MAX_FILES, 1024 * 1024), -1,
+          "a file past the caller's limit is refused");
+  checkEq(manifestCount("v1\nx.html|0a1b2c3d|99999999999999\n", f, WS_MAX_FILES, 0xFFFFFFFFu), -1,
+          "a byte count that would wrap a uint32 is refused");
+  checkEq(manifestCount("v1\nx.html|0a1b2c3d|1\nx.html|0000000f|1\n", f, WS_MAX_FILES, 1024), -1,
+          "the same path twice is refused");
+
+  // 槽位不够：拒绝，而不是写到第 max+1 个。
+  const char* three = "v1\na.html|0a1b2c3d|1\nb.html|0a1b2c3d|1\nc.html|0a1b2c3d|1\n";
+  checkEq(manifestCount(three, f, 2, 1024), -1, "more lines than slots is refused");
+  std::memset(f, 0, sizeof(f));
+  f[2].bytes = 0xEEEEEEEEu;
+  checkEq(manifestCount(three, f, 2, 1024), -1, "the overflowing parse is refused again");
+  checkEq(static_cast<long>(f[2].bytes), 0xEEEEEEEEL, "the slot past the cap is untouched");
+
+  // 任意截断：要么"更小但合法"，要么 -1，不许崩、不许数出比原文更多的东西。
+  bool sane = true;
+  for (size_t n = 0; n <= realLen; ++n) {
+    const int got = ws_manifest_parse(real, n, f, WS_MAX_FILES, 1024 * 1024);
+    if (got < -1 || got > 2) sane = false;
+  }
+  check(sane, "every truncation is a refusal or a smaller manifest");
+
+  uint32_t hash = 0;
+  uint32_t bytes = 0;
+  checkEq(ws_manifest_lookup(real, realLen, "assets/app.js", 13, &hash, &bytes), 1,
+          "lookup finds a file");
+  checkEq(static_cast<long>(bytes), 56, "lookup returns its byte count");
+  checkEq(static_cast<long>(hash), 0x0000000fL, "lookup returns its hash");
+  checkEq(ws_manifest_lookup(real, realLen, "nope.html", 9, &hash, &bytes), 0, "lookup misses");
+  checkEq(ws_manifest_lookup(real, realLen, "index.htm", 9, &hash, &bytes), 0,
+          "a shorter path is not a hit");
+  checkEq(ws_manifest_lookup("v1\nbad\n", 7, "bad", 3, &hash, &bytes), -1,
+          "lookup tells a broken manifest from a miss");
+  checkEq(ws_manifest_lookup(NULL, 0, "a", 1, &hash, &bytes), -1, "null text is not a miss");
+  const char* longer = "v1\nindex.html5|0a1b2c3d|1\n";
+  checkEq(ws_manifest_lookup(longer, std::strlen(longer), "index.html", 10, &hash, &bytes), 0,
+          "a longer path is not the shorter one");
+
+  check(ws_manifest_has_hash(real, realLen, 0x0a1b2c3du), "has_hash finds the first file");
+  check(ws_manifest_has_hash(real, realLen, 0x0000000fu), "has_hash finds the second file");
+  check(!ws_manifest_has_hash(real, realLen, 0x12345678u), "has_hash misses");
+  check(!ws_manifest_has_hash(real, realLen, 0), "hash zero is never present");
+  check(!ws_manifest_has_hash("v1\nbad\n", 7, 0x0a1b2c3du),
+        "a broken manifest claims nothing (keeping a blob is the safe answer)");
+}
+
 }  // namespace
 
 int main() {
@@ -477,6 +578,7 @@ int main() {
   test_search();
   test_index_round_trip();
   test_hash();
+  test_manifest();
   test_null_safety();
 
   std::printf("%s workspace_core (%d checks)\n", gFailures == 0 ? "PASS" : "FAIL", gChecks);

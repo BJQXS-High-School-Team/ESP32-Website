@@ -95,6 +95,27 @@ bool ws_project_name_ok(const char* name, size_t len);
 // 大写是允许的（前端项目里 Readme.md 很常见），比较时按字节精确比较。
 bool ws_path_ok(const char* path, size_t len);
 
+// ---- 版本清单 ----------------------------------------------------------
+// 发布时 writeManifestLocked() 把"这一刻每个文件的路径、内容哈希、字节数"
+// 写成一个值：第一行是格式头 "v1"，之后每行 `路径|十六进制 hash|字节数`。
+// 解析它原本有三个地方各写一遍（线上首页、回收正文前的检查、回滚），
+// 三份的严格程度还不一样——回滚那份是把表头当成坏行，所以 2026-12-09
+// 之前 workspace_rollback 在任何真实清单上都会回"清单读不懂"。
+//
+// 现在只有这一份：格式头、空行跳过；其余每一行都必须过 ws_path_ok()、
+// 哈希必须是非零的 1-8 位十六进制、字节数必须不超过 max_bytes；
+// 路径不许重复（重复会让一个项目出现两个同路径的文件，后续读写都会错乱）。
+// 返回文件数；格式不对返回 -1。
+int ws_manifest_parse(const char* text, size_t len, ws_file_t* out, int max_files,
+                      uint32_t max_bytes);
+
+// 只找一条：返回 1 找到、0 没有、-1 清单读不懂。
+int ws_manifest_lookup(const char* text, size_t len, const char* path, size_t path_len,
+                       uint32_t* hash, uint32_t* bytes);
+
+// 清单里有没有这个正文哈希（回收 blob 之前要问，见 src/WorkspaceStore.cpp）。
+bool ws_manifest_has_hash(const char* text, size_t len, uint32_t hash);
+
 // 扩展名到 Content-Type。返回的是静态字符串，不需要释放。
 const char* ws_content_type(const char* path, size_t len);
 

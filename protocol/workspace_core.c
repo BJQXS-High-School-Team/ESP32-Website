@@ -137,6 +137,116 @@ bool ws_path_ok(const char* path, size_t len) {
   return seg > 0;
 }
 
+// 一条清单行。返回 1 = 文件行且合法，0 = 空行或格式头（跳过），-1 = 坏行。
+static int manifest_line(const char* s, size_t n, ws_file_t* f, uint32_t max_bytes) {
+  if (n == 0) return 0;
+  if (n == 2 && s[0] == 'v' && s[1] == '1') return 0;
+  const char* bar = (const char*)memchr(s, '|', n);
+  if (bar == NULL) return -1;
+  const size_t path_len = (size_t)(bar - s);
+  if (!ws_path_ok(s, path_len)) return -1;
+  // 路径里不能出现 '|'，否则 split 出来的就不是三个字段（ws_path_ok 已经挡住）。
+  const char* h = bar + 1;
+  const char* sep = (const char*)memchr(h, '|', n - (size_t)(h - s));
+  if (sep == NULL) return -1;
+
+  const size_t hex_len = (size_t)(sep - h);
+  if (hex_len == 0 || hex_len > 8) return -1;
+  uint32_t hash = 0;
+  for (size_t i = 0; i < hex_len; ++i) {
+    const char ch = h[i];
+    uint32_t v;
+    if (ch >= '0' && ch <= '9') {
+      v = (uint32_t)(ch - '0');
+    } else if (ch >= 'a' && ch <= 'f') {
+      v = (uint32_t)(ch - 'a' + 10);
+    } else if (ch >= 'A' && ch <= 'F') {
+      v = (uint32_t)(ch - 'A' + 10);
+    } else {
+      return -1;
+    }
+    hash = (hash << 4) | v;
+  }
+  if (hash == 0) return -1;
+
+  const char* num = sep + 1;
+  const size_t num_len = n - (size_t)(num - s);
+  if (num_len == 0 || num_len > 10) return -1;
+  uint64_t bytes = 0;
+  for (size_t i = 0; i < num_len; ++i) {
+    const char ch = num[i];
+    if (ch < '0' || ch > '9') return -1;
+    bytes = bytes * 10u + (uint64_t)(ch - '0');
+    if (bytes > (uint64_t)max_bytes) return -1;
+  }
+
+  memset(f, 0, sizeof(*f));
+  f->used = true;
+  memcpy(f->path, s, path_len);
+  f->path[path_len] = '\0';
+  f->hash = hash;
+  f->bytes = (uint32_t)bytes;
+  return 1;
+}
+
+int ws_manifest_parse(const char* text, size_t len, ws_file_t* out, int max_files,
+                      uint32_t max_bytes) {
+  if (text == NULL || out == NULL || max_files <= 0) return -1;
+  int count = 0;
+  size_t line = 0;
+  while (line < len) {
+    size_t end = line;
+    while (end < len && text[end] != '\n') ++end;
+    ws_file_t one;
+    const int r = manifest_line(text + line, end - line, &one, max_bytes);
+    if (r < 0) return -1;
+    if (r > 0) {
+      if (count >= max_files) return -1;
+      for (int i = 0; i < count; ++i) {
+        if (strcmp(out[i].path, one.path) == 0) return -1;  // 同路径两行
+      }
+      out[count++] = one;
+    }
+    line = end + 1;
+  }
+  return count;
+}
+
+int ws_manifest_lookup(const char* text, size_t len, const char* path, size_t path_len,
+                       uint32_t* hash, uint32_t* bytes) {
+  if (text == NULL || path == NULL) return -1;
+  size_t line = 0;
+  while (line < len) {
+    size_t end = line;
+    while (end < len && text[end] != '\n') ++end;
+    ws_file_t one;
+    const int r = manifest_line(text + line, end - line, &one, 0xFFFFFFFFu);
+    if (r < 0) return -1;
+    if (r > 0 && strlen(one.path) == path_len && memcmp(one.path, path, path_len) == 0) {
+      if (hash != NULL) *hash = one.hash;
+      if (bytes != NULL) *bytes = one.bytes;
+      return 1;
+    }
+    line = end + 1;
+  }
+  return 0;
+}
+
+bool ws_manifest_has_hash(const char* text, size_t len, uint32_t hash) {
+  if (text == NULL || hash == 0) return false;
+  size_t line = 0;
+  while (line < len) {
+    size_t end = line;
+    while (end < len && text[end] != '\n') ++end;
+    ws_file_t one;
+    if (manifest_line(text + line, end - line, &one, 0xFFFFFFFFu) > 0 && one.hash == hash) {
+      return true;
+    }
+    line = end + 1;
+  }
+  return false;
+}
+
 const char* ws_content_type(const char* path, size_t len) {
   static const struct {
     const char* ext;
