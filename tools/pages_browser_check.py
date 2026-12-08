@@ -48,7 +48,15 @@ PAGES = [
     ("/monitor", [], 2.0),
     ("/config", [], 1.5),
     ("/accounts", [], 1.5),
-    ("/skills", [], 1.5),
+    ("/skills", [
+        ("the body card filled in",
+         "const t=document.getElementById('sktext');"
+         "const s=document.getElementById('skid');"
+         "!!t && !!s && s.options.length > 0 && t.value.length > 40"),
+        ("the byte counter agrees",
+         "const c=document.getElementById('skcount');"
+         "!!c && /\\d+ \\/ \\d+ 字节/.test(c.textContent)"),
+    ], 2.5),
     ("/studio", [], 1.5),
     ("/workflows", [("task list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
     ("/apps", [("app list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
