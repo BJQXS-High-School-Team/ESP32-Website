@@ -2,6 +2,7 @@ r"""Drive a real browser over the board's admin pages and say what broke.
 
     python -X utf8 tools/pages_browser_check.py [--board 192.168.1.53]
         [--user admin --pass iflytek2026] [--shots tools\shots] [--keep]
+        [--mobile [WxH]]
 
 Why this exists: every page-level test in `tools/*.js` runs against a fake DOM,
 so "the script never ran in a browser" was an honest gap in ROADMAP. This tool
@@ -13,12 +14,21 @@ Checks per page: the document parsed (not the login form), the body has text,
 none of `Runtime.exceptionThrown` / console `error` / `Log.entryAdded: error`
 fired, and any page-specific probe the table below asks for returns true.
 
+With `--mobile` (default viewport 390x844, touch on, DPR 3) three more checks run
+per page: the document must not scroll sideways, no button/input/select/textarea
+may be smaller than 24x24 CSS px (WCAG 2.2's minimum target size; plain inline
+links are exempt and not measured), and the page must carry a
+`<meta name="viewport">`. That is what "the UI has never been opened on a phone"
+was about — the board serves the same HTML to everyone, so layout is the only
+thing that can differ.
+
 It is read-only: it logs in once, loads pages, clicks at most a couple of
 buttons that only re-read data. Nothing on the board changes.
 """
 
 import argparse
 import asyncio
+import base64
 import json
 import pathlib
 import socket
@@ -209,6 +219,19 @@ async def run(args):
                     raise RuntimeError(str(res["exceptionDetails"])[:200])
                 return res.get("result", {}).get("value")
 
+            # Phone-shaped viewport (opt-in). The board serves the same HTML to
+            # everyone, so the only thing that can go wrong on a phone is layout:
+            # a table pushes the document wider than the screen, or a control
+            # shrinks below a thumb. Both are measured below, per page.
+            if args.mobile:
+                width, height = args.mobile
+                await dev.call(
+                    "Emulation.setDeviceMetricsOverride",
+                    width=width, height=height, deviceScaleFactor=3, mobile=True,
+                )
+                await dev.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+                print("phone viewport %dx%d" % (args.mobile[0], args.mobile[1]))
+
             await goto(base + "/login", 1.0)
             creds = json.dumps({"user": args.user, "pass": args.password})
             login = await js(
@@ -240,9 +263,20 @@ async def run(args):
                 label = path
                 problems = []
                 checks += 1
-                sess = await js("fetch('/api/session').then(r => r.status)", await_promise=True)
-                if sess != 200:
-                    problems.append("session gone after the page loaded (status %r)" % (sess,))
+                sessions = None
+                for attempt in range(3):
+                    try:
+                        sessions = await js("fetch('/api/session').then(r => r.status)",
+                                            await_promise=True)
+                        break
+                    except RuntimeError:
+                        # The board drops a request now and then while it is busy;
+                        # one retry after a pause tells a real loss from a hiccup.
+                        if attempt == 2:
+                            problems.append("session check never answered")
+                        await dev.drain(1.5)
+                if sessions is not None and sessions != 200:
+                    problems.append("session gone after the page loaded (status %r)" % (sessions,))
                 if info["nodes"] < 30:
                     problems.append("only %r elements" % info["nodes"])
                 if info["text"] < 120:
@@ -289,11 +323,47 @@ async def run(args):
                     elif "失败" in clicked or "连不上" in clicked:
                         problems.append("clList click reported: %s" % clicked[:80])
 
+                if args.mobile:
+                    # Two phone-only breakages, both cheap to state and cheap to
+                    # check: the document is wider than the screen (something
+                    # refuses to shrink), or a control a finger has to hit is
+                    # smaller than 24x24 CSS px (WCAG 2.2 SC 2.5.8's minimum).
+                    # Plain links are left out on purpose: they are inline text
+                    # and the spec exempts them, while a 13 px checkbox is a
+                    # real miss.
+                    layout = await js(
+                        "(() => {const de=document.documentElement;"
+                        " const small=[];"
+                        " const sel='button,select,input,textarea';"
+                        " document.querySelectorAll(sel).forEach(e => {"
+                        "  const r=e.getBoundingClientRect();"
+                        "  if (!r.width && !r.height) return;"
+                        "  const st=getComputedStyle(e);"
+                        "  if (st.visibility==='hidden'||st.display==='none') return;"
+                        "  if (r.width < 24 || r.height < 24) {"
+                        "   small.push((e.tagName+'#'+(e.id||'')+' '"
+                        "     +Math.round(r.width)+'x'+Math.round(r.height)).slice(0,48));"
+                        "  }});"
+                        " return {over: de.scrollWidth - window.innerWidth,"
+                        "  small: small.slice(0,4), smallCount: small.length,"
+                        "  viewport: !!document.querySelector('meta[name=viewport]')};})()"
+                    )
+                    checks += 1
+                    if layout["over"] > 1:
+                        problems.append("phone layout scrolls sideways by %r px" % layout["over"])
+                    checks += 1
+                    if layout["smallCount"]:
+                        problems.append("%d control(s) under 24 px: %s"
+                                        % (layout["smallCount"], ", ".join(layout["small"])))
+                    checks += 1
+                    if not layout["viewport"]:
+                        problems.append("no <meta name=viewport>")
+
                 if args.shots:
                     args.shots.mkdir(parents=True, exist_ok=True)
                     png = await dev.call("Page.captureScreenshot", format="png")
                     name = (path.strip("/").replace("/", "_") or "root") + ".png"
-                    (args.shots / name).write_bytes(bytes.fromhex(png["data"]))
+                    (args.shots / name).write_bytes(base64.b64decode(png["data"]))
                     checks += 1
 
                 if problems:
@@ -324,8 +394,20 @@ def main():
     ap.add_argument("--pass", dest="password", default="iflytek2026")
     ap.add_argument("--port", type=int, default=0, help="DevTools port (0 = pick a free one)")
     ap.add_argument("--shots", type=pathlib.Path, default=None, help="also save PNGs here")
+    ap.add_argument("--mobile", nargs="?", const="390x844", default=None, metavar="WxH",
+                    help="also check the phone layout at this viewport (default 390x844)")
     ap.add_argument("--keep", action="store_true", help="leave Chrome running (debugging)")
     args = ap.parse_args()
+    if args.mobile:
+        try:
+            width, height = (int(v) for v in args.mobile.lower().split("x", 1))
+        except ValueError:
+            print("--mobile wants WxH, got %r" % args.mobile)
+            return 2
+        if width < 240 or height < 320:
+            print("--mobile wants a real phone viewport, got %dx%d" % (width, height))
+            return 2
+        args.mobile = (width, height)
     if not pathlib.Path(CHROME).exists():
         print("Chrome not found at %s" % CHROME)
         return 2

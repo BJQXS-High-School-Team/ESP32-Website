@@ -1,3 +1,35 @@
+## 未发布 — 手机视口跑了一遍：三个复选框和一条内联样式
+
+「UI 在手机上没跑过」这条缺口不需要手机，只需要换一个视口。`tools/pages_browser_check.py`
+加了 `--mobile [WxH]`（默认 390×844、DPR 3、开触摸：`Emulation.setDeviceMetricsOverride`
+加 `setTouchEmulationEnabled`），每页多问三件事——文档有没有横向滚动、`button/select/
+input/textarea` 的命中框有没有小于 24×24 CSS px、页面有没有 `<meta name=viewport>`。行内
+文本链接按 WCAG 2.2 SC 2.5.8 豁免，不 measure：否则每页都红在 19 px 高的导航链接上，那不是缺陷。
+
+第一遍 15 页红了 11 页，一片红里只有三条是真账：
+
+- `/ai` 的 `#tools`、`/config` 的 `#show`、`/accounts` 的 `#na` 三个复选框都是原生 13×13；
+- `/config` 的 `#aibaseProvider` 只有 19 px 高；
+- 另外 3 页红在"固件还没烧"（`/agent` 的 `q is not a function`、`/backup` 的 `clListBtn`、
+  `/skills` 的两条新探针），这正是这轮巡检存在的理由。
+
+修法只有一行 CSS——`input[type=checkbox],input[type=radio]{width:24px;height:24px}
+select{min-height:26px}`，加在 `src/AccountsPage.cpp`、`src/AiPage.cpp`、`src/ConfigPage.cpp`
+三处模板的 `</style>` 之前；`#show` 那条内联 `width:auto` 单独改成 24×24，因为内联样式压过
+任何选择器。验证不是读 CSS 推断，是把 raw 页面字符串抽出来在 Chrome 里量真实模板：`#na` 24×24、
+`#tools` 24×24、`#show` 24×24、`#aibaseProvider` 120×26。
+
+工具自己这轮也修了两个毛病，都是跑起来才暴露的：
+
+- 截图那段把 CDP 返回的 base64 当十六进制解（`Page.captureScreenshot` 的 `data` 就是 base64），
+  报 `ValueError: non-hexadecimal number found in fromhex() arg at position 0` —— `--shots`
+  一直是坏的，改成 `base64.b64decode`。
+- `fetch('/api/session')` 偶尔撞上板子正忙（`Uncaught (in promise) TypeError: Failed to fetch`），
+  会把整轮巡检掀掉。现在最多试三次、间隔 1.5 s，超了记一条问题继续跑别的页。
+
+烧板之后 `python -X utf8 tools/pages_browser_check.py --mobile` 应当只剩"旧固件"那三条。
+真机（iPhone/Android）上的浏览器仍未验，这里用的是 Chrome 的设备仿真。
+
 ## 未发布 — 路线表第一次有了"和代码对账"的工具
 
 `docs/ROUTES.md` 是所有人调 API 时信任的那张表，也是最容易漂的一份：新加一条

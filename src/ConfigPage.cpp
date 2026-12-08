@@ -91,7 +91,7 @@ background:#12213c;border:1px solid var(--line2);color:var(--txt);padding:10px 1
 font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.err{border-color:#6f2b2b;color:#ffc9c9}
-</style>
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style>
 </head>
 <body>
 <div class="wrap">
@@ -144,7 +144,7 @@ font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
     <button class="btn p" id="save">保存并连接</button>
     <button class="btn" id="forget">忘记网络</button>
     <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin:0 0 11px auto;color:var(--dim)">
-      <input type="checkbox" id="show" style="width:auto;padding:0"> 显示密码
+      <input type="checkbox" id="show" style="width:24px;height:24px;padding:0"> 显示密码
     </label>
   </div>
   <div class="hint">凭据存在板载 NVS（命名空间 <span class="mono">netcfg</span>），重启后自动重连；

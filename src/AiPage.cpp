@@ -127,7 +127,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   select{max-width:132px}
   .hero h2{font-size:19px}
 }
-</style>
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style>
 </head>
 <body>
 <div class="app">

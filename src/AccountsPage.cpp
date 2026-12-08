@@ -46,7 +46,7 @@ ol.audit .e{color:#9ec1ff;min-width:74px}
 ol.audit .u{color:var(--dim)}
 .empty{color:var(--dim);font-size:13px}
 @media(max-width:560px){form{grid-template-columns:1fr}.hide-sm{display:none}}
-</style></head><body><main>
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style></head><body><main>
 <header><h1>账号</h1><span class="dim">当前 @@ME@@</span><span class="sp"></span>
   <a href="/">← 看板</a><a href="/api/logout">退出</a></header>
 
