@@ -19,6 +19,7 @@
   查宏有没有读点、`tools/dead_export_scan.py` 查 `protocol/*.h` 的导出函数有没有调用点；
   发现问题都以 1 退出，可以接在别的检查后面。现在的状态：`CONFIG KNOBS OK (0 unread)`、
   `DEAD EXPORTS OK (0 uncalled)`，`docs_link_check` 0 问题。
+- 顺手给同一类问题配了第三个检查器 `tools/dead_method_scan.py`（`include/*.h` 里声明了、`src/` 里没有调用点的方法；扫描前剥掉 raw string，否则 `include/BuiltinGamesData.h` 里的 JavaScript 会被当成方法声明）。结果是 `DEAD METHODS OK`：339 个方法名都有调用点，这一类没有别的遗留。
 - 这一批没有行为变化，除了两个开关从"写着有"变成"真的有"。两端固件都编过（n16r8 48.4 s、
   napt 50.4 s）、宿主 29 套全过；**未上板**（长稳还在跑）。
 

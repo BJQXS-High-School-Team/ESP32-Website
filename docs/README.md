@@ -75,6 +75,7 @@
 | `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：652 条全过（只读，秒级） |
 | `dead_export_scan.py` | `protocol/*.h` 里导出了却没被任何固件代码调用的函数。12 月两次最值钱的发现都是这个形状（`noteAiCache()`、`ota_status`/`ota_pull`）：声明了、实现了、没人调。宿主测试单独计数——只在测试里出现的名字在固件里仍然是死的（只读，秒级） |
 | `config_knob_scan.py` | `include/Config.h` 里没人读的宏。一个没人读的 `#define` 比缺一个更糟：README 的配置表会把它写成"改了有用"（2026-12-09 扫出 11 个，其中一个被写成"单步上限 60 s"，而代码里没有单步超时）（只读，秒级） |
+| `dead_method_scan.py` | `include/*.h` 里声明了、定义了、`src/` 里没有调用点的类方法（回调与 Arduino 重写会有假阳性，逐条看一眼）。扫描前先把 raw string 剥掉，否则 `BuiltinGamesData.h` 里的 JS 会被当成方法声明（只读，秒级） |
 | `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
 
 ## 截图
