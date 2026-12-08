@@ -1,5 +1,7 @@
 #include "Cloud.h"
 
+#include "http_core.h"
+
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
@@ -23,33 +25,51 @@ namespace {
 String gErr;
 String keyHeader() { return String(SECRET_BOARD_KEY); }
 
-// One request, one connection. The relay answers in well under a second, so the
-// keep-alive we would save is not worth the extra ~40 KB of a warm TLS session.
+// 一个连接发多个请求。
+//
+// 云端本来就允许复用：cloud/service.py:759 说的是 HTTP/1.1，:819 每条响应都带
+// Content-Length。以前这里每条请求都自己写 `Connection: close`，于是一次同步
+// 上百个对象就是上百次 TLS 握手 —— 服务器那边一次握手 5 s 量级，比少留 40 KB
+// 会话内存贵得多。
+//
+// 复用的前提是"正文边界确定"。判这件事的函数在 protocol/http_core.c，全是字符串
+// 规矩，宿主上把边角情况都试过了（tests/host/http_core_test.cpp）；这里只管会话。
+//
+// 同步与备份都是同步阻塞调用、只在一个任务里跑，所以不加锁。
+WiFiClientSecure gSession;
+bool gSessionOpen = false;
+uint32_t gSessionAt = 0;  // millis() when the last response ended
+String gSessionAuth;      // 这个连接是按谁的身份建的（令牌换了就不能接着用）
+constexpr size_t kHeaderCap = 2048;
+
+void sessionDrop() {
+  if (gSessionOpen) gSession.stop();
+  gSessionOpen = false;
+  gSessionAuth = "";
+}
+
 bool request(const char* method, const String& path, const char* body, size_t len, PsramString& resp,
              int& status, String& err, const char* auth = nullptr, const char* ctype = nullptr) {
   status = 0;
   err = "";
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(CLOUD_TIMEOUT_MS / 1000);
-  client.setHandshakeTimeout(15);
-  if (!client.connect(CLOUD_HOST, CLOUD_PORT, CLOUD_TIMEOUT_MS)) {
-    err = String(F("连不上 ")) + CLOUD_HOST;
-    return false;
-  }
+
+  // 请求头只拼一次：复用失败要重发，重发的还是这一份。
   String head;
-  head.reserve(220);
+  head.reserve(260);
   head += method;
   head += ' ';
   head += path;
   head += F(" HTTP/1.1\r\nHost: " CLOUD_HOST "\r\n");
   // 页面中继用共享的 X-Board-Key（那份 key 编译在每一块板子里，只够读公开页面）；
   // 同步/备份用按设备签发的令牌，可以在服务器上单独吊销，不牵连别人。
+  String identity;
   if (auth != nullptr && auth[0] != '\0') {
+    identity = String(auth);
     head += F("X-Device-Token: ");
     head += auth;
     head += F("\r\n");
   } else {
+    identity = keyHeader();
     head += F("X-Board-Key: ");
     head += keyHeader();
     head += F("\r\n");
@@ -57,7 +77,7 @@ bool request(const char* method, const String& path, const char* body, size_t le
   // 注意：这一行开头不能有 "\r\n" —— 那会提前结束头部，后面的 Content-Length
   // 会被当成正文的一部分，服务器收到的是一个"声明里没有正文"的请求（实测
   // 云端因此一直回 400 正文是空的）。
-  head += F("Accept: */*\r\nAccept-Encoding: identity\r\nUser-Agent: ESP32-TRACE/1.0\r\nConnection: close\r\n");
+  head += F("Accept: */*\r\nAccept-Encoding: identity\r\nUser-Agent: ESP32-TRACE/1.0\r\n");
   if (len > 0 || strcmp(method, "PUT") == 0) {
     head += F("Content-Type: ");
     head += (ctype != nullptr && ctype[0] != '\0') ? ctype : "text/html; charset=utf-8";
@@ -66,101 +86,148 @@ bool request(const char* method, const String& path, const char* body, size_t le
     head += F("\r\n");
   }
   head += F("\r\n");
-  if (!client.print(head)) {
-    err = F("发请求失败");
-    client.stop();
-    return false;
-  }
-  // A single TLS write only takes as much as the record buffer allows and
-  // returns the short count, so a 48 KB page has to be fed in pieces or the
-  // server sits waiting for the rest of the body and never answers.
-  size_t sent = 0;
-  while (sent < len) {
-    const size_t n = client.write(reinterpret_cast<const uint8_t*>(body) + sent, len - sent);
-    if (n == 0) {
-      err = F("传页面失败");
-      client.stop();
-      return false;
-    }
-    sent += n;
-  }
 
-  // Status line, then headers (we only need Content-Length / chunked), then body.
-  String line;
-  const uint32_t deadline = millis() + CLOUD_TIMEOUT_MS;
-  auto readLine = [&](String& out) -> bool {
-    out = "";
-    while (static_cast<int32_t>(millis() - deadline) < 0) {
-      while (client.available()) {
-        const char c = static_cast<char>(client.read());
-        if (c == '\n') {
-          if (!out.isEmpty() && out[out.length() - 1] == '\r') out.remove(out.length() - 1);
-          return true;
-        }
-        if (out.length() < 512) out += c;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const bool wantReuse = gSessionOpen && gSessionAuth == identity && gSession.connected() &&
+                           static_cast<uint32_t>(millis() - gSessionAt) <
+                               static_cast<uint32_t>(CLOUD_KEEPALIVE_S) * 1000u;
+    if (!wantReuse) {
+      sessionDrop();
+      gSession.setInsecure();
+      gSession.setTimeout(CLOUD_TIMEOUT_MS / 1000);
+      gSession.setHandshakeTimeout(15);
+      if (!gSession.connect(CLOUD_HOST, CLOUD_PORT, CLOUD_TIMEOUT_MS)) {
+        err = String(F("连不上 ")) + CLOUD_HOST;
+        return false;
       }
-      if (!client.connected() && !client.available()) return false;
-      vTaskDelay(pdMS_TO_TICKS(2));
+      gSessionOpen = true;
+      gSessionAuth = identity;
     }
-    return false;
-  };
-  if (!readLine(line) || line.length() < 12) {
-    err = F("服务器没有响应");
-    client.stop();
-    return false;
-  }
-  const int sp = line.indexOf(' ');
-  status = sp > 0 ? line.substring(sp + 1, sp + 4).toInt() : 0;
-  bool chunked = false;
-  size_t declared = 0;
-  while (readLine(line) && !line.isEmpty()) {
-    if (line.startsWith(F("Transfer-Encoding:")) && line.indexOf(F("chunked")) > 0) chunked = true;
-    if (line.startsWith(F("Content-Length:"))) declared = static_cast<size_t>(line.substring(15).toInt());
-  }
 
-  // Body: either exact Content-Length or chunked. Both write into PSRAM, and both
-  // bail out at CLOUD_MAX_BYTES so a surprise 200 MB answer cannot eat the heap.
-  if (chunked) {
-    while (true) {
-      if (!readLine(line)) break;
-      const int semi = line.indexOf(';');
-      const long chunk = strtol((semi >= 0 ? line.substring(0, semi) : line).c_str(), nullptr, 16);
-      if (chunk <= 0) break;
-      size_t left = static_cast<size_t>(chunk);
-      while (left > 0 && static_cast<int32_t>(millis() - deadline) < 0) {
-        if (!client.available()) {
-          if (!client.connected()) break;
-          vTaskDelay(pdMS_TO_TICKS(2));
-          continue;
+    resp.clear();
+    const uint32_t deadline = millis() + CLOUD_TIMEOUT_MS;
+    String line;
+    auto readLine = [&](String& out) -> bool {
+      out = "";
+      while (static_cast<int32_t>(millis() - deadline) < 0) {
+        while (gSession.available()) {
+          const char c = static_cast<char>(gSession.read());
+          if (c == '\n') {
+            if (!out.isEmpty() && out[out.length() - 1] == '\r') out.remove(out.length() - 1);
+            return true;
+          }
+          if (out.length() < 512) out += c;
         }
-        char buf[256];
-        const int n = client.read(reinterpret_cast<uint8_t*>(buf), left < sizeof(buf) ? left : sizeof(buf));
-        if (n <= 0) break;
-        if (resp.length() + static_cast<size_t>(n) > CLOUD_MAX_BYTES) break;
-        resp.append(buf, static_cast<size_t>(n));
-        left -= static_cast<size_t>(n);
-      }
-      readLine(line);  // trailing CRLF of the chunk
-    }
-  } else {
-    size_t got = 0;
-    while (declared == 0 || got < declared) {
-      if (static_cast<int32_t>(millis() - deadline) >= 0) break;
-      if (!client.available()) {
-        if (!client.connected()) break;
+        if (!gSession.connected() && !gSession.available()) return false;
         vTaskDelay(pdMS_TO_TICKS(2));
-        continue;
       }
-      char buf[256];
-      const int n = client.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
-      if (n <= 0) break;
-      if (resp.length() + static_cast<size_t>(n) > CLOUD_MAX_BYTES) break;
-      resp.append(buf, static_cast<size_t>(n));
-      got += static_cast<size_t>(n);
+      return false;
+    };
+
+    bool ok = true;
+    // 一个 TLS write 只吃下记录缓冲那么多，48 KB 的页面要分块喂，否则服务器
+    // 一直在等剩下的正文、永远不回答。
+    if (!gSession.print(head)) {
+      err = F("发请求失败");
+      ok = false;
     }
+    size_t sent = 0;
+    while (ok && sent < len) {
+      const size_t n = gSession.write(reinterpret_cast<const uint8_t*>(body) + sent, len - sent);
+      if (n == 0) {
+        err = F("传页面失败");
+        ok = false;
+      } else {
+        sent += n;
+      }
+    }
+
+    // 状态行和头部，同时抄一份给 http_may_keep_alive() 判能不能接着用。
+    String headText;
+    headText.reserve(220);
+    if (ok) {
+      if (!readLine(line) || line.length() < 12) {
+        err = F("服务器没有响应");
+        ok = false;
+      } else {
+        const int sp = line.indexOf(' ');
+        status = sp > 0 ? line.substring(sp + 1, sp + 4).toInt() : 0;
+        headText += line;
+        headText += F("\r\n");
+        while (readLine(line) && !line.isEmpty()) {
+          if (headText.length() + line.length() < kHeaderCap) {
+            headText += line;
+            headText += F("\r\n");
+          }
+        }
+        headText += F("\r\n");
+      }
+    }
+
+    // 正文：Content-Length 就照长度读，chunked 照块读，都没有就读到断开。
+    if (ok) {
+      bool chunked = false;
+      size_t declared = 0;
+      const bool keep = http_may_keep_alive(headText.c_str(), headText.length(), &chunked, &declared);
+      bool whole = false;
+      if (chunked) {
+        while (true) {
+          if (!readLine(line)) break;
+          const int semi = line.indexOf(';');
+          const long chunk = strtol((semi >= 0 ? line.substring(0, semi) : line).c_str(), nullptr, 16);
+          if (chunk <= 0) break;
+          size_t left = static_cast<size_t>(chunk);
+          while (left > 0 && static_cast<int32_t>(millis() - deadline) < 0) {
+            if (!gSession.available()) {
+              if (!gSession.connected()) break;
+              vTaskDelay(pdMS_TO_TICKS(2));
+              continue;
+            }
+            char buf[256];
+            const int n =
+                gSession.read(reinterpret_cast<uint8_t*>(buf), left < sizeof(buf) ? left : sizeof(buf));
+            if (n <= 0) break;
+            if (resp.length() + static_cast<size_t>(n) > CLOUD_MAX_BYTES) break;
+            resp.append(buf, static_cast<size_t>(n));
+            left -= static_cast<size_t>(n);
+          }
+          readLine(line);  // 块尾的 CRLF
+        }
+        whole = false;  // 块尾的 trailer 我们没读，连接不能复用
+      } else {
+        size_t got = 0;
+        while (declared == 0 || got < declared) {
+          if (static_cast<int32_t>(millis() - deadline) >= 0) break;
+          if (!gSession.available()) {
+            if (!gSession.connected()) break;
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+          }
+          char buf[256];
+          const int n = gSession.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
+          if (n <= 0) break;
+          if (resp.length() + static_cast<size_t>(n) > CLOUD_MAX_BYTES) break;
+          resp.append(buf, static_cast<size_t>(n));
+          got += static_cast<size_t>(n);
+        }
+        whole = declared > 0 && got == declared;
+      }
+
+      if (keep && whole) {
+        gSessionAt = millis();  // 留着，下一个请求接在这条连接上
+      } else {
+        sessionDrop();
+      }
+    } else {
+      sessionDrop();
+    }
+
+    if (ok) return true;
+    if (!wantReuse) return false;
+    // 复用失败：对端可能已经关掉这条连接，换一条新的再试一次（最多三轮）。
   }
-  client.stop();
-  return true;
+  if (err.isEmpty()) err = F("服务器没有响应");
+  return false;
 }
 
 String pagePath(const String& name) {

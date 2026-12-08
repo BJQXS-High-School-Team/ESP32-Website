@@ -393,6 +393,10 @@
 #define CLOUD_PAGES_PATH "/api/pages"
 #define CLOUD_TIMEOUT_MS 15000
 #define CLOUD_MAX_BYTES (96 * 1024)
+// 云端的一条连接留着多久。服务器（cloud/service.py）一次握手 5 s 量级，所以
+// "一次同步一个连接"和"一个对象一个连接"完全不是一个量级；10 s 的窗口足够把
+// 一次同步、一次备份的连续请求串在同一条连接上，又不会留一条早就没人管的连接。
+#define CLOUD_KEEPALIVE_S 10
 #define CLOUD_LIST_MAX 24
 #define CLOUD_NAME_MAX 24
 // ----------------------------- agent page store -----------------------------
