@@ -11,7 +11,6 @@ struct Entry {
   char* data = nullptr;
   size_t len = 0;
   String type;
-  String etag;
   uint32_t stamp = 0;
   bool gzip = false;
   bool pinned = false;
@@ -30,7 +29,6 @@ void release(Entry& e) {
   gBytes -= e.len;
   e.len = 0;
   e.type = "";
-  e.etag = "";
   e.key = "";
   e.gzip = false;
   e.pinned = false;
@@ -56,7 +54,7 @@ int find(const String& key) {
 }  // namespace
 
 bool ProxyCache::store(const String& key, char* data, size_t len, const String& type,
-                       const String& etag, bool gzip) {
+                       bool gzip) {
   if (data == nullptr || len == 0 || len > WEB_PROXY_CACHE_ITEM) {
     if (data != nullptr) free(data);
     return false;
@@ -97,7 +95,6 @@ bool ProxyCache::store(const String& key, char* data, size_t len, const String& 
   e.data = data;
   e.len = len;
   e.type = type;
-  e.etag = etag;
   e.gzip = gzip;
   e.pinned = false;
   e.stamp = ++gClock;
@@ -113,7 +110,6 @@ bool ProxyCache::lookup(const String& key, Hit& hit) {
   hit.data = e.data;
   hit.len = e.len;
   hit.type = e.type.c_str();
-  hit.etag = e.etag.c_str();
   hit.gzip = e.gzip;
   return true;
 }

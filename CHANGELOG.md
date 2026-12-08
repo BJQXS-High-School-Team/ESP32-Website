@@ -1,3 +1,23 @@
+## 未发布 — V2.0 停止写浏览器缓存（一条都不写）
+
+板子不再给浏览器任何可缓存的副本。`PortalRoutes::Response` 里删掉 `maxAge` 与 `etag` 两个字段，`HttpPortal::route()` 与 `TlsPortal::answer()` 不再接 `If-None-Match`，两条通道的 `304` 分支与 `ETag` 响应头一起删掉，`PortalPages::etagOf()`（32 位 FNV-1a）整个移除，`include/Config.h` 的 `CACHE_PAGE_S` / `CACHE_EPHEMERAL_S` 也删了。每个响应现在都由 `sendResponseData()` 补 `Cache-Control: no-store`（它在 `extraHeader` 自带 `Cache-Control` 时才让步，而目前没有任何路由自带）。
+
+**代理那条路也一起改了**：`src/WebProxy.cpp` 原来给中继出去的外部资源发 `Cache-Control: max-age=600` 加上游 `ETag`，现在一个字都不发；PSRAM 里那份 `ProxyCache` 留着——它省的是回源，不是浏览器的事。`ProxyCache` 里随之没有任何人再读的 `etag` 字段与 `store()` 参数一并清掉。
+
+**为什么值得**：这份固件一天能改十几次，而页面里嵌着实时计数；缓存下来的那一份既可能过期，又会在刷完固件后让人以为"没生效"。代价是每次刷新多付一次 TCP 握手（`:443` 再一次 TLS），同一个热点上是几十毫秒。
+
+**这版只编译过（`esp32-s3-n16r8` 与 `esp32-s3-napt` 均 SUCCESS），没烧板**：12 小时长稳在跑，烧写会把 `uptime` 归零。文档同步：`README.md` 的「浏览器缓存：哪些页面可以存 30 天」整节换成「一条都不写」，`/play/<name>`、`/cloud` 的刷新说明、配置表里的两个常量行都改过。
+
+## 未发布 — V2.0 Phase 6.8g（冲突一次解完，键由板子自己数）
+
+`POST /api/cloud/resolve` 现在有两种用法：老的 `{"key":…,"pick":"local"|"remote"}` 解一条；新的 `{"all":1,"pick":…}` 解掉「此刻列在 `/api/cloud/conflicts` 上的每一条」。回 `{"ok":true,"kept":"local"|"remote","resolved":N,"failed":M,"message":…}`，一条都没解开时 502 带原因。
+
+**为什么批量这次是安全的**：要动的键不是客户端点名的，是服务端现取云端清单、再用与列表页同一个 `cl_plan()` 算出来的那一批（`collectConflicts()` 与 `conflictsInto()` 同源）。换句话说，页面上摆着让人一条条看的那几行，就是批量会动的那几行，没有藏起来的行被顺手改掉。逐条失败不中断，`failed` 记着还剩几条，`message` 说最后一条为什么没动。
+
+`/cloud` 页的两个按钮（「全部用本地」「全部用云端」）在确认框里连着条数一起问。
+
+**这版只编译过（`esp32-s3-n16r8` SUCCESS 14.4 s），没烧板**：12 小时长稳正在跑，烧写会把 `uptime` 归零。上板验证清单：`{"all":1}` 在 0 条时回 502「现在没有等决定的冲突」、在有冲突时回 `resolved` 且 `/api/cloud/conflicts` 的 `waiting` 归零。
+
 ## 未发布 — V2.0 Phase 1.8（两条路各自多快，终于有数字）
 
 `GET /api/net/bench?url=…&egress=c5|default&bytes=N`：和 `/api/c5/fetch` 走同一条连接与请求路径（包括 C5 中继的 `CONNECT` 握手），只是不提前停在响应头，一直读到 `bytes` 字节或连接结束；回 `bytes`/`ms`/`kBps`。`fetch()` 与 `bench()` 现在共享一个 `transfer()`，参数 `stop_at_headers` 是它们唯一的区别。

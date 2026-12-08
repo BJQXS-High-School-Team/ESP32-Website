@@ -92,6 +92,8 @@
 | `/api/cloud/backup` | POST/PUT | 把当前备份推到云端，回 `backupId` |
 | `/api/cloud/backups` | GET | 云端有哪几份包（服务器原样的 JSON：`id`/`label`/`bytes`/`created`） |
 | `/api/cloud/restore` | POST/PUT | `?id=N[&dry=1]`：把云端某一份取回来落地；先整包校验，任何一条不对整体拒绝（`dry=1` 只报数） |
+| `/api/cloud/conflicts` | GET | 两边都改过、等人决定的那几条：`{ok,waiting,items:[{key,bytes,local,remote,version}]}` |
+| `/api/cloud/resolve` | POST/PUT | `{"key":…,"pick":"local"|"remote"}` 解一条；`{"all":1,"pick":…}` 解掉此刻列出的每一条（键由板子现取清单算，回 `{ok,kept,resolved,failed,message}`） |
 
 ### 工作流与应用管理
 

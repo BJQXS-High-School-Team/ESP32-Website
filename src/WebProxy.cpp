@@ -1494,7 +1494,7 @@ void prefetchFetch(const String& absolute, int mode) {
   if (data == nullptr) data = fetched.body.data;
   fetched.body.data = nullptr;
   const bool stored =
-      ProxyCache::store(key, data, fetched.body.length, fetched.contentType, fetched.etag,
+      ProxyCache::store(key, data, fetched.body.length, fetched.contentType,
                         !fetched.encoding.isEmpty());
   if (!stored) free(data);
 }
@@ -1718,10 +1718,6 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
       if (hit.gzip) addHeader(out.extraHeader, "Content-Encoding", "gzip");
       addHeader(out.extraHeader, "X-Proxy-Host", hostHeader(url));
       addHeader(out.extraHeader, "X-Cache", "hit");
-      addHeader(out.extraHeader, "Cache-Control", "max-age=600");
-      if (hit.etag != nullptr && hit.etag[0] != '\0') {
-        addHeader(out.extraHeader, "ETag", String(hit.etag));
-      }
       ProxyCache::pin(key);
       gPinned[slot] = key;
       return;
@@ -1826,9 +1822,8 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   out.contentType = fetched.contentType.isEmpty() ? String("application/octet-stream")
                                                   : fetched.contentType;
   if (!fetched.encoding.isEmpty()) addHeader(out.extraHeader, "Content-Encoding", fetched.encoding);
-  addHeader(out.extraHeader, "Cache-Control", "max-age=600");
-  if (!fetched.etag.isEmpty()) addHeader(out.extraHeader, "ETag", fetched.etag);
-
+  // 2026-12-08: 浏览器不再拿到可缓存的副本（no-store 由响应头那一层统一补上）。
+  // 板子里的 PSRAM 缓存留着：它省的是回源，不是浏览器的事。
   const bool cacheable = !fresh && !fetched.truncated && fetched.body.length >= 1024 &&
                          fetched.body.length <= WEB_PROXY_CACHE_ITEM;
   if (cacheable) {
@@ -1836,7 +1831,7 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
     if (takeover == nullptr) takeover = fetched.body.data;
     fetched.body.data = nullptr;
     // store() takes ownership of the bytes; on failure it has already freed them.
-    if (ProxyCache::store(key, takeover, fetched.body.length, out.contentType, fetched.etag,
+    if (ProxyCache::store(key, takeover, fetched.body.length, out.contentType,
                           !fetched.encoding.isEmpty())) {
       ProxyCache::Hit hit;
       if (ProxyCache::lookup(key, hit)) {

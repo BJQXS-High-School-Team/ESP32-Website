@@ -98,11 +98,18 @@ String page(bool secure, const String& err) {
 
   // 冲突：只列出来，不替人挑。判定来自 /api/cloud/conflicts（与同步共用同一套
   // 决定表），每行两个按钮，一次只动这一个键，别的记录不碰。
+  //
+  // 两个批量按钮（6.8g）动的也是"此刻列在这里的这几条"：键由服务端现取清单
+  // 用同一个 cl_plan() 算出来，所以按钮不会波及页面上没显示过的记录。确认框里
+  // 连着条数一起问，免得手指一滑就替人做了决定。
   body += F("<h2>同步冲突 <span id=cfCount class=dim></span></h2>"
             "<div class=note>两边都改过的那几条。<b>用本地</b> 把板子这一份推上去，"
-            "<b>用云端</b> 把服务器那一份拿下来覆盖本地。一次只动一行。</div>"
+            "<b>用云端</b> 把服务器那一份拿下来覆盖本地。一次只动一行；"
+            "下面两个批量按钮按同一个方向解掉<b>此刻列出的全部</b>。</div>"
             "<div id=cfList class=note>读中…</div>"
             "<div class=row><button class=ghost id=cfReload>重新读一遍</button>"
+            "<button class=ghost id=cfAllLocal>全部用本地</button>"
+            "<button class=ghost id=cfAllRemote>全部用云端</button>"
             "<span id=cfMsg class=dim></span></div>");
 
   body += F("<script>\n"
@@ -143,6 +150,21 @@ String page(bool secure, const String& err) {
             "  }).catch(function(){ cfList.textContent='读不到冲突清单'; });\n"
             "}\n"
             "document.getElementById('cfReload').addEventListener('click',cfLoad);\n"
+            "function cfAll(which){\n"
+            "  var label=(which==='local'?'本地':'云端');\n"
+            "  if(!confirm('把此刻列出的每一条都按「'+label+'」解掉？\\n\\n键由板子自己数，不用手抄。')) return;\n"
+            "  cfSay('正在批量处理…');\n"
+            "  fetch('/api/cloud/resolve',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({all:1,pick:which})})\n"
+            "   .then(function(r){return r.json();})\n"
+            "   .then(function(j){\n"
+            "     if(j.resolved){ cfSay('解掉 '+j.resolved+' 条'+(j.failed?('，还有 '+j.failed+' 条没动'+(j.message?('：'+j.message):'')):'')); cfLoad(); }\n"
+            "     else { cfSay(j.message||'一条都没解开'); }\n"
+            "   })\n"
+            "   .catch(function(){ cfSay('网络断了，再试一次'); });\n"
+            "}\n"
+            "document.getElementById('cfAllLocal').addEventListener('click',function(){cfAll('local');});\n"
+            "document.getElementById('cfAllRemote').addEventListener('click',function(){cfAll('remote');});\n"
             "cfLoad();\n"
             "</script>");
 
@@ -188,7 +210,7 @@ String page(bool secure, const String& err) {
     body += String(static_cast<unsigned>(count));
     body += F(" 个）");
   }
-  // The list is cached for a minute (see CACHE_EPHEMERAL_S), so a plain reload
+  // Nothing on this board hands the browser a cacheable copy any more (every
   // could hand back the same bytes; the timestamp makes the browser treat this
   // as a different URL and the board re-renders from the server's answer.
   body += F("<button class=ghost style='margin-left:10px'"

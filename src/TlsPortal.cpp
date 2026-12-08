@@ -274,7 +274,7 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
   logRequest(hostForLog, String(method[0] ? method : "-"), pathStr, agent,
              client.remoteIP().toString());
   answer(&ssl, client, String(method[0] ? method : "GET"), hostForLog, pathStr, query, agent,
-         body, tlsHeaderValue(request, "If-None-Match"));
+         body);
   mbedtls_ssl_close_notify(&ssl);
   mbedtls_ssl_free(&ssl);
   client.stop();
@@ -291,46 +291,28 @@ void TlsPortal::logRequest(const String& host, const String& method, const Strin
 
 void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const String& method,
                        const String& host, const String& path, const String& query,
-                       const String& agent, const String& body, const String& ifNoneMatch) {
+                       const String& agent, const String& body) {
   (void)client;
   // /chat and /ai are plain-HTTP only; resolve() answers them with a redirect.
   PortalRoutes::Response out;
   PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_,
                         WiFi.softAPIP().toString(), ssid_, true, out);
 
-  // Same caching contract as the plain portal: resolve() decides, this side just
-  // renders it. A 304 here saves the whole page body over TLS.
-  const bool notModified = out.code == 200 && out.etag.length() > 0 &&
-                           ifNoneMatch.length() > 0 && ifNoneMatch.indexOf(out.etag) >= 0;
-  String cache;
-  if (out.maxAge > 0) {
-    cache += F("Cache-Control: public, max-age=");
-    cache += String(static_cast<unsigned long>(out.maxAge));
-    cache += F("\r\n");
-    if (out.etag.length() > 0) {
-      cache += F("ETag: ");
-      cache += out.etag;
-      cache += F("\r\n");
-    }
-  }
-
+  // 不写浏览器缓存：TLS 这一侧和明文那一侧同一条规矩，一律 no-store、不发
+  // ETag、不答 304（以前按路由给 max-age 的那套已删）。
   String head;
   head.reserve(300);
   const bool raw = out.rawLen > 0;
   head += F("HTTP/1.1 ");
-  head += String(notModified ? 304 : out.code);
+  head += String(out.code);
   head += ' ';
-  head += notModified ? "Not Modified" : out.reason;
+  head += out.reason;
   head += F("\r\nServer: esp32-trace\r\nContent-Type: ");
   head += out.contentType;
   head += F("\r\nContent-Length: ");
-  head += String(static_cast<unsigned>(notModified ? 0 : (raw ? out.rawLen : out.body.length())));
-  // Same rule as the plain portal: a handler that manages its own caching (the
-  // proxy does) puts Cache-Control in extraHeader, and we do not add a second.
+  head += String(static_cast<unsigned>(raw ? out.rawLen : out.body.length()));
   head += F("\r\n");
-  if (cache.length() > 0) {
-    head += cache;
-  } else if (out.extraHeader.indexOf("Cache-Control") < 0) {
+  if (out.extraHeader.indexOf("Cache-Control") < 0) {
     head += F("Cache-Control: no-store\r\n");
   }
   head += F("Connection: close\r\n");
@@ -338,7 +320,6 @@ void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const Strin
   head += F("\r\n");
 
   mbedtls_ssl_write(ssl, reinterpret_cast<const unsigned char*>(head.c_str()), head.length());
-  if (notModified) return;
   // Proxied images arrive as PSRAM bytes; pages as a String.
   const char* payload = raw ? out.raw : out.body.c_str();
   const size_t total = raw ? out.rawLen : out.body.length();

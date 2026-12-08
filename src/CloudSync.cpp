@@ -612,6 +612,21 @@ int conflictsInto(const cl_list_t& cloud, const sync_state_t& table, String& ite
   return waiting;
 }
 
+// 与 conflictsInto() 同一把尺子：cl_plan() 说 CONFLICT 的才收。列表页与批量
+// 解决共用这个判定，所以"页面上看到的几行"永远等于"批量会动的那几条"。
+int collectConflicts(const cl_list_t& cloud, const sync_state_t& table, String* keys, int max) {
+  int total = 0;
+  for (uint16_t i = 0; i < table.count; i++) {
+    const sync_record_t& rec = table.items[i];
+    if (!rec.used) continue;
+    const cl_remote_t* rem = cl_find(&cloud, rec.key, strlen(rec.key));
+    if (cl_plan(&rec, rem) != static_cast<uint8_t>(SYNC_CONFLICT)) continue;
+    if (total < max) keys[total] = rec.key;
+    ++total;
+  }
+  return total;
+}
+
 String conflictsJson() {
   String json;
   json.reserve(512);
@@ -738,6 +753,56 @@ bool resolve(const char* key, bool keepLocal, char* why, size_t whyCap) {
   }
   logLine("resolve %s: took the cloud copy, %u bytes", rec.key, (unsigned)body.length());
   return true;
+}
+
+// 页面上列着几行就解掉几行，前提是"行"由服务端自己数出来。一次取清单、逐条
+// 走同一条 resolve()，所以单条解不动的理由（409、读不出、云端 404）在这里也
+// 会照样出现，只是不中断其余的条数。
+int resolveAll(bool keepLocal, int* failed, char* why, size_t whyCap) {
+  if (failed != nullptr) *failed = 0;
+  constexpr int kBatchMax = 16;
+  cl_list_t* cloud = nullptr;
+  char listWhy[96] = {0};
+  const sync_state_t* table = SyncStore::snapshot();
+  if (!fetchRemoteList(&cloud, listWhy, sizeof(listWhy)) || table == nullptr) {
+    setWhy(why, whyCap, listWhy[0] != '\0' ? listWhy : "同步表读不出来");
+    return 0;
+  }
+  String keys[kBatchMax];
+  const int found = collectConflicts(*cloud, *table, keys, kBatchMax);
+  if (found == 0) {
+    setWhy(why, whyCap, "现在没有等决定的冲突");
+    return 0;
+  }
+  const int todo = found < kBatchMax ? found : kBatchMax;
+  int done = 0;
+  int bad = 0;
+  char lastWhy[96] = {0};
+  for (int i = 0; i < todo; i++) {
+    char one[96] = {0};
+    if (resolve(keys[i].c_str(), keepLocal, one, sizeof(one))) {
+      ++done;
+    } else {
+      ++bad;
+      if (one[0] != '\0') {
+        strncpy(lastWhy, one, sizeof(lastWhy) - 1);
+        lastWhy[sizeof(lastWhy) - 1] = '\0';
+      }
+    }
+  }
+  if (failed != nullptr) *failed = bad;
+  logLine("resolve all (%s): %d of %d done, %d failed", keepLocal ? "local" : "cloud", done, found,
+          bad);
+  if (done == 0) {
+    setWhy(why, whyCap, lastWhy[0] != '\0' ? lastWhy : "一条都没解开");
+    return 0;
+  }
+  if (bad > 0) {
+    char msg[160];
+    snprintf(msg, sizeof(msg), "%d 条解开了，%d 条还在：%s", done, bad, lastWhy);
+    setWhy(why, whyCap, msg);
+  }
+  return done;
 }
 
 String statusJson() {

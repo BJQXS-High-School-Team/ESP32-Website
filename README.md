@@ -177,7 +177,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `/api/duel/join` | `POST`：`{"ok":true,"player":1|2|0,"players":N,"seq":N,"state":{...}}`。两台手机各调一次，先来的当 P1、第二台 P2、再多的当观众（0）；一分钟没动静的玩家自动让位 |
 | `/api/duel/state` | `POST` `{"p":1,"taps":37,"win":0}`（可带 `"reset":true` 清空整局）：**只合并发送方那一侧**，所以两台手机同时写也不会互相覆盖；`GET ?since=N` 拿全量，`N` 已经是最新就回 `{"same":true}` |
 | `/play` | **街机厅**：十四个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/pulse-grid`、`/play/gravity-well`、`/play/crypt-run`、`/play/neon-break`、`/play/pipe-works`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`，外加四个联机的） |
-| `/play/<name>` | 固件里的游戏页：从 flash 内存映射直接发，`ETag` + 30 天缓存；名字不认识就回一页「固件里有哪些」 |
+| `/play/<name>` | 固件里的游戏页：从 flash 内存映射直接发（`no-store`，不写浏览器缓存）；名字不认识就回一页「固件里有哪些」 |
 | `/p/<name>` | agent 发布的页面（PSRAM，`page_write` 同一次调用里已经存到服务器，所以断电也回得来）；`/p` 返回已发布列表 JSON |
 | `/cloud` | **网页仓库**：列 `esp32.zuoqirun.top` 上的页面，一栏「载入」（拉到 PSRAM，同名的 `/p/<name>` 立刻就有）、一栏「编辑」、底下一个新建框 |
 | `/cloud/load?name=` | 从服务器拉到 PSRAM 并存成同名页面，302 到 `/p/<name>` |
@@ -202,23 +202,13 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 > 页面里所有超链接都写成 `http://www.iflytek.com/<path>` 的绝对地址（统一走 `include/Config.h` 的 `SITE_HOST` / `SITE_ORIGIN`），不再出现 `http://192.168.4.1/...`；热点 IP 只在纯文本状态信息里出现。agent 通过 `page_write` 发布的 `/p/<name>` 页面在落盘前也会把 `http://192.168.4.1` 折叠成 `http://www.iflytek.com`。
 
-### 浏览器缓存：哪些页面可以存 30 天
+### 浏览器缓存：一条都不写（2026-12-08 起）
 
-板子的每个请求都要付一次 TCP 握手（`:443` 还要多一次 TLS），而大部分页面的 HTML 本身是固定的——数字是页面里的 JS 去 `/api/status` 拿的。所以响应头按路径分开给：
+板子不再给浏览器任何可缓存的副本：每一个响应（明文 `:80`、TLS `:443`、内置游戏页、agent 页面、`/cloud`、被改写的代理页）都带 `Cache-Control: no-store`，不发 `ETag`，也不答 `304`。
 
-| 路径 | 响应头 | 为什么 |
-|---|---|---|
-| `/`（`www.iflytek.com`）、`/setup`、`/config` | `Cache-Control: public, max-age=2592000` + `ETag` | 配置页是静态外壳，状态数字来自 `/api/status` |
-| `/chat`、`/ai`、`/agent` | 同上（30 天） | 都是 JS 外壳，消息和回答走 SSE |
-| `/ca.crt`、`/favicon.svg` | 同上（30 天） | 证书和图标几乎不变 |
-| `/p`、`/p/<name>` | `Cache-Control: public, max-age=60` + `ETag` | agent 随时可能重写，60 s 够快又不会把改动藏起来 |
-| `/cloud` | `max-age=60` + `ETag` | 列表每加一页就变 |
-| `/ota` | `max-age=60` + `ETag` | 槽位和版本号只在刷完固件后才变 |
-| `/`（热点 IP 的看板）、`/api/*`、`/web/r`、代理内容 | `Cache-Control: no-store` | 看板每次都按抓包环重新渲染；API 必须是实时的 |
+理由很直接：这份固件改得太频繁，而页面嵌着实时计数，缓存下来的那一份既可能过期、又会在刷完固件后让人以为"没生效"。代价是每次刷新都要回源付一次 TCP 握手（`:443` 还要多一次 TLS），在同一个热点上是几十毫秒，认了。
 
-`ETag` 是对**即将发出的那串字节**做的 32 位 FNV-1a，写进 `PortalPages::etagOf()`；浏览器下次带 `If-None-Match` 回来时，标签一致就直接 `304 Not Modified`、一个字节正文都不发（HTTP 和 TLS 两条通道都实现了，`src/HttpPortal.cpp` 的 `route()` 与 `src/TlsPortal.cpp` 的 `answer()` 各自判断）。刷固件或 agent 改了页面 → 字节变了 → 标签变了 → 浏览器立刻拿新的。想强制刷新某一页，`Ctrl+F5` 或者 `?v=2` 都行。
-
-代价说明：30 天是**真的** 30 天——在手机上换了个 SSID、板子重启后 IP 变了，但页面外壳还是从磁盘缓存拿的；这不影响功能，因为链接全是绝对域名、数据全走 API。真要每次都回源，改 `include/Config.h` 的 `CACHE_PAGE_S`（0 就退回全 `no-store`）。
+代码上：`PortalRoutes::Response` 里已经没有 `maxAge`/`etag` 两个字段，`HttpPortal::route()` 与 `TlsPortal::answer()` 也不再接 `If-None-Match`；`src/HttpPortal.cpp` 的 `sendResponseData()` 在 `extraHeader` 没有自带 `Cache-Control` 时统一补 `no-store`（目前没有任何路由自带）。`src/WebProxy.cpp` 转发外部资源时同样不写 `max-age`——PSRAM 里那份缓存还在，它省的是回源，不是浏览器的事。
 
 ### 设备配置页：`www.iflytek.com`
 
@@ -436,7 +426,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 ### 网页仓库：`/cloud`（页面存在服务器上，断电不丢）
 
-列表右上角有个**刷新**按钮：`/cloud` 自己带 60 秒缓存（`CACHE_EPHEMERAL_S`），按钮只是把地址改成 `/cloud?r=<时间戳>`，让浏览器当成新 URL 去跟板子要最新列表——在板子上 `page_write` 完不用手动 Ctrl+F5。
+列表右上角有个**刷新**按钮。板子不写浏览器缓存（全站 `no-store`），所以普通刷新就能拿到最新列表；按钮把地址改成 `/cloud?r=<时间戳>` 只是为了在浏览器自己的"后退"缓存里也绕开那一份。
 
 
 板子的 PSRAM 一掉电就清空，所以页面还有一个家：中继主机 `esp32.zuoqirun.top`
@@ -524,7 +514,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 这些页不是从服务器拉的，也不在 PSRAM：`tools/gen_builtin_games.py` 在编译前把 `games/*.html` 烘成 PROGMEM 字面量（`include/BuiltinGamesData.h`，自动挑一个不会被正文干扰的原始字符串分隔符，跳过超过 48 KB 的页），路由把它们按 flash 内存映射直接写出去，所以：
 
 - **断网也能玩**：只连着 `IFLYTEK-DEMO-…` 热点、上行什么都没连，`/play/neon-drift` 照样 200；`/play` 里的链接在烘制时被改成了 `/play/...`，不会指回服务器。
-- **不占 RAM**：`Response.raw` 指向 flash，不复制成 `String`；`ETag` 按内容算，浏览器第二次来就是 `304`（`Cache-Control: public, max-age=2592000`）。
+- **不占 RAM**：`Response.raw` 指向 flash，不复制成 `String`；每页几 KB 到几十 KB，直接走分块写出，不经过堆。
 - **和云端是同一份**：同一个 `games/*.html` 也能用 `tools/upload_games.py` 推到 `https://esp32.zuoqirun.top/p/<name>`，在浏览器里直接玩；两边内容一致，只是板载版是「万一没有网」的保险。
 - **联机对战**：`/api/duel/*` 是一个只有两个计数器的极简房间（见上面路由表），页面 250 ms 轮询一次，两台手机都连在同一个热点上就能玩；板子只做中继，游戏逻辑全在浏览器里，所以换游戏不用改固件。
 - **加一个游戏**：把单文件 HTML 放进 `games/`（≤48 KB、无外链、移动优先），跑一次 `python tools/check_games.py --shot` 看字节数和截图，重新编译即可；固件里会有 `[games] N page(s), X KB of flash` 一行，`/api/status` 之外的 flash 占比也跟着涨。
@@ -655,8 +645,6 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `OTA_TIMEOUT_MS` / `OTA_IDLE_MS` | 900000 / 25000 | 一次上传或一次仓库下载的总预算与「多久没新字节算断线」。经 EdgeOne 实测 1.2 MB 要 160 s（约 7.5 KB/s），旧的 120 s 总预算会把下载掐在一半 |
 | `OTA_FW_PATH` | `/api/fw/latest` | 仓库里「最新固件」的查询路径，`?env=` 由编译宏决定 |
 | `OTA_FW_ENV` | `napt` / `n16r8` | 自动按 `IFLYTEK_IDF_APP` 选：两个 env 的固件不能混装 |
-| `CACHE_PAGE_S` | 2592000（30 天） | 外壳页面的 `Cache-Control: max-age`；0 就退回全 `no-store` |
-| `CACHE_EPHEMERAL_S` | 60 | `/p`、`/p/<name>`、`/cloud` 这类会被改写的页面缓存多久 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
 | `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
 | `WEB_PROXY_MAX_TAIL` | 64 KB | 从 `<body>` 起取多少字节进改写；够数就提前收工 |

@@ -18,14 +18,12 @@ struct Hit {
   const char* data = nullptr;
   size_t len = 0;
   const char* type = nullptr;
-  const char* etag = nullptr;
   bool gzip = false;
 };
 
 // Takes ownership of `data` (allocated with PSRAM caps or malloc). The entry is
 // dropped when `len` is 0 or the cache is full and nothing can be evicted.
-bool store(const String& key, char* data, size_t len, const String& type, const String& etag,
-           bool gzip);
+bool store(const String& key, char* data, size_t len, const String& type, bool gzip);
 
 bool lookup(const String& key, Hit& hit);
 void pin(const String& key);

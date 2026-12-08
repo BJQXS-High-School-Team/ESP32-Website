@@ -395,24 +395,6 @@ String PortalPages::notFound() {
                   "<p><a style=\"color:#4fc3f7\" href=\"" SITE_ORIGIN "/\">返回看板</a></p>"));
 }
 
-String PortalPages::etagOf(const String& body) {
-  return etagOf(body.c_str(), body.length());
-}
-
-String PortalPages::etagOf(const char* data, size_t length) {
-  // FNV-1a, 32 bit: tiny, deterministic, and good enough to notice any byte that
-  // changed in a rendered page.
-  uint32_t hash = 2166136261u;
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
-  for (size_t i = 0; i < length; ++i) {
-    hash ^= bytes[i];
-    hash *= 16777619u;
-  }
-  char tag[16];
-  snprintf(tag, sizeof(tag), "\"%08lx\"", static_cast<unsigned long>(hash));
-  return String(tag);
-}
-
 bool PortalPages::isIflytekHost(const String& host) {
   if (host.length() == 0) return false;
   String name = host;

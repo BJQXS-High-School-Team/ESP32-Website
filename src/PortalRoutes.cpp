@@ -74,16 +74,6 @@
 
 namespace {
 
-// Mark a fully rendered page as cacheable. Call it after out.body is final: the
-// ETag is a hash of the bytes we are about to send, so anything that changes the
-// page (a counter, a reflash, an agent edit) automatically changes the tag.
-void cacheFor(PortalRoutes::Response& out, uint32_t maxAge) {
-  if (out.code != 200) return;
-  out.maxAge = maxAge;
-  out.etag = out.rawLen > 0 ? PortalPages::etagOf(out.raw, out.rawLen)
-                            : PortalPages::etagOf(out.body);
-}
-
 void setJson(PortalRoutes::Response& out, const String& json) {
   out.contentType = "application/json";
   out.body = json;
@@ -865,7 +855,6 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
     const String token = WorkspaceStore::appToken(index);
     if (token.length() == APPDATA_TOKEN_LEN) out.body.replace("__APP_TOKEN__", token);
   }
-  cacheFor(out, CACHE_EPHEMERAL_S);
 }
 
 void resolve(const String& method, const String& path, const String& query, const String& host,
@@ -895,13 +884,11 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.contentType = "application/x-x509-ca-cert";
     out.extraHeader = "Content-Disposition: attachment; filename=\"iflytek-trace-ca.crt\"\r\n";
     out.body = PORTAL_CA_PEM;
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/favicon.svg") {
     out.contentType = "image/svg+xml";
     out.body = ConfigPage::icon();
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   // The declarative-UI renderer. Handed out from flash as raw bytes: it is the
@@ -910,20 +897,17 @@ void resolve(const String& method, const String& path, const String& query, cons
     out.contentType = "application/javascript; charset=utf-8";
     out.raw = UiRuntime::script();
     out.rawLen = UiRuntime::scriptLength();
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/agent" || path == "/agent/") {
     out.contentType = "text/html; charset=utf-8";
     out.body = AgentPage::html(apIp, apSsid);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   // Pages the in-board agent published live in PSRAM: /p/<name>.
   if (path == "/p") {
     out.contentType = "text/html; charset=utf-8";
     out.body = PageStore::listHtml();
-    cacheFor(out, CACHE_EPHEMERAL_S);
     return;
   }
   if (path.startsWith("/p/")) {
@@ -933,9 +917,6 @@ void resolve(const String& method, const String& path, const String& query, cons
       out.extraHeader = "X-Agent-Page: 1\r\n";
       out.extraHeader += kSandboxCsp;
       out.body = html;
-      // The agent can rewrite this page at any moment; a minute of caching still
-      // kills the repeat-visit latency without hiding an edit for long.
-      cacheFor(out, CACHE_EPHEMERAL_S);
     } else {
       out.code = 404;
       out.reason = "Not Found";
@@ -962,7 +943,6 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/cloud") {
     out.contentType = "text/html; charset=utf-8";
     out.body = CloudPage::page(secure, String());
-    cacheFor(out, CACHE_EPHEMERAL_S);
     return;
   }
   if (path == "/cloud/load" && !name.isEmpty()) {
@@ -1104,7 +1084,6 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (hub != nullptr) {
       out.raw = hub->html;
       out.rawLen = hub->length;
-      cacheFor(out, CACHE_PAGE_S);
       return;
     }
   }
@@ -1114,7 +1093,6 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (game != nullptr) {
       out.raw = game->html;
       out.rawLen = game->length;
-      cacheFor(out, CACHE_PAGE_S);
       return;
     }
     out.code = 404;
@@ -1145,7 +1123,6 @@ void resolve(const String& method, const String& path, const String& query, cons
   }
   if (path == "/ota") {
     out.body = OtaPage::html();
-    cacheFor(out, CACHE_EPHEMERAL_S);
     return;
   }
   if (path == "/api/agent/state") {
@@ -1489,7 +1466,6 @@ void resolve(const String& method, const String& path, const String& query, cons
 
   if (path == "/accounts" || path == "/accounts/") {
     out.body = AccountsPage::html(apIp, UserService::nameOf(UserService::currentUser()));
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
 
@@ -1500,28 +1476,23 @@ void resolve(const String& method, const String& path, const String& query, cons
   // 工作台是唯一一个"改文件"的界面，所以它自己也要在管理门内（见 adminOnlyPath）。
   if (path == "/backup" || path == "/backup/") {
     out.body = BackupPage::html(apIp);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
 
   if (path == "/apps" || path == "/apps/") {
     out.body = AppsPage::html(apIp);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/workflows" || path == "/workflows/") {
       out.body = WorkflowsPage::html(apIp);
-      cacheFor(out, CACHE_PAGE_S);
       return;
     }
     if (path == "/studio" || path == "/studio/") {
     out.body = StudioPage::html(apIp);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
     if (path == "/skills" || path == "/skills/") {
     out.body = SkillsPage::html(apIp);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/api/skills") {
@@ -1872,7 +1843,6 @@ void resolve(const String& method, const String& path, const String& query, cons
                       "Access-Control-Allow-Methods: GET, PUT, POST, DELETE, OPTIONS\r\n"
                       "Access-Control-Allow-Headers: Content-Type\r\n"
                       "Access-Control-Max-Age: 600\r\n";
-    cacheFor(out, 0);
     if (options) {
       out.code = 204;
       out.reason = "No Content";
@@ -1973,7 +1943,6 @@ void resolve(const String& method, const String& path, const String& query, cons
     if (kbUser < 0) {
       out.contentType = "application/json; charset=utf-8";
       out.body = F("{\"ok\":false,\"need_login\":true}");
-      out.maxAge = 0;
       return;
     }
     if (method.equalsIgnoreCase("GET")) {
@@ -1984,7 +1953,6 @@ void resolve(const String& method, const String& path, const String& query, cons
       } else {
         out.body = KnowledgeStore::listJson(kbUser);
       }
-      out.maxAge = 0;
       return;
     }
     if (method.equalsIgnoreCase("PUT") || method.equalsIgnoreCase("POST")) {
@@ -2011,7 +1979,6 @@ void resolve(const String& method, const String& path, const String& query, cons
       } else {
         out.body = String(F("{\"ok\":true,\"id\":")) + jsonQuote(docId) + F("}");
       }
-      out.maxAge = 0;
       return;
     }
     if (method.equalsIgnoreCase("DELETE")) {
@@ -2024,19 +1991,16 @@ void resolve(const String& method, const String& path, const String& query, cons
       } else {
         out.body = F("{\"ok\":true}");
       }
-      out.maxAge = 0;
       return;
     }
     out.code = 405;
     out.body = F("{\"ok\":false,\"message\":\"只支持 GET/PUT/DELETE\"}");
-    out.maxAge = 0;
     return;
   }
 
   // 备份：导出走 GET，恢复分两步（先分段上传，再 apply）。
   // 分段不是花样：一次 96 KB 的 POST 要一整块连续内部堆，这块板子上没有。
   if (path == "/api/backup" || path.startsWith("/api/backup/")) {
-    out.maxAge = 0;
     out.contentType = "application/json; charset=utf-8";
     if (UserService::currentUser() < 0) {
       out.code = 401;
@@ -2124,7 +2088,6 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
   if (path == "/api/cloud" || path.startsWith("/api/cloud/")) {
-    out.maxAge = 0;
     out.contentType = "application/json; charset=utf-8";
 
     if (path == "/api/cloud" && method.equalsIgnoreCase("GET")) {
@@ -2276,17 +2239,40 @@ void resolve(const String& method, const String& path, const String& query, cons
       const String key = bodyValue(body, "key");
       const String pick = bodyValue(body, "pick");
       const bool keepLocal = pick.equalsIgnoreCase("local");
-      if (key.length() == 0) {
-        out.code = 400;
-        out.body = F("{\"ok\":false,\"message\":\"要带 key（哪一条冲突）\"}");
-        return;
-      }
+      // all=1（或 "all":true）＝把 /api/cloud/conflicts 此刻列出来的每一条都按
+      // 同一个方向解掉。键由服务端现取清单算，客户端点不到没显示过的行。
+      const bool all = jsonNumber(body, "all", 0) != 0 || body.indexOf("\"all\":true") >= 0;
       if (!keepLocal && !pick.equalsIgnoreCase("remote")) {
         out.code = 400;
         out.body = F("{\"ok\":false,\"message\":\"pick 只能是 local 或 remote\"}");
         return;
       }
+      if (!all && key.length() == 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 key（哪一条冲突），或者 all=1 一次解掉全部\"}");
+        return;
+      }
       char why[128] = {0};
+      if (all) {
+        int failed = 0;
+        const int done = CloudSync::resolveAll(keepLocal, &failed, why, sizeof(why));
+        out.code = done > 0 ? 200 : 502;
+        out.body = F("{\"ok\":");
+        out.body += done > 0 ? F("true") : F("false");
+        out.body += F(",\"kept\":\"");
+        out.body += keepLocal ? F("local") : F("remote");
+        out.body += F("\",\"resolved\":");
+        out.body += String(done);
+        out.body += F(",\"failed\":");
+        out.body += String(failed);
+        if (why[0] != '\0') {
+          out.body += F(",\"message\":\"");
+          out.body += jsonString(String(why));
+          out.body += F("\"");
+        }
+        out.body += F("}");
+        return;
+      }
       const bool ok = CloudSync::resolve(key.c_str(), keepLocal, why, sizeof(why));
       out.code = ok ? 200 : 502;
       out.body = F("{\"ok\":");
@@ -2310,7 +2296,6 @@ void resolve(const String& method, const String& path, const String& query, cons
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {
-    out.maxAge = 0;
     out.contentType = "application/json; charset=utf-8";
 
     if (path == "/api/sync" && method.equalsIgnoreCase("GET")) {
@@ -2370,7 +2355,6 @@ void resolve(const String& method, const String& path, const String& query, cons
   }
 
   if (path == "/api/workflows" || path.startsWith("/api/workflows/")) {
-    out.maxAge = 0;
     out.contentType = "application/json; charset=utf-8";
     if (UserService::currentUser() < 0) {
       out.code = 401;
@@ -2475,7 +2459,6 @@ if (path == "/api/c5/probe") {
   if (UserService::currentUser() < 0) {
     out.code = 401;
     out.body = F("{\"ok\":false,\"need_login\":true}");
-    out.maxAge = 0;
     return;
   }
   const String mode = formValue(query, "mode");
@@ -2491,7 +2474,6 @@ if (path == "/api/c5/probe") {
     if (C5Link::instance().ready() && !changes_link) {
       out.code = 409;
       out.body = F("{\"ok\":false,\"message\":\"链路已经起来了，先别探\"}");
-      out.maxAge = 0;
       return;
     }
     C5Link::instance().end();
@@ -2513,7 +2495,6 @@ if (path == "/api/c5/probe") {
              C5Link::instance().probe(mode, hold, wait, from, count, pinList,
                                       d0Pin > 0 ? d0Pin : 10) + "}";
   out.contentType = "application/json; charset=utf-8";
-  out.maxAge = 0;
   return;
 }
 
@@ -2530,11 +2511,9 @@ if (path == "/api/c5/probe") {
     if (UserService::currentUser() < 0) {
       out.code = 401;
       out.body = F("{\"ok\":false,\"need_login\":true}");
-      out.maxAge = 0;
       return;
     }
     out.contentType = "application/json; charset=utf-8";
-    out.maxAge = 0;
     C5Link& link = C5Link::instance();
     // IPv4 在线上是网络字节序，JSON 里要人看得懂的点分十进制。
     auto ipText = [](uint32_t v) {
@@ -2892,7 +2871,6 @@ if (path == "/api/c5/probe") {
     }
     json += '}';
     out.body = json;
-    out.maxAge = 0;
     return;
   }
 
@@ -2963,7 +2941,6 @@ if (path == "/api/c5/probe") {
     }
     json += '}';
     out.body = json;
-    out.maxAge = 0;
     return;
   }
 
@@ -2973,7 +2950,6 @@ if (path == "/api/c5/probe") {
   // `POST /api/apps/error` 认的是应用自己的令牌——沙箱里的页面根本没登录，
   // 它唯一能证明的就是“我是这个应用”，而这正是记录一条运行错误所需要的全部。
   if (path == "/api/apps" || path == "/api/apps/errors" || path == "/api/apps/error") {
-    cacheFor(out, 0);
     out.contentType = "application/json; charset=utf-8";
 
     if (path == "/api/apps/error") {
@@ -3298,17 +3274,14 @@ if (path == "/api/audit") {
 
   if (path == "/chat" || path == "/chat/" || path == "/chat.html") {
     out.body = ChatPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/monitor" || path == "/monitor/") {
     out.body = MonitorPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/ai" || path == "/ai/") {
     out.body = AiPage::html(apIp, apSsid);
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
 
@@ -3321,7 +3294,6 @@ if (path == "/api/audit") {
     // The setup page is a static shell: the numbers on it come from /api/status,
     // which stays no-store. 30 days here means a phone that joins the hotspot
     // twice does not pay for the page again.
-    cacheFor(out, CACHE_PAGE_S);
     return;
   }
   if (path == "/" || path.equalsIgnoreCase("/index.html") || path == "/dashboard") {

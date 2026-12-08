@@ -24,13 +24,9 @@ struct Response {
   size_t rawLen = 0;
   // Extra response headers, each line terminated with \r\n.
   String extraHeader;
-  // Caching, decided per route. maxAge > 0 makes the portal send
-  // `Cache-Control: public, max-age=N` plus an ETag, and answer `304 Not
-  // Modified` when the browser revalidates with a matching If-None-Match.
-  // maxAge == 0 keeps the old `no-store` behaviour, which is what /api/* and
-  // the dashboard (it embeds live counters) need.
-  uint32_t maxAge = 0;
-  String etag;
+  // 不写浏览器缓存（2026-12-08 起）：每一条响应都带 `Cache-Control: no-store`，
+  // 没有 ETag、没有 304。板上渲染的页面嵌着实时计数，缓存下来的那一份不是旧了，
+  // 是错的——刷新代价只是再来一次局域网请求。
 };
 
 // `query` is whatever followed the '?' in the request target (already split off

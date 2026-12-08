@@ -63,6 +63,16 @@ String conflictsJson();
 // 别的记录一概不碰，所以它可以在整轮同步跑不了的情况下把一条死结解开。
 bool resolve(const char* key, bool keepLocal, char* why, size_t whyCap);
 
+// 一次解掉"此刻列在 /api/cloud/conflicts 上的每一条"（Phase 6.8g）。
+//
+// 为什么批量是安全的：它动的键不是调用方给的，是刚刚现取云端清单、再用与
+// conflictsInto() 同一个 cl_plan() 算出来的那一批——也就是页面上正摆着让人
+// 一条条看的那批。没有"藏起来的行"被顺手改掉。
+//
+// 返回值是解掉的条数；一条都没解掉而 failed > 0 时返回 0 并写 why。逐条失败
+// 不中断，失败的条数记在 *failed 里（页面据此说"解了 3 条，2 条还在"）。
+int resolveAll(bool keepLocal, int* failed, char* why, size_t whyCap);
+
 // 定时同步（Phase 6.8c）。默认关闭：一轮同步要开一条 TLS 会话（约 38 KB 内部
 // RAM），它得和模型回合、备份导出、上行流量一起分这点内存。让人先决定它值不值。
 //

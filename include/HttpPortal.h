@@ -36,8 +36,7 @@ class HttpPortal {
   bool serveOne(WiFiClient& client, const uint8_t* preload, size_t preloadLen, uint32_t idleMs);
 
   void route(WiFiClient& client, const String& method, const String& path, const String& query,
-             const String& host, const String& agent, const String& body,
-             const String& ifNoneMatch);
+             const String& host, const String& agent, const String& body);
 
   WiFiServer server_{HTTP_PORT};
   CaptureLog* log_ = nullptr;
