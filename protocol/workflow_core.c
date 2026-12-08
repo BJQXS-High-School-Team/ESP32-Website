@@ -739,6 +739,12 @@ wf_status_t wf_parse(wf_state_t* s, const char* text, size_t len, char* why, siz
     return WF_ERR_INVALID;
   }
   wf_init(s);
+  // 写到一半断电会留下不以 \n 结尾的文件：那时最后一条工单只写了一半，按行读
+  // 会把半行当完整记录收下。
+  if (len == 0 || text[len - 1] != '\n') {
+    copy_str(why, why_cap, "索引最后一行没写完", strlen("索引最后一行没写完"));
+    return WF_ERR_STATE;
+  }
   size_t pos = 0;
   while (pos < len && text[pos] != '\n') {
     ++pos;

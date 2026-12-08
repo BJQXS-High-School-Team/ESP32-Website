@@ -656,6 +656,12 @@ kb_status_t kb_parse(const char* text, size_t len, kb_state_t* out, char* why, s
     why_set(why, why_cap, "空的索引");
     return KB_ERR_STATE;
   }
+  // 行式格式：一份写完的索引必然以 \n 结尾。截在最后一行中间的文件否则会被当成
+  // "记录少一条"收下（断电正好留下这种文件）。
+  if (text[len - 1] != '\n') {
+    why_set(why, why_cap, "索引最后一行没写完（写到一半断电？）");
+    return KB_ERR_STATE;
+  }
 
   size_t pos = 0;
   size_t header_end = len;

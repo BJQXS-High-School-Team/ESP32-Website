@@ -519,6 +519,12 @@ sync_status_t sync_parse(const char* text, size_t len, sync_state_t* s, sync_que
     set_why(why, why_cap, "同步状态是空的");
     return SYNC_ERR_STATE;
   }
+  // 行式格式：写完的状态文件必然以 \n 结尾。注意 `SyncStore` 导入包时会只喂头部
+  // （到 "#BODIES\n" 之前），那一段的最后一个字节同样是 \n，所以这条不误伤。
+  if (text[len - 1] != '\n') {
+    set_why(why, why_cap, "状态文件最后一行没写完（写到一半断电？）");
+    return SYNC_ERR_STATE;
+  }
 
   size_t pos = 0;
   bool header = false;

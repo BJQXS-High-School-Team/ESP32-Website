@@ -628,11 +628,26 @@ ws_status_t ws_parse(const char* text, size_t len, ws_state_t* out, char* why, s
   if (why != NULL && why_cap > 0) why[0] = '\0';
   if (out == NULL) return WS_ERR_INVALID;
   ws_init(out);
-  if (text == NULL || len == 0) return WS_ERR_STATE;
+  if (text == NULL || len == 0) {
+    set_why(why, why_cap, "空的索引");
+    return WS_ERR_STATE;
+  }
+  // 每个写入者都在每行末尾写 \n，所以一份写完的文件必然以 \n 结尾。不以此为准
+  // 的话，截断在最后一行中间的文件会被当成"记录少一条"的合法索引收下——断电时
+  // 正好会留下这种文件，而调用者看不出少了东西。
+  if (text[len - 1] != '\n') {
+    set_why(why, why_cap, "索引最后一行没写完（写到一半断电？）");
+    return WS_ERR_STATE;
+  }
   size_t line_end = 0;
   size_t next = next_line(text, len, 0, &line_end);
   if (line_end < 4 || memcmp(text, "ws1|", 4) != 0) {
     set_why(why, why_cap, "不是工作区索引");
+    return WS_ERR_STATE;
+  }
+  if (line_end <= 4) {
+    // "ws1|" 后面一个数字都没有：不是"零个项目"，是头部被截断了。
+    set_why(why, why_cap, "头部行没有项目数");
     return WS_ERR_STATE;
   }
   unsigned long declared = 0;

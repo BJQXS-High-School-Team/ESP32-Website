@@ -1,3 +1,31 @@
+## 未发布 — 四种索引截断在最后一行中间时，解析器全都说"好"
+
+新写了一套宿主测试 `tests/host/parse_fuzz_test.cpp`（4193 项，选择器 `fz`），专门喂坏输入给六个
+解析器：`ws_parse` / `wf_parse` / `kb_parse` / `sync_parse` / `harness_checkpoint_parse` /
+`bk_parse`。上一套 `guard_sweep` 测的是**写**方向（`cap` 之外不许多写一个字节），这一套测**读**方向。
+
+它当场抓到一个真问题：这四种索引都是行式格式，**把文件截在最后一行的中间，剩下的仍然是合法文件**——
+少一个字段的末行照样能切开、条数对得上，于是解析器回 OK，调用者以为读全了，其实最后一条记录只进来了一半；
+工作区索引更糟，`"ws1|"` 后面一个数字都没有时，`declared` 保持 0，被当成"零个项目的合法索引"。
+
+断电正好会留下这种文件：`StorageService::put` 是直接覆盖写，没有 tmp + rename。所以修法不是让测试闭嘴，
+而是给四个解析器加一条同一的规矩——**一份写完的索引必然以 `\n` 结尾**（每个写入者都在每行末尾写 `\n`），
+不以 `\n` 结尾就判"最后一行没写完（写到一半断电？）"：
+
+- `protocol/workspace_core.c`：新增结尾换行检查、"头部行没有项目数"两条；空输入也补上了 `why`（原来只回
+  `WS_ERR_STATE`、一个字的理由都没有）。
+- `protocol/workflow_core.c` / `protocol/kb_core.c` / `protocol/sync_core.c`：同样的结尾换行检查。
+  `sync_parse` 会被 `SyncStore` 用"只喂头部"的方式调用（切到 `#BODIES\n` 之前），那一段的最后一个字节
+  也是 `\n`，所以这条不误伤——`.cpp:688` 那条路径有注释写明。
+
+测试本身的形状：六个样本全部由被测代码自己的构造函数造（格式变了样本跟着变），然后 ① 按长度 0..n 逐个
+截断，除完整那份外必须全被拒、且 `why` 有话说；② 完整样本读回来关键字段对得上；③ 自写 xorshift32 造 400 条
+随机正文（混 `|`、数字、引号、`0xC3`、`0xFF`），只要求不崩、状态码在枚举内；④ 逐字节翻一位的变体，接受时
+`bk_entry_t` 的 `at`/`at+bytes` 必须落在文本内、checkpoint 的 `session`/`prompt` 必须有结尾 0。
+
+顺带记两条形状事实，免得下一个人再猜：这些状态结构**没有 `count` 字段**（只有 `sync_state_t` 和
+`sync_queue_t` 有），计数要用 `ws_count()` / `kb_doc_count()`，工作流自己数 `items[i].used`。
+
 ## 未发布 — V2.0 文档里那几处经不起新克隆的引用
 
 `docs/FLASH-AND-OTA.md` 讲"没有应用层回滚"时引了 `sdkconfig.esp32-s3-napt:68`/`:1437`——话是对的（那份生成配置里确实是 `# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set`），但那个文件由构建生成、`.gitignore:32` 挡着，克隆下来根本没有它，行号指不到任何东西。同类问题还有 `firmware/c5/sdkconfig`（C5 的生成配置）。
