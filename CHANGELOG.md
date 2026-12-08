@@ -1,3 +1,18 @@
+## 未发布 — V2.0 Phase 6.8f（备份回来了，但上一次只能用 curl）
+
+`/backup` 的「从云端恢复」卡片：列出云端每一份备份，「预演」只回数字，
+「取回」弹确认后才真写入，结果报「新增/覆盖/没动/拒绝」。
+新工具 `tools/cloud_restore_page_check.py`（26 项）守着这条路：页面形状、
+脚本引用的 id 全存在、清单非空、预演只看不动、错编号与缺编号都 502、
+bob 进不去。
+
+实测：`CLOUD RESTORE PAGE OK (26 checks)`；真恢复 `id=10` 回
+`{bytes:10938,added:7,overwritten:1,skipped:72,refused:0}`；`tools/regress.py` `REGRESS OK 87 checks`。
+
+顺带一条测试台的教训：真恢复会把旧工作区项目写回来，4 个项目槽位
+被占满后 `tools/regress.py` 会报「项目已满（4 个）」——这是正常的上限，
+清掉残留项目就复位（`DELETE /api/workspace?name=…`）。
+
 ## 未发布 — V2.0 Phase 1.6（出口能指名了：C5 自己拨号，S3 只报门牌）
 
 **做了什么**

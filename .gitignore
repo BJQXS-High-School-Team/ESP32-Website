@@ -76,3 +76,5 @@ tools/cfg.html
 tools/stability.csv
 tools/regress.log
 tools/stability_run*.csv
+tools/cloud_restore_page_check.log
+tools/_page*.js

@@ -47,6 +47,7 @@
 | `conflict_resolve_check.py` | 冲突清单与两种解决方向，外加四种拒绝路径 |
 | `autosync_check.py` / `cloud_page_check.py` | 定时同步的开关语义（含重启后不丢）与 `/cloud` 页上的控件 |
 | `backup_check.py` / `backup_page_check.py` | 备份导出 → 改文件 → 恢复 → 读回；以及 `/backup` 页的四个按钮 |
+| `cloud_restore_check.py` / `cloud_restore_page_check.py` | 从云端取回备份（含预演与拒绝路径）；以及 `/backup` 页上的「从云端恢复」卡片 |
 | `cloud_smoke.py` | 公网全链路 24 项（服务器侧，不需要板子） |
 | `cloud_prune.py` | 云端对象收拢到板子真的在跟踪的那些键（默认只看，`--apply` 才动手） |
 | `powerloss_check.py` | 断电实验：写到一半断电，读回来只能是完整旧值或完整新值 |

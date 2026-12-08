@@ -76,6 +76,14 @@ input[type=file]{font-size:13px;color:var(--dim)}
   <div class="msg" id="msg3"></div>
 </div>
 
+<div class="card">
+  <h2>从云端恢复</h2>
+  <p class="sub" style="margin:0 0 10px">推上去的每一份都能取回来。取回是"按包里的那一份换回来"，不做三方合并：先预演，看清会加多少、换多少、跳过多少，再按确认。</p>
+  <div class="row"><button id="clList">刷新清单</button><span class="kv" id="clInfo"></span></div>
+  <div id="clRows"></div>
+  <div class="msg" id="clMsg"></div>
+</div>
+
 <p class="foot">备份文件是这个板子的全部可搬走的东西，但没有密钥：账号密码、上游 API Key 不在里面。恢复之后索引会被重新读一遍，不需要重启。</p>
 </div>
 <script>
@@ -280,6 +288,67 @@ input[type=file]{font-size:13px;color:var(--dim)}
       .catch(function(e){ say(msg1, e.message, false); })
       .then(function(){ expBtn.disabled = false; });
   });
+
+  // The mirror of the poster above: a package that can only go up is a leak, not
+  // a backup. Two buttons per row on purpose -- restore overwrites this board, so
+  // the dry run is the default and the real one asks first.
+  function clStamp(sec){
+    if (!sec) return '时间不详';
+    var d = new Date(sec * 1000);
+    function two(n){ return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) +
+           ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+
+  function clOutcome(d){
+    return '新增 ' + d.added + '，覆盖 ' + d.overwritten + '，没动 ' + d.skipped +
+           (d.refused ? '，拒绝 ' + d.refused : '');
+  }
+
+  function clLoad(){
+    clListBtn.disabled = true;
+    clRows.innerHTML = '';
+    clInfo.textContent = '问服务器…';
+    say(clMsg, '', true);
+    return api('GET', '/api/cloud/backups').then(function(d){
+      var items = (d && d.backups) || [];
+      clInfo.textContent = items.length ? (items.length + ' 份') : '服务器上还没有备份';
+      items.forEach(function(b){
+        var row = document.createElement('div');
+        row.className = 'row';
+        row.style.margin = '6px 0';
+        var label = document.createElement('span');
+        label.className = 'kv';
+        label.textContent = '编号 ' + b.id + ' · ' + size(b.bytes || 0) + ' · ' + clStamp(b.created);
+        var dry = document.createElement('button');
+        dry.textContent = '预演';
+        var real = document.createElement('button');
+        real.className = 'danger';
+        real.textContent = '取回';
+        dry.addEventListener('click', function(){ clRestore(b.id, true); });
+        real.addEventListener('click', function(){ clRestore(b.id, false); });
+        row.appendChild(label); row.appendChild(dry); row.appendChild(real);
+        clRows.appendChild(row);
+      });
+    }).catch(function(e){
+      clInfo.textContent = '';
+      say(clMsg, e.message, false);
+    }).then(function(){ clListBtn.disabled = false; });
+  }
+
+  function clRestore(id, dry){
+    if (!dry && !window.confirm('取回编号 ' + id + ' 会把这块板子上的同名内容换成包里的那一份。继续？')) return;
+    say(clMsg, dry ? ('正在预演编号 ' + id + '…') : ('正在取回编号 ' + id + '（整包下载，可能十几秒）'), true);
+    return api('POST', '/api/cloud/restore?id=' + id + (dry ? '&dry=1' : ''), {}).then(function(d){
+      say(clMsg, (dry ? '预演完了，没有任何东西被写进去：' : '取回完成：') + clOutcome(d), true);
+      if (!dry){ load(); }
+    }).catch(function(e){
+      say(clMsg, e.message, false);
+    });
+  }
+
+  clListBtn.addEventListener('click', clLoad);
+  clLoad();
 
   load();
 })();
