@@ -114,7 +114,7 @@
 | `0x11` | `EVT_SCAN` | C5→S3 | 42 B `proto_scan_entry_t` | 无 | 一条一个 AP；S3 存最多 16 条，第 17 条起只记一条日志（`src/C5Link.cpp:1484-1493`） |
 | `0x12` | `EVT_LOG` | C5→S3 | 无终止符 UTF-8 文本 | 无 | **C5 侧目前没有发送点**（全仓 grep 只命中 `protocol/` 与 `tests/host/`），见 §6.6「未确认」 |
 | `0x20` | `CMD_SCAN` | S3→C5 | 空 | **两个 `ACK`**，同 seq | 第一个 `{OK, 0}` 表示已受理，扫完再发 `{OK, count}`（`firmware/c5/main/coproc_main.c:123-129`） |
-| `0x21` | `CMD_CONNECT` | S3→C5 | 104 B `proto_connect_req_t` | `ACK{status, detail=esp_err}` | 主机侧只在 `READY` 发、`pass_len ≤ 63`（`protocol/c5link_core.c:234-248`）；C5 侧收 `pass_len ≤ 64` 且额外拒 1..7 字节的密码（`firmware/c5/main/coproc_main.c:141`、`firmware/c5/main/net_sta.c:245-246`）——两侧上限不一致，见 §6.6 |
+| `0x21` | `CMD_CONNECT` | S3→C5 | 104 B `proto_connect_req_t` | `ACK{status, detail=esp_err}` | 主机侧只在 `READY` 发；**三处共用同一组上限**（`protocol/proto_codec.h:1-11` 的 `PROTO_SSID_MAX 32` / `PROTO_PASS_MIN 8` / `PROTO_PASS_MAX 63`）：`protocol/c5link_core.c:234-252`、`firmware/c5/main/coproc_main.c:132-146`、`firmware/c5/main/net_sta.c:243-249`。上限不对称是 2026-12-09 之前的事 |
 | `0x22` | `CMD_DISCONNECT` | S3→C5 | 空 | `ACK` | `firmware/c5/main/coproc_main.c:151-154` |
 | `0x23` | `CMD_STATE` | S3→C5 | 空 | **用同一个 id、同一个 seq 回 44 B 状态** | 即"回包不是 ACK，是把请求 id 当响应 id 用"（`firmware/c5/main/coproc_main.c:156-161`） |
 | `0x24` | `CMD_IPINFO` | S3→C5 | 空 | 同 id 回 20 B `proto_ipinfo_t` | 地址字段**网络序**，无租约时全零（`firmware/c5/main/net_sta.c:318-337`） |
@@ -360,12 +360,12 @@ S3 侧是 `src/UpstreamRouter.cpp:265-369`：C5 不可用就回落到默认出�
 
 1. **`PROTO_CTRL_RESERVED_SLOTS = 2`**（`protocol/proto_codec.h:21-23`）的注释说"主机永远在 ESSL 发送队列里留 2 个槽给控制帧"，但全仓没有引用点。它是否真的生效、还是只是注释，未确认；要看 `essl_send_packet()` 的令牌判断（`vendor/essl/essl_sdio.c`）才能定。
 2. **`EVT_LOG 0x12` 由谁发**。解码端完整（`protocol/c5link_core.c:191-193`、`src/C5Link.cpp:1465-1476` 会把它抄进抓包日志），但 C5 侧没有任何 `send_event(PROTO_MSG_EVT_LOG, …)` 调用点。是遗漏，还是留给 `wiretest`，未确认。
-3. **密码长度上限两侧不一致**：S3 在 `protocol/c5link_core.c:238` 拒 `pass_len > 63`；C5 在 `firmware/c5/main/coproc_main.c:141` 收到 64 也放行，但 `net_sta_connect()` 又额外拒 `1..7`（`firmware/c5/main/net_sta.c:245-246`）。一个 64 字节的 PSK 会被 S3 直接拒绝、不会到达 C5——这是不是有意的，未确认。
+3. ~~密码长度上限两侧不一致~~ —— **已确认并统一（2026-12-09）**：原来是 S3 拒 `>63`、C5 收 64、`net_sta_connect()` 又拒 `1..7`，一个 8 字符以下的密码会被 S3 放行、被 C5 拒，看起来像「链路坏了」。现在三条路共用 `protocol/proto_codec.h` 的 `PROTO_SSID_MAX`/`PROTO_PASS_MIN`/`PROTO_PASS_MAX`，规则是 **SSID 1..32 B、密码要么空（开放网络）要么 8..63 B**；63 是线缆字段宽度，64 位十六进制 PSK 放不进去，`POST /api/c5/connect` 直接回一句中文说明，而不是发出去再失败。
 4. **`STA_CONNECT_TIMEOUT_MS = 15000`**（`firmware/c5/main/net_sta.c:22`）无引用点；实际生效的超时来自 IDF 自己的连接过程。
 5. **`net_sta_transmit_frame()` 已无调用者**（定义在 `firmware/c5/main/net_sta.c:383`，`coproc_main.c` 的下行改走 `uplink_netif_input()`）。它是遗留物还是留着给将来的直通模式，未确认；`ARCHITECTURE.md:276` 的接法表里仍写着它，那一行已过时。
 6. **`SDIO_SLAVE_FLAG_HIGH_SPEED` 在这份 IDF 里宏值为 0**（`docs/SDIO-DATAPATH-DEBUG.md:77-84` 记的是 `.pio/idf55/esp-idf/components/esp_driver_sdio/include/driver/sdio_slave.h:52-53`），所以 `.flags` 里它实际是空操作。是否仍如此，未确认——要看当前 IDF 版本的头文件。
-7. **`firmware/c5/main/sdio_link.c:326` 的启动日志写死 `4-bit`**，与当前实测的 1-bit 不符。只是文案，但读日志时会被误导。
+7. ~~`sdio_link.c` 的启动日志写死 `4-bit`~~ —— **已改（2026-12-09）**：那行现在只报自己被分到的引脚与接收缓冲，不再声称位宽；位宽是主机侧 climb 的结果，看 `c5link` 的 `khz`/`width` 才准。
 8. **40 MHz 现在是否还是"climb 通、重新枚举失败"**：只有注释与 2026-12-08 的日志，硬件被 12 小时长稳占用，这一轮没有复测。
 9. **中继串行一次一条连接**（`firmware/c5/main/tcp_relay.c:223-230`）是有意限制还是没写完，未确认；`docs/SDIO-DATAPATH-DEBUG.md:678-684` 把它列为"已知边界"。
 
-`ARCHITECTURE.md` 与该代码还有三处数字冲突（§3.6 :235 的 1200 ms、:237 的 40 MHz / 100 ms、§3.7 :289 的 `192.0.2.1/30`），本文一律以代码为准，未去改那份文档。
+`ARCHITECTURE.md` 原先与该代码有三处数字冲突（§3.6 的 1200 ms、§3.6 的 40 MHz / 100 ms、§3.7 的 `192.0.2.1/30`），2026-12-09 已按代码改掉（2200 ms、实测 1-bit 20 MHz、`10.7.0.2/30`），现在两份文档对得上。

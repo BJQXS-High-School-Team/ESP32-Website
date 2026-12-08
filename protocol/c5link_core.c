@@ -234,8 +234,14 @@ bool c5link_send_cmd(c5link_t* link, uint8_t msg_type, uint32_t now_ms) {
 bool c5link_send_connect(c5link_t* link, const char* ssid, size_t ssid_len, const char* pass,
                          size_t pass_len, uint32_t now_ms) {
     if (link->state != C5LINK_READY) return false;
-    if (ssid == NULL || ssid_len == 0 || ssid_len > 32) return false;
-    if (pass_len > 63) return false;
+    if (ssid == NULL || ssid_len == 0 || ssid_len > PROTO_SSID_MAX) return false;
+    // Same rule as the C5 side (coproc_main.c handle_connect) and the route in
+    // src/PortalRoutes.cpp: empty means an open network, otherwise a WPA2
+    // passphrase, which is 8..63 bytes. A 64-character hex PSK does not fit the
+    // wire field, so it is refused here rather than truncated.
+    if (pass_len > PROTO_PASS_MAX) return false;
+    if (pass_len > 0 && pass_len < PROTO_PASS_MIN) return false;
+    if (pass == NULL && pass_len > 0) return false;
 
     proto_connect_req_t req;
     memset(&req, 0, sizeof(req));

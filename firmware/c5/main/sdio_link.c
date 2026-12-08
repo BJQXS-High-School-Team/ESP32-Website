@@ -323,7 +323,10 @@ esp_err_t link_init(void) {
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "slave up: 4-bit, CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d, rx_buf=%d x%d",
+    // The bus width is the host's call: the S3 climbs 1-bit first and only goes
+    // to 4-bit when the wiring cooperates, so this line reports the pins it was
+    // given and leaves the width to `c5link` on the host side.
+    ESP_LOGI(TAG, "slave up: CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d, rx_buf=%d x%d",
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_CLK, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_CMD,
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D0, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D1,
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D2, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D3,

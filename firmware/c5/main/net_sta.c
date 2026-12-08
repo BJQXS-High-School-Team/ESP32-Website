@@ -17,6 +17,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "proto_codec.h"  // PROTO_SSID_MAX / PROTO_PASS_MIN / PROTO_PASS_MAX
+
 static const char* TAG = "net_sta";
 
 #define STA_CONNECT_TIMEOUT_MS 15000
@@ -241,9 +243,12 @@ int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void*
 }
 
 esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len) {
-    if (ssid == NULL || ssid_len == 0 || ssid_len > 32) return ESP_ERR_INVALID_ARG;
-    if (pass_len > 64) return ESP_ERR_INVALID_ARG;
-    if (pass_len > 0 && pass_len < 8) return ESP_ERR_INVALID_ARG;
+    // The limits live in proto_codec.h so that the host, the framing layer and
+    // this function cannot drift apart: 1..32 B SSID, empty or 8..63 B pass.
+    if (ssid == NULL || ssid_len == 0 || ssid_len > PROTO_SSID_MAX) return ESP_ERR_INVALID_ARG;
+    if (pass_len > PROTO_PASS_MAX) return ESP_ERR_INVALID_ARG;
+    if (pass_len > 0 && pass_len < PROTO_PASS_MIN) return ESP_ERR_INVALID_ARG;
+    if (pass == NULL && pass_len > 0) return ESP_ERR_INVALID_ARG;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     memcpy(s_ssid, ssid, ssid_len);

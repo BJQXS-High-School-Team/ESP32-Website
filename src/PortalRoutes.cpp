@@ -13,6 +13,7 @@
 
 #include "Config.h"
 #include "url_core.h"
+#include "proto_codec.h"  // PROTO_SSID_MAX / PROTO_PASS_MIN / PROTO_PASS_MAX
 #if C5LINK_ENABLED
 #include "C5Link.h"
 #include "C5Netif.h"
@@ -2580,6 +2581,22 @@ if (path == "/api/c5/probe") {
       if (ssid.length() == 0) {
         out.code = 400;
         out.body = F("{\"ok\":false,\"message\":\"要带 ssid\"}");
+        return;
+      }
+      // The limits come from protocol/proto_codec.h and are checked on all three
+      // sides. Saying which one broke here beats a 502 from the radio later: the
+      // wire field carries 63 bytes, so a 64-hex raw PSK cannot travel at all.
+      if (ssid.length() > PROTO_SSID_MAX) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":\"SSID 最多 32 字节，这个有 ")) +
+                   String((unsigned)ssid.length()) + F(" 字节\"}");
+        return;
+      }
+      if (pass.length() > PROTO_PASS_MAX || (pass.length() > 0 && pass.length() < PROTO_PASS_MIN)) {
+        out.code = 400;
+        out.body = String(F("{\"ok\":false,\"message\":\"密码要么留空（开放网络），要么 8 到 63 字节；"
+                            "64 位十六进制 PSK 协议里放不下，按口令填。这个有 ")) +
+                   String((unsigned)pass.length()) + F(" 字节\"}");
         return;
       }
       if (!link.ready()) {

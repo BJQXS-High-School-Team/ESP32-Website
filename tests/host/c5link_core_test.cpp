@@ -366,6 +366,23 @@ void test_commands_need_ready() {
     CHECK(!c5link_send_connect(&h.link, ssid, 33, pass, 8, 40));
     CHECK(!c5link_send_connect(&h.link, ssid, 8, pass, 64, 40));
     CHECK(!c5link_send_connect(&h.link, nullptr, 8, pass, 8, 40));
+
+    // The three limits in proto_codec.h, checked here so the host, the framing
+    // layer and the C5 cannot drift apart: 1..32 B SSID, and either an empty
+    // passphrase (open network) or 8..63 bytes. A short one is a typo, and a
+    // 64-character hex PSK does not fit the wire field at all.
+    CHECK(!c5link_send_connect(&h.link, ssid, 8, pass, 7, 45));
+    CHECK(!c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MAX + 1, 45));
+    CHECK(!c5link_send_connect(&h.link, ssid, PROTO_SSID_MAX + 1, pass, 8, 45));
+    CHECK(c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MIN, 50));
+    CHECK(c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MAX, 55));
+    CHECK(c5link_send_connect(&h.link, ssid, 8, nullptr, 0, 60));  // open network
+    CHECK(proto_decode(h.sent.back().data(), h.sent.back().size(), &type, &seq, &payload,
+                       &payload_len));
+    proto_connect_req_t open_req;
+    std::memcpy(&open_req, payload, sizeof(open_req));
+    CHECK(open_req.pass_len == 0);
+    CHECK(open_req.ssid_len == 8);
 }
 
 void test_restart_negotiates_again() {

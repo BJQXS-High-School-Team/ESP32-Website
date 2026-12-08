@@ -105,13 +105,21 @@ typedef struct {
     char ssid[33];
 } proto_scan_entry_t;  // 42 bytes
 
+// Credential limits. Every side that touches CMD_CONNECT checks the same three
+// numbers, so a bad pair fails with a sentence instead of an errno from the
+// radio: the SSID is 1..32 bytes, the passphrase is either empty (open network)
+// or 8..63 bytes, and a 64-character hex PSK does not fit the wire field.
+#define PROTO_SSID_MAX 32
+#define PROTO_PASS_MIN 8
+#define PROTO_PASS_MAX 63
+
 typedef struct {
     uint8_t ssid_len;
     uint8_t pass_len;
     uint8_t flags;  // bit0: keep existing credentials on failure
     uint8_t reserved;
     char ssid[33];
-    char pass[63];  // 63 is the longest PSK passphrase; psks are 64 hex chars
+    char pass[PROTO_PASS_MAX];  // no terminator: pass_len says where it ends
     uint8_t reserved2[4];
 } proto_connect_req_t;  // 104 bytes
 

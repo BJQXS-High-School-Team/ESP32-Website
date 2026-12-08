@@ -29,6 +29,18 @@
 
 
 
+## 未发布 — V2.0 一个密码三套规矩，现在只剩一套
+
+`docs/SDIO-PROTOCOL.md` 的「未确认」里有一条是这么写的：S3 拒 64 字节的密码、C5 收 64、`net_sta_connect()` 又拒 1..7 字节。三条规矩各有各的道理，凑在一起的效果是：**一个 6 个字符的密码会被 S3 高高兴兴发出去，被 C5 用一个 `esp_err` 挡回来**——界面上看是"链路没通"，日志里看是一个数字。真正难受的是 8 字符以下这种最常见的手误。
+
+- 三个上限搬进 `protocol/proto_codec.h`：`PROTO_SSID_MAX 32`、`PROTO_PASS_MIN 8`、`PROTO_PASS_MAX 63`，`proto_connect_req_t.pass` 的宽度也改用那个宏。63 不是随便定的——线缆上那个字段就是 63 字节，64 位十六进制 PSK 物理上放不进去。
+- `protocol/c5link_core.c`（S3）、`firmware/c5/main/coproc_main.c`（C5 收帧）、`firmware/c5/main/net_sta.c`（真正拨号）三处都只认这组宏，并且 `pass == NULL && pass_len > 0` 也算不合法（以前会往 `memcpy` 里递空指针）。
+- `POST /api/c5/connect` 先在路由里挡：SSID 超 32 回 400「SSID 最多 32 字节，这个有 N 字节」；密码既不是空也不是 8..63 回 400「密码要么留空（开放网络），要么 8 到 63 字节；64 位十六进制 PSK 协议里放不下，按口令填」。以前这两种都会被发下去、再由 C5 回一个 `PROV_ERR_INVAL`。
+- C5 侧 `handle_connect()` 拒收时打一行 `connect refused: ssid %u B (1..32), pass %u B (0 or 8..63)`，省得只能靠 errno 猜。
+- 顺手把 `sdio_link.c` 启动日志里写死的 `4-bit` 去掉：位宽是主机 climb 出来的，不是从机说了算，那行现在只报引脚与接收缓冲。
+
+宿主 `c5link_core_test` 加了 8 条断言（7 字节拒、8 字节收、63 字节收、64 字节拒、`PROTO_PASS_MAX+1` 拒、SSID 33 拒、空密码当开放网络发出去且 `pass_len == 0`）→ `ALL HOST TESTS PASSED (26 suite(s)`。`esp32-s3-n16r8` / `esp32-s3-napt` / C5 三套都编过（C5 `0xec880`，app 分区剩 37%）。**没有烧板**：12 小时长稳占着板子。引用校验器重跑 `657 citation(s), 0 problem(s)`。
+
 ## 未发布 — V2.0 烧完 C5 它自己回来，`/api/c5/probe` 的回复也终于是合法 JSON
 
 两个都出在"烧完 C5 之后它为什么不说话"这条路上，都是这次真去用才发现的。

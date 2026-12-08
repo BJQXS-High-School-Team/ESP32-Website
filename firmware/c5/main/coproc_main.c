@@ -138,7 +138,12 @@ static void handle_connect(uint16_t seq, const uint8_t* payload, size_t len) {
     const size_t copy = len < sizeof(req) ? len : sizeof(req);
     memcpy(&req, payload, copy);
 
-    if (req.ssid_len == 0 || req.ssid_len > 32 || req.pass_len > 64) {
+    if (req.ssid_len == 0 || req.ssid_len > PROTO_SSID_MAX || req.pass_len > PROTO_PASS_MAX ||
+        (req.pass_len > 0 && req.pass_len < PROTO_PASS_MIN)) {
+        // Same limits as c5link_send_connect() on the S3 and net_sta_connect()
+        // below; saying which one broke saves a round trip through the host log.
+        ESP_LOGW(TAG, "connect refused: ssid %u B (1..%d), pass %u B (0 or %d..%d)", req.ssid_len,
+                 PROTO_SSID_MAX, req.pass_len, PROTO_PASS_MIN, PROTO_PASS_MAX);
         send_ack(seq, PROTO_ERR_INVAL, 0);
         return;
     }
