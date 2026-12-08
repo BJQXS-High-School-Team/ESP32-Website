@@ -87,3 +87,4 @@
 3. **改了行为就改对应文档**：路由变了改 `ROUTES.md`，内存结构变了改 `MEMORY-BUDGET.md`，接口变了改 `CLOUD-SYNC-PROTOCOL.md`。
 4. **引用要指得到**：写 `src/Ota.cpp:283` 这种仓库相对路径，别写裸文件名；写完跑 `python -X utf8 tools\docs_link_check.py`，它会把指不到文件和行号越界的地方列出来。仓库外的东西（Arduino 核心里的 `Updater.cpp` 之类）在正文里写清在哪，脚本认得这一个例外。
 5. **路由表要跟代码对得上**：加了 `path == "/api/..."` 这种分支就补 `ROUTES.md` 一行，删了就删行；跑 `python -X utf8 tools\routes_doc_check.py`，它会同时报"在服务但没写"与"写了但没人服务"两个方向。路径里的尾斜杠与 `?query` 不算差别（`/chat/`、`/cloud/edit?name=` 都算同一条）。
+6. **别给被 gitignore 的文件标行号**：`sdkconfig.esp32-s3-napt`、`firmware/c5/sdkconfig`、`.pio/` 下的东西都会在 `git clean -xfd` 之后消失，新克隆的人顺着行号什么也找不到。要引就引受版本控制的那份（`sdkconfig.defaults`、`partitions_ota.csv`），或者把全文写进正文并说明"这是构建产物，想要就自己生成"。`docs_link_check.py` 现在会做三次检查：文件在不在、行号有没有越界、**这份文件是不是被 git 忽略**（`.pio/` 下的 SDK 源码算例外，正文里写明位置即可）。

@@ -188,7 +188,7 @@ python tools\c5_flash.py --check      # 只做复位那一半，不烧
 
 - **选槽的唯一一处**：Arduino `Update` 类在 `end()` 收尾时，先把押着没写的那 16 字节头部补上，`_partitionIsBootable()` 确认首字节还是镜像 magic，然后 `esp_ota_set_boot_partition(_partition)` 写 otadata，失败则 `_abort(UPDATE_ERROR_ACTIVATE)`（`Updater.cpp:255-273`）。我们自己的 `src/Ota.cpp` **从不调用** `esp_ota_set_boot_partition()`。
 - **写了一半的镜像永远不会被选中**：`Update` 故意把前 16 字节押在 `_skipBuffer` 里，`end()` 之前不落盘，所以断电/拔线只会留下一个「不可启动」的槽，bootloader 继续选旧的（`Updater.cpp:188-207`，注释原话：「Stash the first 16 bytes of data … so that partially written firmware will not be bootable」）。
-- **没有应用层回滚**：`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 在 `esp32-s3-napt` 的生成配置里是明文的关闭（`sdkconfig.esp32-s3-napt:68`、`:1437`），代码里也没有 `esp_ota_mark_app_valid_cancel_rollback()`；`README.md:362` 只是「要不要打开」的提案。所以**「新固件起不来会自动回滚」是错的**——能回旧槽的前提是「新镜像压根没写成功」，不是「写成功了但起不来」。写成功但运行即 panic 的镜像会一直跑下去，直到你再传一次。
+- **没有应用层回滚**：`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 在 `esp32-s3-napt` 的生成配置里是关的（`# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set`，同一份里 `# CONFIG_APP_ROLLBACK_ENABLE is not set`；那份 `sdkconfig.esp32-s3-napt` 是构建产物、被 `.gitignore:32` 挡着，克隆下来没有，所以这里不给行号——想要就 `Select-String -Path sdkconfig.esp32-s3-napt -Pattern ROLLBACK`），仓库里两份受版本控制的 `sdkconfig.defaults` 也都没有放开它，代码里也没有 `esp_ota_mark_app_valid_cancel_rollback()`；`README.md:362` 只是「要不要打开」的提案。所以**「新固件起不来会自动回滚」是错的**——能回旧槽的前提是「新镜像压根没写成功」，不是「写成功了但起不来」。写成功但运行即 panic 的镜像会一直跑下去，直到你再传一次。
 - 换槽成功的自证：`/api/ota` 的 `running` 变了、`build` 行跟着变（`include/BuildStamp.h` 每次编译重写，别信 `__DATE__`），以及 `/api/status` 的 `uptime` 归零（`README.md:463-470`）。
 
 ### 5.5 浏览器里看到什么
@@ -243,10 +243,10 @@ python tools\c5_flash.py --check      # 只做复位那一半，不烧
 
 ## 8. 未确认
 
-1. **「两个 3 MB 槽」这句注释**：`platformio.ini:21-22`、`README.md:88/175/449/461/482`、`include/Ota.h:13`、`include/Config.h:407`、`src/OtaPage.cpp:89`、`tools/publish_fw.py:14-15,39` 都还写 3 MB，而 `partitions_ota.csv:35-36` 是 4 MiB。本文按 csv 写。这里可能不全是笔误：`ARCHITECTURE.md:180` / `:402` 写过「若 Phase 3 后固件仍 <2.4 MB，可考虑 3 MB 槽、给 LittleFS 9 MB」，而当前 n16r8 镜像已是 2 405 120 B，接近那个门槛。要 settle：确定这轮到底按 4 MiB 定稿还是回退到 3 MiB，然后同步上面九处加上 `tools/publish_fw.py:39` 的 `SLOT_BYTES` 与云端 `FW_PUBLISH_MAX`（本次只写文档，没动它们）。
-2. **`ARCHITECTURE.md:168-180`（§3.5 分区表）与真正落地的 `partitions_ota.csv` 不一致**：前者把 `otadata` 排在 `phy_init` 前面、`nvs` 写 `0x5000`，后者是 `nvs 0x9000` / `phy_init 0xd000` / `otadata 0xe000`。本文以二进制产物解码结果为准（两份 `partitions.bin` 与 csv 逐项一致）。要 settle：把 §3.5 那张表改成实际值，或标注它只是提案。
-3. **COM8 到底是哪颗桥**：`README.md:85` 与 `platformio.ini:59` 说是 S3 自己的原生 USB（USB-Serial/JTAG，`303A:1001`），`platformio.ini:61` 又写「CH343 桥在 UART0 上」；C5 那侧倒是明确的（`firmware/c5/sdkconfig.defaults:8`「USB-SERIAL CH340」）。要 settle：插上板子看设备管理器的 VID/PID，或读 `platformio.ini:61` 那句话的来历——它是从 C5 的配置抄过来的也说不定。
-4. **`esp32-s3-n16r8`（Arduino 预编译 IDF）的 bootloader 到底带不带 rollback**：`sdkconfig.esp32-s3-napt:68` 只证明 NAPT 那套关着。要 settle：从板子读回 bootloader 二进制（`esptool read_flash 0x0 <n> bootloader.bin`）查 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`，或看 Arduino 包里的 `bootloader` 预编译配置。
+1. ~~**「两个 3 MB 槽」这句注释**~~：**已定（2026-12-09）**——按 `partitions_ota.csv:35-36` 的 4 MiB 定稿，`tools/publish_fw.py` 的 `SLOT_BYTES`、`include/Ota.h`、`include/Config.h`、`src/OtaPage.cpp`、`README.md`、`platformio.ini` 都已改成 4 MiB。`ARCHITECTURE.md` 里「若固件仍 <2.4 MB 可缩到 3 MB 槽」那段是 Phase 3 的提案，已标注不落地——分区表只能离线写，为省 1 MiB 换一次 USB 烧录不划算。
+2. ~~**`ARCHITECTURE.md`（§3.5 分区表）与真正落地的 `partitions_ota.csv` 不一致**~~：**已改（2026-12-09）**——§3.5 现在就是 `partitions_ota.csv:31-38` 那张表（`nvs 0x9000/16 K`、`phy_init 0xd000`、`otadata 0xe000`），并多列出两段没有分区声明的区间（`0x10000` 那 64 K、表尾到 16 MB 那 512 K）。
+3. ~~**COM8 到底是哪颗桥**~~：**已定（2026-12-09）**——`Win32_PnPEntity` 列出 COM8 = `USB-Enhanced-SERIAL CH343`、COM9 = `USB-SERIAL CH340`；`platformio.ini:61-65` 写着「CH343 桥在 UART0 上」并给 `esp32-s3-n16r8` 设了 `ARDUINO_USB_CDC_ON_BOOT=0`，所以 n16r8 的 `Serial` 走 UART0 进 CH343，原生 USB-Serial/JTAG（`303A:1001`）只属于 `esp32-s3-napt`（`=1`）。`README.md:85` 已按这个事实改写。
+4. **`esp32-s3-n16r8`（Arduino 预编译 IDF）的 bootloader 到底带不带 rollback**：生成配置里那句 `is not set`（见 §5.4 第一条，同样不给行号）只证明 NAPT 那套关着——`esp32-s3-n16r8` 用的是 Arduino 预编译的 bootloader，配置不在本仓库里。要 settle：从板子读回 bootloader 二进制（`esptool read_flash 0x0 <n> bootloader.bin`）查 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`，或看 Arduino 包里的 `bootloader` 预编译配置。
 5. **`[boot]` 到 `[boot] ready` 的墙钟时间**：要 settle 就是抓一份带 `time` 过滤器的完整启动日志（`platformio.ini:33` 已经装了这个过滤器）。
 6. **`firmware/c5/README.md:70` 说「尚未编译验证（工具链 14.2.0 安装中）」**，但 `firmware/c5/build/esp32c5_coproc.bin` 有 968 688 B。那个镜像来自哪一版源码，未确认。要 settle：比对 `firmware/c5/build/` 里 `.ninja_deps`/源文件 mtime，或直接重编一次看是否逐字节一致。
 7. **C5 分区表没有仓库内的 csv**：偏移是 IDF 生成器分配的，仓库里只留了产物（`firmware/c5/build/partition_table/partition-table.bin`）。要不要把表固化成项目内文件，未确认；这会影响「C5 做 A/B」那一步能不能复现。

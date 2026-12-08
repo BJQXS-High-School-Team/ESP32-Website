@@ -1,3 +1,13 @@
+## 未发布 — V2.0 文档里那几处经不起新克隆的引用
+
+`docs/FLASH-AND-OTA.md` 讲"没有应用层回滚"时引了 `sdkconfig.esp32-s3-napt:68`/`:1437`——话是对的（那份生成配置里确实是 `# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set`），但那个文件由构建生成、`.gitignore:32` 挡着，克隆下来根本没有它，行号指不到任何东西。同类问题还有 `firmware/c5/sdkconfig`（C5 的生成配置）。
+
+- **`tools/docs_link_check.py` 多了第三类检查**：文件在不在、行号越界，现在再加一条"这个文件被 git 忽略"——本机有、别人克隆没有，一律算问题。例外只留给 `.pio/` 下的 SDK 源码（`Updater.cpp`、`sdmmc_host.c` 这些），因为它们由 PlatformIO 下载、正文里都写明了位置，脚本会把它们单列一行"outside the repo, spelled out in the text"。
+- 实现上踩了两下：`subprocess.run(..., text=True, input=...)` 会把 `\n` 翻译成 `\r\n`，于是 git 回答的是 `".pio/…\r"` 这种带引号的假路径（`KeyError`）——管道给 git 一律用字节模式；正则里新加的 `sdkconfig[A-Za-z0-9_.\-]*` 一开始没带目录前缀，把 `firmware/c5/sdkconfig.defaults:53` 截成了 `sdkconfig.defaults:53`，于是它去根目录那份 41 行的同名文件里找第 53 行、报"越界"。
+- 顺手把两处**真的**过期内容改掉：`ARCHITECTURE.md` §3.5 一直自称"提案"，`nvs` 写 20 K、`phy_init` 写 `0x10000`，而 `partitions_ota.csv:31-38` 是 16 K 与 `0xd000`，表尾之后那 512 KB 也没有任何分区（不是"预留"）。现在那张表就是落地的表，多列出两段未分配区间。`README.md` 那句"`Serial` 已经重定向到 USB CDC"只对 `esp32-s3-napt` 成立（`ARDUINO_USB_CDC_ON_BOOT=1`），n16r8 是 `=0`、走 CH343，已在同一行里分清。
+- `docs/FLASH-AND-OTA.md` 末尾的两个未确认：COM8 的桥**已定**（`Win32_PnPEntity` 列出 COM8 = `USB-Enhanced-SERIAL CH343`、COM9 = `USB-SERIAL CH340`，与 `platformio.ini:61-65` 的 `ARDUINO_USB_CDC_ON_BOOT=0` 一致），`esp32-s3-n16r8` 的 bootloader 带不带 rollback 仍然**没有**定论（它用 Arduino 预编译的 bootloader，配置不在本仓库）。
+- `docs/README.md` 的写文档约定新增第 6 条，把这条规则写下来。
+
 ## 未发布 — 界面文档其实会落盘，而且 4 KB 就截断（顺手把「未确认」的三条定了）
 
 `docs/UI-SCHEMA.md` 的 §8 里挂着六条「未确认」。这一轮定了三条，其中一条是**文档写错了**：
