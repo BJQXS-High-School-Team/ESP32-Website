@@ -531,6 +531,12 @@ typedef struct {
   uint16_t id_off[UI_MAX_NODES];
   uint8_t id_len[UI_MAX_NODES];
   uint16_t id_count;
+  // 每个节点看到的 props 键名（源串偏移 + 长度），等 t 出现之后才判断这个组件认不认。
+  // JSON 里键的顺序不固定：props 完全可能写在 t 前面，所以不能就地判。按深度分槽，
+  // 因为校验子节点时父节点那份记录必须还在。8 x 16 x 3 B ≈ 392 B，仍是栈上的小数组。
+  uint16_t p_off[UI_MAX_DEPTH + 2][UI_PROPS_MAX];
+  uint8_t p_len[UI_MAX_DEPTH + 2][UI_PROPS_MAX];
+  uint8_t p_n[UI_MAX_DEPTH + 2];
 } vctx_t;
 
 static void set_why(vctx_t* v, const char* text, const char* extra, size_t extra_len) {
@@ -558,7 +564,76 @@ static bool fail(vctx_t* v, ui_error_t err, const char* text, const char* extra,
   return false;
 }
 
-static bool validate_props(cur_t* c, vctx_t* v);
+// 每个组件真正会读的 props（出处：src/UiRuntime.cpp 的渲染函数——容器 :560-650、
+// 文本 :1077-1114、数据 :352-410/:880-909、输入 :420-533）。这张表只用来"数出写错的
+// 键名"，不用来拒绝任何文档：渲染器对不认识的 prop 本来就是静默忽略，一份拼错一个键
+// 的文档照样能画出来，把这件事写进报告比让它悄悄消失有用。名字比较走 name_eq 的折叠
+// 规则（忽略大小写与 -/_），与组件名一致。
+typedef struct {
+  const char* name;
+  const char* const* props;
+} prop_set_t;
+
+static const char* const kPropsNone[] = {NULL};
+static const char* const kPropsCard[] = {"title", NULL};
+static const char* const kPropsGrid[] = {"cols", NULL};
+static const char* const kPropsTabs[] = {"tabs", NULL};
+static const char* const kPropsForm[] = {"submit", NULL};
+static const char* const kPropsText[] = {"text", NULL};
+static const char* const kPropsCode[] = {"code", "text", "lang", NULL};
+static const char* const kPropsMath[] = {"expr", "text", "value", NULL};
+static const char* const kPropsTable[] = {"columns", "rows", NULL};
+static const char* const kPropsMetric[] = {"label", "value", "unit", "delta", NULL};
+static const char* const kPropsProgress[] = {"label", "value", "max", "text", NULL};
+static const char* const kPropsBadge[] = {"text", "label", "tone", "kind", NULL};
+static const char* const kPropsChart[] = {"type", "series", "window", "height",
+                                          "width", "min", "max", "label", NULL};
+static const char* const kPropsInput[] = {"label", "placeholder", "value", NULL};
+static const char* const kPropsTextarea[] = {"label", "placeholder", "value", "rows", NULL};
+static const char* const kPropsSelect[] = {"label", "options", "items", "value", NULL};
+static const char* const kPropsCheckbox[] = {"label", "text", "value", NULL};
+static const char* const kPropsRadio[] = {"label", "options", "items", "value", NULL};
+static const char* const kPropsSegmented[] = {"options", "items", "value", NULL};
+static const char* const kPropsSlider[] = {"label", "min", "max", "step", "value", "unit", NULL};
+static const char* const kPropsDate[] = {"label", "value", NULL};
+static const char* const kPropsButton[] = {"text", "label", "value", "action", NULL};
+
+// timeline 不读自己的 props，它读子节点的 time —— 所以 time 对任何组件都算已知。
+static const char* const kPropsShared[] = {"time", NULL};
+
+static const prop_set_t kPropSets[] = {
+    {"card", kPropsCard},         {"column", kPropsNone},        {"row", kPropsNone},
+    {"grid", kPropsGrid},         {"tabs", kPropsTabs},          {"accordion", kPropsNone},
+    {"timeline", kPropsNone},     {"form", kPropsForm},          {"text", kPropsText},
+    {"title", kPropsText},        {"markdown", kPropsText},      {"codeblock", kPropsCode},
+    {"math", kPropsMath},         {"table", kPropsTable},        {"metric", kPropsMetric},
+    {"progress", kPropsProgress}, {"badge", kPropsBadge},        {"chart", kPropsChart},
+    {"input", kPropsInput},       {"textarea", kPropsTextarea},  {"select", kPropsSelect},
+    {"checkbox", kPropsCheckbox}, {"radiogroup", kPropsRadio},   {"segmented", kPropsSegmented},
+    {"slider", kPropsSlider},     {"datepicker", kPropsDate},    {"button", kPropsButton},
+};
+
+static const char* const* props_for(int comp_ix) {
+  if (comp_ix < 0 || comp_ix >= UI_COMPONENT_COUNT) return kPropsNone;
+  const char* want = kComps[comp_ix].name;
+  for (size_t i = 0; i < sizeof(kPropSets) / sizeof(kPropSets[0]); ++i) {
+    if (strcmp(kPropSets[i].name, want) == 0) return kPropSets[i].props;
+  }
+  return kPropsNone;
+}
+
+static bool prop_known(int comp_ix, const char* raw, size_t len) {
+  for (size_t i = 0; kPropsShared[i] != NULL; ++i) {
+    if (name_eq(raw, len, kPropsShared[i])) return true;
+  }
+  const char* const* list = props_for(comp_ix);
+  for (size_t i = 0; list[i] != NULL; ++i) {
+    if (name_eq(raw, len, list[i])) return true;
+  }
+  return false;
+}
+
+static bool validate_props(cur_t* c, vctx_t* v, int depth);
 static bool validate_node(cur_t* c, vctx_t* v, int depth);
 
 // Reads the string value of a node field. A value that does not even start as a
@@ -659,7 +734,7 @@ static bool validate_prop_value(cur_t* c, vctx_t* v, const char* key, size_t key
   return fail(v, UI_ERR_PROP, "props 值类型不支持", NULL, 0);
 }
 
-static bool validate_props(cur_t* c, vctx_t* v) {
+static bool validate_props(cur_t* c, vctx_t* v, int depth) {
   skip_ws(c);
   if (!eat(c, '{')) return fail(v, UI_ERR_SYNTAX, "props 不是对象", NULL, 0);
   skip_ws(c);
@@ -675,6 +750,11 @@ static bool validate_props(cur_t* c, vctx_t* v) {
       return fail(v, UI_ERR_PROP, "props 键名不合法", c->s + off, n > 24 ? 24 : n);
     }
     if (++count > v->lim->max_props) return fail(v, UI_ERR_PROP, "props 键太多", NULL, 0);
+    if (depth >= 0 && depth <= UI_MAX_DEPTH + 1 && v->p_n[depth] < UI_PROPS_MAX) {
+      v->p_off[depth][v->p_n[depth]] = (uint16_t)off;
+      v->p_len[depth][v->p_n[depth]] = (uint8_t)n;
+      ++v->p_n[depth];
+    }
     skip_ws(c);
     if (!eat(c, ':')) return fail(v, UI_ERR_SYNTAX, "props 缺少冒号", NULL, 0);
     if (!validate_prop_value(c, v, c->s + off, n)) return false;
@@ -707,8 +787,10 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
   if (v->nodes >= v->lim->max_nodes) return fail(v, UI_ERR_NODES, "组件数超过上限", NULL, 0);
   skip_ws(c);
   if (!eat(c, '{')) return fail(v, UI_ERR_SYNTAX, "组件不是对象", NULL, 0);
+  if (depth >= 0 && depth <= UI_MAX_DEPTH + 1) v->p_n[depth] = 0;
 
   bool has_t = false;
+  int type_ix = -1;
   skip_ws(c);
   if (eat(c, '}')) return fail(v, UI_ERR_COMPONENT, "组件缺少 t", NULL, 0);
   for (;;) {
@@ -725,9 +807,11 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
       size_t voff = 0;
       size_t vlen = 0;
       if (!read_field_string(c, v, &voff, &vlen, UI_ERR_COMPONENT, "t 不是字符串")) return false;
-      if (ui_component_lookup(c->s + voff, vlen) < 0) {
+      const int ix = ui_component_lookup(c->s + voff, vlen);
+      if (ix < 0) {
         return fail(v, UI_ERR_COMPONENT, "不认识的组件：", c->s + voff, vlen > 32 ? 32 : vlen);
       }
+      type_ix = ix;
       if (has_t) return fail(v, UI_ERR_NODE_KEY, "t 出现了两次", NULL, 0);
       has_t = true;
       ++v->nodes;
@@ -753,7 +837,7 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
         ++v->id_count;
       }
     } else if (name_eq(key, n, "props")) {
-      if (!validate_props(c, v)) return false;
+      if (!validate_props(c, v, depth)) return false;
     } else if (name_eq(key, n, "children")) {
       if (!validate_children(c, v, depth)) return false;
     } else if (name_eq(key, n, "when")) {
@@ -779,6 +863,20 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
     return fail(v, UI_ERR_SYNTAX, "组件缺少逗号或花括号", NULL, 0);
   }
   if (!has_t) return fail(v, UI_ERR_COMPONENT, "组件缺少 t", NULL, 0);
+  // 组件名与 props 键名到这里都齐了：数一下这个组件不认的键。只报告不拒绝，理由写在
+  // kPropSets 上方。第一个不认识的键位置也记下来，调用方想改就改得动。
+  if (type_ix >= 0 && depth >= 0 && depth <= UI_MAX_DEPTH + 1) {
+    for (uint8_t i = 0; i < v->p_n[depth]; ++i) {
+      const char* key = c->s + v->p_off[depth][i];
+      const size_t klen = v->p_len[depth][i];
+      if (prop_known(type_ix, key, klen)) continue;
+      if (v->rep->unknown_props == 0) {
+        v->rep->unknown_off = v->p_off[depth][i];
+        v->rep->unknown_len = v->p_len[depth][i];
+      }
+      ++v->rep->unknown_props;
+    }
+  }
   return true;
 }
 
@@ -791,6 +889,8 @@ ui_error_t ui_validate(const char* json, size_t len, const ui_limits_t* limits, 
     report->bytes = 0;
     report->strings = 0;
     report->unknown_props = 0;
+    report->unknown_off = 0;
+    report->unknown_len = 0;
   }
   if (json == NULL) return UI_ERR_SYNTAX;
 
@@ -805,6 +905,8 @@ ui_error_t ui_validate(const char* json, size_t len, const ui_limits_t* limits, 
   local.bytes = 0;
   local.strings = 0;
   local.unknown_props = 0;
+  local.unknown_off = 0;
+  local.unknown_len = 0;
   v.rep = (report != NULL) ? report : &local;
   v.why = why;
   v.why_cap = why_cap;

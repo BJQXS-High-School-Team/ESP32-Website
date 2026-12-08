@@ -579,6 +579,69 @@ void test_null_safety() {
   checkEq(ui_validate(ok, 10, nullptr, &rep, nullptr, 0), UI_ERR_SYNTAX, "short length");
 }
 
+void test_unknown_props() {
+  // 每个文档都要有 v 与 root，否则先被 UI_ERR_ROOT 挡下来，数不到 prop。
+  auto doc = [](const std::string& body) { return std::string("{\"v\":1,\"root\":") + body + "}"; };
+
+  ui_report_t rep;
+  const std::string metric = doc("{\"t\":\"metric\",\"props\":{\"label\":\"内存\",\"value\":\"68 KB\"}}");
+  checkEq(val(metric.c_str(), nullptr, 0, &rep), UI_OK, "metric with documented props");
+  checkEq(rep.unknown_props, 0, "nothing unknown");
+
+  // 拼错一个键名不该拒文档（渲染器本来就静默忽略），但必须数得出来。
+  const std::string typo = doc("{\"t\":\"text\",\"props\":{\"txt\":\"hi\"}}");
+  checkEq(val(typo.c_str(), nullptr, 0, &rep), UI_OK, "a wrong prop name is not a refusal");
+  checkEq(rep.unknown_props, 1, "one unknown prop");
+  checkEq(rep.unknown_len, 3, "unknown prop length");
+  checkStr(std::string(typo.c_str() + rep.unknown_off, rep.unknown_len), "txt", "unknown prop slice");
+
+  // 键的顺序不固定：props 写在 t 前面一样数得出来。
+  const std::string before = doc("{\"props\":{\"bogus\":1},\"t\":\"badge\"}");
+  checkEq(val(before.c_str(), nullptr, 0, &rep), UI_OK, "props before t");
+  checkEq(rep.unknown_props, 1, "props before t still counted");
+
+  // chart 的八个键是表里最长的一张。
+  const std::string chart = doc(
+      "{\"t\":\"chart\",\"props\":{\"type\":\"line\",\"series\":\"1,2\",\"window\":8,"
+      "\"height\":120,\"width\":300,\"min\":0,\"max\":9,\"label\":\"电压\"}}");
+  checkEq(val(chart.c_str(), nullptr, 0, &rep), UI_OK, "chart with every documented prop");
+  checkEq(rep.unknown_props, 0, "chart has no surprises");
+
+  // 子节点的键算进同一份报告；time 是 timeline 子节点读的，对任何组件都算已知。
+  const std::string child = doc(
+      "{\"t\":\"card\",\"props\":{\"title\":\"x\"},\"children\":[{\"t\":\"text\","
+      "\"props\":{\"time\":\"09:12\",\"txet\":\"oops\"}}]}");
+  checkEq(val(child.c_str(), nullptr, 0, &rep), UI_OK, "nested typo");
+  checkEq(rep.unknown_props, 1, "nested unknown counted once");
+  checkStr(std::string(child.c_str() + rep.unknown_off, rep.unknown_len), "txet", "nested slice");
+
+  // slider 的六个键（含 min/max/unit）都在表里。
+  const std::string slider = doc(
+      "{\"t\":\"slider\",\"props\":{\"label\":\"阈值\",\"min\":0,\"max\":100,"
+      "\"step\":5,\"value\":40,\"unit\":\"%\"}}");
+  checkEq(val(slider.c_str(), nullptr, 0, &rep), UI_OK, "slider with every documented prop");
+  checkEq(rep.unknown_props, 0, "slider clean");
+
+  // 没给报告时走本地记账，不能崩。
+  checkEq(val(typo.c_str(), nullptr, 0, nullptr), UI_OK, "unknown prop without a report");
+
+  // 每个组件在表里都要有自己的名字：漏一个的后果是它所有的键都被当成不认识。
+  struct { const char* t; const char* prop; } pairs[] = {
+      {"card", "title"},      {"grid", "cols"},          {"tabs", "tabs"},
+      {"form", "submit"},     {"title", "text"},         {"markdown", "text"},
+      {"codeblock", "lang"},  {"math", "expr"},          {"table", "rows"},
+      {"progress", "max"},    {"input", "placeholder"},  {"textarea", "rows"},
+      {"select", "options"},  {"checkbox", "text"},      {"radiogroup", "items"},
+      {"segmented", "value"}, {"datepicker", "value"},   {"button", "action"},
+  };
+  for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+    const std::string one = doc(std::string("{\"t\":\"") + pairs[i].t + "\",\"props\":{\"" +
+                                pairs[i].prop + "\":0}}");
+    checkEq(val(one.c_str(), nullptr, 0, &rep), UI_OK, pairs[i].t);
+    checkEq(rep.unknown_props, 0, pairs[i].t);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -592,6 +655,7 @@ int main() {
   test_component_errors();
   test_node_keys();
   test_props();
+  test_unknown_props();
   test_depth_and_size();
   test_nodes_and_children();
   test_ids();

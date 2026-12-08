@@ -1,3 +1,33 @@
+## 未发布 — V2.0 界面文档里拼错的 prop 现在会被数出来
+
+`ui_report_t.unknown_props` 从 `docs/UI-SCHEMA.md` 上线那天起就写着"从未被写入"：校验器
+只查 props 的键名形状和数量，不按组件类型比对，渲染器对各 builder 不认识的键又是静默
+忽略。结果是模型把 `text` 写成 `txt`，页面照常出现，只是那一格空着——没有任何人收到
+反馈，包括模型自己。
+
+现在 `protocol/ui_core.c` 里多了一张按 `src/UiRuntime.cpp` 渲染函数整理的键表
+（`kPropSets` 23 张非空表 + `kPropsShared`，`time` 是 timeline 读子节点用的，所以对任何
+组件都算已知），在组件名与 props 都读到之后逐个数。**只报告，不拒绝**：一份少了一个
+props 的文档仍然画得出来，整份拒掉只会让用户什么都拿不到。JSON 里键的顺序不固定，
+`props` 完全可以写在 `t` 前面，所以记录按嵌套深度分槽（`8 x 16 x 3 B`，栈上 392 B），
+校验子节点时父节点那份还在。
+
+- `ui_report_t` 多两个字段：`unknown_off` / `unknown_len`，指向第一个不认识的键在正文里的
+  位置（偏移相对传给 `ui_validate` 的那块），想把它念出来的人自己切，不必复制字符。
+- `ui_render` 的成功回包带上 `"unknown_props":N`，非零时再加 `"unknown_prop":"<名字>"` 与一句
+  `unknown_hint`（src/AgentTools.cpp:1095-1116）。模型因此有了改的机会。
+- 宿主 `tests/host/ui_core_test.cpp` 新增 `test_unknown_props()`（220 → 272 项）：干净文档 0、
+  拼错计数与切片位置、`props` 写在 `t` 前面、chart 八个键、slider 六个键（含 `min`/`max`/
+  `unit`）、嵌套子节点的错键、没有报告指针时不崩；另有 18 组「组件 → 它的一个键」，漏一个
+  组件的后果是它所有的键都被当成不认识，这条循环就是防这个。
+- 第一版测试全红，原因值得记下：样例文档省了 `{"v":1,"root":…}`，全部先被 `UI_ERR_ROOT`
+  挡下来，`unknown_props` 自然是 0；chart 的 `series` 是逗号分隔的**字符串**（`"1,2"`），
+  写成数组会回 `UI_ERR_PROP`。
+
+`docs/UI-SCHEMA.md` 的 §1 与 §7 那两条缺口已经按现在的事实改写（"从不写入" → "数得出来但
+不拒"）。两端固件都编过（n16r8 31.5 s、napt 40.9 s），宿主 29 套全过；**未上板**——长稳还
+在跑（约 11:19 结束）。
+
 ## 未发布 — V2.0 页面脚本检查器只剩一个，14 个页面全都查得了
 
 仓库里有两个干同一件事的工具：`tools/check_page_js.py`（130 行，按页面名挑，

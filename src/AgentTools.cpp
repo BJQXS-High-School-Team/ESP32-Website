@@ -1083,6 +1083,8 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
   rep.bytes = 0;
   rep.strings = 0;
   rep.unknown_props = 0;
+  rep.unknown_off = 0;
+  rep.unknown_len = 0;
   char why[UI_WHY_MAX];
   why[0] = '\0';
   const ui_error_t err = ui_validate(args + off, span, nullptr, &rep, why, sizeof(why));
@@ -1094,10 +1096,22 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
     // verdict is the whole value of the call.
     snprintf(head, sizeof(head),
              "{\"ok\":true,\"schema\":1,\"nodes\":%u,\"depth\":%u,\"bytes\":%u,"
-             "\"hint\":\"把这段 JSON 原样放进回答的 ui 代码块，客户端会渲染它\"}",
+             "\"unknown_props\":%u",
              static_cast<unsigned>(rep.nodes), static_cast<unsigned>(rep.max_depth),
-             static_cast<unsigned>(span));
+             static_cast<unsigned>(span), static_cast<unsigned>(rep.unknown_props));
     out += head;
+    if (rep.unknown_props > 0 && rep.unknown_len > 0) {
+      // 渲染器对不认识的键是静默忽略：文档照样画得出来，只是那一格空着。把话说到
+      // 回包里，模型才有机会改；不拒是因为一份少了一个 props 的文档比一次失败重试强。
+      char more[224];
+      snprintf(more, sizeof(more),
+               ",\"unknown_prop\":\"%.*s\",\"unknown_hint\":\"这个组件不读这个键，"
+               "渲染时会忽略；可用的键见 docs/UI-SCHEMA.md 的组件表\"",
+               static_cast<int>(rep.unknown_len < 32 ? rep.unknown_len : 32),
+               args + off + rep.unknown_off);
+      out += more;
+    }
+    out += F(",\"hint\":\"把这段 JSON 原样放进回答的 ui 代码块，客户端会渲染它\"}");
     return;
   }
 

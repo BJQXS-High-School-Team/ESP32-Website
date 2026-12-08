@@ -148,7 +148,7 @@
 ### 4.3 未知组件、未知 prop
 
 - **未知组件**：服务端先拒（protocol/ui_core.c:722-723，报 `component`：「不认识的组件：<名字>」），正常路径上浏览器见不到。真见到了（缓存过期，或绕过工具直接写围栏），渲染器画一个红色虚线框 `div.uir-unknown`，文字是「未支持的组件 <名字>」（src/UiRuntime.cpp:344-350）。
-- **未知 prop**：两端都**不报错**。服务端只校验键名的形状和数量（protocol/ui_core.c:656-680），不按组件类型查白名单；渲染器各 builder 直接不读不认识的键。这是当前最容易写错却不报警的地方——见 §7。
+- **未知 prop**：两端都**不报错**，但服务端从 2026-12-09 起数得出来。`validate_props()`（protocol/ui_core.c:656-683）只校验键名的形状和数量；等组件名与 props 都读到之后（`t` 完全可以写在 props 后面），`validate_node()` 用一张按渲染函数整理的键表（protocol/ui_core.c:561-660 的 `kPropSets` 与 `kPropsShared`）逐个数，不认识的计进 `ui_report_t.unknown_props`（protocol/ui_core.h:139-147），第一个不认识的键在正文里的位置记进 `unknown_off`/`unknown_len`。`ui_render` 的成功回包把它交给模型（src/AgentTools.cpp:1095-1116）：`{"ok":true,"nodes":…,"unknown_props":1,"unknown_prop":"txt","unknown_hint":"这个组件不读这个键…"}`。渲染器仍然静默忽略这些键——见 §7。
 
 ### 4.4 事件怎么到 agent
 
@@ -227,8 +227,8 @@
 
 **没有校验的地方**
 
-- **`id` 已经查重（2026-12-09）**。以前 `protocol/ui_core.h:127` 的注释说 `UI_ERR_ID` 覆盖「malformed or duplicate id」，而 `protocol/ui_core.c` 里只有形状校验、没有查重：两个节点用同一个 `id` 会同时通过，浏览器那边 `getElementById` 只认第一个，第二个永远收不到状态。现在校验器把见过的 `id` 记成「源串偏移 + 长度」（最多 `UI_MAX_NODES` 条，384 B，不复制字符），重名当场回 `UI_ERR_ID` 并说明是重名。`ui_report_t.unknown_props`（`protocol/ui_core.h:139`）仍然从未被写入。
-- **props 没有按组件类型的白名单**。`validate_props()`（protocol/ui_core.c:656-680）只查键名形状和数量，`{"t":"text","props":{"series":"…","max":5}}` 也能过；渲染器只是不读。
+- **`id` 已经查重（2026-12-09）**。以前 `protocol/ui_core.h:127` 的注释说 `UI_ERR_ID` 覆盖「malformed or duplicate id」，而 `protocol/ui_core.c` 里只有形状校验、没有查重：两个节点用同一个 `id` 会同时通过，浏览器那边 `getElementById` 只认第一个，第二个永远收不到状态。现在校验器把见过的 `id` 记成「源串偏移 + 长度」（最多 `UI_MAX_NODES` 条，384 B，不复制字符），重名当场回 `UI_ERR_ID` 并说明是重名。`ui_report_t.unknown_props` 也在 2026-12-09 接上了（只报告、不拒绝），见下一条。
+- **props 没有按组件类型的白名单，但错键现在数得出来（2026-12-09）**。`validate_props()`（protocol/ui_core.c:656-683）仍然只查键名形状与数量；紧跟着的 `validate_node()` 拿一张按 `src/UiRuntime.cpp` 渲染函数整理出来的键表比一遍（`kPropSets` 23 张非空表 + `kPropsShared` 里的 `time`，timeline 读的是子节点的 `time`），不认识就计数。`{"t":"text","props":{"series":"…","max":5}}` 照样通过，只是回包里会出现 `"unknown_props":2` 与 `"unknown_prop":"series"`。**为什么不拒**：渲染器本来就不读这些键，一份少了一个 props 的文档仍然画得出来；整份拒掉只会让用户什么都拿不到。报出来是让模型自己改，改不改由它。宿主 `tests/host/ui_core_test.cpp` 的 `test_unknown_props()` 钉住七件事：干净文档 0、拼错计数与切片位置、props 写在 `t` 前面、chart 八个键、`slider` 六个键、嵌套子节点的错键、没有报告指针时不崩；另有 18 组「组件 → 它的一个键」确认每个组件在表里都有名字（漏一个的后果是它所有的键都被当成不认识）。
 - **数组元素沿用字符串上限**：protocol/ui_core.c:641 对数组元素用的是 `max_string`（512），8192 只对「值是字符串」的 `series`/`labels` 生效。想把长数据塞进数组会被 512 拦住。
 - **数值范围不校验**：`max < min`、`height: 999999`、`cols: -3` 都能过校验，只在前端被 `Math.max/min` 夹一下。
 - 表达式两端语法不一致（§4.5）：服务端窄、前端宽。

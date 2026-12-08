@@ -136,7 +136,11 @@ typedef struct {
   uint16_t max_depth;
   uint32_t bytes;
   uint16_t strings;      // how many strings were seen (cheap, useful in tests)
-  uint16_t unknown_props;
+  uint16_t unknown_props;  // props 里这个组件不认识的键（只报告，不拒绝）
+  // 第一个不认识的键名在输入里的位置（偏移相对传给 ui_validate 的那块正文），
+  // 想把它原样念出来的人自己切，不必在这里再复制一份字符。
+  uint16_t unknown_off;
+  uint8_t unknown_len;
 } ui_report_t;
 
 // Per-call limits. Pass ui_limits_default() unless a caller has a reason.
