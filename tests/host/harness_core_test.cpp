@@ -28,29 +28,40 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 31, "tool count");
-  checkEq((long)harness_mask_all(), (long)((1u << HARNESS_TOOL_COUNT) - 1u), "one bit per tool");
+  checkEq(HARNESS_TOOL_COUNT, 36, "tool count");
+  checkTrue(harness_mask_all() == (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u),
+            "one bit per tool");
 
   const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
   const harness_mask_t user = harness_default_mask(HARNESS_ROLE_USER);
   // The admin-only set is written out here, in full, so that widening it is a
   // deliberate edit to a test rather than a bit that quietly appears in a mask.
   const harness_mask_t destructive =
-      (harness_mask_t)((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
-                       (1u << HARNESS_TOOL_LOG_CLEAR) | (1u << HARNESS_TOOL_WORKSPACE_CREATE) |
-                       (1u << HARNESS_TOOL_FILE_WRITE) | (1u << HARNESS_TOOL_FILE_PATCH) |
-                       (1u << HARNESS_TOOL_APP_PUBLISH) |
-                       (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
-                       (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE) |
-                       (1u << HARNESS_TOOL_WORKFLOW_CREATE) |
+      (harness_mask_t)(((harness_mask_t)1u << HARNESS_TOOL_PAGE_REMOVE) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_LOG_CLEAR) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_CREATE) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_FILE_WRITE) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_FILE_PATCH) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_APP_PUBLISH) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_KB_ADD) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_KB_REMOVE) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_WORKFLOW_CREATE) |
                        // Flashing the board from a chat message: reading the slot
                        // layout is harmless, writing it reboots, but the two are
                        // one decision, so both bits sit here.
-                       (1u << HARNESS_TOOL_OTA_STATUS) | (1u << HARNESS_TOOL_OTA_PULL));
-  checkEq((long)admin, (long)harness_mask_all(), "admin gets everything");
-  checkEq((long)user, (long)(harness_mask_all() & ~destructive),
-          "user loses the tools that change stored bytes");
-  checkEq((long)(admin & ~user), (long)destructive, "the difference is exactly those tools");
+                       ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
+                       // 快照分配 flash、回滚覆盖工作区全部文件、下线让公开地址变 404：
+                       // 三个都和 file_write 一样改变存储的内容。
+                       ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_SNAPSHOT) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_ROLLBACK) |
+                       ((harness_mask_t)1u << HARNESS_TOOL_APP_UNPUBLISH));
+  checkTrue(admin == harness_mask_all(), "admin gets everything");
+  checkTrue(user == (harness_mask_all() & ~destructive),
+            "user loses the tools that change stored bytes");
+  checkTrue((admin & ~user) == destructive, "the difference is exactly those tools");
 
   // Failing closed: an unknown or missing role must not be treated as admin.
   checkEq(harness_default_mask(0), user, "role 0 is the restricted set");
@@ -81,6 +92,34 @@ static void test_masks() {
           "its name maps back to its bit");
   checkEq(harness_tool_from_name("ota_pull", 8), (int)HARNESS_TOOL_OTA_PULL,
           "and so does the other one");
+  // 2026-12-09：GOAL.md 的「应用工具」里还有五个名字，文档写了、目录里没有。
+  // 只读的两个普通人也要用；三个改存储的跟 file_write 同级。
+  checkTrue(harness_allowed(user, HARNESS_TOOL_FILE_SEARCH), "user may search a project");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_FILE_SEARCH), "admin may too");
+  checkTrue(harness_allowed(user, HARNESS_TOOL_APP_PREVIEW), "user may ask where an app lives");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_WORKSPACE_SNAPSHOT),
+            "user may not spend flash on snapshots");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_WORKSPACE_SNAPSHOT), "admin may snapshot");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_WORKSPACE_ROLLBACK),
+            "user may not overwrite the workspace");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_WORKSPACE_ROLLBACK), "admin may roll back");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_APP_UNPUBLISH), "user may not take an app down");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_APP_UNPUBLISH), "admin may take it down");
+  checkStr(harness_tool_name(HARNESS_TOOL_FILE_SEARCH), "file_search", "the name the model sees");
+  checkStr(harness_tool_name(HARNESS_TOOL_APP_UNPUBLISH), "app_unpublish", "and this one");
+  checkEq(harness_tool_from_name("workspace_snapshot", 18),
+          (int)HARNESS_TOOL_WORKSPACE_SNAPSHOT, "the longest new name still maps back");
+  checkEq(harness_tool_from_name("workspace_rollback", 18),
+          (int)HARNESS_TOOL_WORKSPACE_ROLLBACK, "both 18-byte names map back");
+  checkEq(harness_tool_from_name("app_preview", 11), (int)HARNESS_TOOL_APP_PREVIEW,
+          "and the read-only one");
+  // 位 31 以上不再掉出类型：这正是这次把 uint32 换成 uint64 的原因。
+  checkTrue((harness_mask_all() & ((harness_mask_t)1u << 31)) != 0,
+            "bit 31 is inside the mask");
+  checkTrue((harness_mask_all() & ((harness_mask_t)1u << 35)) != 0,
+            "and so is bit 35");
+  checkTrue((harness_mask_all() & ((harness_mask_t)1u << 36)) == 0,
+            "the bit above the table stays zero");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_REMOVE), "user may not delete a document");
   checkTrue(harness_allowed(admin, HARNESS_TOOL_KB_REMOVE), "admin may delete a document");
 

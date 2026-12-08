@@ -61,6 +61,10 @@ bool patchFile(int index, const String& path, const String& oldText, const Strin
 // 版本与发布
 bool snapshot(int index, const String& label, String* outId, char* why, size_t why_cap);
 bool publish(int index, const String& versionId, char* why, size_t why_cap);
+// 把一个旧版本的内容装回工作区（不是重新上线）：按清单重建文件表，清单里没有的
+// 文件从工作区删掉。正文按 hash 寻址，所以这一步不动 blob、只改索引。给
+// workspace_rollback 用；上线仍然要再调 publish()。
+bool restoreVersion(int index, const String& versionId, char* why, size_t why_cap);
 String projectJson(int index);
 String projectsJson();
 // 发布出来的应用用这一条找：名字 → 项目下标，找不到返回 -1。

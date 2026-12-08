@@ -1,3 +1,42 @@
+## 未发布 — V2.0 工具表把 uint32 用完的那天，补上 GOAL 缺的五个工具
+
+`GOAL.md:615-628` 的「应用工具」一节列过十二个名字，板子上只有七个。剩下五个
+`file_search`、`workspace_snapshot`、`workspace_rollback`、`app_preview`、
+`app_unpublish` **只出现在文档里**：模型看不到，也就永远不会调；`harness_core` 的名字表
+里也没有它们，所以就算有人把名字塞进请求，权限检查会走 `index < 0` 那条路直接跳过。
+
+- **掩码先得放宽**。工具表在 31 个名字上把 `uint32_t` 用完了，而 `harness_mask_all()`
+  是 `(1 << COUNT) - 1`——第 32 个工具会把位挤到类型之外，挤出去的结果是**允许**而不是
+  拒绝。所以 `harness_mask_t` 改成 `uint64_t`（`protocol/harness_core.h:119`），护栏从
+  `> 31` 改成 `> 63`（`:42-44`），`gAllowMask` 的「没装策略」哨兵值改成
+  `~static_cast<harness_mask_t>(0u)`（`src/AgentTools.cpp:31`），`SkillService` 开机那行
+  日志的 `%02X` 也跟着改成 `0x%04llX`——uint64 配 `%X` 是未定义行为。低 31 位的含义
+  一位没动，所以旧技能掩码照旧成立。
+- **五个工具**（`protocol/harness_core.h:109-118`、`src/AgentTools.cpp:141-155`）：
+  `file_search`（按文件正文做大小写不敏感子串搜索，每文件 ≤24 KB、命中上限 16、搜索词
+  ≤64 字节，回 `{path,line,text}`）、`app_preview`（现在能从哪条 URL 打开、线上还是草稿、
+  可回滚的版本清单）、`workspace_snapshot`（拍一张不发布）、`workspace_rollback`（把旧
+  版本的文件装回工作区）、`app_unpublish`（把 `/a/<项目>/` 变回 404）。只读的两个普通
+  账号可用；后三个进 `admin_only_mask()`——快照花 flash、回滚覆盖整个工作区、下线让公开
+  地址失效，都和 `file_write` 同级。管理员 36 项、其余 22 项，
+  `tests/host/harness_core_test.cpp` 从 156 项涨到 **178 项**（含"位 31 与位 35 在掩码里、
+  位 36 不在"）。
+- **`workspace_rollback` 需要一条新路径**：`WorkspaceStore::restoreVersion()` 读该版本的
+  清单（`wsm<项目>-<版本>`，每行 `路径|hash|字节`），按它重建文件表、删掉清单里没有的
+  文件、回收不再被引用的正文（`src/WorkspaceStore.cpp:916-1017`）。正文按 hash 寻址，
+  所以回滚只动索引，不复制内容。它只改工作区；要让线上跟着变，还得再 `app_publish`。
+- **顺手修掉一个会毁掉线上应用的缺陷**：回收正文时 `hashStillUsedLocked()` 只看工作区
+  的文件表，**不看已发布版本的清单**。于是"改一下线上应用的文件"会把旧正文当场删掉，
+  而清单还指着它——那个已经发给用户的链接从此回 500（`正文丢了（清单还在）`）。现在它
+  会先问 `hashInPublishedManifestLocked()`（`src/WorkspaceStore.cpp:185-226`），按清单
+  逐行比 hash；读不到清单时**当作还在用**（宁可留垃圾，不删正文）。
+- 文档：`docs/AGENT-TOOLS.md` 的工具数从 31 改成 36、补了五行行为描述、"这五个工具
+  不存在"那条改成"已补上"并写上回滚的实现位置；`ROADMAP.md` 新增 7.12 行。
+- 验证：`esp32-s3-n16r8` SUCCESS 30.95 s（RAM 52.5%、Flash 57.9% 2,427,173 B）、
+  `esp32-s3-napt` SUCCESS 40.48 s（49.1%、52.4% 2,197,117 B）；宿主 29 套全过；
+  `docs_link_check` 664 条 0 问题、`routes_doc_check` 124 条服务/120 条文档（这次没加路由）。
+  **尚未上板**——12 小时长稳占着板子。
+
 ## 未发布 — 四种索引截断在最后一行中间时，解析器全都说"好"
 
 新写了一套宿主测试 `tests/host/parse_fuzz_test.cpp`（4193 项，选择器 `fz`），专门喂坏输入给六个
@@ -25,6 +64,7 @@
 
 顺带记两条形状事实，免得下一个人再猜：这些状态结构**没有 `count` 字段**（只有 `sync_state_t` 和
 `sync_queue_t` 有），计数要用 `ws_count()` / `kb_doc_count()`，工作流自己数 `items[i].used`。
+
 
 ## 未发布 — V2.0 文档里那几处经不起新克隆的引用
 

@@ -275,8 +275,8 @@ bool begin(CaptureLog* log) {
   for (size_t i = 0; i < kCatalogSize; ++i) {
     if (gEdited[i]) ++edited;
   }
-  logLine("%u skills, mask 0x%02X, %u edited body", static_cast<unsigned>(kCatalogSize),
-          static_cast<unsigned>(gState.enabled), edited);
+  logLine("%u skills, mask 0x%04llX, %u edited body", static_cast<unsigned>(kCatalogSize),
+          static_cast<unsigned long long>(gState.enabled), edited);
   return true;
 }
 

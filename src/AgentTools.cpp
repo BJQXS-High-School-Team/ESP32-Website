@@ -31,7 +31,7 @@ NetManager* gNet = nullptr;
 // The all-ones mask means "no policy installed", which is what the tools' own unit tests
 // and any caller that has not thought about accounts should get: refusing every
 // tool whenever nobody set a mask would break them silently.
-harness_mask_t gAllowMask = 0xFFFFFFFFu;
+harness_mask_t gAllowMask = ~static_cast<harness_mask_t>(0u);
 
 // One entry per callable tool. The schema text is spliced into the catalog
 // verbatim, so the model sees exactly what the dispatcher enforces.
@@ -135,6 +135,24 @@ const ToolSpec kTools[] = {
     {"ota_pull",
      "Ask the relay host for the newest firmware, check its sha256, write it into the other slot and boot into it. The board reboots about 2.5 s after a successful write, so say so before calling it, and only call it with confirm=true when the user asked for the update.",
      R"({"type":"object","properties":{"confirm":{"type":"boolean","description":"must be true: a successful write reboots the board"}},"required":["confirm"],"additionalProperties":false})"},
+    // GOAL.md 的「应用工具」那一节列过这五个名字，但表里从来没有它们：模型看不
+    // 到就等于不存在。前两个只读，普通账号也有；后三个动存储或让站点下线，只有
+    // 管理员能调（见 protocol/harness_core.c 的 admin_only_mask）。
+    {"file_search",
+     "Search the text of a project's files for a word and answer with file, line number and the line itself. Use it before editing a file you have not read: it is much cheaper than file_read on every file.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"query":{"type":"string","description":"case-insensitive substring, max 64 bytes"},"limit":{"type":"integer","description":"1-16 matches, default 8"}},"required":["project","query"],"additionalProperties":false})"},
+    {"app_preview",
+     "Show where a project is reachable right now: the published URL (or the draft URL when nothing is published yet), which side is actually being served, and the versions you can roll back to.",
+     R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
+    {"workspace_snapshot",
+     "Freeze the project's current files as a version without putting it online. Returns the version id, which app_publish and workspace_rollback both take.",
+     R"({"type":"object","properties":{"project":{"type":"string"},"label":{"type":"string","description":"what this version is, max 32 chars"}},"required":["project"],"additionalProperties":false})"},
+    {"workspace_rollback",
+     "Put an old version's files back into the project (the workspace only; the published page stays as it is until you call app_publish). Files that version did not have are removed. Ask the user first: unsaved edits are lost",
+     R"({"type":"object","properties":{"project":{"type":"string"},"version":{"type":"string","description":"version id from app_preview"}},"required":["project","version"],"additionalProperties":false})"},
+    {"app_unpublish",
+     "Take the project offline: /a/<project>/ starts answering 404 until it is published again. The files and versions stay. Ask the user first if anyone may be looking at it",
+     R"({"type":"object","properties":{"project":{"type":"string"}},"required":["project"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {
@@ -1477,6 +1495,248 @@ void toolAppPublish(const char* args, size_t argsLen, PsramString& out) {
   out += F("\"}");
 }
 
+// 大小写不敏感的子串匹配。只折 ASCII：中文按 UTF-8 原样比，折了反而错。
+bool ciMatch(const char* hay, size_t hayLen, const char* lowNeedle, size_t needleLen) {
+  if (needleLen == 0 || hayLen < needleLen) return false;
+  for (size_t i = 0; i + needleLen <= hayLen; ++i) {
+    size_t j = 0;
+    while (j < needleLen) {
+      char a = hay[i + j];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (a != lowNeedle[j]) break;
+      ++j;
+    }
+    if (j == needleLen) return true;
+  }
+  return false;
+}
+
+void toolFileSearch(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString needle;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"query\"", needle);
+  int limit = argInt(args, argsLen, "\"limit\"", 8);
+  if (limit <= 0) limit = 8;
+  if (limit > 16) limit = 16;
+  if (needle.length() == 0) {
+    appendRefusal(out, "要给一个要搜的词");
+    return;
+  }
+  if (needle.length() > 64) {
+    appendRefusal(out, "搜索词最多 64 字节");
+    return;
+  }
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  const ws_state_t* st = WorkspaceStore::core();
+  if (st == nullptr) {
+    appendRefusal(out, "工作区还没读出来");
+    return;
+  }
+  char low[65];
+  for (size_t i = 0; i < needle.length(); ++i) {
+    char c = needle.c_str()[i];
+    low[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  }
+  out += F("{\"ok\":true,\"query\":");
+  PsramJson::escapeAppend(out, needle.c_str(), needle.length());
+  out += F(",\"matches\":[");
+  int shown = 0;
+  int scanned = 0;
+  bool more = false;
+  for (int f = 0; f < WS_MAX_FILES && !more; ++f) {
+    const ws_file_t& file = st->items[index].files[f];
+    if (!file.used || file.bytes == 0 || file.bytes > 24 * 1024) continue;
+    PsramString text;
+    char why[WS_WHY_MAX] = {0};
+    if (!WorkspaceStore::readFile(index, String(file.path), &text, why, sizeof(why))) continue;
+    ++scanned;
+    const char* data = text.c_str();
+    const size_t len = text.length();
+    size_t pos = 0;
+    unsigned long lineNo = 1;
+    while (pos < len && !more) {
+      size_t lineEnd = pos;
+      while (lineEnd < len && data[lineEnd] != '\n') ++lineEnd;
+      if (ciMatch(data + pos, lineEnd - pos, low, needle.length())) {
+        if (shown >= limit) {
+          more = true;
+          break;
+        }
+        if (shown > 0) out += ',';
+        out += F("{\"path\":");
+        PsramJson::escapeAppend(out, file.path, strlen(file.path));
+        out += F(",\"line\":");
+        out += String(lineNo);
+        // 行内找命中那一段，前后各留一点上下文（中文按字节切不会被切开：命中本身
+        // 是完整字节序列，只裁两端）。
+        size_t at = pos;
+        while (at + needle.length() <= lineEnd && !ciMatch(data + at, needle.length(), low, needle.length())) {
+          ++at;
+        }
+        size_t from = (at > pos + 40) ? at - 40 : pos;
+        size_t to = lineEnd;
+        if (to > at + needle.length() + 60) to = at + needle.length() + 60;
+        out += F(",\"text\":");
+        PsramJson::escapeAppend(out, data + from, to - from);
+        out += '}';
+        ++shown;
+      }
+      ++lineNo;
+      pos = lineEnd + 1;
+    }
+  }
+  out += F("],\"count\":");
+  out += String(shown);
+  out += F(",\"files\":");
+  out += String(scanned);
+  // 没有命中也是答案：count 为 0 就够了，模型会自己换词或去 file_list 看有什么。
+  out += more ? F(",\"more\":true}") : F(",\"more\":false}");
+}
+
+void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  argText(args, argsLen, "\"project\"", project);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  const ws_state_t* st = WorkspaceStore::core();
+  if (st == nullptr) {
+    appendRefusal(out, "工作区还没读出来");
+    return;
+  }
+  const ws_project_t* proj = &st->items[index];
+  int files = 0;
+  unsigned long bytes = 0;
+  for (int f = 0; f < WS_MAX_FILES; ++f) {
+    if (!proj->files[f].used) continue;
+    ++files;
+    bytes += proj->files[f].bytes;
+  }
+  const bool live = proj->published[0] != '\0';
+  out += F("{\"ok\":true,\"project\":");
+  PsramJson::escapeAppend(out, proj->name, strlen(proj->name));
+  out += F(",\"root\":");
+  PsramJson::escapeAppend(out, proj->root, strlen(proj->root));
+  out += F(",\"published\":");
+  if (live) {
+    PsramJson::escapeAppend(out, proj->published, strlen(proj->published));
+  } else {
+    out += F("null");
+  }
+  out += F(",\"served\":\"");
+  out += live ? F("published") : F("draft");
+  out += F("\",\"url\":\"" SITE_ORIGIN "/a/");
+  out += proj->name;
+  out += F("/\",\"draftUrl\":\"" SITE_ORIGIN "/a/");
+  out += proj->name;
+  out += F("/?draft=1\",\"files\":");
+  out += String(files);
+  out += F(",\"bytes\":");
+  out += String(bytes);
+  out += F(",\"versions\":[");
+  bool first = true;
+  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+    if (!proj->versions[v].used) continue;
+    if (!first) out += ',';
+    first = false;
+    out += F("{\"id\":");
+    PsramJson::escapeAppend(out, proj->versions[v].id, strlen(proj->versions[v].id));
+    out += F(",\"label\":");
+    PsramJson::escapeAppend(out, proj->versions[v].label, strlen(proj->versions[v].label));
+    out += F(",\"files\":");
+    out += String(static_cast<unsigned>(proj->versions[v].files));
+    out += F(",\"bytes\":");
+    out += String(static_cast<unsigned long>(proj->versions[v].bytes));
+    out += F(",\"live\":");
+    out += (live && strcmp(proj->versions[v].id, proj->published) == 0) ? F("true}") : F("false}");
+  }
+  out += F("],\"hint\":\"");
+  out += live ? F("线上页就是这个版本；改文件不会动它，要上线得再 app_publish")
+               : F("还没发布过，谁打开 /a/ 看到的就是草稿");
+  out += F("\"}");
+}
+
+void toolWorkspaceSnapshot(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString label;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"label\"", label);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  String id;
+  if (!WorkspaceStore::snapshot(index, String(label.c_str()), &id, why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "拍不下来");
+    return;
+  }
+  out += F("{\"ok\":true,\"version\":\"");
+  PsramJson::escapeAppend(out, id.c_str(), id.length());
+  out += F("\",\"hint\":\"要用它上线：app_publish 带 version；要回到它：workspace_rollback\"}");
+}
+
+void toolWorkspaceRollback(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  PsramString version;
+  argText(args, argsLen, "\"project\"", project);
+  argText(args, argsLen, "\"version\"", version);
+  if (version.length() == 0) {
+    appendRefusal(out, "要给一个版本号（app_preview 里有）");
+    return;
+  }
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  if (!WorkspaceStore::restoreVersion(index, String(version.c_str()), why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "回滚不了");
+    return;
+  }
+  int files = 0;
+  const ws_state_t* st = WorkspaceStore::core();
+  if (st != nullptr) {
+    for (int f = 0; f < WS_MAX_FILES; ++f) {
+      if (st->items[index].files[f].used) ++files;
+    }
+  }
+  out += F("{\"ok\":true,\"project\":");
+  PsramJson::escapeAppend(out, project.c_str(), project.length());
+  out += F(",\"version\":");
+  PsramJson::escapeAppend(out, version.c_str(), version.length());
+  out += F(",\"files\":");
+  out += String(files);
+  out += F(",\"hint\":\"工作区已经回到这个版本；线上页没动，要它跟着变再 app_publish 一次\"}");
+}
+
+void toolAppUnpublish(const char* args, size_t argsLen, PsramString& out) {
+  PsramString project;
+  argText(args, argsLen, "\"project\"", project);
+  const int index = WorkspaceStore::findProject(String(project.c_str()));
+  if (index < 0) {
+    appendRefusal(out, "没有这个项目");
+    return;
+  }
+  char why[WS_WHY_MAX] = {0};
+  if (!WorkspaceStore::publish(index, String(), why, sizeof(why))) {
+    appendRefusal(out, why[0] != '\0' ? why : "下线失败");
+    return;
+  }
+  out += F("{\"ok\":true,\"project\":");
+  PsramJson::escapeAppend(out, project.c_str(), project.length());
+  out += F(",\"hint\":\"这个地址现在回 404，文件与版本都还在；app_publish 可以让它重新上线\"}");
+}
+
 void run(const char* name, size_t nameLen, const char* args, size_t argsLen, PsramString& out) {
   // Room for the biggest plausible answer before the first append, so the
   // buffer is not reallocated a dozen times while it fills up.
@@ -1487,7 +1747,7 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
   // is even compared: a tool the run may not use must be refused by the same
   // code path that would have run it, or a future tool added to the table would
   // arrive with no check at all.
-  if (gAllowMask != 0xFFFFFFFFu) {
+  if (gAllowMask != ~static_cast<harness_mask_t>(0u)) {
     const int index = harness_tool_from_name(name, nameLen);
     if (index >= 0 && !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) {
       out += F("{\"error\":\"tool not permitted for this account");
@@ -1681,6 +1941,16 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
     toolWorkspaceRemove(args, argsLen, out);
   } else if (nameIs(name, nameLen, "app_publish")) {
     toolAppPublish(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "file_search")) {
+    toolFileSearch(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "app_preview")) {
+    toolAppPreview(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "workspace_snapshot")) {
+    toolWorkspaceSnapshot(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "workspace_rollback")) {
+    toolWorkspaceRollback(args, argsLen, out);
+  } else if (nameIs(name, nameLen, "app_unpublish")) {
+    toolAppUnpublish(args, argsLen, out);
   } else if (nameIs(name, nameLen, "log_clear")) {
     toolLogClear(args, argsLen, out);
   } else {

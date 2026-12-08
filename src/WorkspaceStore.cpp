@@ -8,6 +8,12 @@
 #include "appdata_core.h"
 #include "workspace_core.h"
 
+namespace WorkspaceStore {
+// 版本清单的文件名由命名空间里的 manifestName() 拼（定义在文件后半段）。这里先声明，
+// 因为下面那个"正文还有没有人在用"的检查（匿名命名空间里）也要问发布清单。
+void manifestName(const char* project, const char* version, char* out, size_t cap);
+}  // namespace WorkspaceStore
+
 namespace {
 
 SemaphoreHandle_t gMutex = nullptr;
@@ -173,7 +179,52 @@ bool saveIndexLocked() {
   return ok;
 }
 
+// 已发布版本的清单里有没有这个 hash。清单是 `path|hash|bytes` 的行，正文全靠它
+// 才找得到，所以回收 blob 时必须把它算进去——2026-12-09 之前没算：改一下线上应用
+// 的文件，旧正文当场被删，已经发出去的链接从此回 500（"正文丢了（清单还在）"）。
+bool hashInPublishedManifestLocked(uint32_t hash) {
+  char name[kNameMax];
+  char* text = nullptr;
+  for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
+    const ws_project_t* proj = &gState.items[p];
+    if (!proj->used || proj->published[0] == '\0') continue;
+    WorkspaceStore::manifestName(proj->name, proj->published, name, sizeof(name));
+    if (text == nullptr) {
+      text = static_cast<char*>(malloc(kManifestMax + 64));
+      if (text == nullptr) return true;  // 读不到就当作还在用：宁可留垃圾，别删正文
+    }
+    size_t len = 0;
+    if (StorageService::instance().get(name, text, kManifestMax + 64, &len) != STORAGE_OK) {
+      continue;
+    }
+    text[len] = '\0';
+    size_t line = 0;
+    while (line < len) {
+      size_t end = line;
+      while (end < len && text[end] != '\n') ++end;
+      const char* bar = static_cast<const char*>(memchr(text + line, '|', end - line));
+      if (bar != nullptr) {
+        const char* h = bar + 1;
+        const char* sep = static_cast<const char*>(memchr(h, '|', end - (h - text)));
+        if (sep != nullptr) {
+          const uint32_t seen =
+              static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
+                                            nullptr, 16));
+          if (seen == hash) {
+            free(text);
+            return true;
+          }
+        }
+      }
+      line = end + 1;
+    }
+  }
+  free(text);
+  return false;
+}
+
 // 正文有没有别的文件也在用：删项目/删文件时要问一句，否则会删掉别人还在用的内容。
+// "别的文件"包括已发布版本清单里记着的那些（见 hashInPublishedManifestLocked）。
 bool hashStillUsedLocked(uint32_t hash, const ws_project_t* skip, int skipFile) {
   for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
     const ws_project_t* proj = &gState.items[p];
@@ -184,7 +235,7 @@ bool hashStillUsedLocked(uint32_t hash, const ws_project_t* skip, int skipFile) 
       if (proj->files[f].hash == hash) return true;
     }
   }
-  return false;
+  return hashInPublishedManifestLocked(hash);
 }
 
 void dropBlobIfUnusedLocked(uint32_t hash, const ws_project_t* skip, int skipFile) {
@@ -857,6 +908,111 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
   }
   if (outId != nullptr) *outId = id;
   saveIndexLocked();
+  return true;
+}
+
+// 把旧版本的内容装回工作区：清单说有哪些文件、各自哪份正文，索引照抄一遍即可。
+// 只改索引、不碰 blob（正文按 hash 寻址，清单指过的正文都还在）。
+bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap) {
+  Lock lock;
+  if (!lock.held) return false;
+  loadIndexLocked();
+  if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
+    return false;
+  }
+  ws_project_t* proj = &gState.items[index];
+  const ws_version_t* ver = nullptr;
+  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+    if (proj->versions[v].used && versionId == proj->versions[v].id) {
+      ver = &proj->versions[v];
+      break;
+    }
+  }
+  if (ver == nullptr) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个版本");
+    return false;
+  }
+
+  char name[kNameMax];
+  manifestName(proj->name, ver->id, name, sizeof(name));
+  char* text = static_cast<char*>(malloc(kManifestMax + 64));
+  if (text == nullptr) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "内存不够读版本清单");
+    return false;
+  }
+  size_t len = 0;
+  if (StorageService::instance().get(name, text, kManifestMax + 64, &len) != STORAGE_OK) {
+    free(text);
+    if (why != nullptr && whyCap > 0) {
+      snprintf(why, whyCap, "%s", "这个版本没有清单，回滚不了（重新发布一次就会有）");
+    }
+    return false;
+  }
+  text[len] = '\0';
+
+  ws_file_t fresh[WS_MAX_FILES];
+  memset(fresh, 0, sizeof(fresh));
+  int count = 0;
+  uint32_t now = 0;
+  size_t line = 0;
+  bool bad = false;
+  while (line < len && !bad) {
+    size_t end = line;
+    while (end < len && text[end] != '\n') ++end;
+    if (end > line) {
+      const char* bar = static_cast<const char*>(memchr(text + line, '|', end - line));
+      const char* pathAt = text + line;
+      if (bar == nullptr || static_cast<size_t>(bar - pathAt) == 0 ||
+          static_cast<size_t>(bar - pathAt) > WS_PATH_MAX) {
+        bad = true;
+        break;
+      }
+      const char* h = bar + 1;
+      const char* sep = static_cast<const char*>(memchr(h, '|', end - (h - text)));
+      if (sep == nullptr || count >= WS_MAX_FILES) {
+        bad = true;
+        break;
+      }
+      const uint32_t hash =
+          static_cast<uint32_t>(strtoul(String(h, static_cast<unsigned>(sep - h)).c_str(),
+                                        nullptr, 16));
+      const uint32_t bytes = static_cast<uint32_t>(strtoul(sep + 1, nullptr, 10));
+      if (hash == 0 || bytes > kFileMax) {
+        bad = true;
+        break;
+      }
+      if (now == 0) now = nowEpoch();
+      fresh[count].used = true;
+      snprintf(fresh[count].path, sizeof(fresh[count].path), "%.*s",
+               static_cast<int>(bar - pathAt), pathAt);
+      fresh[count].bytes = bytes;
+      fresh[count].hash = hash;
+      fresh[count].mtime = now;
+      ++count;
+    }
+    line = end + 1;
+  }
+  free(text);
+  if (bad || count == 0) {
+    if (why != nullptr && whyCap > 0) {
+      snprintf(why, whyCap, "%s", count == 0 ? "这个版本的清单是空的" : "这个版本的清单读不懂");
+    }
+    return false;
+  }
+
+  uint32_t old[WS_MAX_FILES];
+  int oldCount = 0;
+  for (int f = 0; f < WS_MAX_FILES; ++f) {
+    if (proj->files[f].used && proj->files[f].hash != 0) old[oldCount++] = proj->files[f].hash;
+  }
+  memcpy(proj->files, fresh, sizeof(fresh));
+  if (now == 0) now = nowEpoch();
+  proj->updated = now;
+  // 清单里没有的旧正文现在可能没人要了；hashStillUsedLocked 会替发布清单说话。
+  for (int i = 0; i < oldCount; ++i) dropBlobIfUnusedLocked(old[i], nullptr, -1);
+  saveIndexLocked();
+  logLine("restored %s to version %s (%d file(s))", proj->name, ver->id, count);
   return true;
 }
 

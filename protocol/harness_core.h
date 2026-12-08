@@ -34,13 +34,14 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 31
-// Thirty-one is not an arbitrary stopping point: harness_mask_all() is
-// (1 << COUNT) - 1 in a uint32, so the 32nd tool would shift the mask out of the
-// type and every bit above the table would come back as "allowed". Stop here and
-// widen the mask before adding one more.
-#if HARNESS_TOOL_COUNT > 31
-#error "harness_mask_t is one uint32_t and the top bit is reserved: widen the mask"
+#define HARNESS_TOOL_COUNT 36
+// The table filled a uint32 on 2026-12-09: 31 tools used the 31 low bits and the
+// top bit stayed reserved, so the 32nd tool would have shifted its bit out of the
+// type and come back as "allowed for everybody". The mask is a uint64 now (see
+// harness_mask_t below) and the ceiling moved with it. A stored mask stays
+// compatible in the useful direction: the low 31 bits mean exactly what they did.
+#if HARNESS_TOOL_COUNT > 63
+#error "harness_mask_t is one uint64_t and the top bit is reserved: widen the mask"
 #endif
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
@@ -106,6 +107,14 @@ typedef enum {
   // admin_only_mask(), and ota_pull still demands confirm=true.
   HARNESS_TOOL_OTA_STATUS = 29,
   HARNESS_TOOL_OTA_PULL = 30,
+  // GOAL.md「应用工具」那一节列了十二个名字，这里补上还缺的五个（2026-12-09）。
+  // 在那之前它们只出现在文档里：模型看不到，也就永远不会调。只读的两个（搜文件、
+  // 看预览地址）普通账号也给；改存储或把站点下线的三个仍然只有管理员。
+  HARNESS_TOOL_FILE_SEARCH = 31,
+  HARNESS_TOOL_WORKSPACE_SNAPSHOT = 32,
+  HARNESS_TOOL_WORKSPACE_ROLLBACK = 33,
+  HARNESS_TOOL_APP_PREVIEW = 34,
+  HARNESS_TOOL_APP_UNPUBLISH = 35,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.
@@ -114,9 +123,11 @@ typedef enum {
 
 // A mask is one bit per tool. It was a uint16 until the workspace tools arrived
 // and made the catalog 22 entries long: the 17th tool's bit simply fell off the
-// top and the policy silently allowed it for everybody. Thirty-two bits is the
-// right size for a table this shape, and the ceiling is now the catalog itself.
-typedef uint32_t harness_mask_t;
+// top and the policy silently allowed it for everybody. It was a uint32 until the
+// catalog reached 31 on 2026-12-09 (see HARNESS_TOOL_COUNT); a uint64 leaves room
+// for another 27 tools, and the guard above stops the 64th from being silently
+// allowed instead of refused.
+typedef uint64_t harness_mask_t;
 
 // A mask of every tool. The top bit above the table stays zero on purpose, so a
 // stray bit can never mean "one more tool" in a later version.

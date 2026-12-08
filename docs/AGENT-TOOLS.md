@@ -47,7 +47,7 @@
 
 ## 工具清单
 
-模型看到的 31 个工具按 `kTools[]` 的顺序（`src/AgentTools.cpp:44-137`；最后两条 `ota_status`/`ota_pull` 是 2026-12-09 补登记的，见「诚实的缺口」）。名字、参数名与大小写全部逐字照抄；`additionalProperties` 在每一份 schema 里都是 `false`。执行顺序与权限检查见 `run()`（`src/AgentTools.cpp:1471-1681`）。除非另注明，「门」指 `harness_core` 的角色掩码：管理员全部可用，其它账号（含未知角色）是「全表减去 `admin_only_mask()` 的 11 项」（`protocol/harness_core.c:22-46`）。
+模型看到的 36 个工具按 `kTools[]` 的顺序（`src/AgentTools.cpp:44-155`；`ota_status`/`ota_pull` 与末尾五条 `file_search`/`app_preview`/`workspace_snapshot`/`workspace_rollback`/`app_unpublish` 都是 2026-12-09 补登记的，见「诚实的缺口」）。名字、参数名与大小写全部逐字照抄；`additionalProperties` 在每一份 schema 里都是 `false`。执行顺序与权限检查见 `run()`（`src/AgentTools.cpp:1471-1681`）。除非另注明，「门」指 `harness_core` 的角色掩码：管理员全部可用，其它账号（含未知角色）是「全表减去 `admin_only_mask()` 的 11 项」（`protocol/harness_core.c:22-46`）。
 
 ### `device_status`
 - 参数：无（`src/AgentTools.cpp:45-46`）。
@@ -169,7 +169,7 @@
 
 ## 权限：谁能触发哪个工具
 
-掩码是 `uint32_t`，一位一工具，顺序由 `protocol/harness_core.c:9-17` 的 `kToolNames[]` 决定——**注意它与 `kTools[]` 的排列不同**（例如 `app_publish` 在 `workspace_remove` 之前），引用位时不能按表序推。默认值：管理员拿全集，其余（含 0、未知、负数）拿「全集减 11 项」，失败方向是拒绝（`protocol/harness_core.c:39-46`）。
+掩码是 `uint64_t`（2026-12-09 从 `uint32_t` 放宽：第 32 个工具会让位落在类型之外，而「落在类型之外」的结果是**允许**，不是拒绝），一位一工具，顺序由 `protocol/harness_core.c:9-17` 的 `kToolNames[]` 决定——**注意它与 `kTools[]` 的排列不同**（例如 `app_publish` 在 `workspace_remove` 之前），引用位时不能按表序推。默认值：管理员拿全集，其余（含 0、未知、负数）拿「全集减 14 项」，失败方向是拒绝（`protocol/harness_core.c:39-46`）。
 
 `admin_only_mask()` 恰好这 11 项（`protocol/harness_core.c:22-35`）：`page_remove`、`page_upload`、`log_clear`、`workspace_create`、`file_write`、`file_patch`、`app_publish`、`workspace_remove`、`kb_add`、`kb_remove`、`workflow_create`。普通账号因此能用 18 个工具，其中可写的是 `page_write`、`agent_note`，以及 `page_download`（会把远端页面拉回 PSRAM）。
 
@@ -182,7 +182,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
     // {"error":"tool not permitted for this account","tool":"<name>"}
 ```
 
-两个实现事实要记住：`0xFFFFFFFF` 表示「没装策略」，此时整段检查跳过（`src/AgentTools.cpp:31-34`）；名字不在 `harness_core` 表里（`index < 0`）时**也跳过检查**、继续往下派发——2026-12-09 之前 `ota_status`/`ota_pull` 就卡在这里：名字不在 `harness_core` 表里，所以模型既看不见、调用时也跳过权限检查；现在两条都已登记进名称表与掩码。身份来自启动这一轮的那个已认证请求，整轮固定，工具调用换不了身份（`src/AgentLoop.cpp:515-525`）。
+两个实现事实要记住：全 1 掩码表示「没装策略」，此时整段检查跳过（`src/AgentTools.cpp:31-34`，`gAllowMask` 用 `~static_cast<harness_mask_t>(0u)` 初始化）；名字不在 `harness_core` 表里（`index < 0`）时**也跳过检查**、继续往下派发——2026-12-09 之前 `ota_status`/`ota_pull` 就卡在这里：名字不在 `harness_core` 表里，所以模型既看不见、调用时也跳过权限检查；现在两条都已登记进名称表与掩码。身份来自启动这一轮的那个已认证请求，整轮固定，工具调用换不了身份（`src/AgentLoop.cpp:515-525`）。
 
 ## 安全边界（按代码，不按意图）
 
@@ -208,7 +208,8 @@ if (gAllowMask != 0xFFFFFFFFu) {
 ## 诚实的缺口
 
 - **`ota_status` / `ota_pull` 曾经有实现但模型调不到（2026-12-09 已修）**。两条分支在 `src/AgentTools.cpp:1542-1575`，此前不在 `kTools[]`、也不在 `harness_core` 的名称表里 ⇒ 模型看不到，且 `harness_tool_from_name` 返回 -1 会**跳过**权限检查（谁把名字加进表里，谁必须同时把它加进掩码，否则等于给普通用户开了一个管理员工具）。现在 `protocol/harness_core.h` 有 `HARNESS_TOOL_OTA_STATUS = 29`、`HARNESS_TOOL_OTA_PULL = 30`、`HARNESS_TOOL_COUNT 31`（附 `#error` 护栏，因为掩码是一位一个 `uint32_t`），名字表与 `admin_only_mask()` 各加两个 bit，`tests/host/harness_core_test.cpp` 把总数、`destructive` 掩码、两个名字的 `name`/`from_name` 往返都钉住了。
-- **`GOAL.md:615-628` 列的五个应用工具不存在**：`file_search`、`workspace_snapshot`、`workspace_rollback`、`app_preview`、`app_unpublish`。全仓 grep 只在 `GOAL.md` 里出现。等价能力散在别处：`app_publish` 带 `version` 就是回滚，快照与发布另有 `/api/workspace/snapshot`、`/api/workspace/publish` 两个管理员端点；`ws_search()` 写好了、有 host 测试，但它只按**文件名**做大小写不敏感子串匹配（正文在存储层，这一层看不到），而且没有暴露成工具（`protocol/workspace_core.c:337`、`protocol/workspace_core.h:132-134`）。
+- **`GOAL.md:615-628` 列的五个应用工具，2026-12-09 补上了**：`file_search`、`workspace_snapshot`、`workspace_rollback`、`app_preview`、`app_unpublish` 此前只出现在文档里（模型看不到 ⇒ 永远不调）。现在五个都在 `kTools[]` 末尾、都在 `harness_core` 的名字表里、都有自己的 bit（31..35）。只读的两个（`file_search`、`app_preview`）普通账号可用；`workspace_snapshot`/`workspace_rollback`/`app_unpublish` 在 `admin_only_mask()` 里。`workspace_rollback` 需要一条新路径：`WorkspaceStore::restoreVersion()` 按该版本的清单重建工作区文件表（`src/WorkspaceStore.cpp:916-1017`）。`file_search` 扫的是文件正文（`readFile`，每文件 ≤24 KB、命中上限 16、搜索词 ≤64 字节），**不是** `ws_search()`——后者只按文件名匹配（`protocol/workspace_core.c:337`）。
+- **顺手修掉一个会毁掉线上应用的缺陷**：回收正文 blob 时只看工作区的文件表，不看**已发布版本的清单**，于是「改一下线上应用的文件」会把旧正文当场删掉，已经发出去的链接从此回 500（`正文丢了（清单还在）`）。现在 `hashStillUsedLocked()` 会先问 `hashInPublishedManifestLocked()`（`src/WorkspaceStore.cpp:185-226`）。
 - **`AI_AGENT_STEP_TIMEOUT_MS`（`include/Config.h:308`）在全仓没有引用点**：`src/`、`include/` 里只有它的定义。真正生效的是读空档 90 s 与写 20 s。`AI_AGENT_ENABLED`（`:302`）与 `AI_AGENT_RESP_MAX`（`:316`）同样是「只有定义」的常量。
 - **`/ai` 的工具表**：`catalogFetchOnly()` 放 `web_search` + `fetch_url`（`src/AgentTools.cpp:1141-1142`）；`README.md:167`、`:318` 原来只写 `fetch_url`，已按代码改过。
 - **`README.md` 关于上下文上限**：`AI_AGENT_CONTEXT_BYTES` 是 **512 KB**（`include/Config.h:357`）；README 那两处（`README.md:372`、`:643`）已统一，原来是「为 0、不截」。

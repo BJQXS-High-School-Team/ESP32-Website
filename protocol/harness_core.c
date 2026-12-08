@@ -15,32 +15,45 @@ static const char* const kToolNames[HARNESS_TOOL_COUNT] = {
     "file_patch", "app_publish", "workspace_remove", "kb_add",
     "kb_remove", "kb_search", "kb_list", "workflow_create", "workflow_list",
     "ota_status", "ota_pull",
+    "file_search", "workspace_snapshot", "workspace_rollback",
+    "app_preview", "app_unpublish",
 };
 
 // Destructive or evidence-destroying: a normal user must not reach these even
 // by calling /api/agent directly. page_write stays available - publishing is
 // the product; overwriting and deleting other people's pages is not.
 static harness_mask_t admin_only_mask(void) {
-  return (harness_mask_t)((1u << HARNESS_TOOL_PAGE_REMOVE) | (1u << HARNESS_TOOL_PAGE_UPLOAD) |
-                          (1u << HARNESS_TOOL_LOG_CLEAR) |
-                          (1u << HARNESS_TOOL_WORKSPACE_CREATE) | (1u << HARNESS_TOOL_FILE_WRITE) |
-                          (1u << HARNESS_TOOL_FILE_PATCH) |
-                          (1u << HARNESS_TOOL_APP_PUBLISH) |
-                          (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
+  return (harness_mask_t)(((harness_mask_t)1u << HARNESS_TOOL_PAGE_REMOVE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_PAGE_UPLOAD) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_LOG_CLEAR) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_CREATE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_FILE_WRITE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_FILE_PATCH) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_APP_PUBLISH) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
                           // 往知识库里写、或从里面删，都会改变"别人问问题时能引用什么"，
                           // 所以和删页面同级；检索和列出只是读。
-                          (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_KB_ADD) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_KB_REMOVE) |
                           // Creating a schedule lets the model act when nobody is
                           // looking; listing one only says when that will happen.
-                          (1u << HARNESS_TOOL_WORKFLOW_CREATE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKFLOW_CREATE) |
                           // Flashing firmware from a chat message: reading the
                           // slot layout is harmless, writing it reboots the board
                           // and can leave it on a different version. Both are
                           // admin, so nobody has to reason about which half.
-                          (1u << HARNESS_TOOL_OTA_STATUS) | (1u << HARNESS_TOOL_OTA_PULL));
+                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
+                          // 快照会分配 flash、回滚会改写一个项目的全部文件、下线会
+                          // 把一个已经发出去的地址变成 404——三个都和 file_write 同级。
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_SNAPSHOT) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_ROLLBACK) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_APP_UNPUBLISH));
 }
 
-harness_mask_t harness_mask_all(void) { return ((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u; }
+harness_mask_t harness_mask_all(void) {
+  return (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u);
+}
 
 harness_mask_t harness_default_mask(int role) {
   const harness_mask_t all = harness_mask_all();
