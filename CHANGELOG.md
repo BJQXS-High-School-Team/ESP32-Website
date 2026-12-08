@@ -7,7 +7,9 @@
 - `include/SystemMonitor.h` / `src/SystemMonitor.cpp`：`noteAiRun()` 多一个 `bool tokens_reported = false`；删掉从无调用点的 `noteAiCache()`，换成 `noteAiUsage(prompt, completion, cached)`。
 - **扣费不变**：`UserService::chargeRun(emitted)` 仍按输出字符记——配额的单位就是字符，而且网关与重试路径不报 usage，扣费必须在每条路径上都成立。
 - 新宿主测试 `tests/host/usage_core_test.cpp`（18 项：真实末块、缓存明细、空白、`"usage":null`、纯文本 chunk、答案里出现 "usage"、裸计数、字符串/浮点、`null` 入参、只有 completion、32 位边界与溢出、截断、`null` 目的指针）；`tests/host/run_tests.bat` 加第 26 套（`usg`）→ `ALL HOST TESTS PASSED (26 suite(s)`。
-- 两个 env 都过：`esp32-s3-n16r8` RAM 52.4% / Flash 57.3%（2,404,881 B），`esp32-s3-napt` 49.0% / 51.9%。**没有烧板**：12 小时长稳在跑，固件等它跑完一起烧——所以"上游真的会回 usage"这条还差一次上板验证，那时监控页的 `tok_in` / `cache_pm` 才会有数。
+- 两个 env 都过：`esp32-s3-n16r8` RAM 52.4% / Flash 57.3%（2,404,881 B），`esp32-s3-napt` 49.0% / 51.9%。
+- **端点真的会报（2026-12-08 从 PC 实测）**：`POST https://api.deepseek.com/chat/completions`，`max_tokens:5`，带 `stream_options.include_usage` → `status 200`，最后一个 chunk 同时带 `finish_reason` 和 `{"prompt_tokens":14,"completion_tokens":1,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":14}`。这个 chunk 的原文已经收进 `tests/host/usage_core_test.cpp` 当回归（**注意 `prompt_tokens_details` 不能用 `"prompt_tokens"` 匹配到**，带引号的键名就是为了挡这个）。顺带一个观察：请求写 `deepseek-chat`，回包里的 `model` 是 `deepseek-flash`（服务端别名映射，不影响解析）。
+- **硬件这一环还没验**：12 小时长稳在跑，固件不能刷——板上 `tok_in` / `cache_pm` 出数要等长稳结束那次一起烧。
 
 ## 未发布 — V2.0 真浏览器里点了一遍（两个只在浏览器里才会犯的错）
 

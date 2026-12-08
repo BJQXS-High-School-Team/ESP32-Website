@@ -44,6 +44,24 @@ static void test_final_chunk() {
   // Whitespace between the key, the colon and the number is legal JSON.
   check("spaces", "{\"usage\" : { \"prompt_tokens\" : 7 , \"completion_tokens\" : 5 }}", true, 7,
         5, 0);
+  // Verbatim from api.deepseek.com on 2026-12-08, the last chunk of a streamed
+  // answer with stream_options.include_usage: a finish_reason chunk AND the usage
+  // object in the same payload, with a prompt_tokens_details sub-object that must
+  // not be mistaken for the count itself.
+  check("what the endpoint actually sent",
+        "{\"id\":\"9925025c\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek-flash\","
+        "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}],"
+        "\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":1,\"total_tokens\":15,"
+        "\"prompt_tokens_details\":{\"cached_tokens\":0},\"prompt_cache_hit_tokens\":0,"
+        "\"prompt_cache_miss_tokens\":14}}",
+        true, 14, 1, 0);
+  // The details sub-object on its own is not a count.
+  check("details without counts",
+        "{\"usage\":{\"prompt_tokens_details\":{\"cached_tokens\":7}}}", false, 0, 0, 0);
+  // A cache hit of a long prompt: the number that makes caching worth having.
+  check("cache hit", "{\"usage\":{\"prompt_tokens\":4096,\"completion_tokens\":64,"
+                     "\"prompt_cache_hit_tokens\":3968}}",
+        true, 4096, 64, 3968);
 }
 
 static void test_negative() {
