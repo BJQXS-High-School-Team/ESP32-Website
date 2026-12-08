@@ -16,6 +16,9 @@ struct Item {
 };
 
 // False when no key was compiled in, so the UI can say so instead of timing out.
+// 开机调一次：建那把串行化云端请求的互斥锁（两个任务共用一条 TLS 连接）。
+void begin();
+
 bool configured();
 
 // GET /api/pages  →  fills `out` with at most `max` entries, newest first.

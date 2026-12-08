@@ -4,6 +4,8 @@
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #include "Config.h"
 #include "PortalPages.h"
@@ -35,12 +37,29 @@ String keyHeader() { return String(SECRET_BOARD_KEY); }
 // 复用的前提是"正文边界确定"。判这件事的函数在 protocol/http_core.c，全是字符串
 // 规矩，宿主上把边角情况都试过了（tests/host/http_core_test.cpp）；这里只管会话。
 //
-// 同步与备份都是同步阻塞调用、只在一个任务里跑，所以不加锁。
+// 会话是全局一份，而云端请求来自两个任务：HTTP 任务（/api/cloud/* 的路由）和
+// `cloud` 任务（CloudSync::poll() 的定时同步）。一开始以为"同步阻塞调用只在一个
+// 任务里跑"，那是错的 —— 两个任务同时进来，会把两条 TLS 记录交错写进同一个
+// WiFiClientSecure，症状是"偶尔回一段看不懂的东西"或者干脆卡住。所以整段请求
+// 用一把互斥锁串起来；锁在 Cloud::begin() 里创建（开机单任务时），不在请求路径上
+// 惰性创建（两个任务同时首次进来会各建一把，谁都保护不了谁）。
 WiFiClientSecure gSession;
 bool gSessionOpen = false;
 uint32_t gSessionAt = 0;  // millis() when the last response ended
 String gSessionAuth;      // 这个连接是按谁的身份建的（令牌换了就不能接着用）
 constexpr size_t kHeaderCap = 2048;
+SemaphoreHandle_t gLock = nullptr;
+
+// 拿不到锁就一直等：云端请求本来就是要等网络的，排队不会让谁变慢，
+// 只会让"两个任务抢同一个连接"变成"一个接一个用"。
+struct RequestLock {
+  RequestLock() {
+    if (gLock != nullptr) xSemaphoreTake(gLock, portMAX_DELAY);
+  }
+  ~RequestLock() {
+    if (gLock != nullptr) xSemaphoreGive(gLock);
+  }
+};
 
 void sessionDrop() {
   if (gSessionOpen) gSession.stop();
@@ -52,6 +71,7 @@ bool request(const char* method, const String& path, const char* body, size_t le
              int& status, String& err, const char* auth = nullptr, const char* ctype = nullptr) {
   status = 0;
   err = "";
+  RequestLock held;  // 两个任务共用一条连接，见 gLock 上面那段注释
 
   // 请求头只拼一次：复用失败要重发，重发的还是这一份。
   String head;
@@ -239,6 +259,13 @@ String pagePath(const String& name) {
 }  // namespace
 
 namespace Cloud {
+// 开机调一次（main.cpp 的 setup 里，此时只有 init 任务在跑）：建那把
+// 串行化云端请求的互斥锁。放这里而不是惰性创建，是因为惰性创建时两个
+// 任务可能各建一把，之后就谁也保护不了谁。
+void begin() {
+  if (gLock == nullptr) gLock = xSemaphoreCreateMutex();
+}
+
 bool configured() { return keyHeader().length() >= 16; }
 
 bool list(Item* out, size_t max, size_t& count, String& err) {

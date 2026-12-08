@@ -24,6 +24,7 @@
 #include "SkillService.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "Cloud.h"
 #include "CloudSync.h"
 #include "SyncStore.h"
 #include "WorkflowStore.h"
@@ -262,6 +263,9 @@ void setup() {
   // Phase 6.8: the board's half of the cloud. begin() only remembers the log
   // pointer - the token lives in Secrets.h and is checked per request.
   CloudSync::begin(&gLog);
+  // 云端请求来自两个任务（HTTP 与 cloud 任务），共用一条 TLS 连接，所以在这里
+  // 建那把互斥锁：此刻只有 init 任务在跑，惰性创建则会各建各的。
+  Cloud::begin();
 
   // Phase 6.3: the workflow table. Loading it is one storage read; the runs
   // themselves only start from loop(), so a slow schedule cannot delay the boot.
