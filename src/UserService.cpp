@@ -593,17 +593,18 @@ void chargeRun(uint32_t out_chars) {
   Lock lock(portMAX_DELAY);
   const int user = currentUser();
   if (user < 0 || out_chars == 0) return;
-  // The provider does not report usage to this board (no usage block is parsed
-  // anywhere), so the charge is the character count divided by the same
-  // characters-per-token the monitor page uses, floored at one so a tiny reply
-  // still costs something.
+  // The quota is counted in characters, not in the provider's tokens, and that is
+  // deliberate: the usage block is only there when the provider feels like sending
+  // it (a gateway never does), and the charge has to be the same number whether or
+  // not this particular reply carried one. So: characters divided by the monitor
+  // page's characters-per-token, floored at one so a tiny reply still costs
+  // something.
   uint32_t tokens = out_chars / 3u;
   if (tokens == 0) tokens = 1;
-  // Input is estimated from the same reply: without a usage block there is no
-  // count of what the model read, and pretending it is zero would make a long
-  // conversation with a short answer look free. A turn is roughly prompt plus
-  // reply, so charging the reply twice is a conservative stand-in that keeps the
-  // budget from under-reporting by an order of magnitude.
+  // Input is estimated from the same reply too: the prompt grows with the answer,
+  // and a conversation with a short answer would otherwise look free. Charging the
+  // reply twice is a conservative stand-in that keeps the budget from
+  // under-reporting by an order of magnitude.
   const uint32_t cost = provider_cost_milli(tokens, tokens);
   auth_spend(&gAuth, user, tokens, dayBucket());
   auth_spend_cost(&gAuth, user, cost, dayBucket());

@@ -404,7 +404,7 @@
 // ---------------------------------- ota -------------------------------------
 // Firmware updates travel either as a browser upload to POST /api/ota or as a
 // pull from the relay host (GET /api/fw/latest). The image is streamed into the
-// idle 3 MB slot, so nothing here scales with its size.
+// idle 4 MB slot, so nothing here scales with its size.
 #define OTA_TIMEOUT_MS 900000
 // Reading the image happens at whatever the uplink gives us: through the relay
 // and EdgeOne a 1.2 MB pull measured 6-10 KB/s, so the old 120 s cap killed it

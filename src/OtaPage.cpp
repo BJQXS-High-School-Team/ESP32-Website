@@ -86,7 +86,7 @@ String html() {
 
   out += "<h2>注意</h2><div class=card class=note>"
            "<div class=note>· 上传期间别关页面：浏览器把整个文件直接灌进板子，断了就得重来。<br>"
-           "· 固件必须和这块板子的分区表配套（<code>partitions_ota.csv</code>，两个 3 MB 槽）；"
+           "· 固件必须和这块板子的分区表配套（<code>partitions_ota.csv</code>，两个 4 MB 槽）；"
            "早期只有一个 6 MB 工厂槽的固件传上来会写不进去。<br>"
            "· 拉固件走的是板子自己的上行，所以要能上外网；拉之前会比对服务器给的 sha256。</div>"
            "</div>";

@@ -10,7 +10,7 @@
 // (that is what the ota_pull agent tool does).
 //
 // The partition table has to offer two app slots for any of this to work, see
-// partitions_ota.csv: app0 and app1 at 3 MB each. Flashing a slot that is not
+// partitions_ota.csv: app0 and app1 at 4 MiB each. Flashing a slot that is not
 // running is safe, so a half-finished upload only costs the next ESP.restart().
 namespace Ota {
 

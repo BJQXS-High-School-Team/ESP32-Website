@@ -28,7 +28,7 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 // ------------------------------------------------------------------- masks
 
 static void test_masks() {
-  checkEq(HARNESS_TOOL_COUNT, 29, "tool count");
+  checkEq(HARNESS_TOOL_COUNT, 31, "tool count");
   checkEq((long)harness_mask_all(), (long)((1u << HARNESS_TOOL_COUNT) - 1u), "one bit per tool");
 
   const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
@@ -42,7 +42,11 @@ static void test_masks() {
                        (1u << HARNESS_TOOL_APP_PUBLISH) |
                        (1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
                        (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE) |
-                       (1u << HARNESS_TOOL_WORKFLOW_CREATE));
+                       (1u << HARNESS_TOOL_WORKFLOW_CREATE) |
+                       // Flashing the board from a chat message: reading the slot
+                       // layout is harmless, writing it reboots, but the two are
+                       // one decision, so both bits sit here.
+                       (1u << HARNESS_TOOL_OTA_STATUS) | (1u << HARNESS_TOOL_OTA_PULL));
   checkEq((long)admin, (long)harness_mask_all(), "admin gets everything");
   checkEq((long)user, (long)(harness_mask_all() & ~destructive),
           "user loses the tools that change stored bytes");
@@ -67,6 +71,16 @@ static void test_masks() {
   checkTrue(!harness_allowed(user, HARNESS_TOOL_WORKFLOW_CREATE),
             "user may not create a schedule");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_ADD), "user may not add a document");
+  // 固件：两个 handler 早就写好了，名字却不在目录里 —— 既看不见，也绕过了权限门。
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_OTA_STATUS), "admin may read the slot layout");
+  checkTrue(harness_allowed(admin, HARNESS_TOOL_OTA_PULL), "admin may update the firmware");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_OTA_STATUS), "user may not read the slot layout");
+  checkTrue(!harness_allowed(user, HARNESS_TOOL_OTA_PULL), "user may not update the firmware");
+  checkStr(harness_tool_name(HARNESS_TOOL_OTA_PULL), "ota_pull", "the name the model sees");
+  checkEq(harness_tool_from_name("ota_status", 10), (int)HARNESS_TOOL_OTA_STATUS,
+          "its name maps back to its bit");
+  checkEq(harness_tool_from_name("ota_pull", 8), (int)HARNESS_TOOL_OTA_PULL,
+          "and so does the other one");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_REMOVE), "user may not delete a document");
   checkTrue(harness_allowed(admin, HARNESS_TOOL_KB_REMOVE), "admin may delete a document");
 

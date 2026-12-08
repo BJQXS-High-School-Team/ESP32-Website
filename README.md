@@ -85,7 +85,7 @@ pio device monitor -b 115200
 - 板子插上后会出现一个 **USB-Serial/JTAG** 设备（VID:PID `303A:1001`），串口与烧录共用这一条 D+/D-。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
-- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x10000/0x300000`、`app1 0x310000/0x300000`（A/B 两个 3 MB app 槽，`coredump` 挪到 `0x610000`）。当前固件 Flash 57.1%（1 796 397 B / 3 MB 槽）、RAM 40.4%（132 400 B）；NAPT 版 54.6%（1 716 405 B）、37.1%（121 612 B）。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
+- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x20000/0x400000`、`app1 0x420000/0x400000`（A/B 两个 4 MiB app 槽）、`littlefs 0x820000/0x700000`、`coredump 0xf20000/0x60000`。当前固件约 2.4 MB（`esp32-s3-n16r8`，占 4 MiB 槽的 57% 左右）、NAPT 版约 2.2 MB（52% 左右）——具体数字以每次 `pio run` 末尾那两行为准，这里只说明余量还有一倍多。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
 - 两块板子的固件不是同一份：`esp32-s3-napt` 的固件只认 `env=napt` 的包，`esp32-s3-n16r8` 的只认 `env=n16r8`（`OTA_FW_ENV` 按编译宏自动选），仓库那边两个 env 各存一个 `.bin`。
 
 ### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
@@ -358,7 +358,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   （192.168.1.58 上实测 `cloud_only=4`），所以断电重启后 agent 自己就想得起来「上一轮做过哪些页面」。
 - **刷 flash**：当前**不做**。`Update.h` / `esp_https_ota` 需要 `otadata` + 两个 app 分区，
   而现在 `partitions_napt.csv` 只有单个 `factory`；要开得重排分区（`nvs` → `otadata` →
-  `ota_0` / `ota_1` 各 3 MB → `storage` → `coredump`），并打开
+  `ota_0` / `ota_1` 各 4 MiB → `littlefs` → `coredump`），并打开
   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 让起不来的镜像自动回滚。这一步必须靠 USB 烧一次
   才能生效，所以留到下一轮做。
 - **联网**：`fetch_url` 让 agent 真的能读外面的网页——它在板子上发一个 `GET`（https 走
@@ -446,7 +446,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 ### 在线升级：`/ota`（A/B 两个槽，升坏了还能回旧槽）
 
-板子的 app 分区被切成 `app0` 和 `app1` 两个 3 MB 槽（`partitions_ota.csv`）。`Update`
+板子的 app 分区被切成 `app0` 和 `app1` 两个 4 MiB 槽（`partitions_ota.csv`）。`Update`
 永远写**当前没在跑的那个**槽，写完重启由 bootloader 切过去——所以升级过程中拔电，
 下次开机还是旧固件。
 
@@ -458,7 +458,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 - 传完写进槽、`Update.end(true)` 校验通过才重启；`pull` 那一路还会比对
   `sha256`（服务器给的长度和哈希都对上才写）。
-- 板子这边一次只有 3 MB 槽、`firmware.bin` 现在约 1.2 MB，够用；`/api/ota` 会告诉你
+- 板子这边一次只有 4 MiB 槽、`firmware.bin` 现在约 2.4 MB，够用；`/api/ota` 会告诉你
   `slot_bytes` 和 `next_slot`。
 - **怎么知道跑的是哪一版**：`/api/ota` 的 `version` 来自镜像头（`git describe`），`build` 来自
   `include/BuildStamp.h`——那是个生成文件，`tools/gen_build_stamp.py` 在每次编译前把它写成
@@ -479,7 +479,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   python tools\publish_fw.py --env napt --promote-only 20261202-89be7f2-napt
   ```
   它传的是 `.pio/build/<env>/firmware.bin`（app 镜像，约 1.3 MB），不是 8 MB 的整片 dump；
-  超过 3 MB 槽会被脚本和 `Update.begin()` 双重拒绝。版本号默认 `<日期>-<git 短哈希>-<env>`，
+  超过 4 MiB 槽会被脚本和 `Update.begin()` 双重拒绝。版本号默认 `<日期>-<git 短哈希>-<env>`，
   key 从 `include/Secrets.h` 的 `SECRET_BOARD_KEY` 读（或 `ESP32_BOARD_KEY` 环境变量）。
 
 ### 多个人一起用：第二条请求排队

@@ -126,6 +126,15 @@ const ToolSpec kTools[] = {
      {"workflow_create",
       "Schedule a prompt to run unattended and publish its answer as a page. trigger is manual, every (with every = minutes) or daily (with at = minutes after local midnight). Tell the user the page it writes.",
       R"({"type":"object","properties":{"name":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"trigger":{"type":"string"},"every":{"type":"integer"},"at":{"type":"integer"}},"required":["name","prompt"],"additionalProperties":false})"},
+    // The two handlers below were written first and the table row was forgotten,
+    // so the model could never see them (and, because the permission gate looks
+    // names up in this catalog, they also escaped the gate). Both are admin-only.
+    {"ota_status",
+     "Report the running slot, its version, both slot sizes and which slot an update would write. Call this before updating and quote the version you saw.",
+     R"({"type":"object","properties":{},"additionalProperties":false})"},
+    {"ota_pull",
+     "Ask the relay host for the newest firmware, check its sha256, write it into the other slot and boot into it. The board reboots about 2.5 s after a successful write, so say so before calling it, and only call it with confirm=true when the user asked for the update.",
+     R"({"type":"object","properties":{"confirm":{"type":"boolean","description":"must be true: a successful write reboots the board"}},"required":["confirm"],"additionalProperties":false})"},
 };
 
 bool nameIs(const char* name, size_t len, const char* expected) {

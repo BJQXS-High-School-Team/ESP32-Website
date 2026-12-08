@@ -109,7 +109,10 @@ void fillCommon(monitor_sample_t* s) {
   if (link.started()) {
     proto_link_stats_t local{};
     link.localStats(&local);
-    monitor_field_set(s, MON_SDIO_MHZ, 40);  // C5Link.cpp kSdioFreqKhz
+    // The clock the card actually latched, not what the ladder aimed at: the
+    // field used to say a flat 40 MHz whatever the link was doing, and the link
+    // in practice sits at 20 MHz. Zero means no card has latched yet.
+    monitor_field_set(s, MON_SDIO_MHZ, link.sdioKhz() / 1000);
     monitor_field_set(s, MON_SDIO_RTT_US, (int32_t)link.rttUs());
     monitor_field_set(s, MON_SDIO_ERR, (int32_t)(local.link_errors & 0x7FFF));
     const uint32_t nowMs = millis();

@@ -14,6 +14,7 @@ static const char* const kToolNames[HARNESS_TOOL_COUNT] = {
     "workspace_create", "file_list", "file_read", "file_write",
     "file_patch", "app_publish", "workspace_remove", "kb_add",
     "kb_remove", "kb_search", "kb_list", "workflow_create", "workflow_list",
+    "ota_status", "ota_pull",
 };
 
 // Destructive or evidence-destroying: a normal user must not reach these even
@@ -31,7 +32,12 @@ static harness_mask_t admin_only_mask(void) {
                           (1u << HARNESS_TOOL_KB_ADD) | (1u << HARNESS_TOOL_KB_REMOVE) |
                           // Creating a schedule lets the model act when nobody is
                           // looking; listing one only says when that will happen.
-                          (1u << HARNESS_TOOL_WORKFLOW_CREATE));
+                          (1u << HARNESS_TOOL_WORKFLOW_CREATE) |
+                          // Flashing firmware from a chat message: reading the
+                          // slot layout is harmless, writing it reboots the board
+                          // and can leave it on a different version. Both are
+                          // admin, so nobody has to reason about which half.
+                          (1u << HARNESS_TOOL_OTA_STATUS) | (1u << HARNESS_TOOL_OTA_PULL));
 }
 
 harness_mask_t harness_mask_all(void) { return ((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u; }

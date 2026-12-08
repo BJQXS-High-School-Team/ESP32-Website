@@ -600,6 +600,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   bool haveSig = false;
   // One extra slot keeps a provider that omits `index` from writing past the end.
   ToolCall calls[4];
+  // What this run produced, in the unit the quota is counted in: characters.
+  // The quota is booked at the end (see below) rather than per step, because a
+  // run that is cut off still produced the text already shown to the user.
+  uint32_t chargedChars = 0;
 
   for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
     if (ctx.share) AgentSession::noteStep(ctx.id, step);
@@ -662,6 +666,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     int status = 0;
     const bool answered = streamChat(ctx, provider, payload, sink, content, calls, 4, callCount,
                                      thinkBytes, cutByLength, status);
+    chargedChars += static_cast<uint32_t>(content.length());
     if (ctx.stop || ctx.clientGone) {
       // Whatever came back belongs to a run the user already cancelled: no tool
       // calls, no extra turns, no tokens spent on tidying up.
@@ -848,11 +853,17 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                       tailStatus)) {
         emit(ctx, sink, "err", "到达步数上限，先给你已拿到的结果");
       }
+      chargedChars += static_cast<uint32_t>(tail.length());
     }
   }
 
   Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
                 static_cast<unsigned>(Psram::freeBytes()), maxSteps);
+  // Book the run against the daily budget. This loop reads its own SSE stream
+  // instead of going through AiClient, so AiClient's charge never fired here:
+  // beginRun() took a slot and nothing was ever spent, which made every agent
+  // run free. Same unit as /ai (output characters), floored at one token.
+  if (chargedChars > 0) UserService::chargeRun(chargedChars);
   if (ctx.share) AgentSession::endRun(ctx.id, true);
   HarnessStore::noteEnd(runUser, true);
   unregisterRun(&ctx);

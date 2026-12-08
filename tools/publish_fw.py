@@ -11,8 +11,8 @@ so this script is the "build side" of that loop:
 
 The image that goes over the wire is the *app* image
 (.pio/build/<env>/firmware.bin, about 1.3 MB), never a merged 8 MB flash dump:
-the board's OTA slot is 3 MB (partitions_ota.csv) and Update.begin() refuses
-anything bigger.
+the board's OTA slot is 4 MiB (partitions_ota.csv: app0 at 0x20000, app1 at
+0x420000, 0x400000 each) and Update.begin() refuses anything bigger.
 
 The relay host key is read from include/Secrets.h (SECRET_BOARD_KEY); override
 with the ESP32_BOARD_KEY environment variable. The host itself defaults to
@@ -36,7 +36,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SECRETS = ROOT / "include" / "Secrets.h"
 DEFAULT_HOST = "https://esp32.zuoqirun.top"
-SLOT_BYTES = 3 * 1024 * 1024  # app0/app1 in partitions_ota.csv
+SLOT_BYTES = 4 * 1024 * 1024  # app0/app1 in partitions_ota.csv, 0x400000 each
 
 # The relay speaks in short env names; PlatformIO needs the full ones.
 PIO_ENV = {"napt": "esp32-s3-napt", "n16r8": "esp32-s3-n16r8"}

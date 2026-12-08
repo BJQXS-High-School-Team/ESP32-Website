@@ -34,7 +34,14 @@
 extern "C" {
 #endif
 
-#define HARNESS_TOOL_COUNT 29
+#define HARNESS_TOOL_COUNT 31
+// Thirty-one is not an arbitrary stopping point: harness_mask_all() is
+// (1 << COUNT) - 1 in a uint32, so the 32nd tool would shift the mask out of the
+// type and every bit above the table would come back as "allowed". Stop here and
+// widen the mask before adding one more.
+#if HARNESS_TOOL_COUNT > 31
+#error "harness_mask_t is one uint32_t and the top bit is reserved: widen the mask"
+#endif
 #define HARNESS_ID_LEN 13
 #define HARNESS_PROMPT_MAX 160
 #define HARNESS_TOOL_NAME_MAX 24
@@ -91,6 +98,14 @@ typedef enum {
   // same permission as reading the list.
   HARNESS_TOOL_WORKFLOW_CREATE = 27,
   HARNESS_TOOL_WORKFLOW_LIST = 28,
+  // Firmware lives here too. Both handlers existed before these two names did,
+  // reachable by nobody: a tool the model cannot see is a tool that never runs,
+  // and a handler with no table row also escapes the permission gate below
+  // (harness_tool_from_name() answers -1 for an unknown name, and -1 is skipped
+  // on purpose). Updating the board is an admin act, so both bits are in
+  // admin_only_mask(), and ota_pull still demands confirm=true.
+  HARNESS_TOOL_OTA_STATUS = 29,
+  HARNESS_TOOL_OTA_PULL = 30,
 } harness_tool_t;
 
 // Roles match auth_role_t (1 = user, 2 = admin) so callers do not translate.
