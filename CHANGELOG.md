@@ -33,6 +33,7 @@
 - `AppManager::forget(name)` 与 `AppManager::forgetStale()`（`include/AppManager.h`、`src/AppManager.cpp`）——后者把"项目已经不存在"的记录一次清掉，一次删一条再从头找，因为 `apmgr_remove()` 会把后面的条目往前挪。
 - `DELETE /api/apps?name=<应用>`（没有这条回 404）与 `DELETE /api/apps?stale=1`，都在管理员门后面（`/api/apps/error` 仍按应用令牌开放，那是沙箱页面自报错用的）。
 - 自检脚本收尾改成三步：删项目 → 删记录 → 再 `GET /api/apps` 确认列表里不再出现 `sbxprobe`（33 → 36 项）。旧镜像没有这条路由，会回 405，工具会如实说"405"而不是假装干净。
+- 宿主把这件事依赖的不变式钉住了：`apmgr_remove()` 删中间那条之后，其它记录的统计、错误计数、环形缓冲一个字节都不能动，而且表能删空、能再填（`tests/host/appmgr_core_test.cpp` 的 `test_remove_leaves_the_rest_alone()`，`PASS appmgr_core (106 checks)`）。
 
 ## 未发布 — V2.0 云端那条路的「之前」量下来了
 

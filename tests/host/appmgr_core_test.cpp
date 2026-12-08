@@ -214,6 +214,54 @@ static void test_errors() {
   check(true, "note_error on null is a no-op");
 }
 
+// AppManager::forgetStale() drops one record per pass and rescans from the head
+// afterwards, so what it leans on is this: removing a record must leave every
+// other record exactly as it was (stats, errors, ring) and keep them findable.
+static void test_remove_leaves_the_rest_alone() {
+  apmgr_state_t s;
+  apmgr_init(&s);
+  apmgr_status_t st;
+  const char* names[3] = {"alpha", "beta", "gamma"};
+  for (int i = 0; i < 3; ++i) {
+    apmgr_app_t* a = apmgr_upsert(&s, names[i], &st);
+    check(a != nullptr, "filled a slot");
+    apmgr_set_stats(a, (uint16_t)(i + 1), (uint32_t)(1000 * (i + 1)), (uint8_t)i, "v1",
+                    (uint16_t)i, (uint32_t)(10 * i), (uint32_t)(100 + i));
+    apmgr_note_error(a, APMGR_RUNTIME, "boom", 4, (uint32_t)(200 + i));
+  }
+  // The middle one goes: alpha's and gamma's numbers must survive untouched.
+  check(apmgr_remove(&s, "beta"), "removed the middle record");
+  check(apmgr_find(&s, "beta") == nullptr, "the middle one is gone");
+  const apmgr_app_t* a = apmgr_find_const(&s, "alpha");
+  check(a != nullptr, "alpha still there");
+  if (a != nullptr) {
+    checkEq(a->files, 1, "alpha files unchanged");
+    checkEq(a->bytes, 1000u, "alpha bytes unchanged");
+    checkEq(a->errors, 1, "alpha error count unchanged");
+  }
+  const apmgr_app_t* g = apmgr_find_const(&s, "gamma");
+  check(g != nullptr, "gamma still there");
+  if (g != nullptr) {
+    checkEq(g->files, 3, "gamma files unchanged");
+    checkEq(g->bytes, 3000u, "gamma bytes unchanged");
+    checkEq(g->errors, 1, "gamma error count unchanged");
+  }
+  int used = 0;
+  for (int i = 0; i < APMGR_MAX_APPS; ++i) {
+    if (s.items[i].used) ++used;
+  }
+  checkEq(used, 2, "two records left");
+  // Removing the first of two, then the last one, empties the table cleanly.
+  check(apmgr_remove(&s, "alpha"), "removed the first record");
+  check(apmgr_find_const(&s, "gamma") != nullptr, "gamma survives the first removal");
+  check(apmgr_remove(&s, "gamma"), "removed the last record");
+  used = 0;
+  for (int i = 0; i < APMGR_MAX_APPS; ++i) {
+    if (s.items[i].used) ++used;
+  }
+  checkEq(used, 0, "table empty");
+}
+
 int main() {
   test_kinds();
   test_names();
@@ -221,6 +269,7 @@ int main() {
   test_stats();
   test_quota();
   test_errors();
+  test_remove_leaves_the_rest_alone();
 
   if (failures == 0) {
     std::printf("PASS appmgr_core (%d checks)\n", checks);
