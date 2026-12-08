@@ -33,6 +33,8 @@ STEPS = [
      [PY, '-X', 'utf8', 'tools/pages_browser_check.py']),
     ('c5reset', 'C5 复位链（release -> reset -> 等到 ready）',
      [PY, '-X', 'utf8', 'tools/c5_flash.py', '--check']),
+    ('features', '新落地的两项：技能正文可改、C5 告警能过来',
+     [PY, '-X', 'utf8', 'tools/board_features_check.py']),
     ('regress', '功能回归（88 项）',
      [PY, '-X', 'utf8', 'tools/regress.py']),
     ('restore', '云端恢复页（26 项）',

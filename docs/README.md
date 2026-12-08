@@ -54,7 +54,8 @@
 | --- | --- |
 | `regress.py` | 87 项功能回归：公共面、认证、工作区、应用数据、知识库、同步、工作流、备份、应用管理、七个页面 |
 | `stability.py` / `stability_report.py` | 长跑采样（每 60 s 一行 CSV）与读成结论（时长、重启、free 斜率、最低水位） |
-| `after_run_check.py` | 长稳结束后的那一串验收（页面巡检 → C5 复位链 → 回归 → 云端恢复页）按顺序跑一遍并汇总成表；`stability.csv` 三分钟内还在写就拒绝运行（会和 regress 抢 bob 会话），`--force` 才放行 |
+| `after_run_check.py` | 长稳结束后的那一串验收（页面巡检 → C5 复位链 → 技能正文与 C5 告警 → 回归 → 云端恢复页）按顺序跑一遍并汇总成表；`stability.csv` 三分钟内还在写就拒绝运行（会和 regress 抢 bob 会话），`--force` 才放行 |
+| `board_features_check.py` | 只查"合成了但还没上板验过"的那两项：技能正文改/恢复与三种拒绝、C5 自己的告警行是否真到了 S3（`host` 是 `c5`）。OTA 工具、Agent 扣费、keep-alive 计时要 LLM 或云端一轮，故意留手工 |
 | `cloudsync_check.py` | 云同步六个场景：推、改、拉、冲突、墓碑、备份 |
 | `conflict_resolve_check.py` | 冲突清单与两种解决方向，外加四种拒绝路径 |
 | `autosync_check.py` / `cloud_page_check.py` | 定时同步的开关语义（含重启后不丢）与 `/cloud` 页上的控件 |
