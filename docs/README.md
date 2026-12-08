@@ -54,7 +54,7 @@
 | --- | --- |
 | `regress.py` | 87 项功能回归：公共面、认证、工作区、应用数据、知识库、同步、工作流、备份、应用管理、七个页面 |
 | `stability.py` / `stability_report.py` | 长跑采样（每 60 s 一行 CSV）与读成结论（时长、重启、free 斜率、最低水位） |
-| `after_run_check.py` | 两串检查，一张表收尾。**板子串**（页面巡检 → `/a/` 沙箱 → C5 复位链 → 技能正文与 C5 告警 → 回归 → 云端恢复页 → 云端耗时）：`stability.csv` 三分钟内还在写就拒绝运行（会和 regress 抢 bob 会话），`--force` 才放行。**静态串**（`--static`，只读文件、不碰板子，约 7 s，7 步）：14 个页面的内联脚本 → 路由表对账 → 文档引用 → 三个"写了但没接上"的扫描器 → 管理员门与路由对账；长稳占着板子的那几个小时里随时能跑 |
+| `after_run_check.py` | 两串检查，一张表收尾。**板子串**（页面巡检 → `/a/` 沙箱 → C5 复位链 → 技能正文与 C5 告警 → 回归 → 云端恢复页 → 云端耗时）：`stability.csv` 三分钟内还在写就拒绝运行（会和 regress 抢 bob 会话），`--force` 才放行。**静态串**（`--static`，只读文件、不碰板子，约 7 s，8 步）：14 个页面的内联脚本 → 路由表对账 → 文档引用 → 三个"写了但没接上"的扫描器 → 管理员门与路由对账 → README 配置表与 `Config.h` 对账；长稳占着板子的那几个小时里随时能跑 |
 | `board_features_check.py` | 只查"合成了但还没上板验过"的那两项：技能正文改/恢复与三种拒绝、C5 自己的告警行是否真到了 S3（`host` 是 `c5`）。OTA 工具、Agent 扣费、keep-alive 计时要 LLM 或云端一轮，故意留手工 |
 | `cloudsync_check.py` | 云同步六个场景：推、改、拉、冲突、墓碑、备份 |
 | `conflict_resolve_check.py` | 冲突清单与两种解决方向，外加四种拒绝路径 |
@@ -77,6 +77,7 @@
 | `config_knob_scan.py` | `include/Config.h` 里没人读的宏。一个没人读的 `#define` 比缺一个更糟：README 的配置表会把它写成"改了有用"（2026-12-09 扫出 11 个，其中一个被写成"单步上限 60 s"，而代码里没有单步超时）（只读，秒级） |
 | `dead_method_scan.py` | `include/*.h` 里声明了、定义了、`src/` 里没有调用点的类方法（回调与 Arduino 重写会有假阳性，逐条看一眼）。扫描前先把 raw string 剥掉，否则 `BuiltinGamesData.h` 里的 JS 会被当成方法声明（只读，秒级） |
 | `admin_gate_scan.py` | 管理员门（`src/HttpPortal.cpp:261` 的 `adminOnlyPath()`，30 条相等 + 13 条前缀）与实际服务的 124 条路径对账：每条**能改东西**（分支里看得见 POST/PUT/DELETE）的路由，要么被门守住，要么在 `PUBLIC_WRITES`/`INLINE_ADMIN` 里写清理由；反向也查"守着但没有任何路由匹配"的死条目。道理解释见文件头（只读，0.1 s） |
+| `config_doc_check.py` | `README.md` 配置表的第二列是纯整数/纯字符串时，与 `include/Config.h` 的 `#define` 比一遍；表里写了但 `Config.h` 里没有的宏也报（改名/删掉后的幽灵），同一个宏出现两次也报。中文说明的行不判（机器判不了）。只读，0.1 s |
 | `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
 
 ## 截图

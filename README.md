@@ -624,7 +624,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `CLOUD_HOST` / `CLOUD_PAGES_PATH` | `esp32.zuoqirun.top` / `/api/pages` | 网页仓库所在的中继主机与路径，`X-Board-Key` 在 `include/Secrets.h` 的 `SECRET_BOARD_KEY` |
 | `CLOUD_MAX_BYTES` / `CLOUD_LIST_MAX` | 96 KB / 24 | 单个页面在板子这边的大小上限、`/cloud` 一次列多少个 |
 | `IMAGE_MAX_BYTES` / `IMAGE_TIMEOUT_MS` | 320 KB / 15000 | `/api/image` 收图上限与收图超时；浏览器那边会先缩到 768 像素再传，所以正常只有 60–120 KB |
-| `AI_AGENT_FETCH_MAX` | 24000 | 联网抓取时一次最多回填多少字符给模型（`/ai` 与 `/agent` 共用这一个值） |
+| `AI_AGENT_FETCH_MAX` | 24000 | 联网抓取（`fetch_url`）一次最多回填多少字符正文给模型；`/ai` 与 `/agent` 共用这一个值 |
 | `AI_CHAT_CONTEXT_BYTES` | 64 KB | `/ai` 这一侧的历史预算：浏览器发回来的旧轮次按这个上限从**最旧的开始丢** |
 | `AI_CHAT_BODY_MAX` | 24 KB | 一次 `/api/ai`、`/api/agent` 请求体最多收多少字节（历史就装在这里面，旁边还要留位置给 mbedTLS） |
 | `AI_CHAT_HISTORY_TURNS` | 40 | 一次最多切出多少条历史消息 |
@@ -635,7 +635,6 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `AI_AGENT_TOTAL_TIMEOUT_MS` | 0 | 整轮硬上限；0 = 不限时（设成正数时，剩余不足 9 s 就不再开新步）。**没有单步超时**：一次上游请求的空档由 `AI_AGENT_READ_TIMEOUT_MS` 管，整轮由这个值管 |
 | `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 90000 / 20000 | 两段流式增量之间允许的空档 / 写完一整条请求体的上限 |
 | `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
-| `AI_AGENT_FETCH_MAX` | 24000 | `fetch_url` 最多回多少字符正文 |
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
 | `AI_AGENT_TOOL_MAX` | 16 KB | 单次工具结果回给模型的字节上限，超了截断并在末尾标注 |
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |

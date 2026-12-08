@@ -71,6 +71,8 @@ STATIC_STEPS = [
      [PY, '-X', 'utf8', 'tools/dead_method_scan.py']),
     ('gate', '每条能改东西的路由：管理员门或写明理由',
      [PY, '-X', 'utf8', 'tools/admin_gate_scan.py']),
+    ('cfgdoc', 'README 配置表的值与 include/Config.h 一致',
+     [PY, '-X', 'utf8', 'tools/config_doc_check.py']),
 ]
 
 
