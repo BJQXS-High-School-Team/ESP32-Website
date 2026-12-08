@@ -58,8 +58,8 @@
 | --- | --- | --- |
 | `/api/chat` | GET/POST/DELETE | 聊天室消息；POST 走 SSE |
 | `/api/chat/clear` | POST | 清空聊天室 |
-| `/api/ai` | POST | 一问一答（SSE，`fetchOnly` 走 `/api/ai/ping`） |
-| `/api/agent` | POST | agent 回合（SSE，工具调用、会话 id） |
+| `/api/ai` | POST | 一问一答（SSE） |
+| `/api/agent` | POST | agent 回合（SSE，工具调用、会话 id）。body 里 `fetchOnly` 为真时换成聊天形态：小工具集（`AgentTools::catalogFetchOnly()`）、聊天提示词、步数与时长按 `AI_CHAT_*` 走——**不是**跳到 `/api/ai/ping` |
 | `/api/agent/state` | GET/POST | 当前回合状态、运行队列位置 |
 | `/api/agent/reset` | POST | 中止当前回合 |
 | `/api/sessions`、`/api/sessions/turns` | GET/DELETE | 会话与回合记录 |
@@ -115,7 +115,7 @@
 | `/api/log` | GET | 抓包事件（`?stream=http&n=200`），或 `{"stats":…,"events":[…]}` |
 | `/api/clear`、`/api/wipe` | POST | 清日志 / 擦存储（管理员） |
 | `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
-| `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | GET/POST | 上游地址、连通性探测、API key（管理员） |
+| `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | POST | 上游地址（`{"provider","url"}`）、连通性探测（`{"provider"}`）、API key（`{"key"}`，上限 200 字节）。三个都是 **POST only**，GET 回 405（管理员） |
 | `/api/ota`、`/api/ota/pull` | POST | 上传固件 / 从上游拉固件 |
 | `/api/c5/probe` | GET | `?mode=high|low|float|pulse|reset|climb|climb4|trace|pinmap|opwalk`：总线电平 + SDIO 建链 / 复位脉冲 / 逐级测速 / 引脚扫描（管理员）。链路已起时 409（`float`/`release`/`reset`/`climb`/`climb4` 例外——它们本来就要动链路） |
 | `/api/net/routes` | GET / POST / PUT | 出口规则表：`{"host":"deepseek.com","egress":"c5"}` 增加或改写，`{"host":…,"clear":1}` 删一条；GET 看现状（`uplink.usable/addr` + 规则清单 + 每张 netif 的地址/默认标记）。域名后缀匹配，最多 8 条，存 flash 对象 `uroute`（管理员） |

@@ -18,7 +18,15 @@
 
 **引用可校验**：`tools/docs_link_check.py` 扫这六份文档的 **658 条 `path:line`**，0 条指不到。第一轮是 93 条指不到——大多是裸文件名（`AiPage.cpp` 而不是 `src/AiPage.cpp`），读者照着找只会找到空气。约定写进 `docs/README.md`，以后改文档顺手跑一遍。
 
-没确认的都留在各文末（`SDIO-PROTOCOL.md` 9 条、`UI-SCHEMA.md` 6 条、`FLASH-AND-OTA.md` 8 条）。与 `ARCHITECTURE.md` 冲突的几处（§3.6 的 1200 ms / 40 MHz、§150-158 那段从未落地的 UI 设计）还没改正文，记在 `ROADMAP.md` 7.9 行。
+没确认的都留在各文末（`SDIO-PROTOCOL.md` 9 条、`UI-SCHEMA.md` 6 条、`FLASH-AND-OTA.md` 8 条）。
+
+**顺手把文档与代码对不上的地方改掉**——写文档时被逼着逐条核对，才发现它们还停在旧版本：
+
+- `ARCHITECTURE.md` §3.3 那段 UI schema 是 **2026-11 的草案、从未落地**（`"type"`、`props.on.click`、`/schemas/ui.v1.json`、`/src/uiengine/**`，上限 12/200/4 KB/24 KB），改成实现的形状并标注草案作废；§3.6 的 `kBootWaitMs` 1200 → **2200 ms**、`kSendWaitMs` 100 → **5 ms**；§3.7 的 netif 地址从"假的 `192.0.2.1/30`"改成真的 `10.7.0.2/30` 加一段"为什么从转发改中继"；子系统表里 `C5Link` 那行"4-bit 40 MHz"改成实测档位；§13.2 那行"是否缩到 3 MB 槽"改成已落地的两个 4 MiB 槽；多分支计划表后面加一句"这是计划、不是后来发生的事，别照着它找文件"。
+- `README.md` 说"板子插上出现 USB-Serial/JTAG `303A:1001`"——本机实际是 **CH343（COM8）**，原生 USB 只有 `esp32-s3-napt`（`ARDUINO_USB_CDC_ON_BOOT=1`）那套才带控制台，`esp32-s3-n16r8` 是 `=0`。这条错得很实在：插错口会以为板子没起来。
+- `docs/ROUTES.md` 说 `/api/ai` 的 `fetchOnly` 走 `/api/ai/ping`——`fetchOnly` 其实是 `/api/agent` 的 body 开关（换小工具集与聊天提示词、步数按时长按 `AI_CHAT_*`）；`/api/ai/base`、`/api/ai/ping`、`/api/aikey` 写成 GET/POST，实际**三个都是 POST only**，GET 回 405。
+- `protocol/provider_core.h` 的价目表注释还写着"这份固件不解析 `usage`"——`usage_core.c` 已经在解析了。改写成"监控页用上游报的；配额与价目仍按字符算，因为重试、网关、断流都可能什么都不报"。
+
 
 
 ## 未发布 — V2.0 烧完 C5 它自己回来，`/api/c5/probe` 的回复也终于是合法 JSON

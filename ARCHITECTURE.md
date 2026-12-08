@@ -147,15 +147,16 @@ data: {"t":"text","v":"…","run":"r-42"}
 - 结束：`event: end` + `data:{"ok":true,"steps":3,"usage":{...}}`；错误：`event: err`。
 - 多会话隔离靠 `run` 字段，**不共用一条广播通道**。
 
-### 3.3 Intelligent UI schema v1（摘要，完整见 `/schemas/ui.v1.json`）
+### 3.3 Intelligent UI schema v1（完整见 [`docs/UI-SCHEMA.md`](docs/UI-SCHEMA.md)）
 ```json
-{"v":1,"root":{"type":"Card","props":{"title":"参数"},"children":[
-  {"type":"Slider","props":{"label":"温度","min":0,"max":2,"step":0.1},"bind":"state.temp"},
-  {"type":"Button","props":{"text":"开始"},"on":{"click":[{"emit":"start","with":{"t":"{{ state.temp }}"}}]}}]}}
+{"v":1,"title":"参数","root":{"t":"card","id":"root","children":[
+  {"t":"slider","id":"temp","props":{"label":"温度","min":0,"max":2,"step":0.1}},
+  {"t":"button","id":"go","props":{"text":"开始"},"when":"temp > 0"}]}}
 ```
-- 组件白名单：`Card Row Column Grid Tabs Text Title Markdown Table Metric Progress Badge Accordion Timeline CodeBlock Button Slider Input Textarea Select Checkbox RadioGroup SegmentedControl Form DatePicker Chart Line Bar Pie Scatter Svg Math`。
-- 上限：深度 ≤ 12，节点 ≤ 200，单字符串 ≤ 4 KB，总序列化 ≤ 24 KB（超限服务端直接降级为 Markdown 文本 + 提示）。
-- 表达式语言：`state.x`、`item`、`index`、四则/比较/布尔、白名单函数（`len round min max abs`）。**无函数定义、无赋值、无成员访问链超过 3 层**。
+- 节点只认 `t/id/props/children/when`；组件白名单 **27 个**（容器 8、文本 5、数据 5、输入 9），名字匹配忽略 `-`/`_` 并折叠大小写（`protocol/ui_core.c:41-54`）。
+- 上限：总序列化 ≤ 32 KB、节点 ≤ 128、深度 ≤ 6、单字符串 ≤ 512 B（`series`/`labels` 8192）、props ≤ 16 键、每节点子节点 ≤ 32（`protocol/ui_core.h:49-63`；浏览器侧 `src/UiRuntime.cpp:23` 用同一组值再挡一次）。
+- 绑定只有 `{"bind":"名字"}`，状态只在浏览器内存与 `localStorage`（键 `uir:<会话 id>:<文档 hash>`）；交互靠三个冒泡事件 `uir-change`/`uir-action`/`uir-submit`。**板子不存 schema、没有 `/ui` 路由**。
+- **这段原来写的是 2026-11 的草案**（`"type"`、`props.on.click`、`/schemas/ui.v1.json`、`/src/uiengine/**`、上限 12/200/4 KB/24 KB），从未落地；与实现不一致处以 `docs/UI-SCHEMA.md` 为准。
 
 ### 3.4 SDIO 线协议 v1（已有实现，见 `/protocol`）
 - 帧：`magic 0xE5D1 | ver 1 | type | seq u16 | payload_len u16 | payload | CRC16-CCITT-FALSE`，`PROTO_MAX_PAYLOAD 1024`，`PROTO_MAX_FRAME 1034`。
@@ -177,7 +178,7 @@ data: {"t":"text","v":"…","run":"r-42"}
 | coredump | data/coredump | 0xF20000 | 0x060000 (384 K) | |
 | (spare) | — | 0xF80000 | 0x080000 (512 K) | 预留给第二个 coredump 或 A/B 配置备份 |
 
-对齐检查：app 分区均 64 KB 对齐；总量 `0x1000000` = 16 MB。**不照抄 GOAL §13.2 的"约 4+4+7+1"，而是给出可烧的具体值**——但要用实测固件尺寸再确认一次 4 MB 是否过宽（若 Phase 3 后固件仍 <2.4 MB，可考虑 3 MB 槽、给 LittleFS 9 MB）。
+对齐检查：app 分区均 64 KB 对齐；总量 `0x1000000` = 16 MB。**不照抄 GOAL §13.2 的"约 4+4+7+1"，而是给出可烧的具体值**。落地后的 `partitions_ota.csv` 就是两个 **4 MiB** app 槽（`app0 0x20000`、`app1 0x420000`，各 `0x400000`）+ `littlefs 0x820000/7 MiB` + `coredump 0xf20000/384 KiB`；固件现在约 2.4 MB，余量一倍多。"缩到 3 MB 槽"这个提案不再有意义——分区表只能离线写，为省 1 MiB 换一次 USB 烧录不划算（`docs/FLASH-AND-OTA.md` §1）。
 
 ### 3.6 SDIO 链路的实现（1.3 落地，这一节记录的是代码，不是计划）
 
@@ -188,7 +189,7 @@ data: {"t":"text","v":"…","run":"r-42"}
 | 文件 | 职责 | 依赖 | 规模 |
 |---|---|---|---|
 | `protocol/c5link_core.{h,c}` | 全部策略：探测、带版本校验的握手、心跳与 RTT、降级判定、指数退避、复位触发、计数器 | **无 Arduino、无 ESP-IDF**，只用 `stdint.h`/`string.h` 与 `proto_codec` | 152 + 343 行 |
-| `src/C5Link.cpp` | 只做传输：SDMMC host（4-bit，40 MHz）、ESSL 包边界、GPIO42 复位脉冲、把事件转给上层 | Arduino + IDF `sdmmc`/`gpio` + `vendor/essl` | 360 行 |
+| `src/C5Link.cpp` | 只做传输：SDMMC host（实测稳定档是 1-bit 20 MHz，40 MHz 能枚举但数据面没验）、ESSL 包边界、GPIO42 复位脉冲、把事件转给上层 | Arduino + IDF `sdmmc`/`gpio` + `vendor/essl` | 360 行 |
 
 接口是函数指针表 `c5link_ops_t`（`send` / `reset` / `on_state` / `on_event` + `ctx`），所以 PC 测试可以在不链接任何固件的情况下伪造整块 C5。`include/C5Link.h` 里两者都藏在一个 `void*` 后面，只问"上行通不通"的翻译单元不会被迫拖进 SDMMC 头文件。
 
@@ -232,9 +233,9 @@ data: {"t":"text","v":"…","run":"r-42"}
 | D3 | GPIO14 | `PIN_SDIO_D3` | |
 | C5 EN (RESET) | GPIO42 | `PIN_C5_RESET` | 高有效；负值表示未接复位线 |
 
-这七个脚正是 V2.0 去掉 TFT 与其触摸控制器后腾出来的，这也是 1.1 必须先做的原因（GOAL §3）。复位时序：拉低 20 ms（`kResetHoldMs`，够 C5 的复位监控看到）→ 释放 → 等 1200 ms（`kBootWaitMs`，bootloader 跑完）→ 再开始 SDIO 事务。上电时 S3 先把 C5 按在复位里，等 SDMMC host 建好才释放，否则 C5 会往一条没人采样的总线上自我介绍。GPIO42 未接（`PIN_C5_RESET < 0`）时状态机照常工作，只是死掉的协处理器只能靠断电恢复——这一点在代码里是显式分支，不是遗漏。
+这七个脚正是 V2.0 去掉 TFT 与其触摸控制器后腾出来的，这也是 1.1 必须先做的原因（GOAL §3）。复位时序：拉低 20 ms（`kResetHoldMs`，够 C5 的复位监控看到）→ 释放 → 等 2200 ms（`kBootWaitMs`，bootloader 跑完；1200 ms 时第一级必失败，看着像接线故障）→ 再开始 SDIO 事务。上电时 S3 先把 C5 按在复位里，等 SDMMC host 建好才释放，否则 C5 会往一条没人采样的总线上自我介绍。GPIO42 未接（`PIN_C5_RESET < 0`）时状态机照常工作，只是死掉的协处理器只能靠断电恢复——这一点在代码里是显式分支，不是遗漏。
 
-**传输侧的三个常数。** 40 MHz（`kSdioFreqKhz`）是 SDIO high-speed 的天花板，也是 C5 侧声明的速度；再往上要按板子和线长逐条调，所以 Phase 1.8 的时钟扫描从这里开始而不是从更高的值假设。`kSendWaitMs` 100 ms 是有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
+**传输侧的三个常数。** 时钟不是常量而是阶梯：开机表 `kSdioLadder` 从 20 MHz 往下降，实测落在 **1-bit 20 MHz**；爬梯表 `kSdioClimb` 用 4-bit 从 1 MHz 往上摸，40 MHz 每次都能枚举但数据面没验过（4-bit 的写失败判定为余量问题，等 PCB 换真实上拉再测）。`kSendWaitMs` 是 **5 ms** 有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包；早期 100 ms 会把 HTTP 一起拖慢）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
 
 **接收顺序不是随意的。** `poll()` 先把 C5 排队的包全部取空（最多 16 轮），再调一次 `c5link_tick()`。反过来的话，一个躺在队列里没读的心跳应答会白白把一条健康的链路推进 `DEGRADED`。
 
@@ -286,7 +287,7 @@ C5 的 RX 回调运行在 Wi-Fi 任务上下文里，驱动给的缓冲区只在
 
 输入路径上还有一条 6 槽队列和一个独立任务（`c5netif`，4 KB，优先级 4）。原因和链路本身无关：如果在 SDIO 泵里直接注入，lwIP 的整条接收路径（含 TCP 唤醒）就落在链路心跳的关键路径上。
 
-**地址是假的，且故意假得显眼。** netif 的 `ip/mask/gw` 是 `192.0.2.1/255.255.255.252/192.0.2.1`（RFC 5737 文档段，不可能和 AP 客户端网段撞），MAC 是 `02:C5:00:00:00:01`（本地管理位置位）。真正的地址在 C5 的 station 上。这些值只为了让 lwIP 有个可打印的东西、让抓包能一眼看出这一跳。
+**地址是真的，而且只有一跳。** netif 是 `10.7.0.2/255.255.255.252`、网关 `10.7.0.1` —— C5 那边的私有 netif 拿着 `10.7.0.1`，它同时也是 **TCP 中继**的监听地址（`10.7.0.1:1080`）。S3 不是把 IP 包交给 C5 转发，而是拨中继、报目的地，之后当哑管道用；目的端看到的是 C5 自己的租约（`192.168.1.63` 这类），这就是"经协处理器出去"的意思。MAC `02:C5:00:00:00:01` 两侧写死同一对，帧头由各自的自定义 `output` 拼，ARP 永远不需要真的解析（但两侧都必须挂 `NETIF_FLAG_ETHARP`，否则 `ethernet_input()` 会把每个 IPv4 帧默默丢掉）。**为什么不是转发**：这份 lwIP 没有 `LWIP_HOOK_IP4_ROUTE_SRC`，S3 侧唯一的杠杆是临时换 `netif_default`，实测会让板子重启；细节见 `docs/SDIO-DATAPATH-DEBUG.md` §14。
 
 ---
 
@@ -375,6 +376,8 @@ Phase 3 之后按此切分，避免两个 Agent 同改一个核心文件：
 | `feature/cloud-backend` | `/server/**` | 固件全部 |
 | `test/performance` | `/tests/**`, `/tools/bench_*.py` | 只读全部 |
 
+**这张表是 Phase 0 的计划，不是后来发生的事。** 实际执行走的是单分支 `refactor/phase0-goal-migration`，按阶段提交；下表里的目录规划（`/src/http*`、`/web/ui/**`、`/schemas/*.json`、`/src/uiengine/**`）最终没有按这个样子铺开——代码是 `src/*.cpp` 平铺、协议层在 `protocol/`、页面在 `src/*Page.cpp`，没有任何 `schemas/` 或 `web/` 目录。保留此表只为记录当初为什么打算并行开发，别照着它找文件。
+
 共享契约（`/protocol/**`、`/schemas/**`）的修改**必须先合进主线**再各自 rebase。
 
 ---
@@ -399,7 +402,7 @@ Phase 3 之后按此切分，避免两个 Agent 同改一个核心文件：
 | §13.3 浏览器 IndexedDB | 目标设备不支持 | 降级为 Cache Storage + 设备端写入（§7.1） |
 | §4.4 "参考 esp_serial_slave_link" | IDF 4.4.7 无 esp32c5 目标；S3 侧该组件在 Arduino 框架下不可直接用 | S3 侧用 IDF 头文件 + 自有帧层；C5 侧用 IDF 5.5 的 `driver/sdio_slave`（Phase 1 验证） |
 | §23 目标目录 | 现有 `platformio.ini`/`src` 位置被工具链和 `tools/*.py` 依赖 | 阶段 A 只加不改；阶段 B 逐个子系统 `git mv`（§1） |
-| §13.2 分区 4+4+7+1 MiB | 当前固件仅 1.88 MB | 按 §3.5 给可烧表，Phase 3 末按实测尺寸复核是否缩到 3 MB 槽 |
+| §13.2 分区 4+4+7+1 MiB | 固件 2.4 MB | 已按 §3.5 落地为两个 4 MiB 槽（`partitions_ota.csv:31-38`），不缩 |
 | §9.4 科学可视化 | 目标设备 Canvas 60 FPS @ ≤500 对象 | 图表用 Canvas + 增量重绘，不做每帧全量；数学曲线采样 ≤ 2000 点/帧 |
 
 ---

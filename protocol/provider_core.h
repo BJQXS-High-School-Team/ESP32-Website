@@ -157,11 +157,12 @@ bool provider_parse_url(const char* url, provider_endpoint_t* out);
 
 // ---- pricing ---------------------------------------------------------------
 //
-// What a run costs, in thousandths of a yuan. The board never receives a usage
-// block from any provider (nothing in this firmware parses `usage`), so the
-// token counts handed in here are estimates derived from character counts. That
-// makes the number a budget guard rather than an invoice: good enough to stop a
-// runaway loop, never to be shown to an accountant as the exact amount spent.
+// What a run costs, in thousandths of a yuan. The token counts handed in here are
+// estimates derived from character counts: usage_core.c parses the provider's own
+// `usage` block for the monitor page, but the quota and this price table still run
+// on characters, because retries, gateways and dropped streams may report nothing.
+// That makes the number a budget guard rather than an invoice: good enough to stop
+// a runaway loop, never to be shown to an accountant as the exact amount spent.
 //
 // Prices are DeepSeek's published list prices, per million tokens. They live in
 // one table in provider_core.c because the money budget is useless if the price

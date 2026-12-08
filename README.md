@@ -82,7 +82,7 @@ pio device monitor -b 115200
   ```
   `Config.h` 里那行 `AI_API_KEY` 已经用 `#ifndef` 包住，所以 ini 里的 `-D` 会盖掉它。运行时优先级仍是 **NVS（`/setup` 填的）> `Secrets.h` > `Config.h` > `-D`**，`/api/status` 的 `ai.source` 会告诉你这次真正用的是哪一个（`nvs` / `secrets` / `config` / `none`）；想改用编译期那个，先在 `/setup` 点「清除」把 NVS 里的旧 key 删掉。
 
-- 板子插上后会出现一个 **USB-Serial/JTAG** 设备（VID:PID `303A:1001`），串口与烧录共用这一条 D+/D-。
+- 板子插上后出现的是 **CH343 桥**（`USB-Enhanced-SERIAL CH343`，本机是 **COM8**），S3 的 `Serial` 走 UART0 进这颗桥——所以**打开 COM8 就等于按了一次复位**（DTR/RTS 接了 EN/GPIO0）。硅片自带的 **USB-Serial/JTAG**（VID:PID `303A:1001`）只有 `esp32-s3-napt` 那套（`ARDUINO_USB_CDC_ON_BOOT=1`）才把控制台挪过去；`esp32-s3-n16r8` 是 `=0`，插原生 USB 口看不到日志。C5 的 CH340 是另一个口（本机 **COM9**），别烧错。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - `Serial` 已经重定向到 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`setup()` 里留了 1.2 s 等枚举，避免开机日志丢失。
 - 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x20000/0x400000`、`app1 0x420000/0x400000`（A/B 两个 4 MiB app 槽）、`littlefs 0x820000/0x700000`、`coredump 0xf20000/0x60000`。当前固件约 2.4 MB（`esp32-s3-n16r8`，占 4 MiB 槽的 57% 左右）、NAPT 版约 2.2 MB（52% 左右）——具体数字以每次 `pio run` 末尾那两行为准，这里只说明余量还有一倍多。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
