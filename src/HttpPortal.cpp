@@ -21,6 +21,7 @@
 #include "RelayGateway.h"
 #include "HarnessStore.h"
 #include "UserService.h"
+#include "SkillService.h"
 
 namespace {
 
@@ -847,6 +848,12 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // 备份是分段传的，一段就是 48 KB：默认的 512 字节会把包切成碎片，
     // 而碎片拼出来的包只会在解包时表现为"校验对不上"。
     bodyCap = BACKUP_HTTP_BODY_MAX;
+  } else if (path.startsWith("/api/skills")) {
+    // A skill body is up to SKILL_BODY_MAX bytes plus the JSON around it; the
+    // 512-byte default cut it mid-string, and the cut arrived at SkillService as
+    // an empty body - the page then said "正文不能是空的" about text it had just
+    // typed. Found by tools/board_features_check.py on 2026-12-09.
+    bodyCap = static_cast<size_t>(SKILL_BODY_MAX) + 1024;
   } else if (path.startsWith("/api/workflows")) {
     // 一条提示词最多 2 KB，加 JSON 包装也远小于这个数；默认的 512 字节会把
     // 提示词截断成半个 JSON，而截断后的解析失败和"提示词是空的"长得一样。

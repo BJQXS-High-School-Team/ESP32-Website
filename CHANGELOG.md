@@ -1,3 +1,33 @@
+未发布 — 验收链在真板子上跑出一对真缺陷：512 字节的请求体上限、和只认紧凑 JSON 的布尔字段
+
+`tools/after_run_check.py` 第一次在烧过的板子上整串跑，7 步里 4 步绿、3 步红；红的三步里两步是工具自己
+（下面另说），一步是板子：`tools/board_features_check.py` 里 19 项有 9 项报
+`400 {"ok":false,"message":"正文不能是空的；要恢复内置正文请点「恢复内置」"}`，而它刚刚才把 600 字节的
+正文发上去。两个独立的原因，都只在"真发一个稍长的 JSON"时才出现：
+
+- **`src/HttpPortal.cpp` 的请求体上限是 512 字节，没有 `/api/skills` 的分支**。技能正文自己允许 1800 字节，
+  于是超过 512 的部分被截掉、JSON 断在半路，`jsonField(body,"text")` 读到空串，页面得到的是
+  "正文不能是空的"——一条与事实相反的错误。现在 `/api/skills` 走
+  `static_cast<size_t>(SKILL_BODY_MAX) + 1024`（`src/HttpPortal.cpp`，`#include "SkillService.h"`），
+  1801 字节的正文被拒时也能正确点出"1800 字节"这个上限。
+- **布尔字段是字符串嗅探**：`on = body.indexOf("\"enabled\":false") < 0`、`reset` 靠
+  `body.indexOf("\"reset\":true")`。JSON 允许 `{"reset": true}`（冒号后一个空格），Python 的
+  `json.dumps` 默认就是这么打印的——于是 `reset` 走了"保存空正文"那条分支，而 `{"enabled": false}`
+  更糟：会被读成"启用"。新增 `bool jsonFlag(const String& body, const char* key, bool fallback)` 并用它换掉
+  两处嗅探；`{"reset": true}`、`{"reset":true}`、`1`、`0` 四种写法都认。
+
+两条都是"文档里写着的事，代码里差一个字符"的类型：静态检查抓不到（语法对、路由对），假 DOM 测试也抓不到
+（它们直接调函数、不经过 HTTP）。修完 `BOARD FEATURES OK (19 checks)`。
+
+同一天那串验收还给两个工具补了"别把忙当成坏"：
+
+- `tools/pages_browser_check.py` 的会话探针从 3 次 × 1.5 s 放宽到 6 次 × 2 s，并在正文不足 120 字符时
+  再采样一次——`/apps` 曾被判"session check never answered"，而同一分钟 `GET /api/apps` 只要 841 ms；
+  它自己的列表探针也改成**在页面里等**（`SETTLED`，占位符"读取中"消失或 3 s 超时），DOM 少于 15 个
+  元素才算"没加载"（30 个的旧门槛会把"应用列表是空的"当成坏页面，实测 29 个元素）。
+- `tools/app_sandbox_check.py` 的收尾把 `DELETE /api/apps` 的 **404 当成功**：应用记录只在 RAM 里，
+  中途重启过就没有可删的了，后面那条 `GET /api/apps` 仍会证明它不在。
+
 未发布 — V2.0 页面里写的路径，提交前就知道有没有人服务
 
 `/backup` 那个 `clListBtn` 的教训是"脚本取了个不存在的把手"，只有浏览器抓得到；它的姊妹问题是

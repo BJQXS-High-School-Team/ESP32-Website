@@ -499,6 +499,12 @@ String jsonField(const String& body, const char* key);
 // a schedule that silently became midnight is worse than a 400, because nothing
 // ever tells the user it is not what they asked for.
 long jsonNumber(const String& body, const char* key, long fallback);
+// Booleans have the same problem as numbers, plus a worse failure mode: the old
+// code sniffed the literal `"reset":true`, so a client that pretty-prints
+// `{"reset": true}` (Python's json.dumps does exactly that) took the other
+// branch without any error being reported. JSON allows whitespace around the
+// colon; so does this.
+bool jsonFlag(const String& body, const char* key, bool fallback);
 String formValue(const String& body, const char* key);
 String bodyValue(const String& body, const char* key);
 String pickValue(const String& body, const char* first, const char* second);
@@ -550,6 +556,24 @@ long jsonNumber(const String& body, const char* key, long fallback) {
   }
   if (digits == 0) return fallback;
   return negative ? -value : value;
+}
+
+bool jsonFlag(const String& body, const char* key, bool fallback) {
+  const String needle = String('"') + key + '"';
+  int at = body.indexOf(needle);
+  if (at < 0) return fallback;
+  at = body.indexOf(':', at + needle.length());
+  if (at < 0) return fallback;
+  ++at;
+  while (at < static_cast<int>(body.length()) && (body[at] == ' ' || body[at] == '\t')) ++at;
+  if (at >= static_cast<int>(body.length())) return fallback;
+  // `{"reset": true}` and `{"reset":true}` are the same JSON; so are 1/0, which
+  // some of the older pages send.
+  if (body.startsWith(F("true"), at)) return true;
+  if (body.startsWith(F("false"), at)) return false;
+  if (body[at] == '1') return true;
+  if (body[at] == '0') return false;
+  return fallback;
 }
 
 // The project is called `name` in this file and `project` in the agent tools and
@@ -1501,7 +1525,7 @@ void resolve(const String& method, const String& path, const String& query, cons
       const String id = body.length() > 0 ? jsonField(body, "id") : formValue(query, "id");
       bool on = true;
       if (body.length() > 0) {
-        on = body.indexOf(F("\"enabled\":false")) < 0;
+        on = jsonFlag(body, "enabled", true);
       } else {
         on = formValue(query, "enabled") != "0";
       }
@@ -1543,9 +1567,7 @@ void resolve(const String& method, const String& path, const String& query, cons
   if (path == "/api/skills/body") {
     if (post || put_or_delete) {
       const String id = body.length() > 0 ? jsonField(body, "id") : formValue(query, "id");
-      const bool reset = jsonNumber(body, "reset", 0) != 0 ||
-                         body.indexOf(F("\"reset\":true")) >= 0 ||
-                         formValue(query, "reset") == "1";
+      const bool reset = jsonFlag(body, "reset", false) || formValue(query, "reset") == "1";
       char why[128] = {0};
       const bool saved = reset ? SkillService::resetBody(id, why, sizeof(why))
                                : SkillService::setBody(id, jsonField(body, "text"), why, sizeof(why));

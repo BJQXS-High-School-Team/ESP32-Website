@@ -50,6 +50,21 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # (path, [ (label, js expression that must evaluate truthy) ... ], wait seconds)
 # Keep probes on ids that exist in the source, because a renamed id should fail
 # here rather than quietly pass.
+# Both list pages start with a "读取中…" placeholder *and* may show it again while
+# they re-fetch, so a probe that samples once is a race. This one waits inside the
+# page for the placeholder to go away, then answers. Three seconds is long enough
+# for a 900-byte /api/apps on a busy board and short enough to fail a dead page.
+SETTLED = ("(async () => {"
+           "  const t0 = Date.now();"
+           "  for (;;) {"
+           "    const e = document.querySelector('#list .empty');"
+           "    if (!e || !e.textContent.includes('读取中')) return true;"
+           "    if (Date.now() - t0 > 3000) return false;"
+           "    await new Promise(r => setTimeout(r, 100));"
+           "  }"
+           "})()")
+
+
 PAGES = [
     ("/", [], 2.0),
     ("/chat", [], 1.5),
@@ -68,8 +83,8 @@ PAGES = [
          "!!c && /\\d+ \\/ \\d+ 字节/.test(c.textContent)"),
     ], 2.5),
     ("/studio", [], 1.5),
-    ("/workflows", [("task list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
-    ("/apps", [("app list settled", "!document.querySelector('#list .empty') || !document.querySelector('#list .empty').textContent.includes('读取中')")], 2.0),
+    ("/workflows", [("task list settled", SETTLED, True)], 2.0),
+    ("/apps", [("app list settled", SETTLED, True)], 2.0),
     ("/backup", [("card agrees with the board", "const c=document.getElementById('clCount');!c||!c.textContent.includes('读取中')")], 2.0),
     ("/cloud", [], 2.0),
     ("/play", [], 1.5),
@@ -264,23 +279,40 @@ async def run(args):
                 problems = []
                 checks += 1
                 sessions = None
-                for attempt in range(3):
+                for attempt in range(6):
                     try:
                         sessions = await js("fetch('/api/session').then(r => r.status)",
                                             await_promise=True)
                         break
                     except RuntimeError:
-                        # The board drops a request now and then while it is busy;
-                        # one retry after a pause tells a real loss from a hiccup.
-                        if attempt == 2:
-                            problems.append("session check never answered")
-                        await dev.drain(1.5)
+                        # A page that polls while the board is busy can lose a
+                        # request for a second or two. Six tries over ~12 s tells
+                        # that apart from a board that is not answering at all;
+                        # three tries over 4.5 s called /apps broken on 2026-12-09
+                        # while `curl /api/apps` was already back to 841 ms.
+                        if attempt == 5:
+                            problems.append("session check never answered (6 tries over ~12 s)")
+                        await dev.drain(2.0)
                 if sessions is not None and sessions != 200:
                     problems.append("session gone after the page loaded (status %r)" % (sessions,))
-                if info["nodes"] < 30:
+                if info["nodes"] < 15:
                     problems.append("only %r elements" % info["nodes"])
                 if info["text"] < 120:
-                    problems.append("body text only %r chars" % info["text"])
+                    # The body may still have been filling when the first sample
+                    # was taken (a page that fetches its rows shows a placeholder
+                    # first). One more look before calling it empty.
+                    await dev.drain(1.5)
+                    info = await js(
+                        "(() => {const b=document.body;"
+                        " return {title: document.title || '',"
+                        " text: (b && b.innerText || '').trim().length,"
+                        " login: !!document.getElementById('pass2'),"
+                        " nodes: document.querySelectorAll('*').length};})()"
+                    )
+                    if info["nodes"] < 15:
+                        problems.append("only %r elements" % info["nodes"])
+                    if info["text"] < 120:
+                        problems.append("body text only %r chars" % info["text"])
                 if info["login"]:
                     problems.append("shows the login form (session lost)")
                 errs = await js("(window.__errs || []).slice(0, 3)") or []
@@ -288,10 +320,12 @@ async def run(args):
                     problems.append("page error: %s" % str(text)[:160])
                 for kind, text in bad_events(events_before + events):
                     problems.append("%s: %s" % (kind, text))
-                for name, expr in probes:
+                for probe in probes:
+                    name, expr = probe[0], probe[1]
+                    await_first = len(probe) > 2 and probe[2]
                     checks += 1
                     try:
-                        ok = await js(expr)
+                        ok = await js(expr, await_promise=await_first)
                     except RuntimeError as exc:
                         ok = False
                         problems.append("%s: probe threw %s" % (name, exc))

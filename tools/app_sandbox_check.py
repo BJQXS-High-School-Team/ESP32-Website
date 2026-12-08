@@ -420,7 +420,12 @@ def main():
     # APMGR_MAX_APPS until the next reboot. Drop it and prove it is gone.
     status, _, raw = call(args.board, "DELETE", "/api/apps?name=" + PROJECT, None, cookie)
     checks += 1
-    if status != 200:
+    # 404 is the good news here: the record is gone (the board keeps it in RAM, so
+    # a reboot between two runs leaves nothing to drop). Only a *failed* drop
+    # matters, and the check below proves it either way.
+    if status == 404:
+        say("ok   no %s record to drop (the board already forgot it)" % PROJECT)
+    elif status != 200:
         failures.append("cleanup: dropping the %s record -> %r %s" % (PROJECT, status, raw[:120]))
         say("FAIL cleanup: dropping the %s record -> %r %s" % (PROJECT, status, raw[:120]))
     else:
