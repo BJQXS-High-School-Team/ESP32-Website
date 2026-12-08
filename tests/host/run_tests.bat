@@ -319,7 +319,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_skill)
 set /a RAN+=1
 "%SRC%skills_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_skill)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_skill)
 :after_skill
 
 :ui
@@ -333,7 +333,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_ui)
 set /a RAN+=1
 "%SRC%ui_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_ui)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_ui)
 :after_ui
 
 :ws
@@ -347,7 +347,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_ws)
 set /a RAN+=1
 "%SRC%workspace_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_ws)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_ws)
 :after_ws
 :ad
 if %DO_AD%==0 goto after_ad
@@ -360,7 +360,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_ad)
 set /a RAN+=1
 "%SRC%appdata_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_ad)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_ad)
 :after_ad
 :kb
 if %DO_KB%==0 goto after_kb
@@ -373,7 +373,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_kb)
 set /a RAN+=1
 "%SRC%kb_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_kb)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_kb)
 :after_kb
 
 :sy
@@ -387,7 +387,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_sy)
 set /a RAN+=1
 "%SRC%sync_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_sy)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_sy)
 :after_sy
 :wf
 if %DO_WF%==0 goto after_wf
@@ -400,7 +400,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_wf)
 set /a RAN+=1
 "%SRC%workflow_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_wf)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_wf)
 :after_wf
 :ap
 if %DO_AP%==0 goto after_ap
@@ -413,7 +413,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_ap)
 set /a RAN+=1
 "%SRC%appmgr_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_ap)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_ap)
 :after_ap
 
 :bk
@@ -427,7 +427,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_bk)
 set /a RAN+=1
 "%SRC%backup_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_bk)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_bk)
 :after_bk
 
 :cl
@@ -442,7 +442,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_cl)
 set /a RAN+=1
 "%SRC%cloudlink_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_cl)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_cl)
 :after_cl
 
 
@@ -457,7 +457,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_url)
 set /a RAN+=1
 "%SRC%url_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_url)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_url)
 :after_url
 
 if %DO_USG%==1 goto usg
@@ -473,7 +473,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_usg)
 set /a RAN+=1
 "%SRC%usage_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_usg)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_usg)
 :after_usg
 
 if %DO_HTTP%==1 goto http
@@ -489,7 +489,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I protocol -I tests/host ^
 if errorlevel 1 (set FAILED=1& goto after_http)
 set /a RAN+=1
 "%SRC%http_core_test.exe"
-if errorlevel 1 (set FAILED=1& goto after_http)
+if not "%ERRORLEVEL%"=="0" (set FAILED=1& goto after_http)
 :after_http
 
 if %DO_PARSE%==1 goto parse

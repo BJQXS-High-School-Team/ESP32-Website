@@ -345,6 +345,27 @@ void test_ids() {
   longId.append(UI_ID_MAX + 1, 'a');
   longId += "\"}}";
   checkReject(longId.c_str(), UI_ERR_ID, "id past the cap");
+
+  // 重名：浏览器那边 id 就是 DOM 的身份证，"绑定"和事件都靠它找人。两个节点同名时
+  // getElementById 只给第一个，第二个永远收不到状态 —— 文档看着是好的，行为是坏的，
+  // 所以校验器必须当场拒绝，而不是留给运行时去撞。
+  checkReject("{\"v\":1,\"root\":{\"t\":\"card\",\"id\":\"a\",\"children\":["
+              "{\"t\":\"text\",\"id\":\"a\"}]}}",
+              UI_ERR_ID, "the same id twice in one document");
+  checkReject("{\"v\":1,\"root\":{\"t\":\"card\",\"children\":["
+              "{\"t\":\"row\",\"children\":[{\"t\":\"text\",\"id\":\"deep\"}]},"
+              "{\"t\":\"text\",\"id\":\"deep\"}]}}",
+              UI_ERR_ID, "the same id at different depths");
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"card\",\"id\":\"a\",\"children\":["
+              "{\"t\":\"text\",\"id\":\"b\"}]}}",
+              "two different ids are fine");
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"card\",\"id\":\"a\",\"children\":["
+              "{\"t\":\"text\",\"id\":\"ab\"},{\"t\":\"text\",\"id\":\"a-b\"}]}}",
+              "ids sharing a prefix are not duplicates");
+  // 名字像但不同名：比较的是整段字节，不是前缀。
+  checkAccept("{\"v\":1,\"root\":{\"t\":\"card\",\"children\":["
+              "{\"t\":\"text\",\"id\":\"x1\"},{\"t\":\"text\",\"id\":\"x2\"}]}}",
+              "distinct ids pass");
 }
 
 void test_expressions() {

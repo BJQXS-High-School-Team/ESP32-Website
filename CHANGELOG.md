@@ -1,3 +1,21 @@
+## 未发布 — V2.0 界面文档里的重名 id 现在会被挡住，以及宿主测试不再对崩溃保持沉默
+
+两件事是同一个下午发现的，第二件比第一件重要。
+
+- **重名 `id` 现在是校验错误。** `protocol/ui_core.h:127` 的 `UI_ERR_ID` 注释一直写着「malformed or
+  duplicate id」，而 `protocol/ui_core.c` 里只有形状校验、没有查重：两个节点用同一个 `id` 会同时通过，
+  浏览器那边 `getElementById` 只认第一个，第二个永远收不到状态——文档看着是好的，行为是坏的。
+  现在校验器把见过的 `id` 记成「源串偏移 + 长度」（最多 `UI_MAX_NODES` 条，384 B，不复制字符），
+  重名当场回 `UI_ERR_ID` 并说明是重名。宿主加 5 条断言（同名、跨层同名、前缀相同不算重名、不同名放行），
+  `PASS ui_core (220 checks)`。
+- **修这个的过程中，宿主测试自己露了一个更该修的洞。** 第一版忘了初始化「已见过几条 id」，校验器拿栈上的
+  垃圾当计数、按垃圾偏移读，`ui_core_test.exe` 直接被访问冲突打死（退出码 `0xC0000005`）——
+  而 `tests/host/run_tests.bat` 照样打 `ALL HOST TESTS PASSED`。原因是它用 `if errorlevel 1` 判失败，
+  这个写法对**负的**退出码不成立（cmd 按有符号比较）。用 `cmd /c exit /b -1073741819` 复现过：
+  `if errorlevel 1` 不触发，`if not "%ERRORLEVEL%"=="0"` 才触发。现在 13 处套件运行都改成严格比较，
+  崩溃的测试会让整轮汇总变红。
+- 顺带说明：`ui_report_t.unknown_props` 依然从未被写入，`docs/UI-SCHEMA.md` 里仍然如实记着。
+
 ## 未发布 — V2.0 云端那条连接不再一个请求一次握手
 
 云端一直是 HTTP/1.1、每条响应都带 `Content-Length`（`cloud/service.py:759`、`:819`），

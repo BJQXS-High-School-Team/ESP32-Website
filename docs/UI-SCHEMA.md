@@ -227,7 +227,7 @@
 
 **没有校验的地方**
 
-- **`id` 不查重**。protocol/ui_core.h:127 的注释说 `UI_ERR_ID` 覆盖「malformed or duplicate id」，但 ui_core.c 里没有任何查重逻辑；`ui_report_t.unknown_props`（protocol/ui_core.h:139）也从未被写入。两个节点用同一个 `id` 会同时通过校验，事件里的 `id` 因此有歧义。
+- **`id` 已经查重（2026-12-09）**。以前 `protocol/ui_core.h:127` 的注释说 `UI_ERR_ID` 覆盖「malformed or duplicate id」，而 `protocol/ui_core.c` 里只有形状校验、没有查重：两个节点用同一个 `id` 会同时通过，浏览器那边 `getElementById` 只认第一个，第二个永远收不到状态。现在校验器把见过的 `id` 记成「源串偏移 + 长度」（最多 `UI_MAX_NODES` 条，384 B，不复制字符），重名当场回 `UI_ERR_ID` 并说明是重名。`ui_report_t.unknown_props`（`protocol/ui_core.h:139`）仍然从未被写入。
 - **props 没有按组件类型的白名单**。`validate_props()`（protocol/ui_core.c:656-680）只查键名形状和数量，`{"t":"text","props":{"series":"…","max":5}}` 也能过；渲染器只是不读。
 - **数组元素沿用字符串上限**：protocol/ui_core.c:641 对数组元素用的是 `max_string`（512），8192 只对「值是字符串」的 `series`/`labels` 生效。想把长数据塞进数组会被 512 拦住。
 - **数值范围不校验**：`max < min`、`height: 999999`、`cols: -3` 都能过校验，只在前端被 `Math.max/min` 夹一下。

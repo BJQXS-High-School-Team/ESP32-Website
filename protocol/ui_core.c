@@ -113,7 +113,7 @@ const char* ui_error_text(ui_error_t err) {
     case UI_ERR_NODES: return "组件太多：一屏放不下，先说重点";
     case UI_ERR_STRING: return "有字符串太长：单条不超过 512 字节";
     case UI_ERR_CHILDREN: return "单个容器的子组件太多：分成多组";
-    case UI_ERR_ID: return "id 不合法：小写字母开头，只用小写字母、数字、下划线、短横线";
+    case UI_ERR_ID: return "id 不合法（小写字母开头，只用小写字母、数字、下划线、短横线）或者重名了";
     case UI_ERR_EXPR: return "when 表达式不支持：只能是 state.x、state.x.field 加比较和 && / ||";
   }
   return "界面文档没通过校验";
@@ -525,6 +525,12 @@ typedef struct {
   ui_error_t err;
   uint16_t nodes;
   uint16_t strings;
+  // 见过的 id，最多 UI_MAX_NODES 条。存"源串里的偏移 + 长度"而不是字符副本：
+  // 128 条只占 384 B，而 128 x 24 的字符数组要 3 KB —— 这个校验器跑在 HTTP 任务
+  // 的栈上，不值得为它铺那么宽。文档上限 32 KB，偏移装得进 uint16。
+  uint16_t id_off[UI_MAX_NODES];
+  uint8_t id_len[UI_MAX_NODES];
+  uint16_t id_count;
 } vctx_t;
 
 static void set_why(vctx_t* v, const char* text, const char* extra, size_t extra_len) {
@@ -732,6 +738,20 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
       size_t vlen = 0;
       if (!read_field_string(c, v, &voff, &vlen, UI_ERR_ID, "id 不是字符串")) return false;
       if (!id_ok(c->s + voff, vlen)) return fail(v, UI_ERR_ID, "id 不合法", c->s + voff, vlen > 32 ? 32 : vlen);
+      // 重名要在这里挡住：浏览器那边 id 就是 DOM 的身份证，"绑定"和事件都靠它找人。
+      // 两个节点同名时 getElementById 只会给第一个，第二个永远收不到状态 —— 这种
+      // 文档看着是好的，行为是坏的。以前只有 ui_error_t 的注释写着"duplicate"，
+      // 代码并不查（docs/UI-SCHEMA.md 把它列在缺口里）；现在真查。
+      for (uint16_t i = 0; i < v->id_count; ++i) {
+        if (v->id_len[i] == vlen && memcmp(c->s + v->id_off[i], c->s + voff, vlen) == 0) {
+          return fail(v, UI_ERR_ID, "id 重名了：", c->s + voff, vlen > 32 ? 32 : vlen);
+        }
+      }
+      if (v->id_count < UI_MAX_NODES && voff <= 0xFFFFu) {
+        v->id_off[v->id_count] = (uint16_t)voff;
+        v->id_len[v->id_count] = (uint8_t)vlen;
+        ++v->id_count;
+      }
     } else if (name_eq(key, n, "props")) {
       if (!validate_props(c, v)) return false;
     } else if (name_eq(key, n, "children")) {
@@ -791,6 +811,8 @@ ui_error_t ui_validate(const char* json, size_t len, const ui_limits_t* limits, 
   v.err = UI_OK;
   v.nodes = 0;
   v.strings = 0;
+  // 不初始化这块，重复检查会拿栈上的垃圾当"已见过几条 id"，然后按垃圾偏移读。
+  v.id_count = 0;
 
   if (len > v.lim->max_bytes) {
     fail(&v, UI_ERR_SIZE, "界面文档超过字节上限", NULL, 0);
