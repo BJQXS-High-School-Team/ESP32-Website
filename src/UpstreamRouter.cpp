@@ -240,6 +240,17 @@ bool UpstreamRouter::uplinkUsable(uint32_t* addr) const {
 }
 
 bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char* why, size_t why_cap) {
+  return transfer(url, want, kBodyCap, true, out, why, why_cap);
+}
+
+bool UpstreamRouter::bench(const char* url, Egress want, uint32_t max_bytes, FetchResult* out, char* why,
+                          size_t why_cap) {
+  if (max_bytes == 0) max_bytes = 1;
+  return transfer(url, want, max_bytes, false, out, why, why_cap);
+}
+
+bool UpstreamRouter::transfer(const char* url, Egress want, uint32_t max_body, bool stop_at_headers,
+                              FetchResult* out, char* why, size_t why_cap) {
   if (out == nullptr) return false;
   memset(out, 0, sizeof(*out));
   snprintf(out->egress, sizeof(out->egress), "%s", want == Egress::C5 ? "c5" : "default");
@@ -368,19 +379,32 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
     return false;
   }
 
-  // One short response is all this reports: the status line and a few hundred
-  // bytes are enough to prove a path works.
-  char text[kBodyCap + 1] = {0};
+  // One short response is all fetch() reports: the status line and a few hundred
+  // bytes are enough to prove a path works. bench() keeps going and counts.
+  char head[kBodyCap + 1] = {0};
+  char chunk[256];
   size_t got = 0;
-  while (got < kBodyCap) {
-    const ssize_t r = recv(fd, text + got, kBodyCap - got, 0);
-    if (r > 0) {
-      got += (size_t)r;
-      text[got] = 0;
-      if (strstr(text, "\r\n\r\n") != nullptr) break;
-      continue;
+  int status = 0;
+  size_t head_len = 0;
+  bool saw_end = false;
+  while (got < max_body) {
+    const size_t want_now = (max_body - got) < sizeof(chunk) ? (size_t)(max_body - got) : sizeof(chunk);
+    const ssize_t r = recv(fd, chunk, want_now, 0);
+    if (r <= 0) break;
+    // The status line lives at the front of the stream, before any body: keep
+    // the first bytes verbatim even in bench mode, where the rest is discarded.
+    if (head_len < kBodyCap) {
+      const size_t room = kBodyCap - head_len;
+      const size_t take = (size_t)r < room ? (size_t)r : room;
+      memcpy(head + head_len, chunk, take);
+      head_len += take;
+      head[head_len] = 0;
     }
-    break;
+    got += (size_t)r;
+    if (stop_at_headers && !saw_end && strstr(head, "\r\n\r\n") != nullptr) {
+      saw_end = true;
+      break;
+    }
   }
   out->ms = millis() - started;
   out->bytes = (uint32_t)got;
@@ -389,14 +413,15 @@ bool UpstreamRouter::fetch(const char* url, Egress want, FetchResult* out, char*
     return false;
   }
   size_t line = 0;
-  while (line < got && text[line] != '\r' && text[line] != '\n' &&
+  while (line < head_len && head[line] != '\r' && head[line] != '\n' &&
          line + 1 < sizeof(out->first_line)) {
-    out->first_line[line] = text[line];
+    out->first_line[line] = head[line];
     ++line;
   }
   out->first_line[line] = '\0';
   const char* space = strchr(out->first_line, ' ');
-  out->status = space != nullptr ? atoi(space + 1) : 0;
+  status = space != nullptr ? atoi(space + 1) : 0;
+  out->status = status;
   if (out->status == 0) {
     if (why != nullptr) snprintf(why, why_cap, "回了 %u 字节，但不是 HTTP（%.24s）", (unsigned)got, out->first_line);
     return false;

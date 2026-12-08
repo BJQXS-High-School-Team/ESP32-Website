@@ -54,6 +54,7 @@
 | `route_timing.py` / `mem_probe.py` / `security_probe.py` | 路由耗时、堆水位归因、登录耗时与响应头 |
 | `c5_probe.py` / `c5_build.py` / `c5_flash.py` | C5 链路探测（`high/low/float/pulse/trace/climb/climb4/opwalk`）、编 C5 固件、烧 C5 |
 | `egress_check.py` | 出口选择真的生效吗：PC 上起一个记源地址的对端，比对"默认出口看到 `192.168.1.53`、C5 出口看到 `192.168.1.63`" |
+| `throughput_check.py` | 两条出口各多快：大块吞吐（kB/s）与小请求延迟，并用对端日志核对源地址 |
 
 ## 截图
 

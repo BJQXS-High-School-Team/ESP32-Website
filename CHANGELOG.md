@@ -1,3 +1,15 @@
+## 未发布 — V2.0 Phase 1.8（两条路各自多快，终于有数字）
+
+`GET /api/net/bench?url=…&egress=c5|default&bytes=N`：和 `/api/c5/fetch` 走同一条连接与请求路径（包括 C5 中继的 `CONNECT` 握手），只是不提前停在响应头，一直读到 `bytes` 字节或连接结束；回 `bytes`/`ms`/`kBps`。`fetch()` 与 `bench()` 现在共享一个 `transfer()`，参数 `stop_at_headers` 是它们唯一的区别。
+
+新工具 `tools/throughput_check.py`：在本机起一个 `/<n>` 对端（自带 `Content-Length`），跑四组测量——两条路的大块吞吐与小请求延迟——并拿对端日志核对源地址，所以“快”不可能是错路。
+
+实测（64 KiB，同一条 LAN）：default 243 ms / **269.6 kB/s**（对端看到 `192.168.1.53`）；c5 524 ms / **125.0 kB/s**（对端看到 `192.168.1.63`）；小请求中位延迟 27 ms vs 97 ms。
+
+**顺带修掉 C5 中继的一个性能坑**：`tcp_relay.c` 的泵循环原来依次 `recv()` 两侧，空的那一侧每轮都要等满 200 ms 超时——实测就是 5.0 kB/s。改成先 `select()` 看谁有话说再读，同一条路变 125 kB/s（25 倍）。
+
+界限（写进 ROADMAP）：两条路都远低于 1-bit 20 MHz 的线速（约 2.5 MB/s），瓶颈在 1 KB 帧长与组包；4-bit 档位的吞吐表等 PCB 换真实上拉后再补。
+
 ## 未发布 — V2.0 Phase 6.8f（备份回来了，但上一次只能用 curl）
 
 `/backup` 的「从云端恢复」卡片：列出云端每一份备份，「预演」只回数字，

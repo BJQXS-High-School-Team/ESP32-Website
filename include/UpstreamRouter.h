@@ -53,6 +53,13 @@ class UpstreamRouter {
   };
   bool fetch(const char* url, Egress want, FetchResult* out, char* why, size_t why_cap);
 
+  // Phase 1.8: the same road, read to the end. `fetch()` stops after the headers
+  // because it only has to prove a path works; this one keeps reading until the
+  // body ends (or `max_bytes` arrives) and reports how long it took, so the
+  // roadmap can print a throughput number instead of a promise.
+  bool bench(const char* url, Egress want, uint32_t max_bytes, FetchResult* out, char* why,
+             size_t why_cap);
+
   String statusJson() const;
 
   // Diagnostic: ask lwIP which netif it would use for this destination, from
@@ -80,4 +87,8 @@ class UpstreamRouter {
   void loadRules();
   void saveRules() const;
   bool uplinkUsable(uint32_t* addr) const;
+  // The one connection path: dial (directly, or through the C5 relay), ask for
+  // the URL, then read. `stop_at_headers` is what separates fetch() from bench().
+  bool transfer(const char* url, Egress want, uint32_t max_body, bool stop_at_headers,
+                FetchResult* out, char* why, size_t why_cap);
 };

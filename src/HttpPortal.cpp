@@ -291,7 +291,7 @@ bool adminOnlyPath(const String& path) {
          path == "/api/c5/connect" || path == "/api/c5/disconnect" ||
          // 出口规则决定一块板子的流量走哪条射频出去，和"改上行"是同一级别的决定；
          // /api/c5/fetch 会把一条连接钉在指定出口上，也不该由普通账号发起。
-         path == "/api/net/routes" || path == "/api/c5/fetch";
+         path == "/api/net/routes" || path == "/api/c5/fetch" || path == "/api/net/bench";
 }
 
 

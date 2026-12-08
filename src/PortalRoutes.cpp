@@ -2816,6 +2816,86 @@ if (path == "/api/c5/probe") {
     return;
   }
 
+  // GET /api/net/bench?url=http://192.168.1.50:8099/65536&egress=c5&bytes=65536
+  //
+  // 1.8 要的是数字，不是承诺：同一条路读到底，报字节数、毫秒与 kB/s。
+  // 和 /api/c5/fetch 的区别只有一个——这里不提前停在响应头之后。
+  if (path == "/api/net/bench") {
+    if (method != "GET") {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      out.body = String(F("{\"ok\":false,\"message\":\"用 GET，参数 url=http://IPv4[:端口]/路径、"
+                          "egress=c5|default、可选的 bytes（默认 65536，上限 262144）\"}"));
+      return;
+    }
+    const String url = formValue(query, "url");
+    if (url.isEmpty()) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"要带 url（http://IPv4[:端口]/路径）\"}"));
+      return;
+    }
+    String pick = formValue(query, "egress");
+    pick.trim();
+    pick.toLowerCase();
+    UpstreamRouter::Egress want = UpstreamRouter::Egress::C5;
+    if (pick == "default") {
+      want = UpstreamRouter::Egress::Default;
+    } else if (!pick.isEmpty() && pick != "c5") {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5 或 default\"}"));
+      return;
+    }
+    uint32_t maxBytes = 65536;
+    const String asked = formValue(query, "bytes");
+    if (!asked.isEmpty()) {
+      const long v = asked.toInt();
+      if (v <= 0) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":\"bytes 要是正数\"}"));
+        return;
+      }
+      maxBytes = v > 262144 ? 262144u : static_cast<uint32_t>(v);
+    }
+    UpstreamRouter::FetchResult res{};
+    char why[128] = {0};
+    const bool ok = UpstreamRouter::instance().bench(url.c_str(), want, maxBytes, &res, why, sizeof(why));
+    String json = String(F("{\"ok\":")) + (ok ? "true" : "false");
+    json += F(",\"egress\":\"");
+    json += res.egress;
+    json += F("\",\"fell_back\":");
+    json += res.fell_back ? "true" : "false";
+    json += F(",\"source\":\"");
+    json += res.source;
+    json += F("\",\"code\":");
+    json += String(res.status);
+    json += F(",\"bytes\":");
+    json += String(res.bytes);
+    json += F(",\"ms\":");
+    json += String(res.ms);
+    json += F(",\"kBps\":");
+    // 1 字节/毫秒就是 1000 B/s，也就是 1 kB/s：所以 bytes/ms 本身就是这个单位，
+    // 只差一位小数。整数余数拿来当小数位，省掉浮点与 printf("%f")。
+    const uint32_t ms = res.ms == 0 ? 1 : res.ms;
+    const uint32_t per_ms_x10 = (res.bytes * 10u) / ms;
+    json += String(per_ms_x10 / 10u);
+    json += F(".");
+    json += String(per_ms_x10 % 10u);
+    if (!ok) {
+      json += F(",\"message\":\"");
+      json += jsonString(why);
+      json += '"';
+      out.code = 502;
+      out.reason = "Bad Gateway";
+    }
+    json += '}';
+    out.body = json;
+    out.maxAge = 0;
+    return;
+  }
+
   // GET /api/c5/fetch?url=http://192.168.1.1/&egress=c5
   //
   // 这一条不是为了"抓网页"，是为了让"经 C5 出去的包真的到了对端"这件事有证据：

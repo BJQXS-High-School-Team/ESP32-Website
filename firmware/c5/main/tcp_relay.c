@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 
 #include "esp_log.h"
@@ -23,6 +24,8 @@ static const uint16_t kRelayPort = 1080;
 static const uint32_t kRelayAddr = 0x0100070Au;  // 10.7.0.1, network order
 static const int kDialTimeoutMs = 4000;
 static const int kPumpIdleMs = 20000;
+// How long the pump waits for either side before counting a quiet tick.
+static const int kPumpSelectUs = 20000;
 
 static bool s_ready;
 static unsigned s_opened;
@@ -127,8 +130,21 @@ static void serve(int client) {
   bool client_open = true;
   bool target_open = true;
   while (client_open && target_open) {
+    // Ask who has something to say before reading either side. Reading both in
+    // turn meant every iteration paid the empty side's 200 ms receive timeout,
+    // which measured as 5 kB/s through a link that can do far better.
+    fd_set readable;
+    FD_ZERO(&readable);
+    if (client_open) FD_SET(client, &readable);
+    if (target_open) FD_SET(target, &readable);
+    struct timeval wait = {0, kPumpSelectUs};
+    const int ready = select((client > target ? client : target) + 1, &readable, NULL, NULL, &wait);
+    if (ready < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
     bool moved = false;
-    if (client_open) {
+    if (client_open && FD_ISSET(client, &readable)) {
       const int n = recv(client, buf, sizeof(buf), 0);
       if (n > 0) {
         up += (unsigned)n;
@@ -145,7 +161,7 @@ static void serve(int client) {
         client_open = false;
       }
     }
-    if (target_open) {
+    if (target_open && FD_ISSET(target, &readable)) {
       const int n = recv(target, buf, sizeof(buf), 0);
       if (n > 0) {
         down += (unsigned)n;
@@ -165,9 +181,8 @@ static void serve(int client) {
     if (moved) {
       idle = 0;
     } else {
-      idle += 20;
+      idle += kPumpSelectUs / 1000;
       if (idle > kPumpIdleMs) break;
-      vTaskDelay(pdMS_TO_TICKS(20));
     }
   }
   ESP_LOGI(TAG, "pipe closed: %u B up, %u B down", up, down);
