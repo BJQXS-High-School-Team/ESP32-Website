@@ -34,6 +34,7 @@ h1{font-size:20px;margin:0 0 4px}
 button{border:1px solid #24406b;background:#12203a;color:var(--txt);border-radius:8px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer}
 button:active{transform:translateY(1px)}
 button:disabled{opacity:.5;cursor:default}
+button.drop{border-color:#5a2b2b;color:#ffb4b4}
 .err{padding:10px 0;border-top:1px solid var(--line);font-size:13px}
 .err:first-child{border-top:0}
 .err .when{color:var(--dim);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
@@ -179,6 +180,21 @@ button:disabled{opacity:.5;cursor:default}
     var studio = el('a', '', '去工作台改');
     studio.href = '/studio';
     acts.appendChild(studio);
+    // A record with no files behind it is a leftover: the project is gone, but
+    // the entry stays (on purpose - it is the only trace of what went wrong)
+    // and it still occupies one of the APMGR_MAX_APPS slots. Offer the way out
+    // right here, because otherwise the only way is a curl.
+    if (!a.files && a.errors){
+      var drop = el('button', 'drop', '删掉这条记录');
+      drop.addEventListener('click', function(){
+        if (!window.confirm('删掉「' + a.name + '」的错误记录？工作区里已经没有这个项目了。')) return;
+        drop.disabled = true;
+        api('DELETE', '/api/apps?name=' + encodeURIComponent(a.name))
+          .then(function(d){ say('已删掉 ' + (d.dropped || 0) + ' 条记录', true); return load(); })
+          .catch(function(e){ drop.disabled = false; say(e.message, false); });
+      });
+      acts.appendChild(drop);
+    }
     wrap.appendChild(acts);
     return wrap;
   }
