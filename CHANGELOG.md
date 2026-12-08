@@ -1,3 +1,27 @@
+## 未发布 — V2.0 配置表里十一个没人读的开关，删掉九个、接上两个
+
+`include/Config.h` 有 152 个宏。写了一个小脚本把每个宏在所有源码里数一遍调用点，发现
+**11 个从定义那天起就没有任何地方读**。这类宏比缺一个更糟：`README.md` 的配置表把它们
+写成"改了有用"，读文档的人会以为转一下就能改行为。
+
+- **接上的两个**（本来就是文档承诺的功能）：`AI_CHAT_TOOLS` 现在真的管 `/ai` 的「联网抓取」
+  （`src/AiServer.cpp`，置 0 时页面上那个勾不再生效、走普通对话）；`AI_AGENT_ENABLED` 现在
+  真的能关掉 agent（`src/AgentLoop.cpp` 开头 `#if !AI_AGENT_ENABLED` 直接回 `err`+`end`，
+  `/api/agent` 与到点的工单都停在同一处，免得"页面用不了、后台还在烧 token"）。
+- **删掉的九个**：`AI_AGENT_STEP_TIMEOUT_MS`（README 写着"单步上限 60 s"，而代码里没有单步
+  超时——空档由 `AI_AGENT_READ_TIMEOUT_MS` 管、整轮由 `AI_AGENT_TOTAL_TIMEOUT_MS` 管，那一行
+  已按事实重写）、`AI_AGENT_RESP_MAX`（96 KB 的"参考值"从来没参与分配）、
+  `AI_CHAT_TOOL_FETCH_MAX`（联网抓取与 `/agent` 一直共用 `AI_AGENT_FETCH_MAX`）、
+  `CLOUD_NAME_MAX`、`WEB_PROXY_CACHE_MS`（PSRAM 代理缓存是按条数淘汰的 LRU，没有时间上限）、
+  `RELAY_PRELOAD_MAX`，以及 `C5LINK_TASK_CORE`/`STACK`/`PRIO`（链路没有专用任务，
+  `C5Link::poll()` 在 Arduino 的 loop 任务里跑，那三个宏是"开专用任务"设计留下的）。
+- **两个常驻检查器**（`docs/README.md` 的工具表与写文档约定里都记了）：`tools/config_knob_scan.py`
+  查宏有没有读点、`tools/dead_export_scan.py` 查 `protocol/*.h` 的导出函数有没有调用点；
+  发现问题都以 1 退出，可以接在别的检查后面。现在的状态：`CONFIG KNOBS OK (0 unread)`、
+  `DEAD EXPORTS OK (0 uncalled)`，`docs_link_check` 0 问题。
+- 这一批没有行为变化，除了两个开关从"写着有"变成"真的有"。两端固件都编过（n16r8 48.4 s、
+  napt 50.4 s）、宿主 29 套全过；**未上板**（长稳还在跑）。
+
 ## 未发布 — V2.0 界面文档里拼错的 prop 现在会被数出来
 
 `ui_report_t.unknown_props` 从 `docs/UI-SCHEMA.md` 上线那天起就写着"从未被写入"：校验器

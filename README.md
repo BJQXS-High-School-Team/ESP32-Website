@@ -618,13 +618,13 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `AI_API_KEY` | `""`（空） | 编译期兜底 key，**仓库里保持空**；实际 key 优先级：NVS（`/setup` 页填写）> `include/Secrets.h` > 这里 > `-D AI_API_KEY=...`（`#ifndef` 保护，命令行可覆盖） |
 | `AI_MODEL_DEFAULT` | `deepseek/deepseek-v4.1-flash` | Command Code 通道的默认模型（白名单见 `src/AiProvider.cpp`） |
 | `AI_OFFICIAL_HOST` / `AI_OFFICIAL_PATH` / `AI_OFFICIAL_MODEL_DEFAULT` | `api.deepseek.com` / `/chat/completions` / `deepseek-chat` | DeepSeek 官方通道的主机、路径、默认模型 |
-| `AI_CHAT_TOOLS` / `AI_CHAT_TOOL_STEPS` / `AI_CHAT_TOOL_TOTAL_MS` | 1 / 3 / 90000 | `/ai` 的「联网抓取」开关、最多几步工具调用、整轮预算 |
+| `AI_CHAT_TOOLS` / `AI_CHAT_TOOL_STEPS` / `AI_CHAT_TOOL_TOTAL_MS` | 1 / 3 / 90000 | `/ai` 的「联网抓取」开关（0 = 页面上那个勾不再生效，走普通对话）、最多几步工具调用、整轮预算 |
 | `AI_OFFICIAL_CHAT` | 0 | 0 = 关掉 DeepSeek 官方的两个 chat 模型（key 仍给 `web_search` 用）；改成 1 再把它加回 `/ai` 的下拉框 |
 | `AI_QUEUE_WAIT_MS` | 180000 | 第二条 AI 请求排队的上限：一次只跑一条 TLS 对话（两条并发就是以前重启板子的那个坑），排队超时才回 503 |
 | `CLOUD_HOST` / `CLOUD_PAGES_PATH` | `esp32.zuoqirun.top` / `/api/pages` | 网页仓库所在的中继主机与路径，`X-Board-Key` 在 `include/Secrets.h` 的 `SECRET_BOARD_KEY` |
 | `CLOUD_MAX_BYTES` / `CLOUD_LIST_MAX` | 96 KB / 24 | 单个页面在板子这边的大小上限、`/cloud` 一次列多少个 |
 | `IMAGE_MAX_BYTES` / `IMAGE_TIMEOUT_MS` | 320 KB / 15000 | `/api/image` 收图上限与收图超时；浏览器那边会先缩到 768 像素再传，所以正常只有 60–120 KB |
-| `AI_CHAT_TOOL_FETCH_MAX` | 6000 | 联网抓取时一次最多回填多少字符给模型 |
+| `AI_AGENT_FETCH_MAX` | 24000 | 联网抓取时一次最多回填多少字符给模型（`/ai` 与 `/agent` 共用这一个值） |
 | `AI_CHAT_CONTEXT_BYTES` | 64 KB | `/ai` 这一侧的历史预算：浏览器发回来的旧轮次按这个上限从**最旧的开始丢** |
 | `AI_CHAT_BODY_MAX` | 24 KB | 一次 `/api/ai`、`/api/agent` 请求体最多收多少字节（历史就装在这里面，旁边还要留位置给 mbedTLS） |
 | `AI_CHAT_HISTORY_TURNS` | 40 | 一次最多切出多少条历史消息 |
@@ -632,12 +632,12 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
 | `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
 | `AI_AGENT_MAX_STEPS` | 0 | 板内 agent 最多跑几轮工具调用；**0 = 不限**，一直跑到模型不再要工具、内存不够或用户按停止 |
-| `AI_AGENT_STEP_TIMEOUT_MS` / `AI_AGENT_TOTAL_TIMEOUT_MS` | 60000 / 0 | 单步上限 / 整轮硬上限；整轮 0 = 不限时（设成正数时，剩余不足 9 s 就不再开新步） |
+| `AI_AGENT_TOTAL_TIMEOUT_MS` | 0 | 整轮硬上限；0 = 不限时（设成正数时，剩余不足 9 s 就不再开新步）。**没有单步超时**：一次上游请求的空档由 `AI_AGENT_READ_TIMEOUT_MS` 管，整轮由这个值管 |
 | `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 90000 / 20000 | 两段流式增量之间允许的空档 / 写完一整条请求体的上限 |
 | `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
 | `AI_AGENT_FETCH_MAX` | 24000 | `fetch_url` 最多回多少字符正文 |
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
-| `AI_AGENT_TOOL_MAX` / `AI_AGENT_RESP_MAX` | 16 KB / 96 KB | 工具结果截断 / 单条流式帧的行内缓冲上限的参考值 |
+| `AI_AGENT_TOOL_MAX` | 16 KB | 单次工具结果回给模型的字节上限，超了截断并在末尾标注 |
 | `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
 | `AI_AGENT_CONTEXT_BYTES` | 512 KB | 一轮 agent 的 transcript 上限，全在 PSRAM 里；到顶就自己收尾，不再接着烧 token |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |

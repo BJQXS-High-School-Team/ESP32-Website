@@ -84,7 +84,6 @@
 #define CAPTURE_PASS_THROUGH 1
 #define RELAY_MAX_SESSIONS 4        // concurrent relays (each one costs a task)
 #define RELAY_TASK_STACK 6144       // bytes; the splice loop uses a 1 KB buffer
-#define RELAY_PRELOAD_MAX 1024      // bytes of the request already read and replayed
 #define RELAY_CONNECT_TIMEOUT_MS 8000
 #define RELAY_IDLE_MS 20000         // close a session after this much silence
 #define RELAY_MAX_MS 120000         // hard cap for one relayed connection
@@ -140,11 +139,9 @@
 // link back to idle and the retry timer tries again, so a coprocessor that dies does
 // not cost the drain loop 120 ms per poll forever.
 #define C5LINK_AUTOSTART 1
-// Where the SDIO host task runs. Core 1 because core 0 already carries the HTTP,
-// TLS and relay tasks, and the link must not be starved by a slow page build.
-#define C5LINK_TASK_CORE 1
-#define C5LINK_TASK_STACK 6144
-#define C5LINK_TASK_PRIO 5
+// 链路没有自己的任务：C5Link::poll() 在 Arduino 的 loop 任务（核 1）里跑，所以这里
+// 只有轮询周期。原来那三个 C5LINK_TASK_CORE/STACK/PRIO 是"开一个专用任务"设计留下来的，
+// 那个任务从来没被创建过，2026-12-09 删掉（留着的宏会让人以为改了有用）。
 #define C5LINK_POLL_MS 20
 
 // Power-on loopback self check: the board talks to its own portals so the
@@ -289,7 +286,6 @@
 #define AI_CHAT_TOOLS 1
 #define AI_CHAT_TOOL_STEPS 3          // fetch rounds per question
 #define AI_CHAT_TOOL_TOTAL_MS 90000   // whole question, all fetch rounds
-#define AI_CHAT_TOOL_FETCH_MAX 6000   // chars of one fetched page handed back
 // /ai keeps the whole conversation in PSRAM too: the browser sends its turns
 // back with every question, and the board trims from the front when the trail
 // gets longer than this.
@@ -315,7 +311,6 @@
 // wait, not to protect the board: every step's buffers live in PSRAM, and the
 // transcript grows by one assistant/tool pair per step.
 #define AI_AGENT_MAX_STEPS 0
-#define AI_AGENT_STEP_TIMEOUT_MS 60000    // one upstream request (a 4 K-token answer)
 #define AI_AGENT_TOTAL_TIMEOUT_MS 0       // 0 = no wall-clock cap on the whole loop
 #define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
 #define AI_AGENT_READ_TIMEOUT_MS 90000  // idle gap between streamed deltas
@@ -323,7 +318,6 @@
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
-#define AI_AGENT_RESP_MAX (96 * 1024)     // one JSON response body
 // Markdown fallback for a refused UI document (ui_render). Bounded by what a
 // tool result can carry, not by what the document could contain: a fallback that
 // silently outweighs the document it replaces is not a fallback, it is a second
@@ -398,7 +392,6 @@
 // 一次同步、一次备份的连续请求串在同一条连接上，又不会留一条早就没人管的连接。
 #define CLOUD_KEEPALIVE_S 10
 #define CLOUD_LIST_MAX 24
-#define CLOUD_NAME_MAX 24
 // ----------------------------- agent page store -----------------------------
 // Pages the agent publishes live in PSRAM and are served at /p/<name>. Each page
 // may now be a real document (48 KB); the pool cap keeps a misbehaving loop from
@@ -454,7 +447,6 @@
 #define WEB_PROXY_CACHE_BYTES (4 * 1024 * 1024)
 #define WEB_PROXY_CACHE_ITEM (256 * 1024)
 #define WEB_PROXY_CACHE_MAX_ENTRIES 96
-#define WEB_PROXY_CACHE_MS 600000
 #define WEB_PROXY_PREFETCH_MAX 12
 #define WEB_PROXY_PREFETCH_PAUSE_MS 60
 #define WEB_PROXY_MAX_IMAGES 8

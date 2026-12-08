@@ -354,6 +354,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // that only learns its own name at the end cannot be reopened after a reload.
   if (sessionId.length() > 0) sendEvent(chunks, "sess", sessionId);
 
+  if (!AI_CHAT_TOOLS) tools = false;  // 编译期关掉 /ai 的联网抓取（页面上那个勾还在，只是不生效）
   if (tools) {
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
     // 所以页面不需要第二条代码路径。

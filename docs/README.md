@@ -73,6 +73,8 @@
 | `app_sandbox_check.py` | `/a/<项目>/<页>` 是不是真在沙箱里：用一个活会话打开探针页，`self.origin` 必须是 `"null"`、`localStorage` 与 `document.cookie` 必须抛 `SecurityError`、`fetch('/api/status')` 必须被挡；页面自己的脚本仍要能跑。草稿（`?draft=1`）与发布后的公开地址各跑一遍，并验证发布是冻结的（发完再改文件，公开页不能变）。收尾把项目**和**它的 `/apps` 记录一起删掉（`DELETE /api/apps?name=`），再确认列表里不再出现它。36 项 |
 | `page_js_check.py` | 不用板子、不用浏览器，先把每个页面内联脚本过一遍 `node --check`，并把 `getElementById('x')` 与 `id="x"` 对差集。`--all` 扫整个 `src/*Page.cpp`，**14 个页面全部能查**：三种写法（raw string、`out += "…"` 拼接、`kScript[]` 字面量块）各走一条抽取路径，字面量之间只有注释时不算"重建不了"（2026-12-09 把旧的 `check_page_js.py` 并进来了） |
 | `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：652 条全过（只读，秒级） |
+| `dead_export_scan.py` | `protocol/*.h` 里导出了却没被任何固件代码调用的函数。12 月两次最值钱的发现都是这个形状（`noteAiCache()`、`ota_status`/`ota_pull`）：声明了、实现了、没人调。宿主测试单独计数——只在测试里出现的名字在固件里仍然是死的（只读，秒级） |
+| `config_knob_scan.py` | `include/Config.h` 里没人读的宏。一个没人读的 `#define` 比缺一个更糟：README 的配置表会把它写成"改了有用"（2026-12-09 扫出 11 个，其中一个被写成"单步上限 60 s"，而代码里没有单步超时）（只读，秒级） |
 | `routes_doc_check.py` | 固件真的在服务的每一条路径，`docs/ROUTES.md` 都写了吗；反过来，表里的每一行代码还认吗。两个方向都为空才打 `ROUTES DOC OK`，否则逐条列出（只读，秒级） |
 
 ## 截图
@@ -87,4 +89,5 @@
 3. **改了行为就改对应文档**：路由变了改 `ROUTES.md`，内存结构变了改 `MEMORY-BUDGET.md`，接口变了改 `CLOUD-SYNC-PROTOCOL.md`。
 4. **引用要指得到**：写 `src/Ota.cpp:283` 这种仓库相对路径，别写裸文件名；写完跑 `python -X utf8 tools\docs_link_check.py`，它会把指不到文件和行号越界的地方列出来。仓库外的东西（Arduino 核心里的 `Updater.cpp` 之类）在正文里写清在哪，脚本认得这一个例外。
 5. **路由表要跟代码对得上**：加了 `path == "/api/..."` 这种分支就补 `ROUTES.md` 一行，删了就删行；跑 `python -X utf8 tools\routes_doc_check.py`，它会同时报"在服务但没写"与"写了但没人服务"两个方向。路径里的尾斜杠与 `?query` 不算差别（`/chat/`、`/cloud/edit?name=` 都算同一条）。
-6. **别给被 gitignore 的文件标行号**：`sdkconfig.esp32-s3-napt`、`firmware/c5/sdkconfig`、`.pio/` 下的东西都会在 `git clean -xfd` 之后消失，新克隆的人顺着行号什么也找不到。要引就引受版本控制的那份（`sdkconfig.defaults`、`partitions_ota.csv`），或者把全文写进正文并说明"这是构建产物，想要就自己生成"。`docs_link_check.py` 现在会做三次检查：文件在不在、行号有没有越界、**这份文件是不是被 git 忽略**（`.pio/` 下的 SDK 源码算例外，正文里写明位置即可）。
+6. **别写"配好了但没人读"的开关**：加一个 `#define` 就要有人读它，否则 README 的配置表会变成愿望清单。两个脚本是这个约定的检查器：`python -X utf8 tools\config_knob_scan.py`（宏有没有读点）与 `python -X utf8 tools\dead_export_scan.py`（`protocol/*.h` 的导出函数有没有调用点），两者发现问题都以 1 退出。
+7. **别给被 gitignore 的文件标行号**：`sdkconfig.esp32-s3-napt`、`firmware/c5/sdkconfig`、`.pio/` 下的东西都会在 `git clean -xfd` 之后消失，新克隆的人顺着行号什么也找不到。要引就引受版本控制的那份（`sdkconfig.defaults`、`partitions_ota.csv`），或者把全文写进正文并说明"这是构建产物，想要就自己生成"。`docs_link_check.py` 现在会做三次检查：文件在不在、行号有没有越界、**这份文件是不是被 git 忽略**（`.pio/` 下的 SDK 源码算例外，正文里写明位置即可）。

@@ -476,6 +476,13 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // session must not touch the other client's stream.
   RunCtx ctx;
   ctx.id = sessionId.length() > 0 ? sessionId : String();
+#if !AI_AGENT_ENABLED
+  // 编译期把 agent 关掉：/api/agent 与到点的工单都停在同一处，免得"页面用不了、
+  // 后台还在烧 token"。回包走正常的 err/end，页面和日志都看得见原因。
+  emit(ctx, sink, "err", "这个固件把 agent 关掉了（AI_AGENT_ENABLED 为 0）");
+  emit(ctx, sink, "end", "");
+  return false;
+#endif
   if (prompt.length() == 0) {
     emit(ctx, sink, "err", "prompt 不能为空");
     emit(ctx, sink, "end", "");

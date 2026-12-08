@@ -210,7 +210,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
 - **`ota_status` / `ota_pull` 曾经有实现但模型调不到（2026-12-09 已修）**。两条分支在 `src/AgentTools.cpp:1542-1575`，此前不在 `kTools[]`、也不在 `harness_core` 的名称表里 ⇒ 模型看不到，且 `harness_tool_from_name` 返回 -1 会**跳过**权限检查（谁把名字加进表里，谁必须同时把它加进掩码，否则等于给普通用户开了一个管理员工具）。现在 `protocol/harness_core.h` 有 `HARNESS_TOOL_OTA_STATUS = 29`、`HARNESS_TOOL_OTA_PULL = 30`、`HARNESS_TOOL_COUNT 31`（附 `#error` 护栏，因为掩码是一位一个 `uint32_t`），名字表与 `admin_only_mask()` 各加两个 bit，`tests/host/harness_core_test.cpp` 把总数、`destructive` 掩码、两个名字的 `name`/`from_name` 往返都钉住了。
 - **`GOAL.md:615-628` 列的五个应用工具，2026-12-09 补上了**：`file_search`、`workspace_snapshot`、`workspace_rollback`、`app_preview`、`app_unpublish` 此前只出现在文档里（模型看不到 ⇒ 永远不调）。现在五个都在 `kTools[]` 末尾、都在 `harness_core` 的名字表里、都有自己的 bit（31..35）。只读的两个（`file_search`、`app_preview`）普通账号可用；`workspace_snapshot`/`workspace_rollback`/`app_unpublish` 在 `admin_only_mask()` 里。`workspace_rollback` 需要一条新路径：`WorkspaceStore::restoreVersion()` 按该版本的清单重建工作区文件表（`src/WorkspaceStore.cpp:916-1017`）。`file_search` 扫的是文件正文（`readFile`，每文件 ≤24 KB、命中上限 16、搜索词 ≤64 字节），**不是** `ws_search()`——后者只按文件名匹配（`protocol/workspace_core.c:337`）。
 - **顺手修掉一个会毁掉线上应用的缺陷**：回收正文 blob 时只看工作区的文件表，不看**已发布版本的清单**，于是「改一下线上应用的文件」会把旧正文当场删掉，已经发出去的链接从此回 500（`正文丢了（清单还在）`）。现在 `hashStillUsedLocked()` 会先问 `hashInPublishedManifestLocked()`（`src/WorkspaceStore.cpp:185-226`）。
-- **`AI_AGENT_STEP_TIMEOUT_MS`（`include/Config.h:308`）在全仓没有引用点**：`src/`、`include/` 里只有它的定义。真正生效的是读空档 90 s 与写 20 s。`AI_AGENT_ENABLED`（`:302`）与 `AI_AGENT_RESP_MAX`（`:316`）同样是「只有定义」的常量。
+- **三个"只有定义"的常量，2026-12-09 各归各位**：`AI_AGENT_STEP_TIMEOUT_MS` 与 `AI_AGENT_RESP_MAX` **已删**（`src/` 里从来没人读，README 却写着「单步上限 60 s」——单步其实没有独立超时，一次上游请求的空档由 `AI_AGENT_READ_TIMEOUT_MS` 管、整轮由 `AI_AGENT_TOTAL_TIMEOUT_MS` 管）；`AI_AGENT_ENABLED` **接上了**：`AgentLoop::run()` 开头 `#if !AI_AGENT_ENABLED` 直接回 `err`+`end`，`/api/agent` 与到点的工单都停在同一处。同一批还删了 `AI_CHAT_TOOL_FETCH_MAX`（联网抓取与 `/agent` 共用 `AI_AGENT_FETCH_MAX`）、`CLOUD_NAME_MAX`、`WEB_PROXY_CACHE_MS`（代理缓存是按条数淘汰的 LRU，没有时间上限）、`RELAY_PRELOAD_MAX`、`C5LINK_TASK_CORE/STACK/PRIO`（链路没有专用任务，`C5Link::poll()` 在 loop 里跑）；`AI_CHAT_TOOLS` 也接上了——置 0 时 `/ai` 页面上那个「联网抓取」勾不再生效。
 - **`/ai` 的工具表**：`catalogFetchOnly()` 放 `web_search` + `fetch_url`（`src/AgentTools.cpp:1141-1142`）；`README.md:167`、`:318` 原来只写 `fetch_url`，已按代码改过。
 - **`README.md` 关于上下文上限**：`AI_AGENT_CONTEXT_BYTES` 是 **512 KB**（`include/Config.h:357`）；README 那两处（`README.md:372`、`:643`）已统一，原来是「为 0、不截」。
 - **`/api/agent/pause` 不解析 JSON**：`body.indexOf("true") >= 0 || query.indexOf("on=1") >= 0`（`src/HttpPortal.cpp:892-898`），body 里任何位置出现 `true` 就算「暂停」。
@@ -222,7 +222,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
 ## 未确认
 
 - `/api/agent` 记不记账：**记了（2026-12-09 修）**。`AgentLoop::run()` 自己读 SSE、不走 `AiClient`，原来确实没人调 `chargeRun`（占了 run 槽却不记账）；现在每轮把 `content.length()` 累加、步数用尽补跑的那次 `tail` 也算、收尾 `UserService::chargeRun(chargedChars)`（`src/AgentLoop.cpp`）。仍未确认的是「字符数 ÷ 3」与上游真实 token 的偏差量级。
-- `AI_AGENT_STEP_TIMEOUT_MS` 是「预留」还是「删漏」：全仓只有定义、没有读点，但它出现在 `README.md:636` 的配置表里。要定的方法：翻 `git log -S AI_AGENT_STEP_TIMEOUT_MS` 看它最后一次被引用是什么时候（本轮按任务约束不写 git 命令）。
+- ~~`AI_AGENT_STEP_TIMEOUT_MS` 是「预留」还是「删漏」~~：**已定，是删漏**。全仓只有定义、没有读点，README 的配置表却把它写成"单步上限"。2026-12-09 删除宏并把那一行改成事实（没有单步超时）。
 - `docs/ROUTES.md:61` 写「`/api/ai` 的 `fetchOnly` 走 `/api/ai/ping`」：与代码（复用 `AgentLoop::run(..., fetchOnly=true)`）不符，哪边是期望值未确认。
 - `/a/` 的 CSP 绕过没有系统性研究（`docs/SECURITY-AUDIT.md:176` 自述），所以「沙箱用户应用不能做什么」只能按 CSP 语义声明，不能按已测结论声明。
 - `/api/agent/pause` 的误判在真实前端里是否会触发：`/agent` 页面发的是 `{"on":true|false}`，`false` 时不含 `true` 字样，但任何第三方客户端都可能踩到；未实测。
