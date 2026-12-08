@@ -190,6 +190,27 @@ static void test_due() {
   // 关掉的不算
   wf_set_enabled(c, false, 1300, 0);
   checkEq(wf_due(&s, 1300, out, 8), 1, "a disabled workflow is skipped");
+
+  // 表满之后再遇到"更晚的"那一条：它排不进前 N，也绝不该写到 N 号位置上。
+  // 容器只有 cap 格，写入 out[cap] 是越界写 —— 现在只有 WorkflowStore 用 WF_MAX
+  // 当 cap，撞不出来；但只要有人传小一号的缓冲，这就是栈上的洞。
+  wf_state_t small;
+  wf_init(&small);
+  wf_create(&small, "p", "", WF_EVERY, 5, 0, 1000, 0);  // next 1300
+  wf_create(&small, "q", "", WF_EVERY, 5, 0, 1000, 0);  // next 1300
+  wf_create(&small, "r", "", WF_EVERY, 5, 0, 1000, 0);  // next 1300
+  wf_find(&small, "p")->next_run = 100;
+  wf_find(&small, "q")->next_run = 200;
+  wf_find(&small, "r")->next_run = 300;
+  uint8_t room[3];
+  room[0] = 0xEE;
+  room[1] = 0xEE;
+  room[2] = 0xEE;
+  const size_t kept = wf_due(&small, 99999, room, 2);
+  checkEq(kept, 2, "a cap of two keeps two");
+  checkStr(small.items[room[0]].name, "p", "the earliest is first");
+  checkStr(small.items[room[1]].name, "q", "the next one follows");
+  checkEq(room[2], 0xEE, "the byte past the cap is never written");
 }
 
 static void test_mark_run() {

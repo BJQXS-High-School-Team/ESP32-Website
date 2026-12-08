@@ -196,6 +196,12 @@ size_t wf_due(const wf_state_t* s, uint32_t now, uint8_t* out, size_t cap) {
     while (at < n && s->items[out[at]].next_run <= it->next_run) {
       ++at;
     }
+    // 表已经满了，而这一条比里面收着的都晚：它排不进前 cap 名。
+    // 少了这一句，下面的 out[at] = i 会写到 out[cap] 上（n == cap 时 at 也能等于 cap），
+    // 那是调用者缓冲之外的一字节。传 WF_MAX 当前撞不出来，但传小一号的缓冲就会。
+    if (at >= cap) {
+      continue;
+    }
     size_t last = (n < cap) ? n : cap - 1;
     for (size_t k = last; k > at; --k) {
       out[k] = out[k - 1];
