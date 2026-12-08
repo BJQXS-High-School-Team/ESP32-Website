@@ -1,3 +1,26 @@
+## 未发布 — V2.0 `GOAL.md` §26 的六份交付文档，以及它们写的过程中挖出的四个缺陷
+
+`GOAL.md` §26 列了"最终交付要求"，逐条对照仓库有六项没有对应文件。补文档不是抄代码，写的过程里有四处对不上，都是真的：
+
+- **`ota_status` / `ota_pull` 是死工具。** 两个 handler 写得很完整，却没进 `kTools[]`、也没进 `harness_core` 的名字表 —— 模型看不见它们（`README.md` 还写着这两个工具存在），而且权限检查是按名字查表的、`index < 0` 直接放行，**等于绕过了管理员门**。现在两个 bit 进 `harness_mask_t`（`HARNESS_TOOL_COUNT` 29 → 31），并加了一条编译期护栏：掩码只有一个 `uint32`，再超就编不过，别悄无声息地移出 0。
+- **`/api/agent` 与带工具的聊天一直没扣配额。** `AgentLoop` 自己读 SSE，不经过 `AiClient`，所以 `AiClient` 收尾那句 `chargeRun()` 从不触发：`beginRun()` 占了槽，字符数一个也没记账。现在每轮把产出的字符累加，收尾统一扣。
+- **监视页报的 SDIO 频率是写死的。** `MON_SDIO_MHZ` 一直填 40，链路其实跑在 20 MHz。改成读 `C5Link::sdioKhz()`，没锁到卡时如实写 0。
+- **OTA 槽是 4 MiB，四处还写着 3 MB。** 真表是 `partitions_ota.csv` 的 `0x400000`（`app0` 在 `0x20000`、`app1` 在 `0x420000`）。最要紧的是 `tools/publish_fw.py` 的 `SLOT_BYTES` —— 它会拒收 3.5 MB 的镜像，而槽装得下。
+
+六份文档（都在 `docs/`，索引已进 `docs/README.md` 的「交付与参考」）：
+
+- `SDIO-PROTOCOL.md` —— 8 字节帧头与 CRC16-CCITT、9 字节分片头与 8 槽位图重组、16 条消息全表（含 `ACK.detail` 的三处语义复用、`CMD_SCAN` 同 seq 两个 ACK）、三张时钟表、数据面为什么最后做成"中继"而不是"转发"。
+- `UI-SCHEMA.md` —— schema 的形状与 27 个组件、`{"bind":…}` 与三个冒泡事件、32 KB / 128 节点 / 深度 6 这些上限的出处，以及"状态只在浏览器里、板子不存 schema"这件容易误解的事。
+- `AGENT-TOOLS.md` —— 一回合怎么跑、31 个工具的参数与权限、`argText/argInt/argBool` 不做 JSON 语法校验的后果、安全边界按代码行写（`ws_path_ok`、页面名白名单、`/a/` 的 CSP sandbox）。
+- `PROVIDERS.md` —— provider 表与四个配方、SSE 生命周期、`usage_core` 之后的记账链（上游报的才算数，估算是退路）。
+- `FLASH-AND-OTA.md` —— 两份真分区表（S3 与 C5 各自的）、写槽只发生在 `Update::end()`、**回滚是关的**（"新固件起不来会自动回退"是错的）、C5 烧完为什么要从 S3 打一次复位。
+- `PERFORMANCE.md` —— 两条出口的吞吐与延迟、SDIO 链路与复位耗时、内存水位；长跑部分留空，等 7.4 跑完再填。
+
+**引用可校验**：`tools/docs_link_check.py` 扫这六份文档的 **658 条 `path:line`**，0 条指不到。第一轮是 93 条指不到——大多是裸文件名（`AiPage.cpp` 而不是 `src/AiPage.cpp`），读者照着找只会找到空气。约定写进 `docs/README.md`，以后改文档顺手跑一遍。
+
+没确认的都留在各文末（`SDIO-PROTOCOL.md` 9 条、`UI-SCHEMA.md` 6 条、`FLASH-AND-OTA.md` 8 条）。与 `ARCHITECTURE.md` 冲突的几处（§3.6 的 1200 ms / 40 MHz、§150-158 那段从未落地的 UI 设计）还没改正文，记在 `ROADMAP.md` 7.9 行。
+
+
 ## 未发布 — V2.0 烧完 C5 它自己回来，`/api/c5/probe` 的回复也终于是合法 JSON
 
 两个都出在"烧完 C5 之后它为什么不说话"这条路上，都是这次真去用才发现的。

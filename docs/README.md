@@ -35,6 +35,17 @@
 | [`../firmware/c5/README.md`](../firmware/c5/README.md) | C5 独立工程怎么编、SDIO 从机引脚（硅片固定）、烧录方式 |
 | [`../cloud/README.md`](../cloud/README.md) | 云后端怎么装、怎么开账号与设备令牌、有哪些子命令、数据和备份放在哪 |
 
+## 交付与参考（`GOAL.md` §26 要求的六份）
+
+| 文档 | 回答什么 |
+| --- | --- |
+| [`SDIO-PROTOCOL.md`](SDIO-PROTOCOL.md) | S3 ↔ C5 的线协议：8 字节帧头与 CRC16、9 字节分片头与 8 槽重组、16 条消息全表、三张时钟表、数据面为什么是中继而不是转发 |
+| [`UI-SCHEMA.md`](UI-SCHEMA.md) | Intelligent UI 的 schema：27 个组件、绑定与三个冒泡事件、32 KB / 128 节点 / 深度 6 这些上限从哪来、状态只在浏览器里 |
+| [`AGENT-TOOLS.md`](AGENT-TOOLS.md) | Agent 工具参考：一回合怎么跑、31 个工具的参数与权限、哪些参数不做校验、安全边界按代码写在哪一行 |
+| [`PROVIDERS.md`](PROVIDERS.md) | 上游通道怎么配：provider 表、四个配方、SSE 生命周期、token 记账（`usage_core` 之后 `tok_in` 是上游报的） |
+| [`FLASH-AND-OTA.md`](FLASH-AND-OTA.md) | 烧录与升级：两份真分区表、写槽只在 `Update::end()`、回滚是关的、C5 烧完为什么要人去复位 |
+| [`PERFORMANCE.md`](PERFORMANCE.md) | 性能实测报告：两条出口的吞吐与延迟、SDIO 链路与复位、内存水位、以及没量到的部分 |
+
 ## 验证与运维脚本（`tools/`）
 
 这些不是单元测试，是"对着这块真板子问一遍"的脚本；每一个都自己造数据、自己收拾。
@@ -56,6 +67,7 @@
 | `egress_check.py` | 出口选择真的生效吗：PC 上起一个记源地址的对端，比对"默认出口看到 `192.168.1.53`、C5 出口看到 `192.168.1.63`" |
 | `throughput_check.py` | 两条出口各多快：大块吞吐（kB/s）与小请求延迟，并用对端日志核对源地址 |
 | `pages_browser_check.py` | 真浏览器巡检：把 15 个页面放进 headless Chrome，逐页判"不是登录页、正文有字、没有 JS 异常/console error"，`/backup` 还会真点一次「刷新清单」。假 DOM 测试抓不到的错，它能抓到 |
+| `docs_link_check.py` | 文档里的每一条 `path:line` 引用都还指得到东西吗：658 条全过（只读，秒级） |
 
 ## 截图
 
@@ -67,3 +79,4 @@
 1. **数字要能复现**：写"实测"就要给出命令或输出（`ROADMAP.md` 里 `实测` 与 `计划` 是两种状态）。
 2. **没做到的事写成 `❌`**，不要省略——下一轮的人靠这些行决定先做什么。
 3. **改了行为就改对应文档**：路由变了改 `ROUTES.md`，内存结构变了改 `MEMORY-BUDGET.md`，接口变了改 `CLOUD-SYNC-PROTOCOL.md`。
+4. **引用要指得到**：写 `src/Ota.cpp:283` 这种仓库相对路径，别写裸文件名；写完跑 `python -X utf8 tools\docs_link_check.py`，它会把指不到文件和行号越界的地方列出来。仓库外的东西（Arduino 核心里的 `Updater.cpp` 之类）在正文里写清在哪，脚本认得这一个例外。
