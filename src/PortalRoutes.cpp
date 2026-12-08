@@ -12,6 +12,7 @@
 #include <WiFiClientSecure.h>
 
 #include "Config.h"
+#include "url_core.h"
 #if C5LINK_ENABLED
 #include "C5Link.h"
 #include "C5Netif.h"
@@ -72,21 +73,6 @@
 #include "WebProxy.h"
 
 namespace {
-
-// "http://192.168.1.50:8099/x" -> "192.168.1.50". Only what this file needs: the
-// egress rules match host suffixes, so the host has to be pulled out of the URL
-// before choose() sees it (the whole URL never ends with a rule).
-String urlHostOf(const String& url) {
-  const int scheme = url.indexOf("://");
-  const int from = scheme < 0 ? 0 : scheme + 3;
-  const int slash = url.indexOf('/', from);
-  const int end = slash < 0 ? static_cast<int>(url.length()) : slash;
-  const int colon = url.indexOf(':', from);
-  if (colon >= 0 && colon < end) {
-    return url.substring(from, colon);
-  }
-  return url.substring(from, end);
-}
 
 // Mark a fully rendered page as cacheable. Call it after out.body is final: the
 // ETag is a hash of the bytes we are about to send, so anything that changes the
@@ -2857,8 +2843,10 @@ if (path == "/api/c5/probe") {
     } else if (pick == "auto") {
       // 规则表按主机名匹配，所以先把 URL 里的主机摘出来：整串传给 choose()
       // 时后缀永远对不上（"http://192.168.1.50:8099/x" 结尾不是规则）。
-      const String host = urlHostOf(url);
-      want = UpstreamRouter::instance().choose(host.c_str(), 80);
+      // url_host() lives in protocol/url_core.c so a host test can pin it.
+      char host[64] = {0};
+      url_host(url.c_str(), host, sizeof(host));
+      want = UpstreamRouter::instance().choose(host, 80);
     } else if (!pick.isEmpty() && pick != "c5") {
       out.code = 400;
         out.reason = "Bad Request";
