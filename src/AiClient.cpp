@@ -404,9 +404,11 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   payload += F("{\"model\":\"");
   payload += useModel;
   payload += F("\",\"stream\":true");
-  // Ask the endpoint to close the stream with a usage object. Only the official
-  // one documents this: a gateway that does not know the field may reject the
-  // whole body, so it rides on the provider flag instead of being always on.
+  // Ask the endpoint to close the stream with a usage object. Measured
+  // 2026-12-09: the gateway accepts this field too (200) *and* already reports
+  // usage without it, so the flag is only here for the official endpoint's
+  // documented behaviour. A gateway that does not know the field may reject the
+  // whole body, which is why it still rides on the provider flag.
   if (provider.official) {
     payload += F(",\"stream_options\":{\"include_usage\":true}");
   }

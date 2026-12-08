@@ -19,14 +19,19 @@
 | 传输 | TLS（`setInsecure()`，`src/AiClient.cpp:478-482`） | 同左 |
 | 流式 | ✅ SSE，`"stream":true` 恒定（`src/AiClient.cpp:404-406`） | ✅ |
 | 是否请求 `usage` | ❌ 不下发 `stream_options` | ✅ 下发 `stream_options.include_usage`（`src/AiClient.cpp:407-412`） |
-| 实测会报 `usage` | 「未确认」 | ✅ 2026-12-08 从 PC 实测（`CHANGELOG.md:9-20`） |
+| 实测会报 `usage` | **✅ 会（2026-12-09 实测）** | ✅ 2026-12-08 从 PC 实测（`CHANGELOG.md:9-20`） |
 | 对话通道 | 恒开（`src/AiProvider.cpp:218-221`） | 关。`AI_OFFICIAL_CHAT 0`（`include/Config.h:216-218`） |
 | 运行期可改 base URL | ✅ NVS `base_cc` | ✅ NVS `base_ds` |
 | 运行期可改 key | ✅ NVS `key` | ❌ 只有读路径，见 2.3 |
 
-「是否请求 `usage`」这一列的差别不是风格问题：`src/AiClient.cpp:407-409` 的注释写明，网关不一定认 `stream_options` 这个字段，无条件加会让整个请求体被 400 拒掉，所以它跟着 `provider.official` 走。
+「是否请求 `usage`」这一列的差别**只关于 `stream_options` 这一个字段，不关于能不能拿到数字**：`src/AiClient.cpp:407-412` 只在 `provider.official` 时下发 `stream_options.include_usage`，因为网关若是不认识这个字段的实现，可能把整个请求体 400 掉（板子没有「试探并降级」的路径）。**2026-12-09 实测补上了原来标「未确认」的那一格**：拿仓库里 `include/Secrets.h` 的 `SECRET_AI_API_KEY` 从 PC 向 `api.commandcode.ai/provider/v1/chat/completions` 发两次请求（`max_tokens: 8`，流式），
 
-`usage` 拿不到时的后果是具体的：`tok_in` 与 `cached` 永远是 0（`src/SystemMonitor.cpp:281-287` 只在 `usage.seen` 时被调用），因此 `cache_pm`（缓存命中率）不会显示；`tok_out` 退回「字节数 ÷ 3」的估算（`src/SystemMonitor.cpp:273-275`）。而「实测会报 `usage`」对 `commandcode` 标「未确认」的原因很直接：板子根本没向它要过，仓库里也没有它的原始响应样本。要确认这一点：把 base URL 指向一台会记日志的反向代理，抓 `/provider/v1/chat/completions` 的原始响应体。
+- **不带 `stream_options`**：`200`，六条 `data:` 行，倒数第二条就是 usage 块（`choices: []`、`"prompt_tokens": 32`、`"completion_tokens": 8`、`"total_tokens": 40`、`"prompt_tokens_details": {"cached_tokens": 0}`），最后一条是 `data: [DONE]`；
+- **带 `stream_options.include_usage`**：同样 `200`，七条 `data:` 行，多出来的是**空 delta 的收尾块**，usage 块位置不变、内容不变。
+
+两条结论：网关**默认就报 usage**，而且**接受**这个字段（不会 400）。所以 `usage_core` 在两条通道上都能拿到真数字；`stream_options` 留在 official 分支只是一个保守选择，不是「网关不支持」的证据。**复现时的一个坑**：用 Python 的 `urllib` 默认 UA 会被 Cloudflare 挡在门口（`403`、正文 `error code: 1010`），换成浏览器的 UA 或者干脆**不发 `User-Agent`**（`http.client` 手写请求，也就是板子的形状）都是 `200`——板子正是后者。
+
+`usage` 拿不到时的后果是具体的：`tok_in` 与 `cached` 永远是 0（`src/SystemMonitor.cpp:281-287` 只在 `usage.seen` 时被调用），因此 `cache_pm`（缓存命中率）不会显示；`tok_out` 退回「字节数 ÷ 3」的估算（`src/SystemMonitor.cpp:273-275`）。**这条现在只在中继回包被截断、或上游换成一个真的不报 usage 的实现时才会发生。**
 
 ### 1.2 模型白名单
 
@@ -322,7 +327,7 @@ tests\host\run_tests.bat usg       # usage_core 的 18 项，含真末块原文
 
 ## 6. 已知限制
 
-- **网关不报 `usage`**。这不是「暂时没实现」：非 `official` 通道根本不下发 `stream_options`，因为网关可能整个拒绝请求体（`src/AiClient.cpp:407-409`）。所以那条通道上的 `tok_in`/`cache_pm` 永远是 0/不可用，`tok_out` 永远是估算。要改，得先知道目标网关认不认这个字段——而板子没有「试探并降级」的路径。
+- **`usage` 两条通道都有，但「板子这一侧」还没实测**。2026-12-09 从 PC 直连网关量过：不带 `stream_options` 也会在 `[DONE]` 之前收到 usage 块（见 2.1 那两条）。`src/AiClient.cpp` 的循环在 `usage_scan()` 命中后调 `SystemMonitor::noteAiUsage()`，所以 `tok_in`/`cache_pm` 在网关通道上**也应该**出数字——**这一句是推理，不是测量**：要板上确认，得烧一版带 `usage_core` 的固件、发一次网关请求、看 `/monitor` 的 `tok_in` 是否非零。官方通道的数字已经在 2026-12-08 的原始响应里见过。
 - **没有 TLS 会话复用，重试也不复用**。请求头固定 `Connection: close`，每次运行都是一次完整握手；`client->stop()` 之后重新 `connect`（`src/AiClient.cpp:562`），注释解释了原因：读到一半的响应没法续。所以一次 3 次重试的运行 = 4 次握手 + 4 次 DNS。`docs/MEMORY-BUDGET.md:50-66` 量过一笔：一次 HTTPS 握手峰值约 38 KB 内部 RAM，且做完就还回去。`include/Config.h:255-261` 也是按这个数设的准入闸门。
 - **证书不验**。`secure.setInsecure()`（`src/AiClient.cpp:479`），注释给的理由是板上没有 RTC，没有钟就没法校验有效期。也就是说 TLS 只提供加密，不提供身份认证——中间人能解密，只是在你没配代理的情况下不会。
 - **`max_tokens` 是「一次回复」不是「一轮」**。`include/Config.h:241-246` 记录了 6000 的 cap 让 agent 每步把预算烧在 reasoning 上、最后答案为空的历史。默认 0（不下发）。
@@ -340,9 +345,9 @@ tests\host\run_tests.bat usg       # usage_core 的 18 项，含真末块原文
 
 | # | 事项 | 怎么确认 |
 | --- | --- | --- |
-| 1 | `api.commandcode.ai` 是否会在响应里带 `usage` | 把 base URL 指向记日志的反向代理，抓原始响应体；或临时给 `official=true` 之外再加一个「请求 usage」的开关试一次 |
-| 2 | 网关照抄 `stream_options.include_usage` 时会不会 400 | 代码注释只说「may reject」（`src/AiClient.cpp:407-409`），仓库里没有实测记录；拿一个网关试一次即可 |
-| 3 | 「`deepseek-chat` 被服务端映射成 `deepseek-flash`」在板上是否同样成立 | `CHANGELOG.md:19` 是 2026-12-08 从 PC 实测的；板上要看串口 `[ai] done <model>` 那行回显的模型名，需要一次真板运行 |
+| 1 | ~~`api.commandcode.ai` 是否会在响应里带 `usage`~~ | **已确认（2026-12-09，从 PC 实测）：会，且不需要 `stream_options`**。流式回复的倒数第二条 `data:` 就是 usage 块（`prompt_tokens: 32` / `completion_tokens: 8` / `total_tokens: 40` / `prompt_tokens_details.cached_tokens: 0`），最后一条是 `[DONE]`。详见 2.1 |
+| 2 | ~~网关照抄 `stream_options.include_usage` 时会不会 400~~ | **已确认（2026-12-09）：不会，`200`**。带与不带这个字段的唯一差别是少一条空 delta 的收尾块，usage 块内容一致。同上 |
+| 3 | 「`deepseek-chat` 被服务端映射成 `deepseek-flash`」在板上是否同样成立 | `CHANGELOG.md:19` 是 2026-12-08 从 PC 实测的；板上要看串口 `[ai] done <model>` 那行回显的模型名，需要一次真板运行。**补一条 2026-12-09 的旁证**：网关对请求里的 `deepseek/deepseek-v4.1-flash` 在中间块回显 `deepseek-v4.1-flash-dedicated`、在 usage 块回显请求里的原名 —— 同一个网关也会改模型名，别把回显当请求 |
 | 4 | 估算公式「字节 ÷ 3」与真实 `completion_tokens` 的偏差有多大 | 需要一次同时有 `usage` 与估算值的运行：开 `AI_OFFICIAL_CHAT 1` 跑一轮，对比串口日志与 `/api/monitor`；现无样本 |
 | 5 | 单行 8192 字符上限是否会被真实网关触发 | 需要抓一份网关的原始 SSE 流，量最长一行的长度 |
 | 6 | `tok_s10` 在第二轮之后的偏差量级 | 从代码可推断方向（分子累计、分母单轮），但没有实测数字；要连跑两轮读 `/api/monitor` |

@@ -1,3 +1,26 @@
+## 未发布 — 网关其实一直在报 usage（量了一次，改成事实）
+
+`docs/PROVIDERS.md` 里有两格标着「未确认」：`api.commandcode.ai` 会不会带 `usage`、
+照抄 `stream_options.include_usage` 会不会 400。2026-12-09 拿仓库里的
+`SECRET_AI_API_KEY` 从 PC 发了两次请求（`max_tokens: 8`，流式），两格都有答案：
+
+- **不带 `stream_options`**：`200`，六条 `data:` 行，倒数第二条就是 usage 块
+  （`"choices": []`、`prompt_tokens: 32`、`completion_tokens: 8`、`total_tokens: 40`、
+  `prompt_tokens_details.cached_tokens: 0`），最后一条 `data: [DONE]`；
+- **带 `stream_options.include_usage`**：同样 `200`，七条 `data:` 行——
+  多出来的只是空 delta 的收尾块，usage 内容不变。
+
+所以 `usage_core.c` 在两条通道上都能拿到真数字，`stream_options` 留在 official 分支
+只是保守选择。原来那句「网关不报 usage，所以 `tok_in`/`cache_pm` 永远不可用」是错的，
+已从 `src/AiClient.cpp:407-412` 的注释、`docs/PROVIDERS.md` 的表格/正文/限制清单、
+`ROADMAP.md` 3.6 行一起改掉；**板上那半句仍然是推理**（要烧一版带 `usage_core` 的固件
+发一次网关请求，看 `/monitor` 的 `tok_in` 非零），文档里写明了哪句是测量、哪句是推理。
+
+顺手记一个复现的坑：用 Python `urllib` 的默认 UA 会被 Cloudflare 挡掉
+（`403`、正文 `error code: 1010`），换成浏览器 UA 或者干脆**不发 `User-Agent`**
+（板子的形状）都是 `200`。另外这个网关会改模型名：请求 `deepseek/deepseek-v4.1-flash`，
+中间块回显 `deepseek-v4.1-flash-dedicated`、usage 块回显请求里的原名。
+
 ## 未发布 — 应用页上能删掉那条幽灵记录了
 
 `DELETE /api/apps?name=…` 有了，但没人会为了清一条记录去敲 curl。`/apps` 上，凡是
