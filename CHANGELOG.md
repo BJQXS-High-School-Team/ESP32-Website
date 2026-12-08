@@ -29,6 +29,18 @@
 
 
 
+## 未发布 — V2.0 删掉那段教错路的代码
+
+`net_sta_transmit_frame()` 一天寿命、零调用者。它是为"C5 替 S3 发帧"这个想法写的——就是 2026-12-08 花掉一整天、最后用三种目的地址（自编单播、广播、BSSID）证否的那个想法。中继落地之后下行早就走 `uplink_netif_input()` 了。
+
+这种死代码在这里不是中性的：它还带着一段自信的注释，教人怎么往别人的帧里盖源地址。下一个读代码的人会信它，然后把那条死路重走一遍。
+
+- 删掉 `net_sta_transmit_frame()`、`ensure_peer_mac()`、`ensure_sta_mac()`、`s_peer_mac`/`s_peer_mac_ready`/`s_sta_mac`/`s_sta_mac_ready`，以及断开事件里那行只为让 peer MAC 缓存失效的复位。
+- `net_sta.h` 的声明一起去掉；`coproc_main.c` 与 `ARCHITECTURE.md` 数据面表里指向它的注释改成 `uplink_netif_input()`。
+- `PROTO_CTRL_RESERVED_SLOTS` 留着（协议文档要引用），但注释改成实话：那是**原始 ESSL 设计**的注记，现在的下行走 `slot_acquire()` 的 FreeRTOS 队列、根本不经过 ESSL，所以今天没有任何东西在执行这个配额。
+
+C5 镜像大小不变（`0xecde0`，链接器早就把那个函数丢了）。宿主 26 套全过，`esp32-s3-n16r8` SUCCESS。**没烧板**：12 小时长稳占着板子。
+
 ## 未发布 — V2.0 C5 的告警现在能自己走过来
 
 在产品里这颗 C5 是没有控制台的：COM9 是开发口的 UART，而**打开它就断言 DTR/RTS，把芯片复位**——正是查故障时最不需要的事。所以"协处理器说了什么"一直只有插线这一条路，代价是复位掉现场。

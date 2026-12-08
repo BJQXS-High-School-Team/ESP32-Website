@@ -18,8 +18,12 @@ extern "C" {
 #define PROTO_MAX_PAYLOAD  1024
 #define PROTO_MAX_FRAME    (PROTO_HEADER_LEN + PROTO_MAX_PAYLOAD + PROTO_CRC_LEN)
 
-// Control frames must never queue behind bulk data, so the host always leaves
-// this many slots in the ESSL send queue free for them.
+// Historical note, not a rule this firmware follows: control frames must never
+// queue behind bulk data, and the ORIGINAL design reserved this many slots in the
+// host's ESSL send queue for them. The downlink no longer goes through ESSL (it
+// uses slot_acquire() on a FreeRTOS queue in firmware/c5/main/sdio_link.c), so
+// nothing enforces this number today. Kept so the protocol document has something
+// to point at; do not treat it as a live quota.
 #define PROTO_CTRL_RESERVED_SLOTS 2
 
 // Link management.

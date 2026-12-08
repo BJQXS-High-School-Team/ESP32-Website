@@ -43,10 +43,6 @@ static uint8_t s_channel;
 static uint8_t s_band;
 static uint8_t s_bssid[6];
 
-// Cached addresses for the transparent proxy path; defined here because the
-// disconnect handler has to invalidate them. See net_sta_transmit_frame().
-static uint8_t s_peer_mac[6];
-static bool s_peer_mac_ready;
 
 static esp_err_t rx_start(void);
 
@@ -94,8 +90,7 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         s_band = 0;
         // The BSSID we cached belongs to the AP we are leaving, so the next
         // association has to look it up again.
-        s_peer_mac_ready = false;
-        if (s_ssid[0] == '\0') {
+            if (s_ssid[0] == '\0') {
             set_state(PROTO_STA_PHASE_IDLE);
             return;
         }
@@ -352,67 +347,6 @@ void net_sta_counters(net_counters_t* out) {
 // there is no ethernet netif to inject into: the frame goes out as a raw 802.11
 // data frame sourced from our own station MAC, which is what a transparent
 // proxy built on the station interface can do.
-// The S3's netif has no ARP, so the ethernet header it builds cannot carry a
-// usable source address. The radio will not send a frame whose source is not
-// this station, so the address is stamped in here, once, at bring-up.
-static uint8_t s_sta_mac[6];
-static bool s_sta_mac_ready;
-
-static void ensure_sta_mac(void) {
-    if (s_sta_mac_ready) return;
-    if (esp_wifi_get_mac(WIFI_IF_STA, s_sta_mac) == ESP_OK) s_sta_mac_ready = true;
-}
-
-// The destination address has to be one the AP will act on. Two attempts failed
-// on 2026-12-08 before this line existed: an invented unicast address
-// (02:C5:00:00:00:02) is not a station the AP knows, and the broadcast address
-// makes the AP deliver to every station instead of routing it. Sending to the
-// BSSID is the one address we know both exists and belongs to the box that can
-// route for us: the AP receives it as traffic for itself, and since it is also
-// the gateway on every network this board has been on, it forwards it to the
-// wired side. That is exactly what a station-side proxy needs.
-static void ensure_peer_mac(void) {
-    if (s_peer_mac_ready) return;
-    // esp_wifi_get_bssid() does not exist in the v5.5 C5 headers; the AP record
-    // carries the BSSID and is also the call the state snapshot already uses.
-    wifi_ap_record_t ap = {0};
-    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-        static const uint8_t zero[6] = {0};
-        if (memcmp(ap.bssid, zero, sizeof(zero)) != 0) {
-            memcpy(s_peer_mac, ap.bssid, sizeof(s_peer_mac));
-            s_peer_mac_ready = true;
-        }
-    }
-}
-
-esp_err_t net_sta_transmit_frame(const uint8_t* frame, size_t len) {
-    if (frame == NULL || len < 14) return ESP_ERR_INVALID_ARG;
-    ensure_sta_mac();
-    ensure_peer_mac();
-    if (s_sta_mac_ready) {
-        // Bytes 6..11 are the source address; the buffer is this link's scratch
-        // space, so patching in place is what the caller expects.
-        memcpy((uint8_t*)frame + 6, s_sta_mac, 6);
-    }
-    if (s_peer_mac_ready) {
-        // Bytes 0..5 are the destination: the BSSID, see the comment above.
-        memcpy((uint8_t*)frame, s_peer_mac, 6);
-    }
-    if (s_state != PROTO_STA_PHASE_CONNECTED) return ESP_ERR_INVALID_STATE;
-    // Wired: the SDIO receive path delivers frames that must never be larger
-    // than the 802.11 MTU plus the ethernet header.
-    if (len > 1518) return ESP_ERR_INVALID_SIZE;
-
-    esp_err_t err = esp_wifi_internal_tx(WIFI_IF_STA, (void*)frame, (uint16_t)len);
-    if (err == ESP_OK) {
-        ++s_counters.tx_frames;
-        s_counters.tx_bytes += (uint32_t)len;
-    } else {
-        ++s_counters.tx_dropped;
-    }
-    return err;
-}
-
 // --- receive ---------------------------------------------------------------
 //
 // The callback below is the only way a frame reaches this firmware from the

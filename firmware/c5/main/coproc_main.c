@@ -259,7 +259,7 @@ static void handle_stats(uint16_t seq) {
 // Two directions, two very different contexts:
 //
 //   S3 -> network   arrives as PROTO_MSG_DATA on the dispatch task, one
-//                   fragment at a time, and leaves through net_sta_transmit_frame.
+//                   fragment at a time, and leaves through uplink_netif_input.
 //   network -> S3   arrives on the Wi-Fi RX callback, gets fragmented here, and
 //                   leaves as PROTO_MSG_DATA frames.
 //

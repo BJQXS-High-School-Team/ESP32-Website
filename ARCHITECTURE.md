@@ -274,7 +274,7 @@ S3 自己的 softAP 和 lwIP 照旧存在，中间没有以太网网卡，所以
 | | C5 (`firmware/c5/`) | S3 (`src/`) |
 |---|---|---|
 | 上行 | `esp_wifi_internal_reg_rxcb` → 4 槽暂存环 → `net_rx_fwd` 任务 → `proto_data_fragment` → `link_send_msg` | `netif->output` → `proto_data_fragment` → `C5Link::sendData` |
-| 下行 | `handle_data` → `proto_data_reasm_feed` → `net_sta_transmit_frame` | `C5Link::onIpPacket` → `C5Netif::onFragment` → 重组 → 队列 → `inputTask` → lwIP |
+| 下行 | `handle_data` → `proto_data_reasm_feed` → `uplink_netif_input` | `C5Link::onIpPacket` → `C5Netif::onFragment` → 重组 → 队列 → `inputTask` → lwIP |
 
 C5 的 RX 回调运行在 Wi-Fi 任务上下文里，驱动给的缓冲区只在回调期间有效，所以在回调里只做一次 memcpy 进暂存环再通知转发任务。环满时**丢帧并计数**，不阻塞——阻塞会直接伤到 beacon 时序，而丢掉的帧有 TCP 重传兜底。
 
