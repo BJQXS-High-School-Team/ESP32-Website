@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "SkillsPage.h"
 
 namespace {
@@ -8,13 +9,10 @@ const char kPage[] = R"PAGE(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>IFLYTEK TRACE · 技能</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--ok:#37d67a;--warn:#ffb020}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-a{color:var(--acc);text-decoration:none}
-a:hover{text-decoration:underline}
-.wrap{max-width:920px;margin:0 auto;padding:18px 16px 60px}
+:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
+.wrap{max-width:920px;margin:0 auto}
 h1{font-size:20px;margin:0 0 4px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
@@ -40,9 +38,8 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
 .foot{color:var(--dim);font-size:12px;margin-top:18px}
 </style>
 </head><body>
-@@NAV@@
+@@SHELL@@
 <div class="wrap">
-<h1>技能</h1>
 <p class="sub">技能是提示词，不是脚本：板上没有解释器，所以「改技能」改的是注进系统提示的那几段话。开与关、正文都能在下面改——正文存进 LittleFS，下一条消息就按新的走，不用重新烧写；点「恢复内置」就回到固件里那一份。预览框显示的是「这个问题会让哪几条进入系统提示」——判别只看关键词，同一分高者优先。</p>
 
 <div class="card">
@@ -207,6 +204,8 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
   load();
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -219,11 +218,8 @@ String html(const String& apIp) {
   // A local breadcrumb instead of PortalPages::navHtml(): that helper is
   // file-local to PortalPages.cpp and marks one of the top-level tabs as
   // current, and /skills is reached from the admin links in it, not a tab.
-  String nav;
-  nav += F("<div class=\"wrap\" style=\"padding-bottom:0\"><a href=\"/\">&larr; 看板</a>");
-  nav += F(" &middot; <a href=\"/accounts\">账号</a>");
-  nav += F(" &middot; <a href=\"/api/logout\">退出</a></div>");
-  page.replace("@@NAV@@", nav);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/skills", "技能", "提示词，不是脚本：开关与正文都能改", ""));
   return page;
 }
 

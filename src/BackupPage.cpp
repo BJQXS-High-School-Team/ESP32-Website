@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "BackupPage.h"
 
 namespace {
@@ -8,13 +9,10 @@ const char kPage[] = R"PAGE(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>IFLYTEK TRACE · 备份</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--ok:#37d67a;--warn:#ffb020}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-a{color:var(--acc);text-decoration:none}
-a:hover{text-decoration:underline}
-.wrap{max-width:860px;margin:0 auto;padding:18px 16px 60px}
+:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
+.wrap{max-width:920px;margin:0 auto}
 h1{font-size:20px;margin:0 0 4px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
@@ -39,9 +37,8 @@ th{color:var(--dim);font-weight:500}
 input[type=file]{font-size:13px;color:var(--dim)}
 </style>
 </head><body>
-@@NAV@@
+@@SHELL@@
 <div class="wrap">
-<h1>备份</h1>
 <p class="sub">把这块板子上的页面、会话、工作区、知识库和工作流打成一个文件；恢复时按文件里的内容换回来。恢复不是合并，按下之前先看预演。</p>
 
 <div class="card">
@@ -357,6 +354,8 @@ input[type=file]{font-size:13px;color:var(--dim)}
   load();
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -366,13 +365,8 @@ namespace BackupPage {
 String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
-  String nav;
-  nav += F("<div class=\"wrap\" style=\"padding-bottom:0\"><a href=\"/\">&larr; 看板</a>");
-  nav += F(" &middot; <a href=\"/studio\">工作台</a>");
-  nav += F(" &middot; <a href=\"/skills\">技能</a>");
-  nav += F(" &middot; <a href=\"/accounts\">账号</a>");
-  nav += F(" &middot; <a href=\"/api/logout\">退出</a></div>");
-  page.replace("@@NAV@@", nav);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/backup", "备份", "导出/导入整份板内存储", ""));
   return page;
 }
 

@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "WorkflowsPage.h"
 
 namespace {
@@ -8,13 +9,10 @@ const char kPage[] = R"PAGE(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>IFLYTEK TRACE · 工作流</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--ok:#37d67a;--warn:#ffb020}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-a{color:var(--acc);text-decoration:none}
-a:hover{text-decoration:underline}
-.wrap{max-width:920px;margin:0 auto;padding:18px 16px 60px}
+:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
+.wrap{max-width:920px;margin:0 auto}
 h1{font-size:20px;margin:0 0 4px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
@@ -48,9 +46,8 @@ button.danger{border-color:#5a2530;background:#2a1218;color:#ffb3c0}
 .empty{color:var(--dim);font-size:13px}
 </style>
 </head><body>
-@@NAV@@
+@@SHELL@@
 <div class="wrap">
-<h1>工作流</h1>
 <p class="sub">到点自己跑一句话，结果写成页面。三种触发：手动、每隔 N 分钟、每天某个时刻。跑一次就是一个真实的模型回合，会花 token。</p>
 
 <div class="card">
@@ -246,6 +243,8 @@ button.danger{border-color:#5a2530;background:#2a1218;color:#ffb3c0}
   load();
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -255,13 +254,8 @@ namespace WorkflowsPage {
 String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
-  String nav;
-  nav += F("<div class=\"wrap\" style=\"padding-bottom:0\"><a href=\"/\">&larr; 看板</a>");
-  nav += F(" &middot; <a href=\"/studio\">工作台</a>");
-  nav += F(" &middot; <a href=\"/skills\">技能</a>");
-  nav += F(" &middot; <a href=\"/accounts\">账号</a>");
-  nav += F(" &middot; <a href=\"/api/logout\">退出</a></div>");
-  page.replace("@@NAV@@", nav);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/workflows", "任务流", "定时与手工触发的任务", ""));
   return page;
 }
 

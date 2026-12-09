@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "StudioPage.h"
 
 namespace {
@@ -8,12 +9,10 @@ const char kPage[] = R"PAGE(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>IFLYTEK TRACE · 应用工作台</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--ok:#37d67a;--warn:#ffb020;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
-a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-.wrap{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
+.wrap{max-width:920px;margin:0 auto}
 h1{font-size:20px;margin:0 0 4px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 16px}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
@@ -46,9 +45,8 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 @media(max-width:820px){.grid{grid-template-columns:1fr}textarea{min-height:240px}iframe{height:320px}}
 </style>
 </head><body>
-@@NAV@@
+@@SHELL@@
 <div class="wrap">
-<h1>应用工作台</h1>
 <p class="sub">左边是文件，右边是正文和版本。预览框看的是<strong>草稿</strong>（正在改的这一份），发布出去的链接看的是<strong>已发布版本</strong>——两者可以不一样，这是故意的。</p>
 
 <div class="bar">
@@ -357,6 +355,8 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
   loadProjects().then(refreshPreview);
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -366,12 +366,8 @@ namespace StudioPage {
 String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
-  String nav;
-  nav += F("<div class=\"wrap\" style=\"padding-bottom:0\"><a href=\"/\">&larr; 看板</a>");
-  nav += F(" &middot; <a href=\"/agent\">Agent</a>");
-  nav += F(" &middot; <a href=\"/accounts\">账号</a>");
-  nav += F(" &middot; <a href=\"/api/logout\">退出</a></div>");
-  page.replace("@@NAV@@", nav);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/studio", "工作台", "写页面、试页面、发页面", ""));
   return page;
 }
 

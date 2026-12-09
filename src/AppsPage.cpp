@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "AppsPage.h"
 
 namespace {
@@ -8,13 +9,10 @@ const char kPage[] = R"PAGE(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>IFLYTEK TRACE · 应用管理</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--ok:#37d67a;--warn:#ffb020}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
-a{color:var(--acc);text-decoration:none}
-a:hover{text-decoration:underline}
-.wrap{max-width:920px;margin:0 auto;padding:18px 16px 60px}
+:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
+.wrap{max-width:920px;margin:0 auto}
 h1{font-size:20px;margin:0 0 4px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
@@ -47,9 +45,8 @@ button.drop{border-color:#5a2b2b;color:#ffb4b4}
 .foot{color:var(--dim);font-size:12px;margin-top:18px}
 </style>
 </head><body>
-@@NAV@@
+@@SHELL@@
 <div class="wrap">
-<h1>应用管理</h1>
 <p class="sub">每个应用占了多少、上线了哪一版、存了多少数据、最近错在哪。统计是每次打开这页重新数的，不是累加出来的。</p>
 
 <div class="card">
@@ -219,6 +216,8 @@ button.drop{border-color:#5a2b2b;color:#ffb4b4}
   load();
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -228,14 +227,8 @@ namespace AppsPage {
 String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
-  String nav;
-  nav += F("<div class=\"wrap\" style=\"padding-bottom:0\"><a href=\"/\">&larr; 看板</a>");
-  nav += F(" &middot; <a href=\"/studio\">工作台</a>");
-  nav += F(" &middot; <a href=\"/workflows\">工作流</a>");
-  nav += F(" &middot; <a href=\"/skills\">技能</a>");
-  nav += F(" &middot; <a href=\"/accounts\">账号</a>");
-  nav += F(" &middot; <a href=\"/api/logout\">退出</a></div>");
-  page.replace("@@NAV@@", nav);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/apps", "应用", "发布出去的应用：地址、版本、错误", ""));
   return page;
 }
 
