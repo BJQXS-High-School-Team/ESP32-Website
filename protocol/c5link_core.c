@@ -192,6 +192,12 @@ bool c5link_on_packet(c5link_t* link, const uint8_t* data, size_t len, uint32_t 
             emit(link, C5LINK_EV_LOG, type, seq, payload, payload_len);
             break;
 
+        case PROTO_MSG_EVT_BTN:
+            if (payload_len >= 1) {
+                emit(link, C5LINK_EV_BTN, type, seq, payload, payload_len);
+            }
+            break;
+
         case PROTO_MSG_RESET_NOTICE:
             // The C5 rebooted: whatever it knew is gone. Even a READY link has
             // to renegotiate, otherwise the S3 keeps sending commands to a peer

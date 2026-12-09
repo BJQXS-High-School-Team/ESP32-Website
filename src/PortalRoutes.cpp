@@ -12,6 +12,7 @@
 #include <WiFiClientSecure.h>
 
 #include "Config.h"
+#include "AppMode.h"
 #include "url_core.h"
 #include "proto_codec.h"  // PROTO_SSID_MAX / PROTO_PASS_MIN / PROTO_PASS_MAX
 #if C5LINK_ENABLED
@@ -229,6 +230,16 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json.reserve(1600);
   json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
   json += String(static_cast<unsigned long>(millis() / 1000));
+  // 运行模式：页面上的链接指向哪个 origin、AP 在哪一段，都由它决定。
+  json += F(",\"mode\":{\"name\":\"");
+  json += AppMode::name();
+  json += F("\",\"cn\":\"");
+  json += jsonString(String(AppMode::cn()));
+  json += F("\",\"apIpC\":");
+  json += String(static_cast<unsigned>(app_mode_ap_octet(AppMode::mode())));
+  json += F(",\"origin\":\"");
+  json += jsonString(AppMode::origin());
+  json += F("\"}");
   json += F(",\"ap\":{\"ssid\":\"");
   json += jsonString(net != nullptr && net->apSsid().length() > 0 ? net->apSsid() : apSsid);
   json += F("\",\"ip\":\"");
@@ -882,7 +893,11 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   }
 }
 
-void resolve(const String& method, const String& path, const String& query, const String& host,
+// 页面里那些绝对链接（导航、跳转、CORS 头、示例命令）都写死成 SITE_ORIGIN，
+// 因为劫持模式下地址栏本来就该是那个域名。局域网模式下它解析不出来，所以
+// 响应出门前替换成板子真实的地址 —— 一处替换管住十几个页面，也不用把每个
+// 模板改成相对路径。
+void resolveInner(const String& method, const String& path, const String& query, const String& host,
              const String& agent, const String& body, NetManager* net, CaptureLog* log,
              const String& apIp, const String& apSsid, bool secure, Response& out) {
   const bool post = method.equalsIgnoreCase("POST");
@@ -3133,6 +3148,45 @@ if (path == "/api/audit") {
     return;
   }
 
+  // 运行模式：BOOT 键按一次做的是同一件事，这里只是给它一个不用摸硬件的入口。
+  // 两条路都通向"存盘 + 重启" —— 换 AP 网段要重新 softAPConfig，DNS 要换应答
+  // 策略，半途状态（AP 在新网段、DHCP 还在老网段）不值得维护。
+  if (path == "/api/mode") {
+    out.contentType = "application/json";
+    if (!post && !put_or_delete) {
+      out.body = String(F("{\"ok\":true,\"mode\":\"")) + AppMode::name() +
+                 F("\",\"cn\":\"") + jsonString(String(AppMode::cn())) +
+                 F("\",\"apIpC\":") + String(static_cast<unsigned>(app_mode_ap_octet(AppMode::mode()))) +
+                 F(",\"origin\":\"") + jsonString(AppMode::origin()) + F("\"}");
+      return;
+    }
+    if (jsonFlag(body, "wipe", false) || formValue(query, "wipe") == "1") {
+      AppMode::wipeSoon("POST /api/mode wipe");
+      out.body = F("{\"ok\":true,\"wipe\":true,\"message\":\"一秒后清空 NVS 与 LittleFS 并重启\"}");
+      return;
+    }
+    String want = jsonField(body, "mode");
+    if (want.length() == 0) want = formValue(query, "mode");
+    app_mode_t parsed = AppMode::mode();
+    if (!app_mode_parse(want.c_str(), want.length(), &parsed)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      out.body = F("{\"ok\":false,\"message\":\"mode 只能是 hijack 或 lan\"}");
+      return;
+    }
+    const bool same = parsed == AppMode::mode();
+    AppMode::set(parsed);
+    String reply = String(F("{\"ok\":true,\"mode\":\"")) + app_mode_text(parsed) + F("\",\"restart\":");
+    if (same) {
+      reply += F("false,\"message\":\"已经是这个模式了\"}");
+    } else {
+      AppMode::restartSoon("mode changed over HTTP");
+      reply += F("true,\"message\":\"一秒后按新模式重启\"}");
+    }
+    out.body = reply;
+    return;
+  }
+
   if (path == "/api/status") {
     setJson(out, statusJson(net, log, apIp, apSsid));
     return;
@@ -3426,6 +3480,18 @@ if (path == "/api/audit") {
   }
 
   out.body = PortalPages::capture(host, path, agent);
+}
+
+void resolve(const String& method, const String& path, const String& query, const String& host,
+             const String& agent, const String& body, NetManager* net, CaptureLog* log,
+             const String& apIp, const String& apSsid, bool secure, Response& out) {
+  resolveInner(method, path, query, host, agent, body, net, log, apIp, apSsid, secure, out);
+  if (out.rawLen != 0) return;  // 二进制由生产者拥有，改不了也不该改
+  const String wanted = AppMode::origin();
+  const String literal = String(SITE_ORIGIN);
+  if (wanted == literal) return;
+  if (out.body.indexOf(literal) >= 0) out.body.replace(literal, wanted);
+  if (out.extraHeader.indexOf(literal) >= 0) out.extraHeader.replace(literal, wanted);
 }
 
 }  // namespace PortalRoutes

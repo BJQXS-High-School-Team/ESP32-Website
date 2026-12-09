@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "Config.h"
+#include "AppMode.h"
 
 #if __has_include("Secrets.h")
 #include "Secrets.h"
@@ -192,7 +193,10 @@ String NetManager::factoryApSsid() {
 }
 
 void NetManager::startAp() {
-  const IPAddress ip(AP_IP_A, AP_IP_B, AP_IP_C, AP_IP_D);
+  // The third octet is the one the mode owns: 192.168.4.1 while hijacking names,
+  // 192.168.40.1 in LAN mode where the board usually sits on a home router that
+  // already owns 192.168.4.0/24. Same AP, same password, different subnet.
+  const IPAddress ip(AP_IP_A, AP_IP_B, app_mode_ap_octet(AppMode::mode()), AP_IP_D);
   WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
   if (!WiFi.softAP(apSsid_.c_str(), apPass_.length() > 0 ? apPass_.c_str() : nullptr, apChannel_,
                    0, AP_MAX_STA)) {

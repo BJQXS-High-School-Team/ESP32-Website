@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "AppMode.h"
 
 namespace {
 
@@ -15,15 +16,36 @@ void write16(uint8_t* p, uint16_t value) {
   p[1] = static_cast<uint8_t>(value & 0xFF);
 }
 
+// 两种模式决定两件独立的事：
+//   naptMode()    还有没有"照实转发"的能力（不转发就只能通配应答）
+//   hijackHosts() 还劫不劫持 www.iflytek.com 这一族名字
+//
+// 劫持模式：编译期 CAPTURE_NAPT 决定要不要转发；要转发时也只放过一个名字。
+// 局域网模式：一律转发、一个名字都不劫持 —— 板子只是同一网段里的另一台机器，
+// 没有理由抢答任何域名。这种情况下必须能转发，否则客户端解析不了任何东西，
+// 所以 LAN 模式不理会 CAPTURE_NAPT。
+bool naptMode() {
+#if CAPTURE_NAPT
+  return true;
+#else
+  return AppMode::lan();
+#endif
+}
+
+bool hijackHosts() { return !AppMode::lan(); }
+
 }  // namespace
 
 void DnsServer::begin(CaptureLog* log) {
   log_ = log;
   udp_.begin(DNS_PORT);
-  if (CAPTURE_NAPT) {
-    Serial.printf("[dns] hijack www.iflytek.com only, forward the rest upstream on udp/%u\n", DNS_PORT);
+  if (naptMode() && hijackHosts()) {
+    Serial.printf("[dns] %s: hijack www.iflytek.com only, forward the rest upstream on udp/%u\n",
+                  AppMode::name(), DNS_PORT);
+  } else if (naptMode()) {
+    Serial.printf("[dns] %s: no hijacking, every query goes upstream\n", AppMode::name());
   } else {
-    Serial.printf("[dns] wildcard responder on udp/%u\n", DNS_PORT);
+    Serial.printf("[dns] %s: wildcard responder on udp/%u\n", AppMode::name(), DNS_PORT);
   }
 }
 
@@ -56,7 +78,8 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
 
   // NAPT mode: clients really browse, so only the iflytek names may land on the
   // board. Everything else is answered by the upstream resolver, verbatim.
-  if (CAPTURE_NAPT && !isHijackHost(qname)) {
+  // In LAN mode even those go upstream: nothing is hijacked in that mode.
+  if (naptMode() && !(hijackHosts() && isHijackHost(qname))) {
     size_t outLength = 0;
     if (forward(packet, length, outLength)) {
       udp_.beginPacket(peer, peerPort);

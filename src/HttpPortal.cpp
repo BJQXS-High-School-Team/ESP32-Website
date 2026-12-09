@@ -261,6 +261,9 @@ void redirectTo(WiFiClient& client, const String& location, const char* extraHea
 // firmware, wipes its storage, or writes the API key.
 bool adminOnlyPath(const String& path) {
   return path == "/config" || path == "/setup" || path == "/api/setup" ||
+         // 运行模式决定 AP 在哪一段、DNS 还劫不劫持：和 /api/wifi 同级的网络决定，
+         // BOOT 键做的也是这件事，但它不需要谁批准（手在板子上）。
+         path == "/api/mode" ||
          path == "/api/aikey" || path == "/api/wipe" || path == "/api/clear" ||
          path == "/api/ota" || path == "/api/ota/pull" || path == "/api/wifi" ||
          path == "/api/wifi/forget" || path == "/api/ap" || path == "/api/scan" ||

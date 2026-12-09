@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -71,6 +72,73 @@ static void send_ack(uint16_t seq, uint8_t status, uint16_t detail) {
 // while chasing a fault. So the lines that matter ride to the S3 as EVT_LOG and
 // land in the capture log beside everything else.
 //
+// --- BOOT button -------------------------------------------------------------
+//
+// The dev board's BOOT button is the only control this chip has, and the S3 owns
+// the other one. Both do the same two things (switch the run mode / erase
+// everything), because "hold the button on the board" should not depend on
+// knowing which chip that button sits on.
+//
+// The pin is the assumption in this file: ESP32-C5 dev kits strap GPIO28 to
+// BOOT, and nothing in this repository documents the wiring. With the internal
+// pull-up, a board where the button is on a different pin simply reads a steady
+// high here and the feature stays dormant - it cannot misfire.
+
+#define BTN_GPIO            28
+#define BTN_SAMPLE_MS       20
+#define BTN_SHORT_MS        1200
+#define BTN_LONG_MS         3000
+
+static DMA_ATTR uint8_t s_btn_scratch[PROTO_MAX_FRAME + 4];
+
+// One byte, same contract as PROTO_MSG_EVT_BTN on the S3: 0 = short, 1 = long.
+static void send_button(uint8_t kind) {
+    link_send_msg(s_btn_scratch, sizeof(s_btn_scratch), PROTO_MSG_EVT_BTN, 0, &kind, 1, 50);
+}
+
+static void button_task(void* arg) {
+    (void)arg;
+    const gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << BTN_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) {
+        ESP_LOGE(TAG, "boot button pin %d could not be configured", BTN_GPIO);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    bool down = false;
+    bool long_fired = false;
+    TickType_t down_at = 0;
+    for (;;) {
+        const bool pressed = gpio_get_level((gpio_num_t)BTN_GPIO) == 0;
+        const TickType_t now = xTaskGetTickCount();
+        if (pressed && !down) {
+            down = true;
+            long_fired = false;
+            down_at = now;
+        } else if (!pressed && down) {
+            down = false;
+            const uint32_t held = (uint32_t)((now - down_at) * portTICK_PERIOD_MS);
+            // A long press already reported itself; only a short one is left.
+            if (!long_fired && held >= BTN_SHORT_MS) {
+                ESP_LOGW(TAG, "boot button %u ms: switching the run mode", (unsigned)held);
+                send_button(0);
+            }
+        } else if (pressed && !long_fired &&
+                   (uint32_t)((now - down_at) * portTICK_PERIOD_MS) >= BTN_LONG_MS) {
+            long_fired = true;
+            ESP_LOGW(TAG, "boot button held: erasing everything");
+            send_button(1);
+        }
+        vTaskDelay(pdMS_TO_TICKS(BTN_SAMPLE_MS));
+    }
+}
+
 // Three rules keep that from becoming a liability: only warnings and errors
 // travel (info lines are the ones that repeat, and the S3's capture log is a
 // ring - a chatty coprocessor would push everything else out of it), at most
@@ -489,6 +557,10 @@ void app_main(void) {
     net_sta_set_rx_cb(on_uplink_frame);
 
     xTaskCreate(dispatch_task, "dispatch", DISPATCH_TASK_STACK, NULL, DISPATCH_TASK_PRIO, NULL);
+
+    // The button is polled, not interrupt driven: 20 ms of jitter on a human
+    // finger is nothing, and an ISR would have to send over SDIO.
+    xTaskCreate(button_task, "bootbtn", 3072, NULL, 4, NULL);
 
     // Heartbeats are driven from here rather than from a timer callback so the
     // 500 ms cadence stays visible in the task list.

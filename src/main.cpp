@@ -14,6 +14,8 @@
 #include "CaptureDns.h"
 #include "HttpPortal.h"
 #include "NetManager.h"
+#include "AppMode.h"
+#include "BootButton.h"
 #include "NaptState.h"
 #include "DuelRoom.h"
 #include "ImageStore.h"
@@ -197,9 +199,14 @@ void setup() {
   AgentTools::begin(&gLog, &gNet);
 
   // ------------------------------- radio -----------------------------------
+  // The run mode first: it decides the AP subnet and whether the DNS answers
+  // wildcards at all. Reading it after the radio would mean starting the AP on
+  // one subnet and then pretending it was the other.
+  AppMode::begin();
+  BootButton::begin();
   gNet.begin();
-  Serial.printf("[ap] dhcp hands out dns=%s (default), portal " SITE_ORIGIN "/setup\n",
-                WiFi.softAPIP().toString().c_str());
+  Serial.printf("[ap] dhcp hands out dns=%s (default), portal %s/setup\n",
+                WiFi.softAPIP().toString().c_str(), AppMode::origin().c_str());
 
 #if CAPTURE_NAPT
   if (!startNapt()) {
@@ -346,5 +353,9 @@ void loop() {
   // immediately unless something is due and no run owns the agent loop, so the
   // 10 ms loop below stays a 10 ms loop.
   WorkflowStore::tick();
+  // Two lines of GPIO reading; the long press fires from inside here.
+  BootButton::poll();
+  // Deferred restart / wipe, so /api/mode can answer before the board reboots.
+  AppMode::poll();
   vTaskDelay(pdMS_TO_TICKS(10));
 }

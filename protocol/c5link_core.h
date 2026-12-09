@@ -53,6 +53,7 @@ typedef enum {
     C5LINK_EV_STATS,          // payload: proto_link_stats_t
     C5LINK_EV_DATA,           // payload: raw IPv4 packet (Phase 1.4)
     C5LINK_EV_ACK,            // payload: proto_ack_t, msg_type is what it acks
+    C5LINK_EV_BTN,            // payload: 1 byte, 0 = short press, 1 = long press
 } c5link_event_type_t;
 
 typedef struct {

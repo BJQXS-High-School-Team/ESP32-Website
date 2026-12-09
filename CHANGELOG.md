@@ -1,3 +1,40 @@
+## 未发布 — BOOT 键：两种运行模式，和一只按住三秒就清空的板子
+
+操作者 2026-12-09 要的：把 C5/S3 的 BOOT 键用起来，在「DNS 劫持」与「局域网直连」之间切；长按清空全部板内存储。
+
+**两种模式**（`include/AppMode.h`，值存在 NVS 的 `netcfg/mode`，切换一律重启，因为 AP 网段与 DNS 应答策略都变了，
+半途状态是最难查的东西）：
+
+| | 劫持（默认，今天的样子） | 局域网直连 |
+|---|---|---|
+| AP | 192.168.4.1 | 192.168.40.1（`AP_IP_LAN_C 40`） |
+| DNS | 通配应答，任何名字都指向 AP | 一个名字都不劫持，全部转上游 |
+| 页面里的绝对链接 | `http://www.iflytek.com/...` | `http://<板子的局域网地址>/...` |
+
+**三个入口是同一套代码**：按住 S3 的 BOOT（GPIO0）1.2 秒以上松手 = 切模式，按住 3 秒到点（不等松手）= 清空 NVS 与
+LittleFS 后重启；C5 的 BOOT 也做同样的事，走新的 `PROTO_MSG_EVT_BTN 0x13`（1 字节：0 短按、1 长按）——
+**不能靠日志行传**，`firmware/c5/main/coproc_main.c` 的日志钩子只转发 `E`/`W`；第三个入口是新的
+`GET/POST /api/mode`（`{"mode":"lan"}` / `{"wipe":true}`），管理员门里加了这一条。
+
+**板上量到的**（2026-12-09，S3 固件 2,440,064 B）：
+- `POST {"mode":"lan"}` → `{"ok":true,"mode":"lan","restart":true}`，重启后 `/api/mode` 回
+  `apIpC:40`、`origin:"http://192.168.1.53"`，`/api/status` 的 `ap.ip` 是 **192.168.40.1**；
+  DNS 从「`www.iflytek.com` 与 `example.com` 都回 192.168.4.1」变成真答案（`36.7.68.99` / `162.159.224.100`）。
+- 切回 `hijack`：`ap.ip` 回 192.168.4.1，两个名字又都回 192.168.4.1。
+- 页面 origin：登录后取 HTML，`/`、`/ai`、`/chat`、`/config` 里的绝对链接全是 `http://192.168.1.53`；
+  仍出现 `www.iflytek.com` 的只剩 `<em>` 提示语、表头文字与页脚——**是文案，不是链接**，等 UI 重构一起收。
+- `POST {"wipe":true}` → 一秒后重启，串口是
+  `[wipe] littlefs formatted, nvs ESP_OK - rebooting into the factory state`；重启日志里
+  `[mode] hijack`、`[ap] ssid=IFLYTEK-DEMO-682C … ip=192.168.4.1 ch=11`、
+  `[sta] nothing saved, using compiled uplink "CU_kA5u"`（说明 `netcfg` 真的空了，是编译进去的兜底在连）、
+  `[pages] restored 0 from flash`；`/api/status` 回 403 `{"need_setup":true}`，`POST /api/setup` 重开管理员后
+  `workspace` / `sessions` / `apps` 全空、`storage.used` 只有 24576 B。
+
+**如实记下没验的部分**：物理按键从来没有被按过（没有人手），按键路径与 `/api/mode` 走的是同一套
+`AppMode::toggle()` / `AppMode::wipeAllAndRestart()`，但"按住 1.2 秒"这段时序只有代码审查；
+C5 的 `BTN_GPIO 28` 是 devkit 约定、仓库里没有 C5 原理图，接错脚只会一直读到高电平、功能不出现，不会误触发。
+`esp32-s3-napt` 没有文件系统（`STORAGE_FLASH_ENABLED` 为 0），`LittleFS.format()` 那段是按条件编译掉的。
+
 ## 未发布 — 上行请求体一次 `write()` 发不完：客户端拿到半个 body，连接就死了
 
 `src/AiClient.cpp` 原来把请求头 `print()` 出去、请求体用**一次** `write()` 交给 mbedTLS，两处都不看返回值。

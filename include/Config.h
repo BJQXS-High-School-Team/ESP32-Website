@@ -42,6 +42,21 @@
 #define AP_IP_C 4
 #define AP_IP_D 1
 
+// LAN mode keeps the same AP but on 192.168.40.0/24: a board on a home router is
+// very often inside 192.168.4.0/24 itself, and two identical subnets on one
+// device is a routing problem with no good answer. The mode picks the octet
+// (protocol/mode_core.h), the first two octets never change.
+#define AP_IP_LAN_C 40
+
+// BOOT button (GPIO0, active low, SoC strap pin - idle high after the ROM is
+// done). One press switches the run mode, a long hold erases everything.
+// Thresholds are on release for the short action and at the threshold for the
+// long one, so a wipe happens while you are still holding the button.
+#define BOOT_BTN_PIN 0
+#define BOOT_SHORT_MS 1200
+#define BOOT_LONG_MS 3000
+#define BOOT_DEBOUNCE_MS 40
+
 // Upstream (STA) credentials are no longer compiled in: open www.iflytek.com
 // (or /setup) on the demo AP and save them there - NetManager keeps them in NVS
 // namespace "netcfg" and reconnects on boot. The radio runs AP+STA, so the board

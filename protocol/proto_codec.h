@@ -36,6 +36,11 @@ extern "C" {
 #define PROTO_MSG_EVT_STATE     0x10
 #define PROTO_MSG_EVT_SCAN      0x11
 #define PROTO_MSG_EVT_LOG       0x12
+// BOOT button on the coprocessor. One byte of payload: 0 = short press (switch
+// the run mode), 1 = long press (erase everything). It is a message of its own
+// rather than a log line because the log forwarder only relays warnings and
+// errors (firmware/c5/main/coproc_main.c), and a button press is neither.
+#define PROTO_MSG_EVT_BTN       0x13
 
 // S3 -> C5 commands.
 #define PROTO_MSG_CMD_SCAN      0x20

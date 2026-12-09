@@ -123,6 +123,7 @@
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
 | `/api/status` | GET | 堆（free/min/block/psram）、存储、Wi-Fi、HTTP 计数、C5 链路。**需登录，没有匿名健康探针** |
+| `/api/mode` | GET / POST | 运行模式：GET 回 `{ok,mode,cn,apIpC,origin}`；POST `{"mode":"hijack"\|"lan"}` 存盘后 1 s 重启，`{"wipe":true}` 擦 NVS + 格式化 LittleFS 后重启（管理员）。BOOT 键做的是同一件事 |
 | `/api/monitor` | GET | 监视页数据（DNS/中继/STA） |
 | `/api/audit` | GET | 认证审计尾巴（管理员） |
 | `/api/log` | GET | 抓包事件（`?stream=http&n=200`），或 `{"stats":…,"events":[…]}` |

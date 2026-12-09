@@ -41,6 +41,7 @@ extern "C" {
 #include <string.h>
 
 #include "CaptureLog.h"
+#include "AppMode.h"
 
 // The wire half of the C5 link.
 //
@@ -1460,6 +1461,22 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
             if (ev->payload_len >= sizeof(proto_link_stats_t)) {
                 memcpy(&remote_stats_, ev->payload, sizeof(remote_stats_));
                 stats_seen_ = true;
+            }
+            break;
+        case C5LINK_EV_BTN:
+            // The coprocessor has its own BOOT button. It does exactly what the
+            // S3's does, because "hold the button on the board" should not depend
+            // on knowing which of the two chips that button belongs to.
+            if (ev->payload_len >= 1) {
+                if (ev->payload[0] == 0) {
+                    const app_mode_t next = AppMode::toggle();
+                    logLine("C5 boot button: mode -> %s, restarting", app_mode_text(next));
+                    Serial.flush();
+                    delay(200);
+                    ESP.restart();
+                } else {
+                    AppMode::wipeAllAndRestart("C5 boot button held");
+                }
             }
             break;
         case C5LINK_EV_LOG:
