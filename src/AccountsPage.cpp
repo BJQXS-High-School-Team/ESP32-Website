@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "AccountsPage.h"
 
 namespace {
@@ -8,17 +9,12 @@ namespace {
 // waiting to be found by someone who types "<script>".
 const char kPage[] = R"PAGE(<!doctype html><html lang=zh-CN><head>
 <meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>账号 · 设备</title><link rel="icon" href="/favicon.svg"><style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--warn:#f0a33b;--bad:#e5645f}
-*{box-sizing:border-box;margin:0;padding:0}
-body{color:var(--txt);background:var(--bg);font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",Arial,sans-serif;padding:18px 14px 48px}
-main{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-h1{font-size:19px;font-weight:600}
-header .sp{margin-left:auto}
-a{color:var(--acc);text-decoration:none}
-a:hover{text-decoration:underline}
+<title>账号 · 设备</title><link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
+<style>
+:root{--txt:var(--text);--card:var(--surface);--acc:var(--accent);--warn:#f0a33b;--bad:#e5645f}
 .dim{color:var(--dim);font-size:12.5px}
+.stack{display:flex;flex-direction:column;gap:16px;max-width:820px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
 .card h2{font-size:14px;font-weight:600;margin-bottom:10px}
 table{width:100%;border-collapse:collapse;font-size:13px}
@@ -46,9 +42,10 @@ ol.audit .e{color:#9ec1ff;min-width:74px}
 ol.audit .u{color:var(--dim)}
 .empty{color:var(--dim);font-size:13px}
 @media(max-width:560px){form{grid-template-columns:1fr}.hide-sm{display:none}}
-input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style></head><body><main>
-<header><h1>账号</h1><span class="dim">当前 @@ME@@</span><span class="sp"></span>
-  <a href="/">← 看板</a><a href="/api/logout">退出</a></header>
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style></head><body>
+@@SHELL@@
+<div class="stack">
+<p class="dim">当前 @@ME@@</p>
 
 <div class="card"><h2>已存在的账号</h2>
   <table><thead><tr><th>名称</th><th>角色</th><th>今日 token</th><th class=hide-sm>今日费用</th><th class=hide-sm>并发</th><th class=hide-sm>累计任务</th><th></th></tr></thead>
@@ -73,7 +70,9 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 </div>
 
 <div id=msg></div>
-</main><script>
+</div>
+</main></div></div>
+<script>
 var ME='@@ME@@';
 // The board sends the stable identifiers from auth_event_name(); the words are
 // the page's job, so the wire does not have to change when a label does.
@@ -195,7 +194,9 @@ document.getElementById('addf').addEventListener('submit',function(ev){
     },function(e){say(e.message,false);});
 });
 load();
-</script></body></html>)PAGE";
+</script>
+<script src="/shell.js"></script>
+</body></html>)PAGE";
 
 }  // namespace
 
@@ -227,6 +228,9 @@ String jsString(const String& in) {
 
 String html(const String& apIp, const String& me) {
   String page(kPage);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/accounts", "账号",
+                                          "谁在用这块板子、每天能花多少", ""));
   page.replace("@@ME@@", jsString(me));
   (void)apIp;  // kept in the signature: every page shows the address it was served from
   return page;
