@@ -54,6 +54,7 @@
 #include "SessionStore.h"
 #include "SkillService.h"
 #include "SkillsPage.h"
+#include "UiKit.h"
 #include "UiRuntime.h"
 #include "StudioPage.h"
 #include "WorkflowsPage.h"
@@ -937,6 +938,21 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.contentType = "application/javascript; charset=utf-8";
     out.raw = UiRuntime::script();
     out.rawLen = UiRuntime::scriptLength();
+    return;
+  }
+  // 外观：一份 CSS 与一段壳层脚本。两个都是 flash 里的字面量，走 out.raw
+  // 直发，不占堆；页面里的 @@UIHEAD@@ / @@SHELL@@ 由 UiKit 在拼接时填好，
+  // 所以关掉 JS 也还有完整的侧栏与标题。
+  if (path == "/ui.css") {
+    out.contentType = "text/css; charset=utf-8";
+    out.raw = UiKit::css();
+    out.rawLen = UiKit::cssLength();
+    return;
+  }
+  if (path == "/shell.js") {
+    out.contentType = "application/javascript; charset=utf-8";
+    out.raw = UiKit::script();
+    out.rawLen = UiKit::scriptLength();
     return;
   }
   if (path == "/agent" || path == "/agent/") {

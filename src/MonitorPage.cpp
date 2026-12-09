@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "monitor_core.h"
+#include "UiKit.h"
 
 namespace {
 
@@ -101,40 +102,37 @@ const char kPage[] = R"PAGE(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>系统监控 · IFLYTEK TRACE</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0c1116;--card:#141b22;--line:#1f2a34;--fg:#e6edf3;--dim:#8b9aa8;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--accent:#38bdf8}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans SC",sans-serif;-webkit-font-smoothing:antialiased}
-header{position:sticky;top:0;z-index:5;background:rgba(12,17,22,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
-h1{font-size:16px;margin:0;font-weight:600}
-.sub{color:var(--dim);font-size:12px}
-main{padding:14px 12px 40px;max-width:900px;margin:0 auto}
-section{margin-bottom:18px}
-h2{font-size:13px;color:var(--dim);font-weight:600;letter-spacing:.04em;margin:0 0 8px 4px;text-transform:uppercase}
-.grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.k{color:var(--dim);font-size:12px;display:flex;justify-content:space-between;gap:8px}
-.v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
-.v small{font-size:12px;color:var(--dim);font-weight:400;margin-left:3px}
-.v.unknown{font-size:14px;color:var(--dim);font-weight:400}
-.range{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
-svg{display:block;width:100%;height:26px;margin-top:4px}
-.spark{fill:none;stroke:var(--accent);stroke-width:1.4;vector-effect:non-scaling-stroke}
-.spark.empty{stroke:var(--line)}
-.note{color:var(--dim);font-size:11px;margin-top:10px;line-height:1.6}
-.stale{color:var(--warn)}
-a{color:var(--accent);text-decoration:none}
+/* 这一页自己的排版。tokens、侧栏、顶栏都由 /ui.css 提供，这里只管监控卡片；
+   全部选择器挂在 #mon 下面，免得和组件库里的 .card / .grid 打架。 */
+#mon{--mon-ok:#4ade80;--mon-warn:#fbbf24;--mon-bad:#f87171}
+#mon .bar{display:flex;gap:12px;flex-wrap:wrap;color:var(--dim);font-size:12px;margin:0 0 12px}
+#mon section{margin-bottom:18px}
+#mon h2{font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.06em;margin:0 0 8px;text-transform:uppercase}
+#mon .grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+#mon .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#mon .k{color:var(--dim);font-size:12px;display:flex;justify-content:space-between;gap:8px}
+#mon .v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
+#mon .v small{font-size:12px;color:var(--dim);font-weight:400;margin-left:3px}
+#mon .v.unknown{font-size:14px;color:var(--dim);font-weight:400}
+#mon .range{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+#mon svg{display:block;width:100%;height:26px;margin-top:4px}
+#mon .spark{fill:none;stroke:var(--accent);stroke-width:1.4;vector-effect:non-scaling-stroke}
+#mon .spark.empty{stroke:var(--line)}
+#mon .note{color:var(--dim);font-size:11px;margin-top:10px;line-height:1.6}
+#mon .stale{color:var(--mon-warn)}
 </style></head><body>
-<header>
-  <h1>系统监控</h1>
-  <span class="sub">@@APSSID@@ · @@APIP@@ · @@CLIENTS@@ 台设备</span>
-  <span class="sub" id="tick">1 Hz 采样 · 60 秒窗口</span>
-  <span class="sub" id="conn"></span>
-</header>
-<main>
+@@SHELL@@
+<div id="mon">
+  <div class="bar">
+    <span>@@APSSID@@ · @@APIP@@ · @@CLIENTS@@ 台设备</span>
+    <span id="tick">1 Hz 采样 · 60 秒窗口</span>
+    <span id="conn"></span>
+  </div>
   <div id="groups"></div>
   <p class="note" id="note"></p>
-</main>
+</div>
 <noscript><p class="note">这个页面需要 JavaScript 才能显示实时数据。</p></noscript>
 <script>
 var META = @@META@@;
@@ -261,6 +259,8 @@ load();
 setInterval(load, 2000);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>)PAGE";
 
 }  // namespace
@@ -269,6 +269,10 @@ namespace MonitorPage {
 
 String html(const String& apIp, const String& apSsid, size_t clients) {
   String page(kPage);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/monitor", "系统监控",
+                                         "板子自己的 1 Hz 采样：内存、SDIO、网络、模型",
+                                         ""));
   page.replace("@@META@@", fieldMeta());
   page.replace("@@APIP@@", apIp);
   page.replace("@@APSSID@@", apSsid);

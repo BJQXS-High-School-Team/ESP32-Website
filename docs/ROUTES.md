@@ -37,6 +37,7 @@
 | `/p/<名字>` | 已发布的页面（工作流结果、云端书架） | 登录 |
 | `/a/<项目>/<文件>` | 应用沙箱（CSP `sandbox`），`?draft=1` 取草稿 | 公开（草稿仅管理员） |
 | `/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.js` | CA 证书、图标（`.ico` 与 `.svg` 各一份）、UI 运行时脚本 | 公开 / 登录 |
+| `/ui.css`、`/shell.js` | 统一外观：设计 tokens + 组件样式、侧栏/顶栏/抽屉/主题脚本（都给 HTML 页面用，也是 `@@UIHEAD@@` 与 `@@SHELL@@` 的来源） | 公开 |
 
 ## API
 
