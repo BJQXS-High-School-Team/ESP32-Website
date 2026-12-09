@@ -207,13 +207,15 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
     free(nif);
     return false;
   }
-  // Deliberately NOT netif_set_default(). Making the coprocessor uplink the
-  // default route would send the board's own traffic - NTP, the DNS responder's
-  // upstream lookups, OTA downloads - over SDIO and the C5's radio, and it is
-  // what routed the first SNTP request into the transmit path. Which traffic
-  // leaves through the C5 is a routing decision (NAPT plus UpstreamRouter), not
-  // a property of being added to lwIP.
+  // With UPLINK_VIA_C5 the coprocessor IS the uplink: the S3 keeps its station
+  // down, so this netif has to be the default route, otherwise NTP, the DNS
+  // forwarder and every outbound socket have nowhere to go. Before that switch
+  // this was deliberately NOT the default - the board still had its own station
+  // and the C5 was one egress among several (see UpstreamRouter).
   netif_set_up(added);
+  if (UPLINK_VIA_C5) {
+    netif_set_default(added);
+  }
   netif_ = added;
   // Publish the address the router binds to. It is fixed, not negotiated: the
   // C5 hands us 10.7.0.1 as the next hop and translates whatever we send, so

@@ -57,6 +57,15 @@
 #define BOOT_LONG_MS 3000
 #define BOOT_DEBOUNCE_MS 40
 
+// 上行只走 C5：S3 不开 STA，只开 AP。C5 的 SDIO 网卡（10.7.0.2/30）成为 lwIP
+// 的默认网卡，NAT 由 C5 那一侧做（firmware/c5 的 uplink_netif）。这样 S3 的
+// 2.4 GHz 射频只服务自己的热点，不再和 C5 抢信道。
+//
+// 兜底：C5 迟迟不 ready（没插、固件没烧、链路坏了）时回落到 S3 自己的 STA，
+// 否则一块 C5 掉线的板子会完全断网——而那正是最需要日志的时候。
+#define UPLINK_VIA_C5 1
+#define UPLINK_VIA_C5_FALLBACK_MS 45000
+
 // Upstream (STA) credentials are no longer compiled in: open www.iflytek.com
 // (or /setup) on the demo AP and save them there - NetManager keeps them in NVS
 // namespace "netcfg" and reconnects on boot. The radio runs AP+STA, so the board

@@ -1,3 +1,34 @@
+## 未发布 — 上行只有 C5：S3 不再开 STA
+
+操作者 2026-12-10 的规矩：「有了 c5sta 后访问上游网络请使用 c5sta，s3 不开 sta，只开 ap」。
+
+改动就是这句话照做：`include/Config.h` 加 `UPLINK_VIA_C5`（默认 1）与
+`UPLINK_VIA_C5_FALLBACK_MS`（45000）。`src/NetManager.cpp` 的 `begin()` 在 `apOnly_` 时
+**连 `WIFI_AP_STA` 都不进**，只要 `WIFI_AP`，也不做那次开机扫描、不去连保存的网络；
+凭据仍然读出来（`/api/status` 要能说"存的是什么"），只是不用它。`src/C5Netif.cpp` 里那句
+"Deliberately NOT netif_set_default()" 现在有了条件分支：默认网卡指向 C5 的 `10.7.0.2/30`，
+否则 NTP、DNS 转发、OTA、AI 出站全都没路可走（这是这次改动唯一有风险的地方，所以注释写清了
+两个时代为什么不一样）。
+
+时钟与兜底都在 `NetManager::poll()`：C5 ready 就 `configTime(...)` 走它的 NAT 出去
+（日志 `[sta] ntp configured through the C5 uplink`）；45 秒还没 ready 就自己开 STA 顶上去
+（`[sta] the C5 is not ready, falling back to this chip's own station`），否则一块 C5 掉线的板子
+连日志都看不到。`staStateText()` 在这种开机里回 **`ap-only`**，让页面和 `/api/status` 能解释
+"为什么 sta.ip 是空的"。
+
+**代价写明白**：C5 的 NAT 是单向的，没有入站端口映射 ⇒ 板子**只能从自己的热点进**
+（`192.168.4.1` / `192.168.40.1`），从家里的 5 GHz 网段打不开面板。README 新增一节
+「上行只有 C5：S3 不开 STA」把这条、`ap-only` 状态、以及"把 `UPLINK_VIA_C5` 置 0 就回到两块
+芯片各自开 STA"都写在了一起。
+
+验证到哪一步：两端固件 SUCCESS（n16r8 Flash 58.2% 2,440,377 B、napt 52.6% 2,204,869 B），
+烧板后串口确认顺序是
+`[sta] off: the uplink is the C5's station, this chip keeps the AP only` →
+`[ap] ssid=IFLYTEK-DEMO-682C pass=iflytek123 ip=192.168.4.1 ch=11` →
+`[c5] sdio link up: 20000 kHz 1-bit` → `[sta] ntp configured through the C5 uplink`。
+**没有做浏览器侧的验证**：板子现在只能在它自己的热点里访问，操作者要求不要连那个热点，
+所以"页面能不能开、AI/云端能不能出站"要等下一次有机会连 AP 时再量。
+
 ## 未发布 — BOOT 键：两种运行模式，和一只按住三秒就清空的板子
 
 操作者 2026-12-09 要的：把 C5/S3 的 BOOT 键用起来，在「DNS 劫持」与「局域网直连」之间切；长按清空全部板内存储。

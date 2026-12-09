@@ -35,6 +35,9 @@ class NetManager {
   uint8_t staChannel();
   StaState staState() const { return state_; }
   const char* staStateText() const;
+  // true = 这一轮开机 S3 没有开 STA，上行交给 C5。页面与 /api/status 用它解释
+  // 为什么 sta.ip 是空的。
+  bool apOnly() const { return apOnly_; }
 
   // Blocking scan (~1-3 s) formatted as a JSON array for the config page.
   String scanJson();
@@ -66,6 +69,8 @@ class NetManager {
   uint32_t attemptAt_ = 0;
   uint8_t attempts_ = 0;
   bool ntpStarted_ = false;
+  bool apOnly_ = false;
+  uint32_t apOnlySince_ = 0;
 };
 
 extern NetManager gNet;
