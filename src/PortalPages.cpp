@@ -1,3 +1,4 @@
+#include "UiKit.h"
 #include "PortalPages.h"
 
 #include <stdio.h>
@@ -44,43 +45,31 @@ String ago(uint32_t ms) {
 
 const char* kStyle =
     "<style>"
-    ":root{color-scheme:dark}"
-    "*{box-sizing:border-box}"
-    "body{margin:0;padding:18px;background:#0b0f14;color:#e6edf3;"
-    "font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',sans-serif}"
-    "h1{font-size:19px;margin:0 0 4px;letter-spacing:.4px}"
-    ".sub{color:#8b98a5;font-size:12px;margin-bottom:16px}"
-    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:16px}"
-    ".card{background:#131a23;border:1px solid #1f2a36;border-radius:10px;padding:10px 12px}"
-    ".card b{display:block;font-size:22px;font-weight:600}"
-    ".card span{color:#8b98a5;font-size:11px;text-transform:uppercase;letter-spacing:.6px}"
-    "table{width:100%;border-collapse:collapse;font-size:13px}"
-    "th{text-align:left;color:#8b98a5;font-weight:500;font-size:11px;text-transform:uppercase;"
-    "letter-spacing:.6px;padding:6px 8px;border-bottom:1px solid #1f2a36}"
-    "td{padding:7px 8px;border-bottom:1px solid #151d26;vertical-align:top;font-family:ui-monospace,"
+    /* 全部挂在 #dash 下面：tokens、表格、按钮都由 /ui.css 提供，这里只剩这一页
+       自己的看板排版（统计卡片、请求表、站点索引）。 */
+    "#dash .sub{color:var(--dim);font-size:12px;margin:0 0 14px}"
+    "#dash .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:0 0 16px}"
+    "#dash .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px}"
+    "#dash .card b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}"
+    "#dash .card span{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.6em}"
+    "#dash table{width:100%;border-collapse:collapse;font-size:13px}"
+    "#dash th{text-align:left;color:var(--dim);font-weight:500;font-size:11px;text-transform:uppercase;"
+    "letter-spacing:.06em;padding:6px 8px;border-bottom:1px solid var(--line)}"
+    "#dash td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;font-family:ui-monospace,"
     "SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}"
-    "tr.hit td{background:rgba(255,183,77,.07)}"
-    ".tag{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;letter-spacing:.5px;"
+    "#dash tr.hit td{background:rgba(255,183,77,.07)}"
+    "#dash .tag{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;letter-spacing:.5px;"
     "font-family:inherit}"
-    ".muted{color:#8b98a5}"
-    ".warn{background:#2a1d10;border:1px solid #5b4020;color:#ffcc80;padding:10px 12px;"
-    "border-radius:10px;font-size:12.5px;margin-bottom:16px}"
-    "a{color:#4fc3f7}"
-    ".nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}"
-    ".nav a{display:inline-flex;align-items:baseline;gap:7px;padding:7px 12px;border-radius:10px;"
-    "background:#131a23;border:1px solid #1f2a36;color:#e6edf3;text-decoration:none;font-size:13.5px}"
-    ".nav a:hover{border-color:#2f6bff}"
-    ".nav a.cur{background:rgba(79,195,247,.12);border-color:#4fc3f7;color:#d6f1ff}"
-    ".nav small{color:#8b98a5;font-size:11px}"
-    // Sub-site index on the board's home page: one card per page the board
-    // serves, spaced apart so the tiles never read as one long link soup.
-    ".sites{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 18px}"
-    ".sites a{flex:1 1 168px;min-width:158px;display:block;text-decoration:none;color:#e6edf3;"
-    "background:#131a23;border:1px solid #1f2a36;border-radius:12px;padding:12px 14px}"
-    ".sites a:hover{border-color:#2f6bff;background:#16202b}"
-    ".sites b{display:block;font-size:15px;font-weight:600;margin:0 0 4px}"
-    ".sites span{display:block;color:#8b98a5;font-size:11.5px;line-height:1.45}"
-    ".sites em{display:block;margin-top:8px;color:#4fc3f7;font-style:normal;font-size:11px;"
+    "#dash .muted{color:var(--dim)}"
+    "#dash .warn{background:#2a1d10;border:1px solid #5b4020;color:#ffcc80;padding:10px 12px;"
+    "border-radius:10px;font-size:12.5px;margin:0 0 16px}"
+    "#dash .sites{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 18px}"
+    "#dash .sites a{flex:1 1 168px;min-width:158px;display:block;text-decoration:none;color:var(--text);"
+    "background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px}"
+    "#dash .sites a:hover{border-color:var(--accent);background:var(--surface-2)}"
+    "#dash .sites b{display:block;font-size:15px;font-weight:600;margin:0 0 4px}"
+    "#dash .sites span{display:block;color:var(--dim);font-size:11.5px;line-height:1.45}"
+    "#dash .sites em{display:block;margin-top:8px;color:var(--accent);font-style:normal;font-size:11px;"
     "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}"
     "</style>";
 
@@ -89,73 +78,6 @@ const char* kStyle =
 // the AP address, so a link the user copies or reopens still looks like the
 // site the DNS hijack pretends to be. The chat/AI entries stay on plain HTTP so
 // nothing has to bounce off :443.
-String navHtml(int active) {
-  struct Item {
-    const char* path;
-    const char* label;
-    const char* note;
-  };
-  static const Item kItems[] = {
-      {"/", "看板", "请求列表"},   {"/chat", "聊天室", "局域网互发"},
-      {"/ai", "AI 对话", "Command Code"}, {"/agent", "Agent", "工具调用"},
-      {"/p", "网页", "agent 发布"},
-  {"/cloud", "仓库", "断电不丢"},
-  {"/ota", "固件", "在线升级"},
-  {"/play", "街机厅", "离线可玩"},
-#if WEB_PROXY_ENABLED
-      {"/web", "代理", "抓外站"},
-#endif
-      {"/setup", "配置", "WiFi"},
-  };
-  String out;
-  out.reserve(480);
-  out += F("<div class=\"nav\">");
-  const int kCount = sizeof(kItems) / sizeof(kItems[0]);
-  for (int i = 0; i < kCount; ++i) {
-    out += (i == active) ? F("<a class=\"cur\" href=\"") : F("<a href=\"");
-    out += SITE_ORIGIN;
-    out += kItems[i].path;
-    out += F("\">");
-    out += kItems[i].label;
-    out += F(" <small>");
-    out += kItems[i].note;
-    out += F("</small></a>");
-  }
-  // Sign out is a link, not a form: it is a GET that clears the cookie and
-  // redirects, so it works from a bookmark and from a phone with no JS.
-  // Accounts sits beside it because it is about the person, not about the
-  // device, and it only appears for an admin — the portal would refuse the URL
-  // anyway, but a link that always 403s is a link that teaches nothing.
-  if (UserService::role(UserService::currentUser()) == AUTH_ROLE_ADMIN) {
-    out += F("<a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/accounts\">账号 <small>成员与审计</small></a>");
-    // Skills ride beside accounts because both are admin tools: a switch here
-    // changes the prompt every account's agent runs against.
-    out += F("<a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/skills\">技能 <small>提示词开关</small></a>");
-    // The studio is the only place a person can edit an app without asking the
-    // agent, so it sits with the other admin tools rather than in the tab bar.
-    out += F(" &middot; <a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/studio\">工作台 <small>改应用</small></a>");
-    out += F(" &middot; <a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/workflows\">工作流 <small>定时任务</small></a>");
-    out += F(" &middot; <a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/backup\">备份 <small>导出/恢复</small></a>");
-    out += F(" &middot; <a href=\"");
-    out += SITE_ORIGIN;
-    out += F("/apps\">应用 <small>统计</small></a>");
-  }
-  out += F("<a href=\"");
-  out += SITE_ORIGIN;
-  out += F("/api/logout\">账号 <small>退出</small></a>");
-  out += F("</div>");
-  return out;
-}
 
 }  // namespace
 
@@ -225,7 +147,7 @@ String PortalPages::capture(const String& host, const String& path, const String
   html += F("<p><a href=\"" SITE_ORIGIN "/\">查看板载看板</a> · <a href=\"" SITE_ORIGIN
             "/ca.crt\">下载 CA 证书</a> · ");
   html += F("<a href=\"" SITE_ORIGIN "/api/log\">JSON</a></p>");
-  html += F("</body></html>");
+  html += F("</div>\n</main></div></div>\n<script src=\"/shell.js\"></script>\n</body></html>");
   return html;
 }
 
@@ -246,15 +168,17 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   html += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
   html += F("<meta http-equiv=\"refresh\" content=\"3\">");
   html += F("<title>IFLYTEK TRACE</title>");
+  html += UiKit::head();
   html += kStyle;
-  html += F("</head><body><h1>IFLYTEK TRACE</h1><div class=\"sub\">AP ");
+  html += F("</head><body>");
+  html += UiKit::shell("/", "看板", "板子抓到的请求、它服务出去的页面，都在这", "");
+  html += F("<div id=\"dash\"><p class=\"sub\">AP ");
   html += escape(ssid);
   html += F(" · DNS ");
   html += apIp;
   html += F(" · 明文/解密请求 ");
   html += String(static_cast<unsigned long>(stats.portal));
-  html += F("</div>");
-  html += navHtml(0);
+  html += F("</p>");
 
   // Sub-site index: every page the board serves, one tile each, spaced by the
   // flex gap so the entries stay visually separate on narrow phone screens.

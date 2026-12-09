@@ -215,9 +215,6 @@ namespace SkillsPage {
 String html(const String& apIp) {
   (void)apIp;  // kept in the signature: every page is served from the same address
   String page(kPage);
-  // A local breadcrumb instead of PortalPages::navHtml(): that helper is
-  // file-local to PortalPages.cpp and marks one of the top-level tabs as
-  // current, and /skills is reached from the admin links in it, not a tab.
   page.replace("@@UIHEAD@@", UiKit::head());
   page.replace("@@SHELL@@", UiKit::shell("/skills", "技能", "提示词，不是脚本：开关与正文都能改", ""));
   return page;
