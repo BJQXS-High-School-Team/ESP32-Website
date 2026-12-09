@@ -209,6 +209,12 @@ static void on_sta_change(void) {
     proto_sta_state_t st;
     net_sta_state(&st);
     uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
+    // Reachability in the other direction: tcp/80 on the lease goes to the S3's
+    // portal, so the board can be opened by IP from the same Wi-Fi. The lease
+    // has to be in hand for that, which CONNECTED implies; 0 clears it.
+    proto_ipinfo_t info;
+    net_sta_ipinfo(&info);
+    uplink_netif_set_portmap(st.state == PROTO_STA_PHASE_CONNECTED ? info.ip : 0);
 }
 
 // --- scan streaming -------------------------------------------------------
@@ -543,6 +549,9 @@ void app_main(void) {
         proto_sta_state_t st;
         net_sta_state(&st);
         uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
+        proto_ipinfo_t info;
+        net_sta_ipinfo(&info);
+        uplink_netif_set_portmap(st.state == PROTO_STA_PHASE_CONNECTED ? info.ip : 0);
     }
     // The relay is what the S3 actually dials when a request has to leave
     // through this chip; forwarding packets instead needs the S3 to route an

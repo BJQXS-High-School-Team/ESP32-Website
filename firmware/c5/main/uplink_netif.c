@@ -40,6 +40,16 @@ static const uint8_t kOurMac[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
 static struct netif s_netif;
 static bool s_netif_up;
 static bool s_napt_wanted;
+static bool s_napt_on;
+// The address the portmap entries were last registered for, and the S3's
+// address on this wire. Both are network order, like kOurAddr above.
+static uint32_t s_portmap_addr;
+static const uint32_t kHostAddr = 0x0200070Au;  // 10.7.0.2
+
+// The only port the S3 serves that a browser outside this board needs: its
+// portal (include/Config.h HTTP_PORT). Everything the board does - pages,
+// /api/*, published apps under /a/ - hangs off that one listener.
+#define UPLINK_FORWARD_PORT 80
 
 // Outbound scratch. Only the tcpip thread runs uplink_output(), and it runs one
 // packet at a time, so one buffer is enough and a stack copy of 1514 bytes on a
@@ -53,13 +63,14 @@ static unsigned s_sent;
 // handshaked yet.
 void c5_send_uplink_frame(const uint8_t* frame, size_t len);
 
-// Declared here because lwIP's own header for it (lwip/ip4_napt.h) is marked
-// private - "used from ip4.c" - and the public route (esp_netif_napt_enable)
-// only accepts an esp_netif handle, which this netif deliberately is not: it is
-// a plain lwIP netif whose wire is the SDIO link, and esp_netif's driver
-// plumbing buys nothing here. The symbol is non-static in ip4_napt.c and
-// CONFIG_LWIP_IPV4_NAPT is on, so it is in the archive.
-extern int ip_napt_enable_netif(struct netif* netif, int enable);
+// lwip/lwip_napt.h is the public header for this: it declares
+// ip_napt_enable_netif() and the portmap pair. The private one (ip4_napt.h) is
+// "used from ip4.c" and its functions have no esp_netif wrapper we could use,
+// because this netif deliberately is not an esp_netif: its wire is the SDIO
+// link, and esp_netif's driver plumbing buys nothing here.
+#include "lwip/lwip_napt.h"
+// IP_PROTO_TCP: the protocol number the portmap table is keyed by.
+#include "lwip/prot/ip.h"
 
 // Frames that already carry their own ethernet header (ARP replies, and
 // anything lwIP builds itself) leave through linkoutput, not through output.
@@ -195,11 +206,32 @@ esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
   return ESP_OK;
 }
 
+static void portmap_apply(void) {
+  if (!s_napt_on || s_portmap_addr == 0) return;
+  // ip_portmap_add() takes the ports in host order (it htons()es them) and the
+  // addresses in network order. Re-adding an entry that already exists with the
+  // same port updates it in place, so a lease change needs no remove first.
+  const u8_t ok = ip_portmap_add(IP_PROTO_TCP, s_portmap_addr, UPLINK_FORWARD_PORT,
+                                 kHostAddr, UPLINK_FORWARD_PORT);
+  const uint8_t* a = (const uint8_t*)&s_portmap_addr;
+  ESP_LOGI(TAG, "portmap %u.%u.%u.%u:%u -> 10.7.0.2:%u %s", a[0], a[1], a[2], a[3],
+           UPLINK_FORWARD_PORT, UPLINK_FORWARD_PORT, ok ? "on" : "table full");
+}
+
+static void portmap_cb(void* arg) {
+  (void)arg;
+  portmap_apply();
+}
+
 static void napt_cb(void* arg) {
   const bool on = (bool)(uintptr_t)arg;
   if (!s_netif_up) return;
   const int rc = ip_napt_enable_netif(&s_netif, on ? 1 : 0);
+  s_napt_on = on && rc == 0;
   ESP_LOGI(TAG, "napt %s -> %d", on ? "on" : "off", rc);
+  // ip_napt_init() runs inside the enable call, so the portmap table exists from
+  // here on and not a moment earlier - registering before it would be dropped.
+  if (s_napt_on) portmap_apply();
 }
 
 void uplink_netif_set_napt(bool on) {
@@ -212,3 +244,10 @@ void uplink_netif_set_napt(bool on) {
 }
 
 bool uplink_netif_napt_wanted(void) { return s_napt_wanted; }
+
+void uplink_netif_set_portmap(uint32_t sta_ip) {
+  if (sta_ip == s_portmap_addr) return;
+  s_portmap_addr = sta_ip;
+  if (!s_netif_up) return;  // napt_cb will apply it once NAPT comes on
+  tcpip_callback_with_block(portmap_cb, NULL, 0);
+}

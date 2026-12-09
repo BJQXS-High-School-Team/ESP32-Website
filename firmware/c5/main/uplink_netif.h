@@ -44,6 +44,14 @@ void uplink_netif_set_napt(bool on);
 // this instead of re-deriving it from the Wi-Fi state.
 bool uplink_netif_napt_wanted(void);
 
+// Inbound reachability: forwards tcp/80 arriving on the station interface to the
+// S3's portal at 10.7.0.2:80, so the board is reachable by IP from the same
+// Wi-Fi instead of only from its own access point. `sta_ip` is the lease the
+// station holds, in network byte order (proto_ipinfo_t.ip); pass 0 on
+// disconnect. Runs the table update on the tcpip thread and is a no-op until
+// NAPT is on, because the portmap table only exists after ip_napt_init().
+void uplink_netif_set_portmap(uint32_t sta_ip);
+
 #ifdef __cplusplus
 }
 #endif
