@@ -312,7 +312,7 @@
 // transcript grows by one assistant/tool pair per step.
 #define AI_AGENT_MAX_STEPS 0
 #define AI_AGENT_TOTAL_TIMEOUT_MS 0       // 0 = no wall-clock cap on the whole loop
-#define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body, retried on short writes
+#define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body (agent and /ai), retried on short writes
 #define AI_AGENT_READ_TIMEOUT_MS 90000  // idle gap between streamed deltas
 #define AI_AGENT_FETCH_MAX 24000   // chars returned by fetch_url
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response

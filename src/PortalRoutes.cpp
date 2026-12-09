@@ -1871,6 +1871,25 @@ void resolve(const String& method, const String& path, const String& query, cons
       return;
     }
 
+    // Roll the working copy back to a snapshot. The files of a version are
+    // content-addressed blobs that never left the flash, so this only rewrites the
+    // index - and it is the same call the agent's workspace_rollback tool makes, so
+    // the route existing is what makes that tool testable without an LLM in the loop.
+    if (path == "/api/workspace/restore" && post) {
+      const int index = WorkspaceStore::findProject(bodyValue(body, "name"));
+      const String version = bodyValue(body, "version");
+      if (index < 0 ||
+          !WorkspaceStore::restoreVersion(index, version, why, sizeof(why))) {
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"message\":")) +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("没有这个项目")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"version\":")) + jsonQuote(version) + F("}");
+      return;
+    }
+
     out.code = 404;
     out.reason = "Not Found";
     out.body = F("{\"ok\":false,\"message\":\"工作区没有这个接口\"}");

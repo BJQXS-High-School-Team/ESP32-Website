@@ -1,4 +1,32 @@
-未发布 — 验收链在真板子上跑出一对真缺陷：512 字节的请求体上限、和只认紧凑 JSON 的布尔字段
+## 未发布 — 上行请求体一次 `write()` 发不完：客户端拿到半个 body，连接就死了
+
+`src/AiClient.cpp` 原来把请求头 `print()` 出去、请求体用**一次** `write()` 交给 mbedTLS，两处都不看返回值。
+3.7 KB 的 prompt（`/api/ai` 带着历史）正好踩在这条线上：串口是
+`[ai] no status line from api.commandcode.ai (attempt 1)`，随后三次 `connect … failed` —— 服务端在等一个
+永远到不了的结尾，板子这边只看到"没有响应"。现在两个都走新的
+`writeAllSliced()`（1 KB 一片、总 deadline 用 `AI_AGENT_WRITE_TIMEOUT_MS`、失败时打印实际发出多少字节），
+与 `AgentLoop` 里 12 月就有的 `writeAll()` 同一套做法（下面「一次 11 KB 的写要挤过 mbedtls 记录」那条）。
+同一个 3,777 字节的 prompt 实测：改前 0 字节、连接直接断；改后
+`data: {"t":"text","d":"收到"}` + `data: {"t":"end"}`，板子也没有掉线。
+
+**还有一条没修的，如实记在这里**：`/api/agent` 的 14.4 KB 请求体仍会在发出约 5 KB（正好五个 1 KB 分片）后
+卡住 16 秒，然后 `[agent] write 5120/14447 n=0 connected=0`，**整块板子的网络一起停摆**（ICMP、HTTP 全无响应，
+但固件没重启：14 小时后 `uptime` 是 53,041 秒，它自己回来了）。这不是这次改出来的——12 月 8 日就有同样的
+`[agent] short write 0/11390`；工具表从 31 涨到 36 之后请求体从 11.4 KB 涨到 14.4 KB，跨过了某条线。
+下一步见 `ROADMAP.md` 7.13。
+
+## 未发布 — 工作区能回滚了，而且不用先问模型
+
+`workspace_rollback` 这个工具在板上一直没法验：要验它就得让模型决定调它。新增
+`POST /api/workspace/restore {"name","version"}`（`src/PortalRoutes.cpp`，和工具走同一句
+`WorkspaceStore::restoreVersion()`），于是整条链在板上用手就走完了：
+建 `rbprobe` → 写 `<h1>version one</h1>` → `snapshot` 得 `tpr2w9a` → `publish` → 公开页是 version one →
+改写 version two（草稿变了、公开页还是 one）→ `restore` 回 `{"ok":true,"version":"tpr2w9a"}` →
+**草稿回到 version one、公开页仍是 version one、`GET /api/workspace/file` 也是 one**；未知版本回 400
+`{"ok":false,"message":"没有这个版本"}`。这就是 `223c715` 那份清单解析器的实机证据。
+`docs/ROUTES.md` 补了一行。
+
+## 未发布 — 验收链在真板子上跑出一对真缺陷：512 字节的请求体上限、和只认紧凑 JSON 的布尔字段
 
 `tools/after_run_check.py` 第一次在烧过的板子上整串跑，7 步里 4 步绿、3 步红；红的三步里两步是工具自己
 （下面另说），一步是板子：`tools/board_features_check.py` 里 19 项有 9 项报

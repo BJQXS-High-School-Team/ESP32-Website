@@ -19,6 +19,36 @@
 
 namespace {
 
+// `write()` on a TLS client hands the buffer to mbedTLS in one call and returns
+// how many bytes it actually took; the rest is dropped on the floor. A 3.7 KB
+// chat body written in one go therefore reached the server half-sent, the server
+// sat waiting for the remainder and the socket died without a status line. Loop
+// in 1 KB pieces (one TLS record, one lwIP send buffer) until every byte is
+// accepted or the deadline passes, and say how far it got when it does not.
+bool writeAllSliced(Client& client, const char* data, size_t total, uint32_t deadlineMs) {
+  size_t sent = 0;
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
+  const uint32_t started = millis();
+  constexpr size_t kChunk = 1024;
+  while (sent < total) {
+    const size_t offer = total - sent > kChunk ? kChunk : total - sent;
+    const size_t n = client.write(bytes + sent, offer);
+    if (n > 0) {
+      sent += n;
+      continue;
+    }
+    if (millis() - started > deadlineMs) {
+      Serial.printf("[ai] short write %u/%u (connected=%d available=%d err=%d)\n",
+                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
+                    client.connected() ? 1 : 0, client.available(),
+                    static_cast<int>(client.getWriteError()));
+      return false;
+    }
+    delay(5);
+  }
+  return true;
+}
+
 // The answer currently being streamed, for the transcript (Phase 3.2). Bounded
 // at SESS_TURN_BYTES because that is the most appendTurn() will ever store: a
 // buffer that keeps growing past the point where it would be truncated buys
@@ -521,11 +551,19 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       head += F("Content-Length: ");
       head += String(payload.length());
       head += F("\r\nConnection: close\r\n\r\n");
-      client->print(head);
-      client->write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+      const bool wrote =
+          writeAllSliced(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) &&
+          writeAllSliced(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS);
       client->flush();
 
-      if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) {
+      if (!wrote) {
+        // Nothing was read, so the request may or may not have been processed:
+        // the classification is the same "nothing came back" the connect
+        // failure uses, and the retry path below decides whether to try again.
+        failure = provider_error_classify(0, nullptr, 0);
+        Serial.printf("[ai] could not send the request body (%u B) on attempt %d\n",
+                      static_cast<unsigned>(payload.length()), attempt);
+      } else if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) {
         failure = provider_error_classify(0, nullptr, 0);
         Serial.printf("[ai] no status line from %s (attempt %d)\n", endpoint.host.c_str(), attempt);
       } else {

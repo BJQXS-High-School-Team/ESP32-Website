@@ -57,6 +57,11 @@ def main():
 
     conn = http.client.HTTPConnection(args.host, 80, timeout=args.timeout)
     sid = login(conn)
+    # The board answers /api/login with Connection: close, so reusing that socket
+    # for the stream is a reset waiting to happen (2026-12-09: WinError 10054 on
+    # the very first getresponse()). Log in, drop the socket, open a fresh one.
+    conn.close()
+    conn = http.client.HTTPConnection(args.host, 80, timeout=args.timeout)
     payload = {'prompt': prompt, 'provider': 'commandcode'}
     if args.tools:
         payload['tools'] = args.tools

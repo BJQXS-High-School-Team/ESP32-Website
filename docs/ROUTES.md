@@ -83,6 +83,7 @@
 | `/api/workspace/file` | GET/POST/PUT | 读、写、`mode=patch` 局部替换；返回 `changed` 与 `hits` |
 | `/api/workspace/snapshot` | POST | 存一个版本，返回版本 id |
 | `/api/workspace/publish` | POST | 发布某个版本为线上（`?draft=1` 取草稿时用） |
+| `/api/workspace/restore` | POST | 把工作区回滚到某个版本：只改索引，正文是按哈希存的、没动过；线上页不动，要它跟着变得再 publish 一次 |
 | `/api/appdata` | GET/PUT/POST/DELETE | 每应用键值数据：8 KB/键、32 KB/应用、24 键；带应用令牌。CORS `*` |
 
 ### 知识库、同步、备份、云
