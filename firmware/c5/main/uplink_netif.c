@@ -117,6 +117,8 @@ static err_t uplink_output(struct netif* netif, struct pbuf* p, const ip4_addr_t
   return ERR_OK;
 }
 
+static void apply_cb(void* arg);
+
 static err_t uplink_init(struct netif* netif) {
   netif->name[0] = 's';
   netif->name[1] = 'd';
@@ -141,7 +143,11 @@ static err_t uplink_init(struct netif* netif) {
   // hand an IPv4 frame to ip4_input() unless this flag is set (it drops it on
   // the floor without a word). Outbound still frames straight to the S3 MAC
   // through uplink_output(), so nothing ever needs to be resolved.
-  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+  // No NETIF_FLAG_ETHARP: there is no ARP peer on this wire (the S3 answers
+  // nothing on the fake ethernet header), so lwIP must call output() straight
+  // away. With the flag set, the first send to 10.7.0.2 stalled in ARP and came
+  // back as errno 113 (EHOSTUNREACH) - that is why the forwarder timed out.
+  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHERNET;
   netif->output = uplink_output;
   netif->linkoutput = uplink_link_output;
   return ERR_OK;
@@ -160,6 +166,8 @@ static void add_netif_cb(void* arg) {
   netif_set_up(&s_netif);
   netif_set_link_up(&s_netif);
   s_netif_up = true;
+  // Replay whatever the caller asked for before this netif existed.
+  tcpip_callback_with_block(apply_cb, NULL, 0);
   ESP_LOGI(TAG, "sdio netif up: 10.7.0.1/30, mtu %d", UPLINK_MTU);
 }
 
@@ -206,48 +214,41 @@ esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
   return ESP_OK;
 }
 
-static void portmap_apply(void) {
-  if (!s_napt_on || s_portmap_addr == 0) return;
-  // ip_portmap_add() takes the ports in host order (it htons()es them) and the
-  // addresses in network order. Re-adding an entry that already exists with the
-  // same port updates it in place, so a lease change needs no remove first.
-  const u8_t ok = ip_portmap_add(IP_PROTO_TCP, s_portmap_addr, UPLINK_FORWARD_PORT,
-                                 kHostAddr, UPLINK_FORWARD_PORT);
-  const uint8_t* a = (const uint8_t*)&s_portmap_addr;
-  ESP_LOGI(TAG, "portmap %u.%u.%u.%u:%u -> 10.7.0.2:%u %s", a[0], a[1], a[2], a[3],
-           UPLINK_FORWARD_PORT, UPLINK_FORWARD_PORT, ok ? "on" : "table full");
-}
-
-static void portmap_cb(void* arg) {
+// One place that turns "the station has a lease and wants NAT" into lwIP
+// state. It used to be two callbacks - enable NAPT, add the portmap - and the
+// order decided whether the entry existed at all: the add ran before
+// ip_napt_init() had built the table and silently did nothing. Both setters now
+// post this same callback, and it is the only line in the log.
+static void apply_cb(void* arg) {
   (void)arg;
-  portmap_apply();
-}
-
-static void napt_cb(void* arg) {
-  const bool on = (bool)(uintptr_t)arg;
   if (!s_netif_up) return;
-  const int rc = ip_napt_enable_netif(&s_netif, on ? 1 : 0);
-  s_napt_on = on && rc == 0;
-  ESP_LOGI(TAG, "napt %s -> %d", on ? "on" : "off", rc);
-  // ip_napt_init() runs inside the enable call, so the portmap table exists from
-  // here on and not a moment earlier - registering before it would be dropped.
-  if (s_napt_on) portmap_apply();
+  const int rc = ip_napt_enable_netif(&s_netif, s_napt_wanted ? 1 : 0);
+  // ip_napt_enable() returns 1 on success and 0 on failure - it is not an err_t.
+  s_napt_on = s_napt_wanted && rc != 0;
+  int added = -1;
+  if (s_napt_on && s_portmap_addr != 0) {
+    added = ip_portmap_add(IP_PROTO_TCP, s_portmap_addr, UPLINK_FORWARD_PORT, kHostAddr,
+                           UPLINK_FORWARD_PORT)
+                ? 1
+                : 0;
+  }
+  const uint8_t* a = (const uint8_t*)&s_portmap_addr;
+  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d", s_napt_wanted ? 1 : 0, rc,
+           s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added);
 }
 
 void uplink_netif_set_napt(bool on) {
   // Remember the wish even when the netif is not up yet: the station can get a
-  // lease before this netif exists (uplink_netif_start runs after net_sta_init)
-  // and the caller would otherwise have to poll.
+  // lease before this netif exists and the caller would otherwise have to poll.
   s_napt_wanted = on;
   if (!s_netif_up) return;
-  tcpip_callback_with_block(napt_cb, (void*)(uintptr_t)on, 0);
+  tcpip_callback_with_block(apply_cb, NULL, 0);
 }
-
 bool uplink_netif_napt_wanted(void) { return s_napt_wanted; }
 
 void uplink_netif_set_portmap(uint32_t sta_ip) {
   if (sta_ip == s_portmap_addr) return;
   s_portmap_addr = sta_ip;
-  if (!s_netif_up) return;  // napt_cb will apply it once NAPT comes on
-  tcpip_callback_with_block(portmap_cb, NULL, 0);
+  if (!s_netif_up) return;  // apply_cb replays this once the netif is up
+  tcpip_callback_with_block(apply_cb, NULL, 0);
 }

@@ -101,14 +101,23 @@ bool readLine(Client& client, String& line, uint32_t idleMs) {
   return false;
 }
 
+// Bytes of the last request body the socket actually accepted, and how many it
+// was asked for. A body that never started (sent == 0) is the only one worth a
+// second attempt: once half of it is on the wire the server is either waiting
+// for the rest or has already hung up, and re-sending only queues more bytes.
+size_t gBodySent = 0;
+size_t gBodyTotal = 0;
+
 // `print()` on a TLS client hands the whole string to mbedTLS in one call
 // and silently drops whatever the socket refused. Loop until every byte is
 // accepted, otherwise the server waits for the rest of the body and the
 // connection dies without an answer.
-bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineMs) {
+bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineMs,
+              size_t* sentOut = nullptr) {
   size_t sent = 0;
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
+  const uint32_t heapBefore = ESP.getFreeHeap();
   int tries = 0;
   // 1 KB per call: a write that big fits in one TLS record and in one lwIP send
   // buffer, so it either goes out or fails at once instead of blocking for the
@@ -117,10 +126,23 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
   while (sent < total) {
     const size_t offer = total - sent > kChunk ? kChunk : total - sent;
     const size_t n = client.write(bytes + sent, offer);
+    if (n == 0 && !client.connected()) {
+      // The session is gone: waiting out the deadline just keeps eight kilobytes
+      // of half-sent body queued in lwIP while the next attempt queues another
+      // copy. On 2026-12-09 that was enough to leave the whole stack without
+      // buffers - HTTP and ICMP both silent for minutes - so stop at once and
+      // let the caller decide.
+      Serial.printf("[agent] socket died at %u/%u (heap=%u->%u)\n",
+                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
+                    static_cast<unsigned>(heapBefore),
+                    static_cast<unsigned>(ESP.getFreeHeap()));
+      if (sentOut != nullptr) *sentOut = sent;
+      return false;
+    }
     if (n == 0 && tries < 4) {
-      // A zero write means the peer is not taking bytes. Printing the socket
-      // state on the FIRST attempts says whether the session died before the
-      // first byte or the window simply filled.
+      // A zero write with the socket still up means the peer is not taking bytes
+      // right now: the window is full or the uplink is behind. Printing the state
+      // on the first few attempts says which.
       Serial.printf("[agent] write %u/%u n=0 connected=%d err=%d\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     client.connected() ? 1 : 0, static_cast<int>(client.getWriteError()));
@@ -131,14 +153,17 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
       continue;
     }
     if (millis() - started > deadlineMs) {
-      Serial.printf("[agent] short write %u/%u (connected=%d available=%d err=%d)\n",
+      Serial.printf("[agent] short write %u/%u (connected=%d available=%d err=%d heap=%u)\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     client.connected() ? 1 : 0, client.available(),
-                    static_cast<int>(client.getWriteError()));
+                    static_cast<int>(client.getWriteError()),
+                    static_cast<unsigned>(ESP.getFreeHeap()));
+      if (sentOut != nullptr) *sentOut = sent;
       return false;
     }
     delay(5);
   }
+  if (sentOut != nullptr) *sentOut = sent;
   return true;
 }
 
@@ -301,8 +326,11 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   head += F("Content-Length: ");
   head += String(payload.length());
   head += F("\r\nConnection: close\r\n\r\n");
+  gBodySent = 0;
+  gBodyTotal = payload.length();
   if (!writeAll(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) ||
-      !writeAll(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS)) {
+      !writeAll(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS,
+                &gBodySent)) {
     client->stop();
     return false;
   }
@@ -432,11 +460,17 @@ bool streamChat(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                  cutByLength, status)) {
     return true;
   }
-  Serial.printf("[agent] attempt 1 failed in %ums (status=%d text=%u heap=%u)\n",
+  Serial.printf("[agent] attempt 1 failed in %ums (status=%d text=%u heap=%u body=%u/%u)\n",
                 static_cast<unsigned>(millis() - t0), status,
-                static_cast<unsigned>(content.length()), ESP.getFreeHeap());
+                static_cast<unsigned>(content.length()), ESP.getFreeHeap(),
+                static_cast<unsigned>(gBodySent), static_cast<unsigned>(gBodyTotal));
   if (content.length() > 0 || thinkBytes > 0) {
     Serial.println("[agent] deltas already shown, not retrying");
+    return false;
+  }
+  if (gBodySent > 0 && gBodySent < gBodyTotal) {
+    Serial.printf("[agent] body cut at %u/%u, not retrying\n", static_cast<unsigned>(gBodySent),
+                  static_cast<unsigned>(gBodyTotal));
     return false;
   }
   if (millis() - t0 > 8000) {

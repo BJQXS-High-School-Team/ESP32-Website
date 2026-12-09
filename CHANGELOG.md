@@ -1,3 +1,41 @@
+## 未发布 — C5 的入站 NAT 修到"表里有条目"，转发还没通；agent 的死连接不再硬等
+
+这一轮两件事，一件落地、一件只走到一半，下面都写清走到哪。
+
+**入站 NAT（半成品）**：C5 的 NAPT 原来有三个错，任何一个都足以让外部访问
+`192.168.1.63:80` 永远接不上，而且现场只剩"超时"。三个都修了：
+
+1. `ip_napt_enable()` 成功返回 **1**、失败返回 0，原来写成 `rc == 0` 才算成功 ⇒ NAPT
+   一直在工作却被判成失败，portmap 条目永远不登记（日志 `napt on=1 up=1 rc=1 live=0`）。
+2. 两个 `tcpip_callback` 互相错过：开 NAPT 的那个在地址就绪前跑、地址就绪的那个在 NAPT
+   开之前跑。合并成一个 `apply_cb()`，一次做完"开 NAPT → 登记 portmap"，并补一次重放。
+3. C5 的 uplink netif 不能带 `NETIF_FLAG_ETHARP`（线对端不回 ARP），原来带上了，于是 C5
+   自己发往 `10.7.0.2` 的第一个包卡在 ARP，`connect()` 回 errno 113。
+
+现在板上日志是 `apply napt=1 rc=1 live=1 addr=192.168.1.63 add=1`——NAPT 真的开了、
+portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的 NAPT 分支只在
+`!inp->napt && dest == netif_ip4_addr(inp)` 时调 `ip_napt_recv()`，包被 DNAT 后应该
+走 `ip4_forward()` 交给我们 netif 的 `output`；实测 `firmware/c5/main/uplink_netif.c` 里
+的出口一次都没被调用，S3 侧 `c5netif` 的 `tx_frames/rx_frames` 始终是 0。同一批代码里
+另加的用户态端口转发（`firmware/c5/main/port_forward.c`，与 `tcp_relay.c` 同款的哑管道）
+也卡在同一处：它 `connect(10.7.0.2:80)` 得到 errno 113（ERR_RTE），说明 lwIP 根本没把
+`10.7.0.2` 当成 on-link。下一步就是查这个路由判断（`netif_add` 之后 netif 是否真在
+`netif_list` 里、掩码有没有生效），而不是继续在 portmap 上兜圈子。
+
+**agent 的死连接（已改，等复现）**：`src/AiClient.cpp` 之前已经是分片写，但 `n == 0` 时
+只在 deadline 上放弃，死连接上的半截 body 会一直占着 lwIP 缓冲——2026-12-09 那次 14.4 KB
+的 `/api/agent` 把整块板子的 HTTP/ICMP 拖停 16 秒就是这么来的。`src/AgentLoop.cpp` 现在
+`n == 0 && !client.connected()` 立刻失败并打印 `[agent] socket died at %u/%u`，另有
+`[agent] body cut at %u/%u, not retrying`：半截 body 不再重试（重发的第二份才是真正把
+缓冲耗光的那一步）。
+
+**运维**：`include/Config.h` 的 `UPLINK_VIA_C5` 暂时是 **0**。因为 NAT 还没通，切回 1
+之后板子就只剩"连它的 AP"这一条路，而操作者明确禁止连 AP。板子现在跑的是这个维护固件
+（S3 有自己的 STA 租约、`192.168.1.53` 可达），C5 固件是这一轮的最新构建。
+`tools/c5_flash.py` 的 `BASE` 改成读 `ESP32_HOST`，后续同类工具都按这个约定来。
+
+---
+
 ## 未发布 — 上行只有 C5：S3 不再开 STA
 
 操作者 2026-12-10 的规矩：「有了 c5sta 后访问上游网络请使用 c5sta，s3 不开 sta，只开 ap」。

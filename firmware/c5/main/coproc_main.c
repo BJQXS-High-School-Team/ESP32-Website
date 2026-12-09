@@ -21,6 +21,7 @@
 #include "proto_data.h"
 #include "sdio_link.h"
 #include "tcp_relay.h"
+#include "port_forward.h"
 #include "uplink_netif.h"
 #include "wiretest.h"
 // 临时开关：1 时 app_main 只跑接线诊断，不建 SDIO 链路。查完改回 0。
@@ -558,6 +559,10 @@ void app_main(void) {
     // off-subnet address into this netif, which its lwIP cannot do (see
     // tcp_relay.h).
     err = tcp_relay_start();
+  err = port_forward_start();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "port forward not started: %d", err);
+  }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "relay failed: %s", esp_err_to_name(err));
     }

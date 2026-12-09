@@ -5,6 +5,7 @@ idf_component_register(
         "net_sta.c"
         "uplink_netif.c"
         "tcp_relay.c"
+        "port_forward.c"
         "wiretest.c"
     INCLUDE_DIRS
         "."

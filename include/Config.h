@@ -63,7 +63,7 @@
 //
 // 兜底：C5 迟迟不 ready（没插、固件没烧、链路坏了）时回落到 S3 自己的 STA，
 // 否则一块 C5 掉线的板子会完全断网——而那正是最需要日志的时候。
-#define UPLINK_VIA_C5 1
+#define UPLINK_VIA_C5 0
 #define UPLINK_VIA_C5_FALLBACK_MS 45000
 
 // Upstream (STA) credentials are no longer compiled in: open www.iflytek.com
