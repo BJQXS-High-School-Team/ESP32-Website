@@ -1,3 +1,37 @@
+## 未发布 — C5 记住自己的 Wi-Fi：板子重启之后它自己回到网络上
+
+上一节留下的那句"还没有的"里，第一条是" C5 复位后不会自己重连 Wi-Fi（凭据只在 RAM）"。
+它不只是个便利问题：**S3 一复位，C5 也跟着复位**（SDIO 主机重来），于是板子每次重启，
+协处理器就离网了，而 `UPLINK_VIA_C5=1` 的时候这是唯一的入口——这正是那一轮切到 1 之后
+"两条路同时失联"的根因，只能切回 0、再从 S3 手动 `POST /api/c5/connect`。
+
+现在：
+
+1. `firmware/c5/main/net_sta.c` 新增 `sta_save()` / `sta_forget()`，
+   `net_sta_connect()` 在 `esp_wifi_set_config()` 之前把 SSID 与口令写进 NVS 的 `netsta`
+   命名空间，`net_sta_disconnect()` 开头把它们删掉——"断开"就该忘掉，否则下一次重启
+   又自己连回来，和用户的意图相反。
+2. `esp_err_t net_sta_autostart(void)`：开机读一次 NVS，有就 `net_sta_connect()`，
+   没有就回 `ESP_ERR_NOT_FOUND`，`coproc_main.c` 打一行 `no saved network, waiting for the host`。
+3. 日志在这一版是可见的（上一节刚修好的 `esp_log_set_vprintf()` 钩子）：COM7 上能看到
+
+```
+I (1144) net_sta: rejoining "CU_kA5u_5G" from nvs
+I (1198) net_sta: state -> 1
+I (5467) net_sta: got ip, rssi -49, channel 36 (5 GHz)
+I (5468) net_sta: state -> 2
+```
+
+验收：`POST /api/c5/connect` 连上之后 `POST /api/c5/probe?mode=reset&hold=400&wait=800`
+把 C5 复位，之后从 PC 打 `http://192.168.1.63/api/healthz`（C5 的租约）在 5 / 12 / 25 / 40 秒
+都是 `HTTP/1.1 401 Unauthorized`，`arp -a` 里 `192.168.1.63  10-bd-a3-f0-05-8c dynamic`
+一直在。`esp32c5_coproc.bin` 0xef7e0，app 分区剩 36%。
+
+**仍然如此**：`/api/c5/wifi` 在 C5 掉线后还报着上一次的租约（`sta.connected=false`
+但 `ip.ip` 是旧值），页面读起来像"有地址却连不上"。要么 C5 的 `net_sta_ipinfo()` 在未连接时
+清零，要么 S3 的 `C5Link::ipInfo()` 在 `!ready()` 时返回 false，两条都还没做。
+`UPLINK_VIA_C5` 这轮仍是 0：先让 C5 会自愈，下一轮再切过去验一次完整形态。
+
 ## 未发布 — 从同一个 Wi-Fi 用 IP 就能打开板子：C5 的入站转发通了
 
 `http://192.168.1.63/`（C5 的租约地址）现在能打开门户，和 `http://192.168.1.53/`

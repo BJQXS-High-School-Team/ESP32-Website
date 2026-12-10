@@ -39,6 +39,11 @@ int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void*
 // immediately. Returns ESP_ERR_INVALID_ARG on a bad SSID length.
 esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len);
 
+// Rejoins the network saved by the last successful connect. Returns
+// ESP_ERR_NOT_FOUND when nothing was ever saved, in which case the coprocessor
+// stays off the air until the host sends a connect request.
+esp_err_t net_sta_autostart(void);
+
 // Tears the link down and stays down until the next connect.
 esp_err_t net_sta_disconnect(void);
 

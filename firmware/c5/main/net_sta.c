@@ -5,6 +5,10 @@
 // a 5 GHz AP is joined on 5 GHz and a 2.4 GHz AP on 2.4 GHz without a rebuild.
 
 #include "net_sta.h"
+#include <nvs.h>
+
+// Where the station remembers the last network it joined.
+static const char* const kStaNamespace = "netsta";
 
 #include <string.h>
 
@@ -239,6 +243,48 @@ int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void*
     return emitted;
 }
 
+// Credentials outlive a reset. Without this a reboot of the coprocessor silently
+// takes it off the air: the station kept the SSID and password in RAM only, so
+// the board's one reachable address (the C5's lease) disappeared until someone
+// sent /api/c5/connect again - and once UPLINK_VIA_C5 is 1 there is no second
+// path to send it over.
+static void sta_save(const char* ssid, const char* pass) {
+    nvs_handle_t h;
+    if (nvs_open(kStaNamespace, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "nvs open failed, credentials will not survive a reset");
+        return;
+    }
+    if (nvs_set_str(h, "ssid", ssid) != ESP_OK || nvs_set_str(h, "pass", pass) != ESP_OK ||
+        nvs_commit(h) != ESP_OK) {
+        ESP_LOGW(TAG, "nvs write failed, credentials will not survive a reset");
+    }
+    nvs_close(h);
+}
+
+static void sta_forget(void) {
+    nvs_handle_t h;
+    if (nvs_open(kStaNamespace, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, "ssid");
+    nvs_erase_key(h, "pass");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+esp_err_t net_sta_autostart(void) {
+    nvs_handle_t h;
+    if (nvs_open(kStaNamespace, NVS_READONLY, &h) != ESP_OK) return ESP_ERR_NOT_FOUND;
+    char ssid[PROTO_SSID_MAX + 1] = {0};
+    char pass[PROTO_PASS_MAX + 1] = {0};
+    size_t ssid_len = sizeof(ssid);
+    size_t pass_len = sizeof(pass);
+    const esp_err_t a = nvs_get_str(h, "ssid", ssid, &ssid_len);
+    const esp_err_t b = nvs_get_str(h, "pass", pass, &pass_len);
+    nvs_close(h);
+    if (a != ESP_OK || ssid_len <= 1) return ESP_ERR_NOT_FOUND;
+    ESP_LOGI(TAG, "rejoining \"%s\" from nvs", ssid);
+    return net_sta_connect(ssid, ssid_len - 1, b == ESP_OK ? pass : "", b == ESP_OK ? pass_len - 1 : 0);
+}
+
 esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len) {
     // The limits live in proto_codec.h so that the host, the framing layer and
     // this function cannot drift apart: 1..32 B SSID, empty or 8..63 B pass.
@@ -269,6 +315,8 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
     cfg.sta.pmf_cfg.capable = true;
     cfg.sta.pmf_cfg.required = false;
 
+    sta_save(s_ssid, s_pass);
+
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "set_config failed: %s", esp_err_to_name(err));
@@ -290,6 +338,9 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
 }
 
 esp_err_t net_sta_disconnect(void) {
+    // Forgetting is the honest reading of "disconnect": a saved network that
+    // comes back on the next reset is not disconnected.
+    sta_forget();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ssid[0] = '\0';
     s_pass[0] = '\0';

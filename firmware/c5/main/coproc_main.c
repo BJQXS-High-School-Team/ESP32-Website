@@ -547,6 +547,10 @@ void app_main(void) {
         // A radio that failed to init still leaves the protocol alive, so the S3
         // can report "coprocessor present, no Wi-Fi" instead of a dead link.
         ESP_LOGE(TAG, "Wi-Fi station init failed: %s", esp_err_to_name(err));
+    } else if (net_sta_autostart() == ESP_ERR_NOT_FOUND) {
+        // Nothing in nvs: this chip stays off the air until the host configures
+        // it, which is what the S3's setup page is for.
+        ESP_LOGI(TAG, "no saved network, waiting for the host");
     }
 
     // After net_sta_init because the netif_add has to run on the tcpip thread,
