@@ -1,3 +1,20 @@
+## 未发布 — HTTP 任务不再被浏览器的"预连接"堵住
+
+手机巡检连着三次在 `/apps`、`/workflows`、`/studio` 一带报
+`session check never answered (6 tries over ~12 s)`，事后 `/api/status` 又
+个个正常 —— 板子没死，是唯一的 HTTP 任务被空 socket 占着。
+
+算术很简单：`HttpPortal::poll()` 一次只取一个连接、`serve()` 同步处理到底，
+而首请求的空闲窗口 `kFirstRequestIdleMs` 是 1200 ms。Chrome 会先开最多六条
+连接（其中一部分永远不发请求），六乘 1.2 秒就是七秒，加上真实请求正好把
+十二秒的巡检窗口吃满。原来那条 1200 ms 是给"浏览器还在写请求头"留的余量，
+对预连接却一样生效。
+
+现在 `poll()` 看见 `!client.available()` 就按 5 ms 一格轮询，最多 **400 ms**，
+仍然没有数据就 `stop()` 收工。局域网真请求的 RTT 是几毫秒，预连接则一个字节
+都不会来，400 ms 两头都够。烧板后 `pages_browser_check.py --mobile` 一次
+通过 69 项检查（此前每轮必挂三页）。
+
 ## 未发布 — C5 的入站 NAT 修到"表里有条目"，转发还没通；agent 的死连接不再硬等
 
 这一轮两件事，一件落地、一件只走到一半，下面都写清走到哪。

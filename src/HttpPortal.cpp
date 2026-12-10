@@ -535,6 +535,22 @@ void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
 void HttpPortal::poll() {
   WiFiClient client = server_.available();
   if (!client) return;
+  // 浏览器会先开几个「预连接」socket 再发请求，其中一部分永远不发。首请求
+  // 那 1200 ms 的等待是给"请求头还在路上"留的余量，可它对空 socket 一样
+  // 生效：六个预连接就把这条唯一的 HTTP 任务堵住七秒，2026-12-11 的手机
+  // 巡检正是这么报出 `session check never answered (6 tries over ~12 s)`。
+  // 空 socket 只给它 400 ms —— 局域网里真请求的 RTT 是几毫秒，预连接则一个
+  // 字节都不会来。
+  if (!client.available()) {
+    const uint32_t started = millis();
+    while (millis() - started < 400 && !client.available() && client.connected()) {
+      delay(5);
+    }
+    if (!client.available()) {
+      client.stop();
+      return;
+    }
+  }
   serve(client);
 }
 
