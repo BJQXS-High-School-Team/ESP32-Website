@@ -256,7 +256,7 @@ html[data-side="collapsed"] .side-foot{flex-direction:column;gap:6px}
 // 只做三件属于"壳"的事：主题（自动/深/浅，存 localStorage）、侧栏折叠、窄屏抽屉；
 // 外加侧栏底部那一个设备状态点。页面自己的逻辑不在这里——壳坏了整站都难看，
 // 所以这段代码尽量少、且任何一步失败都不抛。
-const char kScript[] = R"JS(function(){
+const char kScript[] = R"JS((function(){
 'use strict';
 var root=document.documentElement, KEY_THEME='ui-theme', KEY_SIDE='ui-side';
 function store(k,v){try{localStorage.setItem(k,v);}catch(e){}}

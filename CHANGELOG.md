@@ -36,6 +36,16 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — AI 对话页搬进应用壳层，顺手抓到壳脚本少了一个括号
+
+按 `UI-DESIGN.md` 的迁移顺序，`/ai` 是核心页里第一个换壳的：页面自己那套 `<header>`（模型、通道、联网、图片、新对话、会话、聊天室）压成主列顶部的一条工具栏，导航、面包屑、主题、抽屉交给 `/shell.js` 与 `/ui.css`。页面 CSS 里写死的深色值全部换成 tokens（`rgba(13,16,22,.98)` → `var(--surface)`、`#3a6d99` → `var(--accent)` …），页面自己那层 `radial-gradient` 背景删掉——背景归壳管。
+
+**壳脚本一直少一个括号**：`src/UiKit.cpp` 的 `kScript` 是 `R"JS(function(){…})();"`，开头缺 `(`，于是 `/shell.js` 发出去的是 `function(){…})();`，浏览器判 `SyntaxError: Function statements require a function name`，**凡是套壳的页面全白**（这一轮浏览器巡检一次挂了 9 页）。改成 `R"JS((function(){…})();"` 后 15 页全绿。这条错误在任何静态检查里都看不见——它只存在于"浏览器真的执行了它"。
+
+顺带修掉巡检工具自己的两个问题：
+- `/skills` 的两条探针以前是裸语句（`const t=…; expr`），`Runtime.evaluate` 按表达式求值 ⇒ 页面正常也报 `SyntaxError`。现在是 `(() => { … return …; })()`。
+- 结论：`PAGES OK (37 checks)`（15 页、桌面 + 手机视口）。
+
 ## 未发布 — agent 名额不再被一次卡顿占满一分半
 
 `/api/agent` 同时只允许一轮在跑。上游一卡住，这一轮就把名额攥到 `AI_AGENT_READ_TIMEOUT_MS` 到点为止——原来是 **90 秒**。2026-12-11 实测：第一个请求的上游不回应，后面两个请求立刻拿到 429「模型正在跑」，页面看起来像"板子挂了"，其实板子一直好好的（`healthz` 在 0.07 秒内回完）。

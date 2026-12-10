@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "PortalPages.h"
+#include "UiKit.h"
 
 namespace {
 
@@ -15,22 +16,19 @@ const char kAiTemplate[] = R"HTML(<!doctype html>
 <meta name="theme-color" content="#0d1016">
 <title>AI · IFLYTEK TRACE</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+@@UIHEAD@@
 <style>
 :root{
-  color-scheme:dark;
-  --bg:#0d1016; --panel:#141a23; --panel-2:#101620; --line:#212b38;
-  --text:#e8eef7; --dim:#8a9aae; --blue:#4d8dff; --cyan:#4dd6c1; --amber:#ffb74d;
+  /* 颜色来自 /ui.css 的 tokens（深浅主题都在那里切换）；这里只补这页自己用到的别名。 */
+  --panel:var(--surface); --panel-2:var(--surface-2);
+  --blue:var(--accent); --cyan:var(--accent); --amber:var(--warn);
 }
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;background:
-  radial-gradient(900px 520px at 18% -8%, #16243a 0%, transparent 60%),
-  radial-gradient(760px 480px at 86% 104%, #16202e 0%, transparent 58%),
-  var(--bg);
-  color:var(--text);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+body{margin:0;background:var(--bg)}
 .app{width:100%;max-width:820px;min-height:100dvh;margin:0 auto;display:flex;flex-direction:column}
-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;
-  padding:12px 16px;border-bottom:1px solid var(--line);background:rgba(13,16,22,.86);backdrop-filter:blur(14px)}
+.app header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;
+  padding:12px 16px;border-bottom:1px solid var(--line);background:var(--surface);backdrop-filter:blur(14px)}
 .logo{width:34px;height:34px;border-radius:10px;flex:0 0 auto;display:grid;place-items:center;
   background:linear-gradient(135deg,var(--blue),var(--cyan));color:#04121f;font-weight:700;font-size:12px}
 h1{margin:0;font-size:14px;letter-spacing:.16em;font-weight:650}
@@ -39,7 +37,7 @@ h1{margin:0;font-size:14px;letter-spacing:.16em;font-weight:650}
 select,.btn{font:inherit;font-size:12px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:999px;padding:7px 12px;cursor:pointer;outline:none}
 select{max-width:190px;appearance:none;background-image:none}
-select:focus,.btn:focus-visible{border-color:#3a6d99;box-shadow:0 0 0 3px rgba(77,141,255,.15)}
+select:focus,.btn:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent)}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .btn{white-space:nowrap}
 main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
@@ -49,11 +47,11 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:16px}
 .chip{border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-size:13px;
   padding:9px 14px;border-radius:999px;cursor:pointer;transition:border-color .15s,transform .1s}
-.chip:hover{border-color:#3a6d99;transform:translateY(-1px)}
+.chip:hover{border-color:var(--accent);transform:translateY(-1px)}
 .turn{display:flex;gap:12px}
 .turn .avatar{width:28px;height:28px;border-radius:9px;flex:0 0 auto;display:grid;place-items:center;
   font-size:11px;font-weight:700;margin-top:2px}
-.turn.user .avatar{background:#243752;color:#9dc2f0}
+.turn.user .avatar{background:var(--line);color:var(--text)}
 .turn.bot .avatar{background:linear-gradient(135deg,var(--blue),var(--cyan));color:#04121f}
 .body{min-width:0;flex:1}
 .role{font-size:11px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px}
@@ -62,10 +60,10 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .bot .text{overflow-wrap:anywhere}
 .bot .text p{margin:0 0 10px}
 .bot .text p:last-child{margin-bottom:0}
-.bot .text pre{background:#0a0f16;border:1px solid var(--line);border-radius:11px;padding:11px 13px;
+.bot .text pre{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;
   overflow-x:auto;font-size:13px;line-height:1.55;margin:0 0 10px}
 .bot .text code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
-.bot .text :not(pre)>code{background:#182233;border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+.bot .text :not(pre)>code{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
 .bot .text ul,.bot .text ol{margin:0 0 10px;padding-left:20px}
 .bot .text li{margin:2px 0}
 .bot .text strong{color:#fff}
@@ -74,12 +72,12 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .think summary::-webkit-details-marker{display:none}
 .think summary::before{content:"▸";color:var(--amber);font-size:11px}
 .think[open] summary::before{content:"▾"}
-.think .inner{padding:0 12px 10px;color:#a9b8cb;white-space:pre-wrap;overflow-wrap:anywhere;
+.think .inner{padding:0 12px 10px;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere;
   border-top:1px dashed var(--line);margin-top:2px;padding-top:8px}
 .caret{display:inline-block;width:7px;height:15px;background:var(--cyan);border-radius:2px;
   vertical-align:-2px;animation:blink 1s steps(2) infinite;margin-left:2px}
 @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
-.err{border:1px solid #5b2a2a;background:#25141a;color:#ffb4b4;border-radius:11px;padding:10px 13px;font-size:13px}
+.err{border:1px solid var(--line);background:var(--surface-2);color:var(--bad);border-radius:11px;padding:10px 13px;font-size:13px}
 .tool{font-size:12px;color:var(--dim);border-left:2px solid var(--cyan);padding:2px 0 2px 9px;
   margin-bottom:8px;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);
@@ -89,19 +87,19 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .btn.pic{position:relative;white-space:nowrap}
 #thumb{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
 header select{max-width:132px}
-footer{position:sticky;bottom:0;z-index:5;background:linear-gradient(to top,rgba(13,16,22,.98) 55%,rgba(13,16,22,.75));
+footer{position:sticky;bottom:0;z-index:5;background:linear-gradient(to top,var(--surface) 55%,var(--surface-2));
   backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 .composer{max-width:820px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
 textarea{flex:1;resize:none;min-height:46px;max-height:150px;padding:12px 14px;border-radius:14px;
   border:1px solid var(--line);background:var(--panel-2);color:var(--text);font:inherit;line-height:1.5;outline:none}
-textarea:focus{border-color:#3a6d99;box-shadow:0 0 0 3px rgba(77,141,255,.14)}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent)}
 button.primary,button.stop{border:0;border-radius:14px;min-width:66px;padding:0 16px;height:46px;font:inherit;
   font-weight:600;cursor:pointer;transition:filter .15s,transform .1s}
 button.primary{background:linear-gradient(135deg,var(--blue),var(--cyan));color:#04121f}
-button.stop{background:#3a1f26;color:#ffb4b4;border:1px solid #5b2a2a}
+button.stop{background:var(--surface-2);color:var(--bad);border:1px solid var(--line)}
 button.primary:hover{filter:brightness(1.08)}
 button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
-.hint{max-width:820px;margin:8px auto 0;font-size:11px;color:#5d6d81;text-align:center}
+.hint{max-width:820px;margin:8px auto 0;font-size:11px;color:var(--dim);text-align:center}
 /* 会话抽屉：板子上存着的对话。它是固定定位的，因为它盖住正文而不是挤走正文——
    手机上少一列比让两个区域一起变窄要好用。 */
 .drawer{position:fixed;inset:0 auto 0 0;width:min(340px,88vw);z-index:20;display:flex;
@@ -120,24 +118,28 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .srow .acts{margin-top:7px;display:flex;gap:6px;flex-wrap:wrap}
 .srow .acts button{font:inherit;font-size:11px;padding:3px 9px;border-radius:8px;cursor:pointer;
   background:var(--panel-2);border:1px solid var(--line);color:var(--dim)}
-.srow .acts button:hover{color:var(--text);border-color:#3a6d99}
+.srow .acts button:hover{color:var(--text);border-color:var(--accent)}
 .badge{font-size:10px;border:1px solid var(--line);border-radius:6px;padding:0 5px;color:var(--cyan)}
 .drawer-foot{padding:10px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
 @media(max-width:560px){
   select{max-width:132px}
   .hero h2{font-size:19px}
 }
-input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}</style>
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}.ap{width:100%;max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding:0 0 96px}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
+.tb-title{display:flex;flex-direction:column;gap:2px;margin-right:auto;min-width:150px}
+.tb-title h2{margin:0;font-size:15px;font-weight:600;letter-spacing:.01em}
+</style>
 </head>
 <body>
-<div class="app">
-  <header>
-    <div class="logo">AI</div>
-    <div>
-      <h1>IFLYTEK TRACE AI</h1>
+@@SHELL@@
+<div class="ap">
+  <div class="toolbar" role="group" aria-label="对话设置">
+    <div class="tb-title">
+      <h2>IFLYTEK TRACE AI</h2>
       <div class="meta">板载代理 · @@HOST@@ · 密钥不离开芯片</div>
     </div>
-    <div class="spacer"></div>
     <select id="provider" title="AI 通道">
       <option value="commandcode">Command Code</option>
     </select>
@@ -155,7 +157,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
     <button class="btn" id="sessionsBtn" title="这台板子上存着的对话">会话</button>
     <a class="btn" href="@@SITE@@/chat">聊天室</a>
     <a class="btn" href="@@SITE@@/">看板</a>
-  </header>
+  </div>
 
   <div class="drawer" id="drawer" hidden>
     <div class="drawer-head">
@@ -167,7 +169,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
     <div class="drawer-foot" id="sessNote">对话存在板子的 LittleFS 上，换手机、换浏览器、断电重启都还在。</div>
   </div>
 
-  <main id="main">
+  <div id="aiMain">
     <div class="hero" id="hero">
       <h2>和板子聊聊</h2>
       <p>这台 ESP32-S3 只有一个 2.8 寸屏和 8 MB PSRAM，但它能把请求转发给真的模型。</p>
@@ -178,7 +180,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
         <button class="chip">给我三个周末能做完的硬件小项目</button>
       </div>
     </div>
-  </main>
+  </div>
 
   <footer>
     <div class="composer">
@@ -193,7 +195,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 <script src="/ui.js"></script>
 <script>
 (function(){
-  var main=document.getElementById('main'), hero=document.getElementById('hero'),
+  var main=document.getElementById('aiMain'), hero=document.getElementById('hero'),
       form=null, field=document.getElementById('text'), sendBtn=document.getElementById('send'),
       stopBtn=document.getElementById('stop'), modelSel=document.getElementById('model'),
       providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'),
@@ -702,6 +704,8 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
   if(!asked&&sessionId) openSess(sessionId);
 })();
 </script>
+</main></div></div>
+<script src="/shell.js"></script>
 </body></html>
 )HTML";
 
@@ -717,6 +721,8 @@ String AiPage::icon() {
 
 String AiPage::html(const String& apIp, const String& apSsid) {
   String page(kAiTemplate);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/ai", "AI 对话", "板载代理，密钥不离开芯片", ""));
   page.replace("@@HOST@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));
   // No @@MODEL@@ left in the markup: the picker is filled by script now, one
   // list per provider. Kept as a no-op replacement in case an older asset cached.

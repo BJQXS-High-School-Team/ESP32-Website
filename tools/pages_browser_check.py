@@ -74,13 +74,19 @@ PAGES = [
     ("/config", [], 1.5),
     ("/accounts", [], 1.5),
     ("/skills", [
+        # 这两条以前是裸语句（const …; expr）——Runtime.evaluate 当表达式求值，
+        # 语句会被判 SyntaxError，于是页面明明正常也报失败。包成 IIFE 显式 return。
         ("the body card filled in",
-         "const t=document.getElementById('sktext');"
-         "const s=document.getElementById('skid');"
-         "!!t && !!s && s.options.length > 0 && t.value.length > 40"),
+         "(() => {\n"
+         "  const t=document.getElementById('sktext');\n"
+         "  const s=document.getElementById('skid');\n"
+         "  return !!t && !!s && s.options.length > 0 && t.value.length > 40;\n"
+         "})()"),
         ("the byte counter agrees",
-         "const c=document.getElementById('skcount');"
-         "!!c && /\\d+ \\/ \\d+ 字节/.test(c.textContent)"),
+         "(() => {\n"
+         "  const c=document.getElementById('skcount');\n"
+         "  return !!c && /\\d+ \\/ \\d+ 字节/.test(c.textContent);\n"
+         "})()"),
     ], 2.5),
     ("/studio", [], 1.5),
     ("/workflows", [("task list settled", SETTLED, True)], 2.0),
