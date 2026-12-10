@@ -36,6 +36,20 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — `/agent` 也进了壳层，八个页面一套外观
+
+`/agent` 是最后一个套壳的页面（`/login` 与 `/chat` 是独立全屏布局，不套）。它原来是三段字面量：`kHead` 自带 `:root`/`body`/`header` 一整套、`kBody` 里是 `<main id=log>` 加固定底栏、`kScript` 收尾。现在 `kHead` 只留 `@@UIHEAD@@` + 收窄到 `.agwrap` 的样式，`@@SHELL@@` 出侧栏与标题，脚本结尾补 `</main></div></div><script src="/shell.js">`。
+
+CSS 全部挂到 `.agwrap` 下不是洁癖：这一页有裸 `button{}`、`textarea{}`、`form{}`、`footer{}`，还有 `.chip{…}` —— 壳自己就有一个 `.chip`，不收窄会把导航侧栏的标签一起改掉（`/config` 那次更狠，页面自己的 `button{font:inherit}` 把壳的三个图标按钮压成 4×19）。
+
+布局改成"日志滚动、输入区常驻"：`.agwrap` 变 `flex` 列、`height:calc(100dvh - 170px)`，`#log` 是 `flex:1;min-height:0;overflow-y:auto`，底栏从 `position:fixed` 换成 `sticky`。第一版用 `min-height` 没用 `height`，日志会把底栏顶出视口，空态那段说明文字有半行被压住；截图对比后才改对。
+
+另一处只有窄屏才暴露：输入框 `flex:1` 加四个按钮并排，手机视口下按钮被挤成竖排单字（"发/送"、"暂/停"）。改成 `form{flex-wrap:wrap}` + `textarea{flex:1 1 100%}` + `button{white-space:nowrap}`，按钮各自一行不换字。矮视口（482 px 高）再加一条 `@media (max-height:640px)`，把空态说明的 `14vh` 上边距收掉。
+
+验收：`pio run -e esp32-s3-n16r8` SUCCESS、`--only /agent` 桌面与手机都绿、`page_js_check --all` 14 页全过、`after_run_check.py --static` 九步全绿、四张截图逐一看过。
+
+顺带记一条测试工具的事实：巡检跑到一半给板子刷机，**所有页面都会报 `shows the login form (session lost)`** —— 板子重启后会话失效，不是页面坏了。两次 `PAGES FAILED (14 page(s) bad)` 都是这么来的。
+
 ## 未发布 — `/cloud` 也进了壳层，顺手把 viewport 收进 `UiKit::head()`
 
 `/cloud` 原来自己拼 `<head>`（连 viewport、`--bg`、导航条都是页面自带的一套），两个屏幕（浏览与编辑）共用那个本地 `shell()`。现在那个 `shell()` 只留"页面自己的正文"：`UiKit::head()` 出 `<head>`，`UiKit::shell("/cloud", …)` 出侧栏与顶栏，页面 CSS 全部收在 `.clwrap` 下，色值走 `/ui.css` 的 token。

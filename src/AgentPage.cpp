@@ -2,95 +2,71 @@
 
 #include "Config.h"
 #include "PortalPages.h"
+#include "UiKit.h"
 
 namespace AgentPage {
 namespace {
 
-const char kHead[] =
-    "<!doctype html><html lang=zh-CN><head><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>板内 Agent · IFLYTEK TRACE</title><style>"
-    ":root{--bg:#0b0f14;--card:#141b24;--line:#243040;--fg:#e6edf3;--dim:#8b9bad;"
-    "--acc:#3fb950;--warn:#d29922;--err:#f85149}"
-    "*{box-sizing:border-box}"
-    "body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 "
-    "-apple-system,'Segoe UI',system-ui,'Noto Sans SC',sans-serif}"
-    "header{position:sticky;top:0;background:#0b0f14ee;backdrop-filter:blur(6px);"
-    "border-bottom:1px solid var(--line);padding:.7rem 1rem;display:flex;gap:.8rem;"
-    "align-items:baseline;flex-wrap:wrap}"
-    "h1{font-size:1rem;margin:0;font-weight:600}"
-    "header .sub{color:var(--dim);font-size:.78rem}"
-    "header a{color:var(--dim);text-decoration:none;font-size:.8rem;margin-left:auto}"
-    "header a+a{margin-left:.9rem}"
-    "main{max-width:820px;margin:0 auto;padding:1rem 1rem 9rem}"
-    ".turn{margin:0 0 1rem}"
-    ".who{font-size:.72rem;color:var(--dim);letter-spacing:.06em;text-transform:uppercase}"
-    ".bubble{background:var(--card);border:1px solid var(--line);border-radius:10px;"
-    "padding:.7rem .85rem;white-space:pre-wrap;word-break:break-word}"
-    ".me .bubble{background:#16203022;border-color:#2b3d55}"
-    ".tool{margin:.45rem 0;border:1px solid #2a3a2f;background:#0f1a14;border-radius:8px}"
-    ".tool summary{cursor:pointer;padding:.45rem .7rem;font:12px/1.5 ui-monospace,"
-    "SFMono-Regular,Consolas,monospace;color:var(--acc)}"
-    ".tool pre{margin:0;padding:0 .7rem .6rem;white-space:pre-wrap;word-break:break-all;"
-    "font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:#c7d3df;"
-    "max-height:220px;overflow:auto}"
-    ".err{color:var(--err);border-color:#4a1f22;background:#1d1113}"
-    ".step{color:var(--warn);font-size:.75rem;margin:.2rem 0 .4rem}"
-    ".think{margin:.35rem 0 .5rem}"    ".think summary{color:#8b949e}"    ".think pre{color:#8b949e;max-height:220px}"
-    // The reasoning stream is long and mostly noise to a bystander: it gets one
-    // dim line that shows only the last few words, like a status ticker.
-    ".tick{display:flex;gap:.4rem;align-items:baseline;margin:.15rem 0 .45rem;"
-    "font-size:12px;color:#7d8899;min-height:1.1em}"
-    ".tick em{flex:none;font-style:normal;color:#58657a}"
-    ".tick span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
-    ".ans p{margin:.45rem 0}.ans p:first-child{margin-top:0}"
-    ".ans .h1,.ans .h2,.ans .h3,.ans .h4{font-weight:600;color:#fff;margin:.7rem 0 .3rem}"
-    ".ans .h1{font-size:1.05rem}.ans .h2{font-size:.98rem}"
-    ".ans ul,.ans ol{margin:.4rem 0 .4rem 1.15rem;padding:0}.ans li{margin:.15rem 0}"
-    ".ans a{color:var(--acc)}"
-    ".ans code{background:#182233;border:1px solid var(--line);border-radius:5px;"
-    "padding:0 4px;font:12.5px/1.5 ui-monospace,Consolas,monospace}"
-    ".ans pre{background:#0d1420;border:1px solid var(--line);border-radius:8px;"
-    "padding:.55rem .65rem;overflow:auto;margin:.5rem 0}"
-    ".ans pre code{background:none;border:0;padding:0}"
-    ".ans strong{color:#fff}"
-    ".hint{max-width:520px;margin:16vh auto 0;text-align:center;color:#6e7681;font-size:.85rem;line-height:1.9}"
-    ".hint b{color:#9aa4b2;font-weight:600}"
-    ".banner{position:sticky;top:0;z-index:5;margin:0 0 10px;padding:7px 10px;border-radius:9px;"
-    "background:#16233c;border:1px solid var(--line2);color:#9fb0c6;font-size:12px;"
-    "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
-    ".caret{display:inline-block;width:.5em;height:1em;background:var(--acc);"
-    "vertical-align:-.12em;animation:blink 1s steps(2) infinite;margin-left:2px}"
-    "@keyframes blink{50%{opacity:0}}"
-    "footer{position:fixed;left:0;right:0;bottom:0;background:#0b0f14f2;"
-    "border-top:1px solid var(--line);padding:.7rem 1rem .9rem}"
-    "form{max-width:820px;margin:0 auto;display:flex;gap:.6rem;align-items:flex-end}"
-    "textarea{flex:1;min-height:46px;max-height:130px;resize:vertical;background:var(--card);"
-    "color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.6rem .7rem;"
-    "font:inherit}"
-    "button{background:var(--acc);color:#06230f;border:0;border-radius:10px;"
-    "padding:.6rem 1rem;font:inherit;font-weight:600;cursor:pointer}"
-    "button:disabled{opacity:.45;cursor:default}"
-    "button.ghost{background:#1b2531;color:var(--fg);border:1px solid var(--line);"
-    "font-weight:500;padding:.5rem .8rem}"
-    "button.danger.armed{background:var(--err);color:#fff;border-color:var(--err)}"
-    "label.pick{background:#1b2531;color:var(--fg);border:1px solid var(--line);"
-    "border-radius:10px;padding:.5rem .8rem;font:inherit;cursor:pointer;white-space:nowrap}"
-    ".chips{max-width:820px;margin:.5rem auto 0;display:flex;gap:.4rem;flex-wrap:wrap}"
-    ".chip{background:#16202b;border:1px solid var(--line);color:var(--dim);"
-    "border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}"
-    ".chip:hover{color:var(--fg);border-color:#3a4a5e}"
-    ".meta{max-width:820px;margin:.45rem auto 0;color:var(--dim);font-size:.72rem;"
-    "display:flex;gap:.9rem;flex-wrap:wrap}"
-    "</style></head><body><header><h1>板内 Agent</h1>"
-    "<span class=sub>ESP32-S3 · 工具调用循环</span>";
+const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=utf-8>
+<title>板内 Agent · IFLYTEK TRACE</title><link rel=icon href='/favicon.svg'>
+@@UIHEAD@@
+<style>
+.agwrap{--card:var(--surface);--fg:var(--text);--acc:var(--accent);--err:var(--bad);--line2:var(--surface-2);max-width:820px;margin:0 auto;padding:2px 0 0;display:flex;flex-direction:column;height:calc(100dvh - 170px);min-height:320px}
+.agwrap .aglog{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.agwrap .turn{margin:0 0 1rem}
+.agwrap .who{font-size:.72rem;color:var(--dim);letter-spacing:.06em;text-transform:uppercase}
+.agwrap .bubble{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.7rem .85rem;white-space:pre-wrap;word-break:break-word}
+.agwrap .me .bubble{background:color-mix(in srgb,var(--accent) 8%,transparent);border-color:var(--line)}
+.agwrap .tool{margin:.45rem 0;border:1px solid color-mix(in srgb,var(--ok) 30%,var(--line));background:color-mix(in srgb,var(--ok) 7%,var(--surface));border-radius:8px}
+.agwrap .tool summary{cursor:pointer;padding:.45rem .7rem;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--acc)}
+.agwrap .tool pre{margin:0;padding:0 .7rem .6rem;white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--text);max-height:220px;overflow:auto}
+.agwrap .err{color:var(--err);border-color:color-mix(in srgb,var(--bad) 35%,var(--line));background:color-mix(in srgb,var(--bad) 12%,transparent)}
+.agwrap .step{color:var(--warn);font-size:.75rem;margin:.2rem 0 .4rem}
+.agwrap .think{margin:.35rem 0 .5rem}
+.agwrap .think summary{color:var(--dim)}
+.agwrap .think pre{color:var(--dim);max-height:220px}
+.agwrap .tick{display:flex;gap:.4rem;align-items:baseline;margin:.15rem 0 .45rem;font-size:12px;color:var(--dim);min-height:1.1em}
+.agwrap .tick em{flex:none;font-style:normal;color:var(--faint)}
+.agwrap .tick span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agwrap .ans p{margin:.45rem 0}
+.agwrap .ans p:first-child{margin-top:0}
+.agwrap .ans .h1,.agwrap .ans .h2,.agwrap .ans .h3,.agwrap .ans .h4{font-weight:600;color:var(--text);margin:.7rem 0 .3rem}
+.agwrap .ans .h1{font-size:1.05rem}
+.agwrap .ans .h2{font-size:.98rem}
+.agwrap .ans ul,.agwrap .ans ol{margin:.4rem 0 .4rem 1.15rem;padding:0}
+.agwrap .ans li{margin:.15rem 0}
+.agwrap .ans a{color:var(--acc)}
+.agwrap .ans code{background:var(--surface-2);border:1px solid var(--line);border-radius:5px;padding:0 4px;font:12.5px/1.5 ui-monospace,Consolas,monospace}
+.agwrap .ans pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.55rem .65rem;overflow:auto;margin:.5rem 0}
+.agwrap .ans pre code{background:none;border:0;padding:0}
+.agwrap .ans strong{color:var(--text)}
+.agwrap .hint{max-width:520px;margin:min(14vh,84px) auto 0;text-align:center;color:var(--faint);font-size:.85rem;line-height:1.9}
+.agwrap .hint b{color:var(--dim);font-weight:600}
+.agwrap .banner{position:sticky;top:0;z-index:5;margin:0 0 10px;padding:7px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line);color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agwrap .caret{display:inline-block;width:.5em;height:1em;background:var(--acc);vertical-align:-.12em;animation:blink 1s steps(2) infinite;margin-left:2px}
+@keyframes blink{50%{opacity:0}}
+/* 矮视口（笔记本横屏、平板分屏）留不出 14vh，空态别把自己顶到屏幕外 */
+@media (max-height:640px){.agwrap .hint{margin:6px auto 0;line-height:1.7}}
+.agwrap footer{position:sticky;bottom:0;z-index:6;background:var(--surface);border-top:1px solid var(--line);padding:.7rem 1rem .9rem}
+.agwrap form{max-width:820px;margin:0 auto;display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end}
+.agwrap textarea{flex:1 1 100%;min-height:64px;max-height:150px;resize:vertical;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.6rem .7rem;font:inherit}
+.agwrap button{background:var(--acc);color:var(--accent-ink);border:0;border-radius:10px;padding:.6rem 1rem;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.agwrap button:disabled{opacity:.45;cursor:default}
+.agwrap button.ghost{background:var(--surface-2);color:var(--fg);border:1px solid var(--line);font-weight:500;padding:.5rem .8rem}
+.agwrap button.danger.armed{background:var(--err);color:var(--text);border-color:var(--err)}
+.agwrap label.pick{background:var(--surface-2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.5rem .8rem;font:inherit;cursor:pointer;white-space:nowrap}
+.agwrap .chips{max-width:820px;margin:.5rem auto 0;display:flex;gap:.4rem;flex-wrap:wrap}
+.agwrap .chip{background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}
+.agwrap .chip:hover{color:var(--fg);border-color:var(--accent)}
+.agwrap .meta{max-width:820px;margin:.45rem auto 0;color:var(--dim);font-size:.72rem;display:flex;gap:.9rem;flex-wrap:wrap}
+</style></head><body>@@SHELL@@<div class=agwrap>)HTML";
 
 const char kBody[] =
-    "<main id=log><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
+    "<div id=log class=aglog><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
     "<br>不限步数：它一直做，直到不再要工具、撞上内存门槛，或者你按<b>停止</b>。"
     "<br>做页面：写完的页面会<b>自动同步到服务器</b>（断电不丢），改已有的会先读回来再整篇重写。"
-    "</div></main><footer><form id=f>"
-    "<textarea id=q rows=1 placeholder='让板子做点事，例如：看下现在抓到什么，做个状态页发布出去'></textarea>"
+    "</div></div><footer><form id=f>"
+    "<textarea id=q rows=1 placeholder='让板子做点事，例如：做个状态页发布到 /p/status'></textarea>"
     "<label id=picBtn class=pick title='发一张图给模型看，浏览器会先缩到 768 像素'>图片"
     "<input id=pic type=file accept='image/*' hidden></label>"
     "<button id=send type=submit>发送</button>"
@@ -319,19 +295,20 @@ const char kScript[] =
     "es.addEventListener('agent',function(){refreshState(false)});"
     "es.addEventListener('restart',function(){refreshState(true)});"
     "}else{setInterval(function(){refreshState(false)},3000)}"
-    "q.focus()})();</script></body></html>";
+    "q.focus()})();</script></div></main></div></div>"
+    "<script src=\"/shell.js\"></script></body></html>";
 
 }  // namespace
 
 String html(const String& apIp, const String& apSsid) {
   String out;
-  out.reserve(sizeof(kHead) + sizeof(kBody) + sizeof(kScript) + 320);
+  out.reserve(sizeof(kHead) + sizeof(kBody) + sizeof(kScript) + 4800);
   out += kHead;
-  out += F("<a href='" SITE_ORIGIN "/'>看板</a><a href='" SITE_ORIGIN "/p'>网页</a>");
-  out += F("<a href='" SITE_ORIGIN "/ai'>AI 对话</a><a href='" SITE_ORIGIN "/setup'>配置</a>");
-  out += F("</header>");
   out += kBody;
   out += kScript;
+  out.replace("@@UIHEAD@@", UiKit::head());
+  out.replace("@@SHELL@@", UiKit::shell("/agent", "板内 Agent",
+                                        "ESP32-S3 · 工具调用循环", ""));
   (void)apIp;
   (void)apSsid;
   return out;
