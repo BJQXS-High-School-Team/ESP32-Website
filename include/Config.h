@@ -318,7 +318,12 @@
 // 实测能跑完 mbedTLS 握手与一整个 SSE 回合的下限（6 KB 会 stack overflow，
 // 报的是 `A stack overflow in task aiagent has been detected`）。
 #define AI_TASK_STACK 10240
-#define AI_MIN_FREE_HEAP 52000
+// 52 KB 这条线是 mbedTLS 只用内部堆的时候定的（一次握手要 in 16 KB + out 4 KB
+// 的连续块）。从 include/TlsMem.h 起记录缓冲改从 PSRAM 拿，这条线不再需要为
+// TLS 预留；它现在只为请求正文（最多 AI_CHAT_BODY_MAX）和 lwIP 留位置。
+// 2026-12-11 实测：空闲 51,332 B 时旧门槛把每一次 /api/ai 都挡成 503
+// 「内存不足」，而同一时刻 /api/agent 能跑完 —— 门槛比真实需求高了一整块 TLS。
+#define AI_MIN_FREE_HEAP 40000
 
 // --------------------- /ai with web access (tool calls) ---------------------
 // When the page ticks 允许联网抓取 /api/ai runs the same tool loop the agent

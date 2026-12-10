@@ -1,4 +1,5 @@
 #include "PortalRoutes.h"
+#include "TlsMem.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -272,6 +273,15 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   // that image not get cached" question answerable from /api/status alone.
   json += F(",\"psram\":");
   json += String(static_cast<unsigned long>(ESP.getFreePsram()));
+  // mbedTLS 的缓冲现在从 PSRAM 拿（include/TlsMem.h）：峰值和失败次数留在这里，
+  // 下一次"TLS 起不来"可以先看这两个数字，而不是先接串口。
+  const TlsMem::Stats tlsMem = TlsMem::stats();
+  json += F(",\"tls_live\":");
+  json += String(static_cast<unsigned long>(tlsMem.live));
+  json += F(",\"tls_peak\":");
+  json += String(static_cast<unsigned long>(tlsMem.peakBytes));
+  json += F(",\"tls_fail\":");
+  json += String(static_cast<unsigned long>(tlsMem.failures));
   json += F("},\"captures\":{\"dns\":");
   json += String(static_cast<unsigned>(stats.dns));
   json += F(",\"tls\":");

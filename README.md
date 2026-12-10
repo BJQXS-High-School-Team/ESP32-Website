@@ -680,7 +680,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `AI_CHAT_HISTORY_TURNS` | 40 | 一次最多切出多少条历史消息 |
 | `AI_READ_TIMEOUT_MS` / `AI_TOTAL_TIMEOUT_MS` | 12000 / 75000 | 单次读超时 / 整轮硬上限 |
 | `AI_MAX_TOKENS` | 0 | 每步回复的 token 上限；**0 = 请求里不下发这个字段**，交给上游默认（非 0 时才发 `max_tokens`） |
-| `AI_MIN_FREE_HEAP` | 52000 | 空闲堆低于此值直接 503，避免 TLS 客户端把板子拖挂 |
+| `AI_MIN_FREE_HEAP` | 40000 | 空闲堆低于此值直接 503。TLS 缓冲改从 PSRAM 拿（`include/TlsMem.h`）之后，这条线只为请求正文与 lwIP 留位置 |
 | `AI_AGENT_MAX_STEPS` | 0 | 板内 agent 最多跑几轮工具调用；**0 = 不限**，一直跑到模型不再要工具、内存不够或用户按停止 |
 | `AI_AGENT_TOTAL_TIMEOUT_MS` | 0 | 整轮硬上限；0 = 不限时（设成正数时，剩余不足 9 s 就不再开新步）。**没有单步超时**：一次上游请求的空档由 `AI_AGENT_READ_TIMEOUT_MS` 管，整轮由这个值管 |
 | `AI_AGENT_READ_TIMEOUT_MS` / `AI_AGENT_WRITE_TIMEOUT_MS` | 45000 / 20000 | 两段流式增量之间允许的空档 / 写完一整条请求体的上限。读超时决定"上游卡住多久就放弃这一轮"——原来是 90 秒，一次卡顿就把唯一的 agent 名额占满一分半，2026-12-11 收到 45 秒 |
