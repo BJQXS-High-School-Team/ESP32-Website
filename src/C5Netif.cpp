@@ -17,6 +17,7 @@
 
 extern "C" {
 #include "lwip/def.h"
+#include "lwip/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/ip.h"
 #include "lwip/mem.h"
@@ -259,23 +260,66 @@ void C5Netif::end() {
   started_ = false;
 }
 
-// Sender side. `frame` is a complete ethernet frame; split it across
-// PROTO_MSG_DATA fragments and hand each to the link.
+// Sender side, part one: park the frame. output() runs on the tcpip thread and
+// the SDIO handle underneath C5Link is single-threaded, so the fragmenting and
+// the CMD53 write both wait for drainTx() on the main loop. Dropping when the
+// ring is full is deliberate: TCP retransmits, and holding the tcpip thread
+// while SDIO catches up is how the stack runs out of pbufs.
+namespace {
+constexpr size_t kTxSlots = 6;
+constexpr size_t kTxFrameMax = 1536;
+struct TxFrame {
+  uint16_t len;
+  uint16_t packet_id;
+  uint8_t data[kTxFrameMax];
+};
+TxFrame gTxRing[kTxSlots];
+volatile uint8_t gTxHead = 0;  // written by the tcpip thread
+volatile uint8_t gTxTail = 0;  // written by the main loop
+uint32_t gTxQueued = 0;
+uint32_t gTxRingDropped = 0;
+}  // namespace
+
 bool C5Netif::output(const uint8_t* frame, size_t len) {
+  if (frame == nullptr || len == 0 || len > kTxFrameMax) {
+    ++gTxDropped;
+    return false;
+  }
+  const uint8_t head = gTxHead;
+  const uint8_t next = (uint8_t)((head + 1) % kTxSlots);
+  if (next == gTxTail) {
+    ++gTxRingDropped;
+    ++gTxDropped;
+    return false;
+  }
+  TxFrame& slot = gTxRing[head];
+  slot.len = (uint16_t)len;
+  slot.packet_id = takePacketId();
+  memcpy(slot.data, frame, len);
+  gTxHead = next;
+  ++gTxQueued;
+  return true;
+}
+
+void C5Netif::drainTx() {
+  if (!started_) return;
+  // One frame per poll: each PROTO_MSG_DATA fragment is a 5 ms SDIO transaction
+  // at worst, and this loop also serves HTTP.
+  const uint8_t tail = gTxTail;
+  if (tail == gTxHead) return;
+  const TxFrame& slot = gTxRing[tail];
+
   struct Ctx {
     C5Netif* self;
     uint16_t packet_id;
     uint32_t sent;
     uint32_t dropped;
-  } ctx = {this, takePacketId(), 0, 0};
+  } ctx = {this, slot.packet_id, 0, 0};
 
   const size_t frags = proto_data_fragment(
-      ctx.packet_id, frame, len,
+      ctx.packet_id, slot.data, slot.len,
       [](void* raw, const proto_data_hdr_t* hdr, const uint8_t* bytes, size_t n) -> bool {
         auto* c = static_cast<Ctx*>(raw);
-        // Header and body go to the link as one payload, exactly the shape the
-        // C5's handle_data reads back. The buffer is file scope on purpose: see
-        // gFragPayload's comment (this runs on the tcpip thread).
         uint8_t* payload = gFragPayload;
         const size_t total = PROTO_DATA_HDR_LEN + n;
         if (total > sizeof(gFragPayload)) return false;
@@ -292,11 +336,11 @@ bool C5Netif::output(const uint8_t* frame, size_t len) {
 
   if (frags == 0 || ctx.dropped > 0) {
     ++gTxDropped;
-    return false;
+  } else {
+    ++gTxFrames;
+    gTxBytes += (uint32_t)slot.len;
   }
-  ++gTxFrames;
-  gTxBytes += (uint32_t)len;
-  return true;
+  gTxTail = (uint8_t)((tail + 1) % kTxSlots);
 }
 
 // Downlink entry point, called from C5Link::poll through the IpSink hook. The
@@ -357,16 +401,55 @@ void C5Netif::refreshRoute() {
   // timed out, only a reset helped).
   proto_ipinfo_t info{};
   const bool up = link_ != nullptr && link_->ready() && link_->ipInfo(&info) && info.ip != 0;
-  if (up == default_is_c5_) return;
-  struct netif* want = up ? static_cast<struct netif*>(netif_)
-                          : static_cast<struct netif*>(prev_default_);
-  if (want == nullptr) return;
-  LOCK_TCPIP_CORE();
-  netif_set_default(want);
-  UNLOCK_TCPIP_CORE();
-  default_is_c5_ = up;
-  Serial.printf("[c5net] default route -> %s\n",
-                up ? "the C5 (it has a lease)" : "this chip (the C5 has none)");
+  // DNS rides along with the lease. When the station lives on the C5, nothing on
+  // this chip gets a DHCP lease, so lwIP's resolver keeps whatever it had at
+  // boot (nothing) and every https:// call fails in ~0.1 s with "cannot connect"
+  // while the TCP path itself is fine - measured 2026-12-11 on /api/cloud/backups,
+  // which answered 502 "连不上 esp32.zuoqirun.top" one tenth of a second after the
+  // request. The C5's own lease carries the resolver, and its NAPT translates our
+  // queries out, so that is the one address known to work.
+  if (up && info.dns_primary != 0 && info.dns_primary != dns_from_c5_) {
+    // lwIP's dns_setserver() takes an ip_addr_t, not an IPAddress: the Arduino
+    // wrapper that accepts the latter lives in WiFi.h, which this file does not
+    // include (and should not - it would drag the station into the netif code).
+    const uint32_t p = ntohl(info.dns_primary);
+    ip_addr_t primary;
+    IP_ADDR4(&primary, (p >> 24) & 0xFFu, (p >> 16) & 0xFFu, (p >> 8) & 0xFFu, p & 0xFFu);
+    dns_setserver(0, &primary);
+    Serial.printf("[c5net] dns -> %u.%u.%u.%u", (unsigned)((p >> 24) & 0xFFu),
+                  (unsigned)((p >> 16) & 0xFFu), (unsigned)((p >> 8) & 0xFFu),
+                  (unsigned)(p & 0xFFu));
+    if (info.dns_secondary != 0) {
+      const uint32_t q = ntohl(info.dns_secondary);
+      ip_addr_t secondary;
+      IP_ADDR4(&secondary, (q >> 24) & 0xFFu, (q >> 16) & 0xFFu, (q >> 8) & 0xFFu, q & 0xFFu);
+      dns_setserver(1, &secondary);
+      Serial.printf(" / %u.%u.%u.%u", (unsigned)((q >> 24) & 0xFFu),
+                    (unsigned)((q >> 16) & 0xFFu), (unsigned)((q >> 8) & 0xFFu),
+                    (unsigned)(q & 0xFFu));
+    }
+    Serial.println();
+    dns_from_c5_ = info.dns_primary;
+  }
+  // Compare against lwIP's own idea of the default, not against our last
+  // decision: esp_netif_start() on the AP calls netif_set_default() itself, and
+  // believing our own flag left the board routing 223.5.5.5 into an interface
+  // with no gateway (ERR_RTE, errno 113) while the C5 sat there with a lease.
+  struct netif* const c5 = static_cast<struct netif*>(netif_);
+  const bool is_c5 = netif_default == c5;
+  if (default_is_c5_ && !is_c5 && up) {
+    Serial.println("[c5net] default route was taken away, taking it back");
+  }
+  if (is_c5 != up) {
+    struct netif* want = up ? c5 : static_cast<struct netif*>(prev_default_);
+    if (want == nullptr) want = c5;
+    LOCK_TCPIP_CORE();
+    netif_set_default(want);
+    UNLOCK_TCPIP_CORE();
+    default_is_c5_ = up;
+    Serial.printf("[c5net] default route -> %s\n",
+                  up ? "the C5 (it has a lease)" : "this chip (the C5 has none)");
+  }
 #endif
 }
 
@@ -380,6 +463,7 @@ void C5Netif::poll() {
   }
 
   refreshRoute();
+  drainTx();
 
   // The address on this netif is now a fixed private one (10.7.0.2/30), not the
   // lease the C5 holds. Since Phase 1.6's L3 step the C5 runs a private netif

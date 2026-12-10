@@ -210,6 +210,9 @@ class C5Link {
 
   bool sta_state_seen_ = false;
   bool ipinfo_seen_ = false;
+  // Lease poll cadence. The C5 never volunteers one: only CMD_IPINFO makes it
+  // answer, and until it does, the portal has no way to recognise http://<lease>/.
+  uint32_t ipinfo_ms_ = 0;
   bool stats_seen_ = false;
   proto_sta_state_t sta_state_{};
   proto_ipinfo_t ipinfo_{};

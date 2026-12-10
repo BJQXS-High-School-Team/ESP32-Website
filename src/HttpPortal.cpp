@@ -54,6 +54,19 @@ bool isAdminPath(const String& path) {
          path == "/favicon.svg";
 }
 
+// The coprocessor's forwarder dials us from its own address on the private link
+// (10.7.0.1). A connection from there is a browser on the same Wi-Fi that opened
+// http://<c5 lease>/, which is this board by definition - whatever Host header the
+// browser put in it. Judging it by the Host string alone needs the lease to be in
+// the cache, and the C5 only answers a lease when it is asked: with the uplink on
+// the C5 and an autostarted join, nothing had asked yet, so the login page was
+// relayed back out to the address it came from and the four relay slots filled
+// with their own reflections (503 tip: found 2026-12-11, only on http://<lease>/).
+bool isC5UplinkClient(const WiFiClient& client) {
+  const IPAddress peer = client.remoteIP();
+  return peer[0] == 10 && peer[1] == 7 && peer[2] == 0 && peer[3] == 1;
+}
+
 // Hosts that belong to the demo: the device itself (dashboard, config, chat,
 // AI) and the www.iflytek.com spoof. Everything else is relayed to the real server.
 bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
@@ -832,8 +845,8 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
 #if CAPTURE_PASS_THROUGH
   // Captive-portal probes stay local even when they are aimed at a real host:
   // answering them is what pops the "sign in to network" sheet on a phone.
-  const bool passThrough =
-      !isProbe(path) && !isDeviceHost(relayHost, WiFi.softAPIP().toString(), ssid_);
+  const bool passThrough = !isC5UplinkClient(client) && !isProbe(path) &&
+                           !isDeviceHost(relayHost, WiFi.softAPIP().toString(), ssid_);
 #else
   const bool passThrough = false;
 #endif

@@ -1344,6 +1344,15 @@ void C5Link::poll() {
         return;
     }
 
+    // Keep the lease fresh. The portal decides "is this Host one of ours" partly
+    // by it, and http://<lease>/ is the only address the board has once the uplink
+    // lives on the C5 - an empty cache there turned every page into a relay that
+    // pointed at the client itself.
+    if (ready() && (int32_t)(now - ipinfo_ms_) >= 5000) {
+        ipinfo_ms_ = now;
+        requestIpInfo();
+    }
+
     // Drain everything the C5 queued, then let the core decide what it means.
     // Draining first matters: a heartbeat ack sitting in the queue is what
     // keeps the link out of DEGRADED, so the order is not arbitrary.

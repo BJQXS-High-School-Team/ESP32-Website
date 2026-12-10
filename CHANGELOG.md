@@ -1,3 +1,90 @@
+## 未发布 — C5 那条路上第一个真崩溃：lwIP 线程不许碰 SDIO
+
+`UPLINK_VIA_C5` 置 1 之后板子不是"慢"，是**反复 panic 重启**：串口里只有一句
+
+```
+Backtrace: 0xfffffffe:0x8037e7d8 |<-CORRUPTED
+Rebooting...
+rst:0xc (RTC_SW_CPU_RST)
+```
+
+而且是紧跟在 `[c5net] default route -> the C5 (it has a lease)` 之后——第一个出站报文发出去的那一刻。
+
+**根因**：`C5Netif::output()` 跑在 lwIP 的 tcpip 线程里，它把整帧拆成 `PROTO_MSG_DATA` 之后直接
+`C5Link::sendData()` → `rawSend()` → `essl_send_packet()`，那是一次**同步的 CMD53**。而
+`C5Link::poll()` 在 loop 任务里用同一个 SDIO 句柄收发控制帧。两个线程、一个句柄，撞出来的
+就是堆腐烂，panic 只能打出一句 `|<-CORRUPTED`。
+
+**修法**：`output()` 只把整帧（≤1536 B）放进一个 6 槽的环，随后
+`C5Netif::drainTx()`（由 `poll()` 在 loop 任务里调用）才做拆包与发送，一次一帧。环满了就丢——
+TCP 自己会重传，比让 tcpip 线程在 SDIO 上等着好。`tx_frames` 与 `tx_dropped` 的语义不变。
+
+顺手两处也是这一趟查出来的：
+
+- **默认路由改成"读事实"**：原来用 `default_is_c5_` 这个记忆位判"现在是否走 C5"，
+  而 `esp_netif` 起 AP 时会自己 `netif_set_default()`，记忆位和 `netif_default` 就此分家——
+  `223.5.5.5` 被路由进一个没有网关的接口，回的是 `errno 113`。现在每 500 ms 拿
+  `netif_default == 我们的 netif` 与租约对比，被抢走会打 `default route was taken away, taking it back`。
+- **DNS 跟着租约走**：STA 在 C5 上时，这片芯片拿不到 DHCP，`dns_setserver()` 一直是空的，
+  于是 `https://` 一律 0.1 秒失败。现在把 C5 租约里的 `dns` 交给 lwIP（`ip_addr_t`，不是
+  `IPAddress`——这个文件不含 `WiFi.h`）。
+
+**仍然不通的部分（所以 `UPLINK_VIA_C5` 又改回 0）**：出站根本没离开这块板子。
+
+```
+/api/c5/fetch?url=http://223.5.5.5/          → 18.4s  errno 113（EHOSTUNREACH）
+/api/c5/fetch?url=http://esp32.zuoqirun.top/ →  0.3s  空消息（连解析都没过）
+/api/cloud/backups                           →  6.9s  「连不上 esp32.zuoqirun.top」
+```
+
+但计数说明帧**确实**到了 C5 那边：一次抓取里 `tx_frames 60 → 97`、`rx_frames 31 → 46`、
+`tx_dropped +24`。私网这条链路在搬帧，是 C5 没有把 10.7.0.2 的包 NAPT 出去。这条留到下一轮，
+默认值回到 0——S3 用自己的 STA（`192.168.1.53`），C5 的 :80 哑管道（`192.168.1.63`）照样能把
+页面送进来，两个地址都能登录，`/api/cloud/backups` 回 7 条备份。
+
+## 未发布 — 上行交给 C5 之后，页面才是真的能打开
+
+`UPLINK_VIA_C5` 置 1 是这一段的最后一步：S3 只开热点、自己不连网，板子唯一的地址是
+C5 的 DHCP 租约。C5 会从 NVS 自己重连（上一节），C5 的 :80 哑管道也验过 30 次连续连接，
+看上去万事俱备——然后 `http://192.168.1.63/login` 一开就卡住：0 字节、6 秒后超时。
+
+把同一个地址拆开看，症状很奇怪：
+
+```
+GET /api/healthz   Host: 192.168.1.63   0.11s  HTTP/1.1 401 Unauthorized   234 B
+GET /ui.css        Host: 192.168.1.63   0.08s  HTTP/1.1 303 See Other      227 B
+GET /login         Host: 192.168.1.63   6.04s  超时，0 字节
+POST /api/login    Host: 192.168.1.63   8.02s  超时，0 字节
+GET /login         Host: 192.168.4.1    0.12s  HTTP/1.1 200 OK            6286 B
+GET /login         Host: 10.7.0.2       1.55s  HTTP/1.1 503 Service Unavailable
+```
+
+`Host: 192.168.4.1`（板子自己的热点地址）六 KB 一秒钟就下来的那一行把网络排除了：哑管道
+能扛住整页。剩下的是门户的判断——`src/HttpPortal.cpp` 的 `isDeviceHost()` 不认识
+`192.168.1.63`，于是这个请求被判成"外站"，进了 `RelayGateway::pass()`，被中继回**它自己
+来的那个地址**，四条中继槽一边占一边等，页面就成了"连得上、永远没响应"；`10.7.0.2` 那次
+1.55 秒的 `503 pass-through busy` 就是槽被自反射占满的样子。
+
+`isDeviceHost()` 里其实早就加了"C5 的租约也算本机"（上一节第 5 条），它没生效的原因是
+**租约还没进缓存**：`/api/c5/wifi` 当时回的是 `"ip": {"seen": false}`。S3 只在主动问
+（`PROTO_MSG_CMD_IPINFO`）的时候才拿到租约，而 C5 自动重连发生在 host handshake 之前，
+之后没有任何人再问一次——缓存一直是空的，判断一直是"外站"。
+
+两处修：
+
+1. **认连接，不认字符串**（`src/HttpPortal.cpp`）：新增 `isC5UplinkClient()`，对端是
+   `10.7.0.1`（C5 在私链上的地址）就一定是同 Wi-Fi 的浏览器从 `http://<租约>/` 进来的，
+   直接当本机处理，不再依赖任何缓存。`passThrough` 现在要求"不是 C5 转来的"。
+2. **每 5 秒问一次租约**（`src/C5Link.cpp` 的 `poll()`）：`ready()` 之后按 5 s 节奏发
+   `requestIpInfo()`，缓存永远不会空，`/api/c5/wifi` 的 C5 卡片也终于显示真实地址。
+
+实测（只有 C5 这条路的形态）：`/login` 连开 5 次全是 `200 / 6078 B`，`POST /api/login`
+`200` + `sid=…`，`/api/status` `200 / 1896 B`；`/api/c5/wifi` 变成
+`"ip": {"seen": true, "ip": "192.168.1.63", "netmask": "255.255.255.0", "gateway": "192.168.1.1"}`。
+`tools/c5_inbound_check.py` 学会了这种"只有一条路"的形态：`ESP32_HOST` 就是租约时，
+它不再拿地址和自己比，而是打印
+`C5 INBOUND OK (6078 bytes through the coprocessor, single path)`。
+
 ## 未发布 — C5 记住自己的 Wi-Fi：板子重启之后它自己回到网络上
 
 上一节留下的那句"还没有的"里，第一条是" C5 复位后不会自己重连 Wi-Fi（凭据只在 RAM）"。

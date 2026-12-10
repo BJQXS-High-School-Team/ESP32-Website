@@ -44,6 +44,10 @@ class C5Netif {
   // Called from the link's poll task. Two jobs: inject whatever the C5 pushed
   // down, and expire half-assembled packets whose sender went quiet.
   void poll();
+  // Drains the frames output() parked for this task. TX cannot run on the
+  // tcpip thread: the SDIO handle is single-threaded and C5Link::poll()
+  // already drives it from the main loop.
+  void drainTx();
   // Keeps netif_default pointing at whichever side can actually carry a
   // packet: the C5 while it holds a lease, the S3's own route otherwise.
   void refreshRoute();
@@ -94,6 +98,10 @@ class C5Netif {
   void* prev_default_ = nullptr;
   bool default_is_c5_ = false;
   uint32_t route_checked_ms_ = 0;
+  // Resolver learned from the coprocessor's lease, and the value we last
+  // programmed into lwIP (0 = never). With the uplink on the C5 there is no
+  // DHCP on this chip to hand us one.
+  uint32_t dns_from_c5_ = 0;
   // What the C5's lease said, and what we last handed to lwIP. Kept apart so
   // poll() only pays for netif_set_addr when the answer actually changed.
   uint32_t up_ip_ = 0;

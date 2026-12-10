@@ -9,6 +9,10 @@ the coprocessor's address and once from the S3's own STA address - and compare.
 Usage:
     python -X utf8 tools/c5_inbound_check.py            # uses ESP32_HOST
     python -X utf8 tools/c5_inbound_check.py --ssid NAME --pass SECRET
+
+With UPLINK_VIA_C5=1 the S3 has no station of its own, so ESP32_HOST has to be
+the coprocessor's lease; the two legs then collapse into one and the script says
+so instead of comparing an address with itself.
 """
 import argparse
 import http.cookiejar
@@ -16,6 +20,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get('ESP32_HOST') or 'http://192.168.1.53'
@@ -82,9 +87,20 @@ def main():
         print('NO LEASE - the coprocessor is not on Wi-Fi (POST /api/c5/connect)')
         return 1
 
-    direct = fetch(BASE + PATH)
     proxied = fetch('http://%s%s' % (ip, PATH))
     print('c5 lease      %s' % ip)
+    if urllib.parse.urlparse(BASE).hostname == ip:
+        # UPLINK_VIA_C5=1: the S3 has no station of its own, so this lease is the
+        # only address the board has. There is no second path to compare with -
+        # a page coming back over the coprocessor is the whole check.
+        print('direct        (same address: the uplink lives on the C5)')
+        print('via c5        %s' % (proxied,))
+        if proxied[0] != 200 or proxied[1] < 1024:
+            print('FAILED: %s' % (proxied,))
+            return 1
+        print('C5 INBOUND OK (%d bytes through the coprocessor, single path)' % proxied[1])
+        return 0
+    direct = fetch(BASE + PATH)
     print('direct        %s' % (direct,))
     print('via c5        %s' % (proxied,))
     if proxied[0] == 0:
