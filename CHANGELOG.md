@@ -36,6 +36,14 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — `/config` 也进了壳层，顺手发现"页面自己的 button 会把壳的图标按钮压扁"
+
+`/config` 是最后一批"自带一套深色 CSS"的页面。把它搬进 `oranger()` 那条壳层时踩到一个只有手机视口能看见的坑：页面 CSS 里有一条裸 `button{font:inherit}`，套壳之后它同样命中壳里的 `#sideToggle`/`#themeBtn`/`#drawerBtn`，三个图标按钮被压成 **4×19 px**，`tools/pages_browser_check.py --mobile` 当场报 `3 control(s) under 24 px`。收窄选择器（54 条规则里所有裸元素选择器统一加 `.cfgwrap ` 前缀）之后恢复。
+
+同时清掉 28 个写死的色值，换成 `/ui.css` 的 token，深色残块（"捕获面板"那张深底卡）在浅色主题下不再突兀。`@@UIHEAD@@` 与 `@@SHELL@@` 两个占位符在 `html()` 里替换，导航高亮落在 `/config`。
+
+验收：`pio run -e esp32-s3-n16r8` SUCCESS 34.33 s、`pages_browser_check.py --only /config --mobile` → `ok /config 1729 chars 315 nodes`、截图看过（KPI 三卡、C5 链路四卡、状态胶囊、浅色主题无残块）。
+
 ## 未发布 — 固件更新页换壳；巡检工具多了 `--only` 与 `--show-probes`
 
 `/ota` 搬进壳层：页面自己那套 `<header>` 导航（看板 / 网页仓库 / 网页 / Agent / 配置）由侧栏取代，配色改用 `/ui.css` 的 tokens，进度条与按钮的选择器统一挂到 `.otawrap` 下面——不这么做，`.otawrap button{…}` 会连壳里的「退出」一起改掉。重复的 `<h1>固件更新</h1>` 删掉，标题由壳的 page-head 出。
