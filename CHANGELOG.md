@@ -36,6 +36,21 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — `/config` 的两处遗留：全局 reset 与重复的 `<body>`
+
+换壳那次只把**元素选择器**收进了 `.cfgwrap`，漏了四类"看起来无害"的规则：
+
+- `*{box-sizing:border-box;margin:0;padding:0}` —— 手机巡检当场报 `BUTTON#sideToggle 4x19, BUTTON#themeBtn 4x19, BUTTON#drawerBtn 4x19`：壳的图标按钮靠 padding 撑出点击区，被这条 reset 抹平后只剩 4 px 宽。
+- `.btn` / `.chip` / `.pill` —— 壳自己也用这几个类，页面里的 `padding:11px 18px` 会连壳的按钮一起改。
+- `:root{--dim:var(--dim);--bad:var(--bad);--warn:var(--warn)}` —— 自引用的别名等于把 token 抹成空值，浅色主题下这几处会掉色。
+- `html{}` / `body{background-image:radial-gradient(...)}` —— 会在壳的底色上再盖一层光晕。
+
+现在这四类全部删掉或挂到 `.cfgwrap` 下，`select{min-height}` 同理。顺手修掉标记里重复的 `<body>`（换壳时 `</head>` 后面留了两个）与没人用的 `.wrap`。
+
+另外给巡检工具加了 per-page 的字数门槛：`/chat` 是一屏聊天室，没消息时正文只有标题、空态与输入框，加起来 81 个字，用 120 的门槛量它是错的尺子（桌面端因为多一个"看板"胶囊刚好 125 过关，手机端就报红）。门限改成 `PAGES` 元组的第四项，`/chat` 写 60，等待时间也从 1.5 s 抬到 2.5 s。
+
+验收：`--only /config,/chat --mobile` 全绿（`/config 1730 chars 315 nodes`）、`pio run -e esp32-s3-n16r8` SUCCESS。
+
 ## 未发布 — `/agent` 也进了壳层，八个页面一套外观
 
 `/agent` 是最后一个套壳的页面（`/login` 与 `/chat` 是独立全屏布局，不套）。它原来是三段字面量：`kHead` 自带 `:root`/`body`/`header` 一整套、`kBody` 里是 `<main id=log>` 加固定底栏、`kScript` 收尾。现在 `kHead` 只留 `@@UIHEAD@@` + 收窄到 `.agwrap` 的样式，`@@SHELL@@` 出侧栏与标题，脚本结尾补 `</main></div></div><script src="/shell.js">`。

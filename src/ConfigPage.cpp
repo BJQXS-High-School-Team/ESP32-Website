@@ -23,83 +23,61 @@ const char kTemplate[] = R"HTML(<!doctype html>
 <title>IFLYTEK TRACE · 设备配置</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 @@UIHEAD@@
-<style>
-:root{/* 颜色来自 /ui.css */
---line2:var(--line);--txt:var(--text);--dim:var(--dim);
---acc:var(--accent);--acc2:var(--accent);--bad:var(--bad);--warn:var(--warn)}
-*{box-sizing:border-box;margin:0;padding:0}
-html{background:var(--bg)}
-body{min-height:100vh;color:var(--txt);background:var(--bg);
-background-image:radial-gradient(900px 460px at 84% -14%,var(--accent) 0%,transparent 62%);
-font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",Arial,sans-serif}
-.wrap{max-width:860px;margin:0 auto;padding:0 18px 40px}
-.cfgwrap .toolbar{display:flex;align-items:center;gap:12px;padding:18px 0 16px;border-bottom:1px solid var(--line)}
-.mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:var(--bg);
-background:linear-gradient(135deg,var(--accent),var(--accent));font-weight:800;font-size:13px}
-.brand b{display:block;font-size:15px;letter-spacing:.3px}
-.brand span{font-size:11px;color:var(--dim);letter-spacing:1.4px;text-transform:uppercase}
-.pill{margin-left:auto;max-width:100%;display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
-border:1px solid var(--line);font-size:12px;color:var(--dim);white-space:nowrap}
-.pill i{width:7px;height:7px;border-radius:50%;background:var(--dim);display:block}
-.pill.ok{border-color:var(--line);color:var(--accent)}.pill.ok i{background:var(--acc2)}
-.pill.bad{border-color:var(--line);color:var(--bad)}.pill.bad i{background:var(--bad)}
+<style>.cfgwrap .toolbar{display:flex;align-items:center;gap:12px;padding:18px 0 16px;border-bottom:1px solid var(--line)}
+.cfgwrap .mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:var(--bg); background:linear-gradient(135deg,var(--accent),var(--accent));font-weight:800;font-size:13px}
+.cfgwrap .brand b{display:block;font-size:15px;letter-spacing:.3px}
+.cfgwrap .brand span{font-size:11px;color:var(--dim);letter-spacing:1.4px;text-transform:uppercase}
+.cfgwrap .pill{margin-left:auto;max-width:100%;display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px; border:1px solid var(--line);font-size:12px;color:var(--dim);white-space:nowrap}
+.cfgwrap .pill i{width:7px;height:7px;border-radius:50%;background:var(--dim);display:block}
+.cfgwrap .pill.ok{border-color:var(--line);color:var(--accent)}
+.cfgwrap .pill.ok i{background:var(--acc2)}
+.cfgwrap .pill.bad{border-color:var(--line);color:var(--bad)}
+.cfgwrap .pill.bad i{background:var(--bad)}
 .cfgwrap h2{font-size:13px;color:var(--dim);font-weight:600;letter-spacing:.6px;margin:26px 0 10px;text-transform:uppercase}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.kpi{border:1px solid var(--line);border-radius:13px;padding:13px 15px;
-background:linear-gradient(180deg,color-mix(in srgb, var(--text) 6%, transparent),transparent)}
-.kpi span{display:block;font-size:11px;color:var(--dim);letter-spacing:.4px}
-.kpi b{display:block;font-size:17px;font-weight:600;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kpi em{display:block;font-style:normal;font-size:11px;color:var(--dim);margin-top:2px;
-overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.card{border:1px solid var(--line);border-radius:14px;padding:16px;
-background:linear-gradient(180deg,color-mix(in srgb, var(--text) 5%, transparent),transparent)}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.cfgwrap .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.cfgwrap .kpi{border:1px solid var(--line);border-radius:13px;padding:13px 15px; background:linear-gradient(180deg,color-mix(in srgb, var(--text) 6%, transparent),transparent)}
+.cfgwrap .kpi span{display:block;font-size:11px;color:var(--dim);letter-spacing:.4px}
+.cfgwrap .kpi b{display:block;font-size:17px;font-weight:600;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfgwrap .kpi em{display:block;font-style:normal;font-size:11px;color:var(--dim);margin-top:2px; overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfgwrap .card{border:1px solid var(--line);border-radius:14px;padding:16px; background:linear-gradient(180deg,color-mix(in srgb, var(--text) 5%, transparent),transparent)}
+.cfgwrap .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
 .cfgwrap label{display:block;font-size:12px;color:var(--dim);margin-bottom:5px}
-.cfgwrap input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line2);
-background:var(--surface-2);color:var(--txt);font-size:14px;outline:none}
+.cfgwrap input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line2); background:var(--surface-2);color:var(--txt);font-size:14px;outline:none}
 .cfgwrap input:focus{border-color:var(--acc)}
-.f1{flex:1 1 200px;min-width:0}
-.btn{appearance:none;border:1px solid var(--line2);background:var(--surface-2);color:var(--txt);
-padding:11px 18px;border-radius:10px;font-size:14px;cursor:pointer;white-space:nowrap}
-.btn:hover{border-color:var(--acc)}
-.btn.p{background:linear-gradient(135deg,var(--accent),var(--accent));border-color:transparent;font-weight:600}
-.btn:disabled{opacity:.5;cursor:default}
-.btn.sm{padding:8px 13px;font-size:12.5px}
+.cfgwrap .f1{flex:1 1 200px;min-width:0}
+.cfgwrap .btn{appearance:none;border:1px solid var(--line2);background:var(--surface-2);color:var(--txt); padding:11px 18px;border-radius:10px;font-size:14px;cursor:pointer;white-space:nowrap}
+.cfgwrap .btn:hover{border-color:var(--acc)}
+.cfgwrap .btn.p{background:linear-gradient(135deg,var(--accent),var(--accent));border-color:transparent;font-weight:600}
+.cfgwrap .btn:disabled{opacity:.5;cursor:default}
+.cfgwrap .btn.sm{padding:8px 13px;font-size:12.5px}
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 4px;min-height:6px}
-.chip{appearance:none;border:1px solid var(--line2);border-radius:9px;padding:6px 10px;font-size:12.5px;
-cursor:pointer;background:var(--surface-2);color:var(--txt);font-family:inherit;line-height:1.35;text-align:left;
-display:inline-flex;gap:7px;align-items:center}
-.chip:hover{border-color:var(--acc);background:var(--line)}
-.chip s{text-decoration:none;color:var(--dim);font-size:11px}
-.chip.tight s{color:var(--warn)}
-.hint{font-size:12px;color:var(--dim);margin-top:10px}
-.hint b{color:var(--acc2);font-weight:600}
-.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--text)}
+.cfgwrap .chip{appearance:none;border:1px solid var(--line2);border-radius:9px;padding:6px 10px;font-size:12.5px; cursor:pointer;background:var(--surface-2);color:var(--txt);font-family:inherit;line-height:1.35;text-align:left; display:inline-flex;gap:7px;align-items:center}
+.cfgwrap .chip:hover{border-color:var(--acc);background:var(--line)}
+.cfgwrap .chip s{text-decoration:none;color:var(--dim);font-size:11px}
+.cfgwrap .chip.tight s{color:var(--warn)}
+.cfgwrap .hint{font-size:12px;color:var(--dim);margin-top:10px}
+.cfgwrap .hint b{color:var(--acc2);font-weight:600}
+.cfgwrap .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--text)}
 .cfgwrap table{width:100%;border-collapse:collapse;font-size:12.5px}
 .cfgwrap td{padding:5px 0;border-bottom:1px solid color-mix(in srgb, var(--line) 70%, transparent);color:var(--dim)}
 .cfgwrap td:last-child{text-align:right;color:var(--txt);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 .cfgwrap tr:last-child td{border-bottom:none}
-.sites{display:grid;grid-template-columns:repeat(auto-fit,minmax(172px,1fr));gap:12px}
-.sites a{display:block;padding:11px 13px;border-radius:12px;border:1px solid var(--line);
-background:var(--surface-2);color:var(--txt);text-decoration:none;transition:border-color .18s,background .18s}
-.sites a:hover{border-color:var(--acc);background:var(--surface-2)}
-.sites b{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
-.sites span{display:block;color:var(--dim);font-size:11.5px;line-height:1.45}
-.sites em{display:block;font-style:normal;margin-top:7px;color:var(--accent);font-size:11px;
-font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
-.cfgwrap footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--line);color:var(--dim);font-size:11.5px;
-display:flex;gap:4px 16px;flex-wrap:wrap}
-#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,26px);opacity:0;pointer-events:none;
-background:var(--surface-2);border:1px solid var(--line2);color:var(--txt);padding:10px 16px;border-radius:11px;
-font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
+.cfgwrap .sites{display:grid;grid-template-columns:repeat(auto-fit,minmax(172px,1fr));gap:12px}
+.cfgwrap .sites a{display:block;padding:11px 13px;border-radius:12px;border:1px solid var(--line); background:var(--surface-2);color:var(--txt);text-decoration:none;transition:border-color .18s,background .18s}
+.cfgwrap .sites a:hover{border-color:var(--acc);background:var(--surface-2)}
+.cfgwrap .sites b{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
+.cfgwrap .sites span{display:block;color:var(--dim);font-size:11.5px;line-height:1.45}
+.cfgwrap .sites em{display:block;font-style:normal;margin-top:7px;color:var(--accent);font-size:11px; font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.cfgwrap footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--line);color:var(--dim);font-size:11.5px; display:flex;gap:4px 16px;flex-wrap:wrap}
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,26px);opacity:0;pointer-events:none; background:var(--surface-2);border:1px solid var(--line2);color:var(--txt);padding:10px 16px;border-radius:11px; font-size:13px;transition:.22s;max-width:88vw;text-align:center;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.err{border-color:var(--line);color:var(--bad)}
-.cfgwrap input[type=checkbox], .cfgwrap input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}.cfgwrap{max-width:980px;margin:0 auto;padding:0 2px 64px}
+.cfgwrap input[type=checkbox], .cfgwrap input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}
+.cfgwrap select{min-height:26px}
+.cfgwrap{max-width:980px;margin:0 auto;padding:0 2px 64px}
 .cfgwrap .toolbar{display:flex;justify-content:flex-end;gap:10px;margin:0 0 4px}
 </style>
 </head>
-<body>
-<div class="wrap">
 <body>
 @@SHELL@@
 <div class="cfgwrap">

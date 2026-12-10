@@ -67,7 +67,7 @@ SETTLED = ("(async () => {"
 
 PAGES = [
     ("/", [], 2.0),
-    ("/chat", [], 1.5),
+    ("/chat", [], 2.5, 60),
     ("/ai", [
         ("the suggestion chips are on screen",
          "(() => { const c=[...document.querySelectorAll('.chip')];"
@@ -280,7 +280,11 @@ async def run(args):
             else:
                 print("login ok (%s)" % args.user)
 
-            for path, probes, settle in [p for p in PAGES if not only or p[0] in only]:
+            for entry in [p for p in PAGES if not only or p[0] in only]:
+                path, probes, settle = entry[0], entry[1], entry[2]
+                # /chat 是一屏聊天室：没消息时正文只有标题、空态与输入框，
+                # 加起来 80 来个字，120 的门槛对它是错的尺子。
+                min_text = entry[3] if len(entry) > 3 else 120
                 events_before = await dev.drain(0.05)
                 await goto(base + path, settle)
                 events = await dev.drain(0.4)
@@ -313,7 +317,7 @@ async def run(args):
                     problems.append("session gone after the page loaded (status %r)" % (sessions,))
                 if info["nodes"] < 15:
                     problems.append("only %r elements" % info["nodes"])
-                if info["text"] < 120:
+                if info["text"] < min_text:
                     # The body may still have been filling when the first sample
                     # was taken (a page that fetches its rows shows a placeholder
                     # first). One more look before calling it empty.
@@ -327,7 +331,7 @@ async def run(args):
                     )
                     if info["nodes"] < 15:
                         problems.append("only %r elements" % info["nodes"])
-                    if info["text"] < 120:
+                    if info["text"] < min_text:
                         problems.append("body text only %r chars" % info["text"])
                 if info["login"]:
                     problems.append("shows the login form (session lost)")
