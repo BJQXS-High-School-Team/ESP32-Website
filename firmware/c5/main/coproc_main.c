@@ -158,7 +158,18 @@ static int s_log_in_window;
 static uint32_t s_log_forwarded;
 static uint32_t s_log_quiet;  // dropped because it was an info line
 
+// The console's original writer, kept so this hook can still print to UART.
+// esp_log_set_vprintf REPLACES the writer rather than wrapping it, so a hook that
+// only forwards to SDIO silences UART completely: COM7 showed the boot banner and
+// then nothing at all, which is exactly how a field report loses its only witness.
+static vprintf_like_t s_log_console;
+
 static int log_forward_vprintf(const char* fmt, va_list args) {
+    va_list copy;
+    va_copy(copy, args);
+    const int console_n = s_log_console ? s_log_console(fmt, copy) : 0;
+    va_end(copy);
+
     const int n = vsnprintf(s_log_line, sizeof(s_log_line), fmt, args);
     if (n <= 0 || s_log_busy) return n;
     if (!link_host_ready()) return n;
@@ -529,7 +540,7 @@ void app_main(void) {
     // log_forward_vprintf). Installed after link_init so the boot lines that
     // explain a link failure still go to UART; the hook itself drops everything
     // until the host says hello.
-    esp_log_set_vprintf(log_forward_vprintf);
+    s_log_console = esp_log_set_vprintf(log_forward_vprintf);
 
     err = net_sta_init(on_sta_change);
     if (err != ESP_OK) {

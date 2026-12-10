@@ -1,3 +1,27 @@
+## 未发布 — C5 的日志不再吞掉 UART，入站转发的失败被拆成了四个可数的回答
+
+`esp_log_set_vprintf()` 是**替换**而不是包裹：装上转发钩子以后，凡是不转发给 S3
+的行（`I` 级、以及链路还没 ready 时的一切）在 UART 上也就没有了。COM7 上能看到的
+只有钩子安装之前的启动横幅，之后一行没有——现场报告等于失去了唯一的证人。现在钩子
+先用 `va_copy` 把同一行交给原来的 writer，再决定要不要也发给 S3。
+
+顺手把 `dial 10.7.0.2:80 failed, errno 113` 这句话拆开。一次 `/api/agent` 级别的
+实测（每次连接都有一行）现在长这样：
+
+```
+fwd: control dial 192.168.1.1:80 socket=62 rc=0 errno=113
+fwd: control udp 10.7.0.2:80 socket=62 sent=1 errno=113
+fwd: control raw tcp_connect pcb=0x40852da8 err=0 idx=3 netif=sd
+fwd: dial 10.7.0.2:80 failed: socket=59 bind=-1 errno=113 connect=-1 errno2=113 via=sd src=sd up=1 link=1
+```
+
+四条回答很干脆：网关的 TCP 能连（栈没坏）、发往 10.7.0.2 的 UDP 能出去（netif 与
+`output` 没坏）、`ip4_route` 与 `ip4_route_src` 都指向 `sd`（路由没坏）、而**原始 API
+在 `tcp_bind_netif()` 钉住 netif 之后 `tcp_connect()` 返回 0**。也就是说坏的是
+`socket()` 那条路径上的 `connect()`，不是这张网卡。下一步据此把转发改成原始 API
+（PCB 钉在 uplink netif 上），S3 侧再补一条 10.7.0.1 的静态 ARP——S3 的 netif 带
+`NETIF_FLAG_ETHARP`，它会为一个永远不会回答的地址发 ARP 请求。
+
 ## 未发布 — HTTP 任务不再被浏览器的"预连接"堵住
 
 手机巡检连着三次在 `/apps`、`/workflows`、`/studio` 一带报
