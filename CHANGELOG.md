@@ -1,3 +1,41 @@
+## 未发布 — 云的空闲会话不再常驻：内部堆 15 KB → 57 KB
+
+`/api/status` 报 `heap {"free": 13380, "min": 308, "block": 7668}`，同时
+`cloud {"host": "esp32.zuoqirun.top", "ready": true}` —— 只做了一次云端请求，板子就只剩
+13 KB 内部堆，而 `/api/agent` 的准入线是 45 KB（`AI_AGENT_MIN_FREE_HEAP`），于是
+"云端可用"和"agent 能跑"变成了二选一。
+
+原因是 `src/Cloud.cpp` 的复用会话只判"要不要重连"，不判"该不该关"：
+`CLOUD_KEEPALIVE_S`（10 秒）过了之后，`gSession` 仍然开着，一条 mbedTLS 会话的收发缓冲
+一直挂在内部堆上，直到下一次云端请求走进 `!wantReuse` 分支才 `sessionDrop()`。两次定时
+同步之间可以隔好几分钟。
+
+修法：新增 `Cloud::idle()`（`include/Cloud.h` 声明，`src/Cloud.cpp` 实现），`main.cpp`
+的 `taskCloud` 每 5 秒在 `CloudSync::poll()` 之后调一次；它用 `xSemaphoreTake(gLock, 0)`
+试锁，拿不到就说明有请求正在用这条连接，这一轮不动它。`request()` 在 connect 成功之后
+也写一次 `gSessionAt` —— 不然一个"连上就失败"的会话会让时间戳停在 0，被当成空闲了几
+十分钟的连接。
+
+实测（同一次请求前后）：
+
+```
+云端请求刚结束 : free 15340  block  7668  min 864
+t+15s          : free 57524  block 34804  min 864
+t+25s          : free 57080  block 34804
+```
+
+顺带加了 `C5Netif::fillResolver()`：**解析器为空时**借 C5 租约里的那个地址，放在
+`#if UPLINK_VIA_C5` 之外（和上行开关无关）。判据是"空不空"而不是"谁在承载流量"——
+把 DHCP 已经装好的解析器覆盖掉，会弄坏本来能用的东西；而空着的话每个域名都会在 0.0 s
+失败。这块板子上 `dns_getserver(0)` 已经是 `192.168.1.1`，所以它现在不做事，留着是给
+`UPLINK_VIA_C5 1`（那时这块芯片没有自己的 DHCP 租约）。
+
+**仍未解决**：连名字的请求现在 0.1 s 就失败 —— `/api/c5/fetch?url=http://esp32.zuoqirun.top/`
+0.1 s `ok:false`（消息为空），同一个工具 `http://223.5.5.5/` 0.2 s 成功；agent 的
+`[agent] connect api.commandcode.ai:443 failed in 400ms`。解析器本身是 `192.168.1.1`
+（PC 用同一个服务器解析正常），所以问题在"查询发出去没有 / 回程走哪条接口"，不是"没配
+DNS"。下一步要抓的是 DNS 查询从哪块 netif 出去。
+
 ## 未发布 — C5 那条路上第一个真崩溃：lwIP 线程不许碰 SDIO
 
 `UPLINK_VIA_C5` 置 1 之后板子不是"慢"，是**反复 panic 重启**：串口里只有一句

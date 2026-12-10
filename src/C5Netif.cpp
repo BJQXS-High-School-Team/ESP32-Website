@@ -389,6 +389,40 @@ bool C5Netif::onFragment(const uint8_t* payload, size_t len) {
   return true;
 }
 
+// 谁承载流量谁提供解析器 —— 但只在**解析器是空的时候**才填。
+//
+// 2026-12-11 的两次实测把这件事钉住了：`UPLINK_VIA_C5 1` 时这块芯片没有任何
+// DHCP 租约，lwIP 的解析器一直是空的，每个域名都在 0.0 s 失败而直连 IP 好好的
+// （`/api/c5/fetch?url=http://223.5.5.5/` 0.2 s 成功，同一工具连域名空消息）；
+// 把 C5 租约里的解析器装进去就好了。反过来，DHCP 已经装好解析器时再去覆盖它，
+// 会把本来能用的东西弄坏 —— 所以判据是"空不空"，不是"谁在承载流量"。
+// 放在 #if 之外：这条逻辑和上行开关无关，C5 有租约就可以借它的解析器。
+void C5Netif::fillResolver() {
+  if (link_ == nullptr || !link_->ready()) return;
+  const ip_addr_t* existing = dns_getserver(0);
+  if (existing != nullptr && !ip_addr_isany(existing)) return;  // 已经有了，别动
+  proto_ipinfo_t info{};
+  if (!link_->ipInfo(&info) || info.ip == 0 || info.dns_primary == 0) return;
+  const uint32_t p = ntohl(info.dns_primary);
+  ip_addr_t primary;
+  IP_ADDR4(&primary, (p >> 24) & 0xFFu, (p >> 16) & 0xFFu, (p >> 8) & 0xFFu, p & 0xFFu);
+  dns_setserver(0, &primary);
+  Serial.printf("[c5net] resolver was empty, borrowed the C5's: %u.%u.%u.%u", 
+                (unsigned)((p >> 24) & 0xFFu), (unsigned)((p >> 16) & 0xFFu),
+                (unsigned)((p >> 8) & 0xFFu), (unsigned)(p & 0xFFu));
+  if (info.dns_secondary != 0) {
+    const uint32_t q = ntohl(info.dns_secondary);
+    ip_addr_t secondary;
+    IP_ADDR4(&secondary, (q >> 24) & 0xFFu, (q >> 16) & 0xFFu, (q >> 8) & 0xFFu, q & 0xFFu);
+    dns_setserver(1, &secondary);
+    Serial.printf(" / %u.%u.%u.%u", (unsigned)((q >> 24) & 0xFFu),
+                  (unsigned)((q >> 16) & 0xFFu), (unsigned)((q >> 8) & 0xFFu),
+                  (unsigned)(q & 0xFFu));
+  }
+  Serial.println();
+  dns_from_c5_ = info.dns_primary;
+}
+
 void C5Netif::refreshRoute() {
 #if UPLINK_VIA_C5
   if (netif_ == nullptr) return;
@@ -401,36 +435,7 @@ void C5Netif::refreshRoute() {
   // timed out, only a reset helped).
   proto_ipinfo_t info{};
   const bool up = link_ != nullptr && link_->ready() && link_->ipInfo(&info) && info.ip != 0;
-  // DNS rides along with the lease. When the station lives on the C5, nothing on
-  // this chip gets a DHCP lease, so lwIP's resolver keeps whatever it had at
-  // boot (nothing) and every https:// call fails in ~0.1 s with "cannot connect"
-  // while the TCP path itself is fine - measured 2026-12-11 on /api/cloud/backups,
-  // which answered 502 "连不上 esp32.zuoqirun.top" one tenth of a second after the
-  // request. The C5's own lease carries the resolver, and its NAPT translates our
-  // queries out, so that is the one address known to work.
-  if (up && info.dns_primary != 0 && info.dns_primary != dns_from_c5_) {
-    // lwIP's dns_setserver() takes an ip_addr_t, not an IPAddress: the Arduino
-    // wrapper that accepts the latter lives in WiFi.h, which this file does not
-    // include (and should not - it would drag the station into the netif code).
-    const uint32_t p = ntohl(info.dns_primary);
-    ip_addr_t primary;
-    IP_ADDR4(&primary, (p >> 24) & 0xFFu, (p >> 16) & 0xFFu, (p >> 8) & 0xFFu, p & 0xFFu);
-    dns_setserver(0, &primary);
-    Serial.printf("[c5net] dns -> %u.%u.%u.%u", (unsigned)((p >> 24) & 0xFFu),
-                  (unsigned)((p >> 16) & 0xFFu), (unsigned)((p >> 8) & 0xFFu),
-                  (unsigned)(p & 0xFFu));
-    if (info.dns_secondary != 0) {
-      const uint32_t q = ntohl(info.dns_secondary);
-      ip_addr_t secondary;
-      IP_ADDR4(&secondary, (q >> 24) & 0xFFu, (q >> 16) & 0xFFu, (q >> 8) & 0xFFu, q & 0xFFu);
-      dns_setserver(1, &secondary);
-      Serial.printf(" / %u.%u.%u.%u", (unsigned)((q >> 24) & 0xFFu),
-                    (unsigned)((q >> 16) & 0xFFu), (unsigned)((q >> 8) & 0xFFu),
-                    (unsigned)(q & 0xFFu));
-    }
-    Serial.println();
-    dns_from_c5_ = info.dns_primary;
-  }
+  // 解析器的空位由 fillResolver() 补上（它不受 UPLINK_VIA_C5 影响，见那个函数）。
   // Compare against lwIP's own idea of the default, not against our last
   // decision: esp_netif_start() on the AP calls netif_set_default() itself, and
   // believing our own flag left the board routing 223.5.5.5 into an interface
@@ -462,6 +467,7 @@ void C5Netif::poll() {
     stats_.reassembly_timeout += (uint32_t)expired;
   }
 
+  fillResolver();
   refreshRoute();
   drainTx();
 

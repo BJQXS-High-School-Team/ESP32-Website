@@ -122,6 +122,9 @@ bool request(const char* method, const String& path, const char* body, size_t le
       }
       gSessionOpen = true;
       gSessionAuth = identity;
+      // 刚连上也算"刚刚用过"：不然一个连上就失败的请求会让 gSessionAt 停在 0，
+      // idle() 立刻把它当成空闲几十分钟的连接关掉（日志里的 idle 数也会很离谱）。
+      gSessionAt = millis();
     }
 
     resp.clear();
@@ -275,6 +278,28 @@ namespace Cloud {
 // 任务可能各建一把，之后就谁也保护不了谁。
 void begin() {
   if (gLock == nullptr) gLock = xSemaphoreCreateMutex();
+}
+
+// 空闲的会话要放掉：见 include/Cloud.h 里 idle() 上面那段（四十多 KB 内部堆）。
+// 判"空闲"用 gSessionAt，它既是"上一个响应结束的时刻"，也是"刚连上的时刻"
+// —— request() 在 connect 成功之后会把它也设一次。
+void idle() {
+  if (!gSessionOpen) return;
+  // 有请求在跑就别插队：那条请求正握着这条连接，关掉它等于把响应撕了。
+  const bool locked = gLock != nullptr && xSemaphoreTake(gLock, 0) == pdTRUE;
+  if (gLock != nullptr && !locked) return;
+  const bool stale = !gSession.connected() ||
+                     static_cast<uint32_t>(millis() - gSessionAt) >=
+                         static_cast<uint32_t>(CLOUD_KEEPALIVE_S) * 1000u;
+  if (stale) {
+    const uint32_t before = ESP.getFreeHeap();
+    const uint32_t idleFor = static_cast<uint32_t>(millis() - gSessionAt);
+    sessionDrop();
+    Serial.printf("[cloud] session closed after %u ms idle, heap %u -> %u\n",
+                  static_cast<unsigned>(idleFor), static_cast<unsigned>(before),
+                  static_cast<unsigned>(ESP.getFreeHeap()));
+  }
+  if (locked) xSemaphoreGive(gLock);
 }
 
 bool configured() { return keyHeader().length() >= 16; }

@@ -169,6 +169,9 @@ void taskCloud(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(5000));
     CloudSync::poll();
+    // 同步之外的时间，那条 TLS 会话一直占着四十多 KB 内部堆，把 agent 的
+    // 45 KB 准入线挤掉（实测 free 13380 / min 308）。这里每 5 秒问一次它闲不闲。
+    Cloud::idle();
   }
 }
 

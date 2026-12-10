@@ -50,6 +50,8 @@ class C5Netif {
   void drainTx();
   // Keeps netif_default pointing at whichever side can actually carry a
   // packet: the C5 while it holds a lease, the S3's own route otherwise.
+  // 解析器是空的时候，借 C5 租约里的那个（不受 UPLINK_VIA_C5 影响）。
+  void fillResolver();
   void refreshRoute();
 
 
@@ -102,6 +104,7 @@ class C5Netif {
   // programmed into lwIP (0 = never). With the uplink on the C5 there is no
   // DHCP on this chip to hand us one.
   uint32_t dns_from_c5_ = 0;
+  bool dnsLogged_ = false;  // 只打一次的 resolver-empty 日志
   // What the C5's lease said, and what we last handed to lwIP. Kept apart so
   // poll() only pays for netif_set_addr when the answer actually changed.
   uint32_t up_ip_ = 0;
