@@ -15,6 +15,7 @@
 #include "HttpPortal.h"
 #include "NetManager.h"
 #include "AppMode.h"
+#include "TlsMem.h"
 #include "BootButton.h"
 #include "NaptState.h"
 #include "DuelRoom.h"
@@ -205,6 +206,8 @@ void setup() {
   // The run mode first: it decides the AP subnet and whether the DNS answers
   // wildcards at all. Reading it after the radio would mean starting the AP on
   // one subnet and then pretending it was the other.
+  // mbedTLS 的分配器要在任何 TLS 连接之前换掉（见 include/TlsMem.h）。
+  TlsMem::install();
   AppMode::begin();
   BootButton::begin();
   gNet.begin();

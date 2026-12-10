@@ -634,7 +634,10 @@ String pingProviderJson(const String& id) {
       // "is it the right server".
       secure.setInsecure();
       secure.setHandshakeTimeout(10);
-      connected = secure.connect(ip, ep.port);
+      // 按域名拨，不按 IP：SNI 是握手的一部分，用 IP 字面量拨号会让
+      // Cloudflare 这类前置直接关掉连接（`connect_ms` 400 ms 左右失败，
+      // 而同一个地址用域名拨是通的）。ip 只用来填 dns_ms。
+      connected = secure.connect(ep.host.c_str(), ep.port);
       secure.stop();
     } else {
       WiFiClient plain;

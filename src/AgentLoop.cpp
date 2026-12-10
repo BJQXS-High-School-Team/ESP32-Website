@@ -1,5 +1,6 @@
 #include "AgentLoop.h"
 
+
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
@@ -321,9 +322,11 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     client = &secure;
   }
   client->setTimeout((AI_AGENT_READ_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
-  Serial.printf("[agent] dial %s:%u heap=%u int=%u psram=%u\n", endpoint.host.c_str(), endpoint.port,
-                ESP.getFreeHeap(),
+  Serial.printf("[agent] dial %s:%u heap=%u int=%u dma=%u dmax=%u psram=%u\n",
+                endpoint.host.c_str(), endpoint.port, ESP.getFreeHeap(),
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   const uint32_t dialStart = millis();
   // 把"名字解析"和"TCP 握手"分开打，否则 connect 失败只说明两件事之一。

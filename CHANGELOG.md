@@ -1,3 +1,36 @@
+## TLS 为什么在 200 毫秒内失败：mbedTLS 只用内部堆
+
+`/api/agent` 与 `/api/ai/ping` 在 2026-12-11 上午同时开始报连不上
+`api.commandcode.ai:443`，而同一时刻 `/api/cloud/backups` 能拉到 7 份备份。
+串口里能看到的只有两行：
+
+```
+[agent] dial api.commandcode.ai:443 heap=41928 int=41928 dma=34144 dmax=32756 psram=8266767
+[agent] connect failed in 200ms errno=119 tls='SSL - Memory allocation failed'
+E (17156) esp-sha: Failed to allocate buf memory
+```
+
+`errno=119` 是 `MBEDTLS_ERR_SSL_ALLOC_FAILED`，它不说"谁要的"。给
+`mbedtls_platform_set_calloc_free()` 套一层包装、把失败的请求打出来之后，
+结论很直接：ESP-IDF 预编译的 sdkconfig 里 `CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC`
+是 1，也就是 mbedTLS 的所有缓冲只从内部堆拿；一次握手要 in 16 KB + out 4 KB
+的连续记录缓冲，而这块板子的内部堆在"页面、SDIO 链路、agent 的栈"都活着的时候
+只剩 40 KB 上下、最大连续块 30 KB，凑不出来。PSRAM 那 8 MB 它根本看不见。
+
+改法（`include/TlsMem.h` + `src/TlsMem.cpp`，`main.cpp` 的 `setup()` 里
+`TlsMem::install()`）：换掉那个分配器 —— 512 B 以下仍走内部堆（硬件 AES/SHA 的
+DMA 只认内部内存），之上的先试 PSRAM、失败再退回内部堆。失败时打一行
+`[tlsmem] N B refused (int free=... largest=... psram=...)`，下次不必再猜。
+
+顺带修掉第二个 bug：`/api/ai/ping` 用 `secure.connect(ip, port)` 按 IP 拨号，
+SNI 于是变成 IP 字面量，Cloudflare 这类前置会直接关掉握手 —— 同一个地址用域名
+拨是通的，这就是为什么 agent 好了它还在报"连不上"。现在按域名拨，IP 只用来填
+`dns_ms`。
+
+验证：连跑 3 轮 agent 全部 `[end]`，3.9 / 3.9 / 4.0 秒；`/api/ai/ping` 回
+`ok:true connect 1335`；`/api/cloud/backups` 仍是 200 / 7 份。此前同一台板子上
+连续 6 次 agent 全部在 connect 阶段失败。
+
 ## 未发布 — 云的空闲会话不再常驻：内部堆 15 KB → 57 KB
 
 `/api/status` 报 `heap {"free": 13380, "min": 308, "block": 7668}`，同时
