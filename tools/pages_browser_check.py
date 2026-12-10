@@ -68,7 +68,15 @@ SETTLED = ("(async () => {"
 PAGES = [
     ("/", [], 2.0),
     ("/chat", [], 1.5),
-    ("/ai", [], 1.5),
+    ("/ai", [
+        ("the suggestion chips are on screen",
+         "(() => { const c=[...document.querySelectorAll('.chip')];"
+         " return c.length>0 && c.every(x => x.getBoundingClientRect().height > 20); })()"),
+        ("the composer fits the viewport",
+         "(() => { const f=document.getElementById('text');"
+         " if(!f) return false; const r=f.getBoundingClientRect();"
+         " return r.height > 24 && r.top >= 0 && r.bottom <= innerHeight + 1; })()"),
+    ], 1.5),
     ("/agent", [], 1.5),
     ("/monitor", [], 2.0),
     ("/config", [], 1.5),
@@ -200,6 +208,8 @@ def bad_events(events):
 
 
 async def run(args):
+    only = getattr(args, "only", [])
+    show_probes = getattr(args, "show_probes", False)
     port = args.port or free_port()
     profile = pathlib.Path(tempfile.mkdtemp(prefix="dsh-chrome-"))
     chrome = start_chrome(port, profile)
@@ -270,7 +280,7 @@ async def run(args):
             else:
                 print("login ok (%s)" % args.user)
 
-            for path, probes, settle in PAGES:
+            for path, probes, settle in [p for p in PAGES if not only or p[0] in only]:
                 events_before = await dev.drain(0.05)
                 await goto(base + path, settle)
                 events = await dev.drain(0.4)
@@ -332,6 +342,8 @@ async def run(args):
                     checks += 1
                     try:
                         ok = await js(expr, await_promise=await_first)
+                        if show_probes:
+                            print("     %-34s -> %r" % (name, ok))
                     except RuntimeError as exc:
                         ok = False
                         problems.append("%s: probe threw %s" % (name, exc))
@@ -437,6 +449,10 @@ def main():
     ap.add_argument("--mobile", nargs="?", const="390x844", default=None, metavar="WxH",
                     help="also check the phone layout at this viewport (default 390x844)")
     ap.add_argument("--keep", action="store_true", help="leave Chrome running (debugging)")
+    ap.add_argument("--only", default="", metavar="PATHS",
+                    help="只跑这些页面（逗号分隔，例如 /ai,/skills）——调一个页面时不用等 15 个")
+    ap.add_argument("--show-probes", action="store_true",
+                    help="把每条探针的返回值也打出来（探针返回字符串时尤其有用）")
     args = ap.parse_args()
     if args.mobile:
         try:
@@ -448,6 +464,7 @@ def main():
             print("--mobile wants a real phone viewport, got %dx%d" % (width, height))
             return 2
         args.mobile = (width, height)
+    args.only = [p.strip() for p in args.only.split(",") if p.strip()]
     if not pathlib.Path(CHROME).exists():
         print("Chrome not found at %s" % CHROME)
         return 2

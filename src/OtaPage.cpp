@@ -3,6 +3,7 @@
 #include "Cloud.h"
 #include "Config.h"
 #include "PortalPages.h"
+#include "UiKit.h"
 
 namespace {
 
@@ -11,38 +12,33 @@ const char kHead[] =
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>固件更新 · IFLYTEK TRACE</title>"
     "<link rel=icon href='/favicon.svg'>"
+    "@@UIHEAD@@"
     "<style>"
-    ":root{--bg:#0b1220;--card:#111a2b;--line:#1e2a3d;--line2:#2b3a52;"
-    "--txt:#e6edf6;--dim:#8b97a8;--acc:#4cc2ff;--ok:#3ddc97;--warn:#ffb454;--err:#ff6b6b}"
-    "*{box-sizing:border-box}"
-    "body{margin:0;background:var(--bg);color:var(--txt);"
-    "font:14px/1.65 system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}"
-    "header{display:flex;gap:14px;align-items:baseline;padding:14px 18px;border-bottom:1px solid var(--line);"
-    "flex-wrap:wrap}"
-    "header b{font-weight:650;letter-spacing:.02em}"
-    "header a{color:var(--dim);text-decoration:none;font-size:13px}"
-    "header a:hover{color:var(--acc)}"
-    "main{max-width:760px;margin:0 auto;padding:22px 18px 60px}"
-    "h1{font-size:20px;margin:0 0 6px}"
-    "h2{font-size:15px;margin:26px 0 10px;color:#c8d4e4}"
-    ".note{color:var(--dim);font-size:13px}"
-    ".card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}"
-    "table{width:100%;border-collapse:collapse;font-size:13px}"
-    "td{padding:5px 0;border-bottom:1px solid var(--line)}"
-    "td:first-child{color:var(--dim);width:38%}"
-    "code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:#bfe3ff}"
-    "input[type=file]{display:none}"
-    "button,.btn{background:var(--acc);color:#04121b;border:0;border-radius:9px;padding:9px 14px;"
-    "font:inherit;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none}"
-    "button.ghost,.btn.ghost{background:#1b2531;color:var(--txt);border:1px solid var(--line2)}"
-    "button:disabled{opacity:.5;cursor:default}"
-    ".row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}"
-    ".bar{height:8px;border-radius:99px;background:#16233c;overflow:hidden;margin:12px 0 6px}"
-    ".bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2b8fd6,#4cc2ff);"
-    "transition:width .2s}"
-    ".msg{font-size:13px;min-height:20px}"
-    ".msg.ok{color:var(--ok)}.msg.err{color:var(--err)}.msg.warn{color:var(--warn)}"
-    "</style></head><body>";
+    /* 颜色全部来自 /ui.css；这里只留这页自己的布局与进度条。选择器一律挂在
+       .otawrap 下面，不然会把壳（按钮、header）一起改掉。 */
+    ":root{--card:var(--surface);--line2:var(--line);--txt:var(--text);"
+    "--acc:var(--accent);--ok:var(--ok);--warn:var(--warn);--err:var(--bad)}"
+    ".otawrap{max-width:760px;margin:0 auto;padding:4px 0 60px}"
+    ".otawrap h1{font-size:20px;margin:0 0 6px}"
+    ".otawrap h2{font-size:15px;margin:26px 0 10px;color:var(--text)}"
+    ".otawrap .note{color:var(--dim);font-size:13px}"
+    ".otawrap .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}"
+    ".otawrap table{width:100%;border-collapse:collapse;font-size:13px}"
+    ".otawrap td{padding:6px 0;border-bottom:1px solid var(--line)}"
+    ".otawrap tr:last-child td{border-bottom:none}"
+    ".otawrap td:first-child{color:var(--dim);width:38%}"
+    ".otawrap code{font-family:var(--mono);font-size:12.5px;color:var(--accent)}"
+    ".otawrap input[type=file]{display:none}"
+    ".otawrap button,.otawrap .btn{background:var(--acc);color:var(--accent-ink);border:0;border-radius:9px;"
+    "padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none}"
+    ".otawrap button.ghost,.otawrap .btn.ghost{background:var(--surface-2);color:var(--text);border:1px solid var(--line2)}"
+    ".otawrap button:disabled{opacity:.5;cursor:default}"
+    ".otawrap .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}"
+    ".otawrap .bar{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:12px 0 6px}"
+    ".otawrap .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}"
+    ".otawrap .msg{font-size:13px;min-height:20px}"
+    ".otawrap .msg.ok{color:var(--ok)}.otawrap .msg.err{color:var(--err)}.otawrap .msg.warn{color:var(--warn)}"
+    "</style></head><body>@@SHELL@@<div class=otawrap>";
 
 }  // namespace
 
@@ -52,17 +48,9 @@ String html() {
   String out;
   out.reserve(sizeof(kHead) + 4200);
   out += kHead;
-  out += "<header><b>IFLYTEK TRACE</b>"
-           "<a href='" SITE_ORIGIN "/'>看板</a>"
-           "<a href='" SITE_ORIGIN "/cloud'>网页仓库</a>"
-           "<a href='" SITE_ORIGIN "/p'>网页</a>"
-           "<a href='" SITE_ORIGIN "/agent'>Agent</a>"
-           "<a href='" SITE_ORIGIN "/setup'>配置</a></header><main>";
-
-  out += "<h1>固件更新</h1>"
-           "<div class=note>两种方式：从这台电脑直接传一个 <code>.bin</code>，"
+  out += "<p class=note>两种方式：从这台电脑直接传一个 <code>.bin</code>，"
            "或者让板子自己去仓库拉（服务器上的 <code>/api/fw/latest</code>）。"
-           "写的是空闲那个槽，写坏了大不了再传一次。</div>";
+           "写的是空闲那个槽，写坏了大不了再传一次。</p>";
 
   out += "<h2>这台板子</h2><div class=card><table id=info>"
            "<tr><td>当前槽</td><td id=run>…</td></tr>"
@@ -127,7 +115,11 @@ String html() {
            "fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){"
            "var c=s.cloud||{};$('cloud').textContent=c.ready?('仓库：'+c.host+' · 已配 key'):"
            "'仓库没配 key（include/Secrets.h 里的 SECRET_BOARD_KEY），只能手动传固件'}).catch(function(){});"
-           "info()})();</script></body></html>";
+           "info()})();</script></div></main></div></div>"
+           "<script src=\"/shell.js\"></script></body></html>";
+  out.replace("@@UIHEAD@@", UiKit::head());
+  out.replace("@@SHELL@@", UiKit::shell("/ota", "固件更新",
+                                        "两种方式：传一个 .bin，或者让板子自己去仓库拉", ""));
   return out;
 }
 
