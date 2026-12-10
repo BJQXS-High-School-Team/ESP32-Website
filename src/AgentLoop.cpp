@@ -751,7 +751,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                     static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
                     ESP.getFreeHeap());
       if (status == 0 && content.length() == 0 && thinkBytes == 0) {
-        emit(ctx, sink, "err", "上游没有响应（连接或读取超时）");
+        emit(ctx, sink, "err", "上游 " + String(AI_AGENT_READ_TIMEOUT_MS / 1000) +
+                              " 秒没说话（请求已经发出去了，不是这边卡住）：换个问法，或者稍后再试");
       }
       break;
     }

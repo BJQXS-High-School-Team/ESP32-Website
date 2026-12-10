@@ -348,7 +348,11 @@
 #define AI_AGENT_MAX_STEPS 0
 #define AI_AGENT_TOTAL_TIMEOUT_MS 0       // 0 = no wall-clock cap on the whole loop
 #define AI_AGENT_WRITE_TIMEOUT_MS 20000  // whole request body (agent and /ai), retried on short writes
-#define AI_AGENT_READ_TIMEOUT_MS 90000  // idle gap between streamed deltas
+// 上游两次数据之间最多等多久。原来是 90 秒：上游一卡住，这一轮就把唯一的
+// agent 名额占满一分半，页面点"停止"以外什么也做不了（2026-12-11 实测：
+// 第一个请求卡住时后面两个直接 429）。45 秒对"模型在想"够用，又不至于
+// 让一次卡顿变成一分钟的黑箱。
+#define AI_AGENT_READ_TIMEOUT_MS 45000  // idle gap between streamed deltas
 #define AI_AGENT_FETCH_MAX 24000   // chars returned by fetch_url
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
