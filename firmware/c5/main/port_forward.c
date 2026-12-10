@@ -11,17 +11,35 @@
 // on the address the router gave it even though the S3 has no station of its
 // own. One task per accepted connection: a browser opens half a dozen sockets
 // and a single shared pump would make the panel feel broken.
+//
+// The target side is the *raw* API on purpose. The socket version of this file
+// dialled with socket()/connect() and every attempt came back EHOSTUNREACH(113)
+// even though, measured in the same second on the same board:
+//   - the gateway's :80 accepted a connect (so the stack was healthy),
+//   - sendto(10.7.0.2:80) succeeded (so the netif and its output worked),
+//   - ip4_route() and ip4_route_src() both returned the uplink netif,
+//   - and tcp_bind_netif(pcb, uplink) + tcp_connect() returned ERR_OK.
+// Pinning the pcb to the netif therefore skips whatever lookup the socket layer
+// gets wrong, and it is the same trick src/UpstreamRouter.cpp uses on the S3
+// side by binding the source address. Bytes from the target arrive as pbufs in
+// the tcpip thread; the pump task owns the client fd and moves them across.
 #include "port_forward.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/ip4.h"
+#include "lwip/pbuf.h"
 #include "lwip/sockets.h"
+#include "lwip/tcp.h"
+#include "lwip/tcpip.h"
 
 static const char* TAG = "fwd";
 
@@ -29,17 +47,35 @@ static const char* TAG = "fwd";
 #define FORWARD_DEST_ADDR 0x0200070Au  // 10.7.0.2, network order
 #define FORWARD_PORT 80
 // Browsers keep websockets and idle keep-alives open; a connection that moves
-// nothing for this long is closed so the task (and its 2.4 KB) comes back.
+// nothing for this long is closed so the task (and its stack) comes back.
 static const uint32_t kIdleMs = 30000;
-static const uint32_t kPumpSelectUs = 20000;
+static const uint32_t kSelectUs = 10000;
 // A half-open socket that never answers should not pin a task forever.
 static const uint32_t kDialTimeoutMs = 4000;
 static const int kMaxClients = 6;
+// Enough pbufs for one read-ahead while the client is slow; more than this and
+// the target is faster than the panel, which a bounded window is supposed to
+// show, not to hide in RAM.
+#define kQueueMax 16
 
 static int s_clients;
 static unsigned s_opened;
 static unsigned s_bytes_up;
 static unsigned s_bytes_down;
+
+typedef struct {
+  struct tcp_pcb* pcb;
+  int client;
+  SemaphoreHandle_t wake;     // pbuf queued, target closed, or connect finished
+  SemaphoreHandle_t lock;     // guards the pbuf queue (tcpip thread vs pump task)
+  struct pbuf* queue[kQueueMax];
+  int q_head;
+  int q_tail;
+  int q_count;
+  volatile bool target_dead;
+  volatile bool connect_done;
+  volatile err_t connect_err;
+} fwd_conn_t;
 
 static void set_timeouts(int fd, int ms) {
   struct timeval tv;
@@ -54,109 +90,368 @@ static void close_client(int* fd) {
   *fd = -1;
 }
 
+// --- raw-API callbacks, all of them run on the tcpip thread ------------------
+
+static err_t on_connected(void* arg, struct tcp_pcb* pcb, err_t err) {
+  fwd_conn_t* c = (fwd_conn_t*)arg;
+  if (c == NULL) return ERR_OK;
+  c->connect_err = err;
+  c->connect_done = true;
+  if (err != ERR_OK) c->target_dead = true;
+  xSemaphoreGive(c->wake);
+  (void)pcb;
+  return ERR_OK;
+}
+
+static err_t on_recv(void* arg, struct tcp_pcb* pcb, struct pbuf* p, err_t err) {
+  fwd_conn_t* c = (fwd_conn_t*)arg;
+  if (c == NULL) {
+    if (p != NULL) pbuf_free(p);
+    return ERR_OK;
+  }
+  (void)pcb;
+  if (err != ERR_OK || p == NULL) {
+    // NULL pbuf is the target's FIN: it said everything it had to say.
+    if (p != NULL) pbuf_free(p);
+    c->target_dead = true;
+    xSemaphoreGive(c->wake);
+    return ERR_OK;
+  }
+  xSemaphoreTake(c->lock, portMAX_DELAY);
+  const bool room = c->q_count < kQueueMax;
+  if (room) {
+    c->queue[c->q_tail] = p;
+    c->q_tail = (c->q_tail + 1) % kQueueMax;
+    ++c->q_count;
+  }
+  xSemaphoreGive(c->lock);
+  if (!room) {
+    // The pump is behind by eight pbufs: drop the connection rather than hold
+    // unbounded data or silently lose a byte of an http response.
+    ESP_LOGW(TAG, "queue full, closing connection");
+    pbuf_free(p);
+    c->target_dead = true;
+  }
+  xSemaphoreGive(c->wake);
+  return ERR_OK;
+}
+
+static void on_err(void* arg, err_t err) {
+  fwd_conn_t* c = (fwd_conn_t*)arg;
+  if (c == NULL) return;
+  ESP_LOGW(TAG, "on_err %d (done=%d)", (int)err, (int)c->connect_done);
+  // The pcb is already freed when this runs: forget it before anything else.
+  c->pcb = NULL;
+  c->target_dead = true;
+  if (!c->connect_done) {
+    c->connect_err = err;
+    c->connect_done = true;
+  }
+  xSemaphoreGive(c->wake);
+}
+
+static err_t on_poll(void* arg, struct tcp_pcb* pcb) {
+  (void)pcb;
+  fwd_conn_t* c = (fwd_conn_t*)arg;
+  if (c != NULL) xSemaphoreGive(c->wake);
+  return ERR_OK;
+}
+
+// --- the pump ---------------------------------------------------------------
+
+// Pops one queued pbuf. Returns NULL when nothing is queued.
+static struct pbuf* pop_pbuf(fwd_conn_t* c) {
+  struct pbuf* p = NULL;
+  xSemaphoreTake(c->lock, portMAX_DELAY);
+  if (c->q_count > 0) {
+    p = c->queue[c->q_head];
+    c->queue[c->q_head] = NULL;
+    c->q_head = (c->q_head + 1) % kQueueMax;
+    --c->q_count;
+  }
+  xSemaphoreGive(c->lock);
+  return p;
+}
+
+// Drains one pbuf into the client. False means the client is gone.
+static bool pump_down(fwd_conn_t* c, struct pbuf* p) {
+  uint8_t chunk[512];
+  u16_t off = 0;
+  while (off < p->tot_len) {
+    const u16_t n = (u16_t)((p->tot_len - off) > sizeof(chunk) ? sizeof(chunk) : (p->tot_len - off));
+    if (pbuf_copy_partial(p, chunk, n, off) != n) return false;
+    int sent = 0;
+    while (sent < n) {
+      const int w = send(c->client, chunk + sent, n - sent, 0);
+      if (w > 0) {
+        sent += w;
+        s_bytes_down += (unsigned)w;
+        continue;
+      }
+      if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        continue;
+      }
+      return false;
+    }
+    off = (u16_t)(off + n);
+  }
+  // Only now is the target allowed to send more: that window is the backpressure.
+  if (c->pcb != NULL) {
+    LOCK_TCPIP_CORE();
+    if (c->pcb != NULL) tcp_recved(c->pcb, p->tot_len);
+    UNLOCK_TCPIP_CORE();
+  }
+  pbuf_free(p);
+  return true;
+}
+
+// Pushes the client's bytes into the target. Returns the number consumed, or -1
+// when the pcb is gone.
+static int pump_up(fwd_conn_t* c, const uint8_t* data, int len) {
+  int sent = 0;
+  while (sent < len) {
+    // tcp_sndbuf() dereferences the pcb, so it belongs inside the core lock too.
+    // Unlocked, on_err() could free the pcb between the NULL check and the
+    // dereference - that race was the "Load access fault" panic that showed up
+    // one line after "on_err -14" in the UART dump.
+    err_t err = ERR_MEM;
+    int room = 0;
+    int want = 0;
+    LOCK_TCPIP_CORE();
+    if (c->pcb == NULL) {
+      UNLOCK_TCPIP_CORE();
+      return -1;
+    }
+    room = (int)tcp_sndbuf(c->pcb);
+    if (room > 0) {
+      want = (len - sent) > room ? room : (len - sent);
+      err = tcp_write(c->pcb, data + sent, (u16_t)want, TCP_WRITE_FLAG_COPY);
+      if (err == ERR_OK) tcp_output(c->pcb);
+    }
+    UNLOCK_TCPIP_CORE();
+    if (room <= 0 || err == ERR_MEM) break;  // window closed; retry later
+    if (err != ERR_OK) return -1;
+    sent += want;
+    s_bytes_up += (unsigned)want;
+  }
+  return sent;
+}
+
+// Runs on the tcpip thread once the connection is finished, the only point where
+// no callback can still be touching this struct.
+static void release_conn_cb(void* arg) {
+  fwd_conn_t* c = (fwd_conn_t*)arg;
+  if (c == NULL) return;
+  if (c->lock != NULL) vSemaphoreDelete(c->lock);
+  if (c->wake != NULL) vSemaphoreDelete(c->wake);
+  free(c);
+}
+
 static void forward_task(void* arg) {
   const int client = (int)(intptr_t)arg;
   ++s_opened;
-  int target = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  // Bind the source to the uplink netif's own address. Without it lwIP picks a
-  // route for 10.7.0.2 from the default netif (the station), fails, and connect
-  // comes back as EHOSTUNREACH even though .2 is on-link on the SDIO wire.
-  struct sockaddr_in src_addr = {0};
-  src_addr.sin_family = AF_INET;
-  src_addr.sin_port = 0;
-  src_addr.sin_addr.s_addr = 0x0100070Au;  // 10.7.0.1
-  if (target >= 0) {
-    bind(target, (struct sockaddr*)&src_addr, sizeof(src_addr));
-  }
-  struct sockaddr_in dest = {0};
-  dest.sin_family = AF_INET;
-  dest.sin_port = htons(FORWARD_PORT);
-  dest.sin_addr.s_addr = FORWARD_DEST_ADDR;
-  set_timeouts(target < 0 ? client : target, kDialTimeoutMs);
-  if (target < 0 || connect(target, (struct sockaddr*)&dest, sizeof(dest)) != 0) {
-    ESP_LOGW(TAG, "dial 10.7.0.2:%d failed, errno %d", FORWARD_PORT, errno);
-    close_client(&target);
-    close(client);
+  // Heap, not the task stack: lwIP's callbacks read this struct from the tcpip
+  // thread and it has to outlive the pump task by a moment. The stack copy was
+  // freed by vTaskDelete() while lwIP was still inside on_recv()/on_err() for
+  // the same connection - the "Load access fault" that killed the coprocessor
+  // on the second inbound request every time.
+  fwd_conn_t* c = (fwd_conn_t*)calloc(1, sizeof(fwd_conn_t));
+  if (c == NULL) {
+    int fd = client;
+    close_client(&fd);
     --s_clients;
     vTaskDelete(NULL);
     return;
+  }
+  c->client = client;
+  c->wake = xSemaphoreCreateBinary();
+  c->lock = xSemaphoreCreateMutex();
+  uint8_t* up = (uint8_t*)malloc(1024);
+  if (c->wake == NULL || c->lock == NULL || up == NULL) {
+    ESP_LOGE(TAG, "out of memory for a connection");
+    goto cleanup;
   }
 
-  // 1 KB each way keeps a whole http request or the first part of a page in one
-  // read/write pair without paying for two big buffers per connection.
-  uint8_t* up = malloc(1024);
-  uint8_t* down = malloc(1024);
-  if (up == NULL || down == NULL) {
-    free(up);
-    free(down);
-    close(target);
-    close(client);
-    --s_clients;
-    vTaskDelete(NULL);
-    return;
+  {
+    // Route once, then pin the pcb to that netif: tcp_connect() skips its own
+    // lookup when netif_idx is set, which is exactly the step that refused.
+    const ip4_addr_t dest = {.addr = FORWARD_DEST_ADDR};
+    // tcp_connect() wants an ip_addr_t (address *and* type), not the 4-byte
+    // ip4_addr_t. Casting the ip4_addr_t made lwIP copy a garbage type into
+    // pcb->remote_ip: the SYN still went out with the right address bytes, but
+    // tcp_input()'s `ip_addr_eq(&pcb->remote_ip, ip_current_src_addr())` never
+    // matched, so every SYN-ACK was dropped and the pcb sat in SYN_SENT.
+    ip_addr_t remote;
+    IP_ADDR4(&remote, 10, 7, 0, 2);
+    struct netif* via = ip4_route(&dest);
+    if (via == NULL) {
+      ESP_LOGW(TAG, "no route to 10.7.0.2");
+      goto cleanup;
+    }
+    // The whole setup runs with the core locked, and that is not cosmetic: on
+    // this wire the S3 answers a SYN in well under a millisecond, so an unlocked
+    // tcp_connect() can have its SYN-ACK arrive while the pcb is still being
+    // registered - tcp_input finds no owner, answers RST, and the pcb sits in
+    // SYN_SENT until the dial timeout (measured: rcv_nxt stayed 0 while the
+    // SYN-ACK had already been accepted on the "sd" interface).
+    struct tcp_pcb* pcb = NULL;
+    err_t err = ERR_MEM;
+    LOCK_TCPIP_CORE();
+    pcb = tcp_new();
+    if (pcb != NULL) {
+      tcp_bind_netif(pcb, via);
+      tcp_arg(pcb, c);
+      tcp_recv(pcb, on_recv);
+      tcp_err(pcb, on_err);
+      tcp_poll(pcb, on_poll, 2);
+      tcp_nagle_disable(pcb);
+      c->pcb = pcb;
+      err = tcp_connect(pcb, &remote, FORWARD_PORT, on_connected);
+      // tcp_bind_netif() only existed to skip tcp_connect()'s route lookup. It
+      // must be cleared right after, because tcp_input() skips every active pcb
+      // whose netif_idx differs from the netif the segment arrived on - and the
+      // SYN-ACK was then dropped by our own filter, leaving the pcb in SYN_SENT
+      // with rcv_nxt 0 while the frame was demonstrably accepted on "sd".
+      if (err == ERR_OK) tcp_bind_netif(pcb, NULL);
+    }
+    UNLOCK_TCPIP_CORE();
+    if (pcb == NULL) {
+      ESP_LOGW(TAG, "tcp_new failed");
+      goto cleanup;
+    }
+    if (err != ERR_OK) {
+      ESP_LOGW(TAG, "tcp_connect 10.7.0.2:%d err=%d", FORWARD_PORT, (int)err);
+      LOCK_TCPIP_CORE();
+      tcp_abort(pcb);
+      UNLOCK_TCPIP_CORE();
+      c->pcb = NULL;
+      goto cleanup;
+    }
+    if (xSemaphoreTake(c->wake, pdMS_TO_TICKS(kDialTimeoutMs)) != pdTRUE || !c->connect_done ||
+        c->pcb == NULL) {
+      ESP_LOGW(TAG, "dial 10.7.0.2:%d timed out (state=%d local=%u remote=%u snd=%lx rcv=%lx done=%d)",
+               FORWARD_PORT, c->pcb != NULL ? (int)c->pcb->state : -1,
+               c->pcb != NULL ? (unsigned)c->pcb->local_port : 0,
+               c->pcb != NULL ? (unsigned)c->pcb->remote_port : 0,
+               c->pcb != NULL ? (unsigned long)c->pcb->snd_nxt : 0ul,
+               c->pcb != NULL ? (unsigned long)c->pcb->rcv_nxt : 0ul,
+               (int)c->connect_done);
+      if (c->pcb != NULL) {
+        LOCK_TCPIP_CORE();
+        tcp_abort(c->pcb);
+        UNLOCK_TCPIP_CORE();
+        c->pcb = NULL;
+      }
+      goto cleanup;
+    }
+    if (c->connect_err != ERR_OK) {
+      ESP_LOGW(TAG, "dial 10.7.0.2:%d refused, err=%d", FORWARD_PORT, (int)c->connect_err);
+      goto cleanup;
+    }
+    // No second wait here: the take above already returned with connect_done set
+    // and connect_err == ERR_OK. The duplicate take that used to sit in its place
+    // only ever returned when tcp_poll() fired its wake ~500 ms later, and by then
+    // the S3 had already closed the connection: HttpPortal::poll() gives an empty
+    // socket 400 ms (see the comment at src/HttpPortal.cpp:544) and this task had
+    // not sent the first request byte yet.
+    static bool dial_logged = false;
+  if (!dial_logged) {
+    dial_logged = true;
+    ESP_LOGI(TAG, "dial 10.7.0.2:%d connected via %c%c", FORWARD_PORT, via->name[0], via->name[1]);
   }
+  }
+
   set_timeouts(client, 200);
-  set_timeouts(target, 200);
+  {
+    uint32_t last = xTaskGetTickCount();
+    bool client_open = true;
+    int up_len = 0;
+    int up_off = 0;
+    while (true) {
+      bool moved = false;
 
-  bool client_open = true;
-  bool target_open = true;
-  uint32_t last = xTaskGetTickCount();
-  while (client_open && target_open) {
-    fd_set readable;
-    FD_ZERO(&readable);
-    if (client_open) FD_SET(client, &readable);
-    if (target_open) FD_SET(target, &readable);
-    struct timeval wait = {0, kPumpSelectUs};
-    const int ready = select((client > target ? client : target) + 1, &readable, NULL, NULL, &wait);
-    if (ready < 0) {
-      if (errno == EINTR) continue;
-      break;
-    }
-    bool moved = false;
-    if (client_open && FD_ISSET(client, &readable)) {
-      const int n = recv(client, up, 1024, 0);
-      if (n > 0) {
-        s_bytes_up += (unsigned)n;
-        int sent = 0;
-        while (sent < n) {
-          const int w = send(target, up + sent, n - sent, 0);
-          if (w <= 0) break;
-          sent += w;
+      // Drain the whole queue, not one pbuf per pass: an http response arrives as
+      // a burst of small segments, and one-pbuf-per-pass (each pass also paying a
+      // 10 ms select on the client) filled the eight slot queue and dropped the
+      // connection right in the middle of the first response.
+      struct pbuf* p = NULL;
+      while ((p = pop_pbuf(c)) != NULL) {
+        if (!pump_down(c, p)) {
+          client_open = false;
+          break;
         }
         moved = true;
-      } else if (n == 0) {
-        client_open = false;
-      } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-        client_open = false;
       }
-    }
-    if (target_open && FD_ISSET(target, &readable)) {
-      const int n = recv(target, down, 1024, 0);
-      if (n > 0) {
-        s_bytes_down += (unsigned)n;
-        int sent = 0;
-        while (sent < n) {
-          const int w = send(client, down + sent, n - sent, 0);
-          if (w <= 0) break;
-          sent += w;
+      if (!client_open) break;
+
+      if (up_len > 0) {
+        const int n = pump_up(c, up + up_off, up_len - up_off);
+        if (n < 0) break;
+        up_off += n;
+        if (up_off >= up_len) {
+          up_len = 0;
+          up_off = 0;
         }
-        moved = true;
-      } else if (n == 0) {
-        target_open = false;
-      } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-        target_open = false;
+        if (n > 0) moved = true;
       }
-    }
-    if (moved) {
-      last = xTaskGetTickCount();
-    } else if ((xTaskGetTickCount() - last) * portTICK_PERIOD_MS > kIdleMs) {
-      break;
+
+      if (client_open && up_len == 0) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(client, &readable);
+        struct timeval wait = {0, kSelectUs};
+        const int ready = select(client + 1, &readable, NULL, NULL, &wait);
+        if (ready > 0 && FD_ISSET(client, &readable)) {
+          const int n = recv(client, up, 1024, 0);
+          if (n > 0) {
+            up_len = n;
+            up_off = 0;
+            moved = true;
+          } else if (n == 0) {
+            client_open = false;  // browser finished its request
+          } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            client_open = false;
+          }
+        }
+      }
+
+      if (c->target_dead && c->q_count == 0 && up_len == 0) break;
+      if (!client_open && c->target_dead) break;
+      if (moved) {
+        last = xTaskGetTickCount();
+      } else if ((xTaskGetTickCount() - last) * portTICK_PERIOD_MS > kIdleMs) {
+        break;
+      }
+      // Nothing else to do this pass: sleep on the wake semaphore, which the
+      // tcpip thread gives on every incoming pbuf or close.
+      if (!moved) xSemaphoreTake(c->wake, pdMS_TO_TICKS(5));
     }
   }
+
+cleanup:
+  // Order matters: detach the callbacks first, then free the pcb, then close the
+  // fd - the pump task owns both ends of the pipe until this point.
+  if (c->pcb != NULL) {
+    LOCK_TCPIP_CORE();
+    if (c->pcb != NULL) {
+      tcp_arg(c->pcb, NULL);
+      tcp_recv(c->pcb, NULL);
+      tcp_err(c->pcb, NULL);
+      tcp_poll(c->pcb, NULL, 0);
+      tcp_close(c->pcb);
+      c->pcb = NULL;
+    }
+    UNLOCK_TCPIP_CORE();
+  }
+  struct pbuf* rest = NULL;
+  while ((rest = pop_pbuf(c)) != NULL) pbuf_free(rest);
   free(up);
-  free(down);
-  close(target);
-  close(client);
+  close_client(&c->client);
+  // The locks and the struct go back from the tcpip thread: when
+  // release_conn_cb() runs, every callback for this connection has returned, so
+  // nothing can be waiting on a mutex that no longer exists.
+  tcpip_callback_with_block(release_conn_cb, c, 1);
   --s_clients;
   vTaskDelete(NULL);
 }
@@ -203,7 +498,7 @@ static void listen_task(void* arg) {
       continue;
     }
     ++s_clients;
-    if (xTaskCreate(forward_task, "fwd", 4096, (void*)(intptr_t)client, 4, NULL) != pdPASS) {
+    if (xTaskCreate(forward_task, "fwd", 5120, (void*)(intptr_t)client, 4, NULL) != pdPASS) {
       --s_clients;
       close(client);
     }

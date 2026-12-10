@@ -21,6 +21,8 @@
 #include "RelayGateway.h"
 #include "HarnessStore.h"
 #include "UserService.h"
+#include "C5Link.h"
+#include <lwip/def.h>
 #include "SkillService.h"
 
 namespace {
@@ -64,6 +66,22 @@ bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
   // the board is joined to a normal network and a desktop wants the dashboard.
   const String staIp = WiFi.localIP().toString();
   if (staIp != "0.0.0.0" && h == staIp) return true;
+  // The coprocessor's DHCP lease is a third address this board answers on: the
+  // C5 forwards TCP :80 straight to us, so a browser that opened
+  // http://<lease>/ arrives with that lease in the Host header. Judging it
+  // foreign sends the request back into the relay - to the very address it came
+  // from - and the relay's four slots fill with their own reflections until
+  // every page answers 503 "pass-through busy". Found on 2026-12-11 while
+  // checking the inbound path from a PC on the same Wi-Fi.
+  proto_ipinfo_t info{};
+  if (C5Link::instance().ipInfo(&info) && info.ip != 0) {
+    const uint32_t a = ntohl(info.ip);
+    char leaseHost[16];
+    snprintf(leaseHost, sizeof(leaseHost), "%u.%u.%u.%u", static_cast<unsigned>((a >> 24) & 0xFFu),
+             static_cast<unsigned>((a >> 16) & 0xFFu), static_cast<unsigned>((a >> 8) & 0xFFu),
+             static_cast<unsigned>(a & 0xFFu));
+    if (h == leaseHost) return true;
+  }
   String s = ssid;
   s.toLowerCase();
   if (!s.isEmpty() && h == s) return true;

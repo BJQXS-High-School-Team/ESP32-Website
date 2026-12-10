@@ -67,8 +67,6 @@ static const uint32_t kHostAddr = 0x0200070Au;  // 10.7.0.2
 // packet at a time, so one buffer is enough and a stack copy of 1514 bytes on a
 // 3 KB tcpip stack is exactly what we must not do.
 static uint8_t s_tx_frame[ETH_HDR_LEN + UPLINK_MTU];
-static unsigned s_seen;
-static unsigned s_sent;
 
 // Defined in coproc_main.c: fragments an ethernet frame into PROTO_MSG_DATA
 // frames and queues them for the S3. Returns immediately if the host has not
@@ -93,11 +91,6 @@ static err_t uplink_link_output(struct netif* netif, struct pbuf* p) {
   if (p == NULL) return ERR_ARG;
   if (p->tot_len > sizeof(s_tx_frame)) return ERR_MEM;
   if (pbuf_copy_partial(p, s_tx_frame, p->tot_len, 0) != p->tot_len) return ERR_BUF;
-  if (s_sent < 12) {
-    ++s_sent;
-    ESP_LOGI(TAG, "out #%u %u B type 0x%02x%02x", s_sent, (unsigned)p->tot_len,
-             s_tx_frame[12], s_tx_frame[13]);
-  }
   // Fire and forget: the SDIO send path has its own queue and its own failure
   // counters (`proto_data_fragment`), and a dropped frame is retried by TCP.
   c5_send_uplink_frame(s_tx_frame, p->tot_len);
@@ -122,10 +115,6 @@ static err_t uplink_output(struct netif* netif, struct pbuf* p, const ip4_addr_t
   (void)netif;
 
   c5_send_uplink_frame(s_tx_frame, total);
-  static unsigned s_out_seen;
-  if (++s_out_seen <= 8) {
-    ESP_LOGI(TAG, "out #%u %u B", (unsigned)s_out_seen, (unsigned)total);
-  }
   return ERR_OK;
 }
 
@@ -137,29 +126,18 @@ static err_t uplink_init(struct netif* netif) {
   netif->mtu = UPLINK_MTU;
   netif->hwaddr_len = 6;
   memcpy(netif->hwaddr, kOurMac, 6);
-  // Ethernet-addressed on purpose: the S3 needs an ARP answer for 10.7.0.1
-  // before it will send anything, and it frames its packets in ethernet. With
-  // these flags tcpip_input() runs ethernet_input(), which handles ARP for us
-  // and hands the IP payload to ip4_input(). (Without them lwIP would ask the
-  // S3 for ARP on a wire that has no addresses, and every send would end in
-  // EHOSTUNREACH.)
-  // ETHERNET, but deliberately *not* ETHARP. lwIP's outgoing path only asks
-  // ethernet_output() to resolve a neighbour when the ARP flag is set, and the
-  // S3 side has no ARP at all (its netif sends every frame to the broadcast MAC
-  // with a hand-built header). With ETHARP here the first reply we generated -
-  // a TCP RST to 10.7.0.2 - needed an ARP entry for a host that never answers
-  // ARP, so it was dropped with ERR_RTE and the S3 saw timeouts instead of
-  // replies. ETHERNET alone still routes ip_input() to us on the way in and
-  // netif->output() on the way out, which is the whole contract of this wire.
-  // ETHARP is not about asking questions here: ethernet_input() refuses to
-  // hand an IPv4 frame to ip4_input() unless this flag is set (it drops it on
-  // the floor without a word). Outbound still frames straight to the S3 MAC
-  // through uplink_output(), so nothing ever needs to be resolved.
-  // No NETIF_FLAG_ETHARP: there is no ARP peer on this wire (the S3 answers
-  // nothing on the fake ethernet header), so lwIP must call output() straight
-  // away. With the flag set, the first send to 10.7.0.2 stalled in ARP and came
-  // back as errno 113 (EHOSTUNREACH) - that is why the forwarder timed out.
-  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHERNET;
+  // Ethernet-addressed on purpose: the S3 frames its packets in ethernet and
+  // hands us a 14-byte header that uplink_output() builds on the way back.
+  //
+  // NETIF_FLAG_ETHARP is required even though nothing here ever resolves an
+  // address. ethernet_input() drops every IPv4 frame on a netif without it
+  // (`if (!(netif->flags & NETIF_FLAG_ETHARP)) goto free_and_return;`), which on
+  // 2026-12-11 looked exactly like "the S3 never answered the SYN": the C5
+  // logged the 58-byte SYN-ACK arriving from the wire, then nothing. Outbound is
+  // unaffected because netif_add() is given this driver and we assign
+  // netif->output below, so lwIP calls uplink_output() and never consults ARP.
+  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHERNET | NETIF_FLAG_ETHARP;
+
   netif->output = uplink_output;
   netif->linkoutput = uplink_link_output;
   return ERR_OK;
@@ -190,7 +168,6 @@ static void add_netif_cb(void* arg) {
            (unsigned long)kOurAddr, (unsigned long)kOurMask, UPLINK_MTU);
   ip4_addr_t probe;
   ip4_addr_set_u32(&probe, kHostAddr);
-  ESP_LOGW(TAG, "route to host: %s", ip4_route(&probe) != NULL ? "yes" : "NO");
 }
 
 esp_err_t uplink_netif_start(void) {
@@ -207,16 +184,6 @@ bool uplink_netif_ready(void) { return s_netif_up; }
 esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
   if (!s_netif_up) return ESP_ERR_INVALID_STATE;
   if (frame == NULL || len < ETH_HDR_LEN) return ESP_ERR_INVALID_ARG;
-  if (s_seen < 12) {
-    ++s_seen;
-    ESP_LOGI(TAG, "in #%u %u B type 0x%02x%02x", (unsigned)s_seen, (unsigned)len, frame[12], frame[13]);
-    if (s_seen == 1) {
-      const struct netif* d = netif_default;
-      ESP_LOGI(TAG, "default netif %c%c%s", d ? (char)d->name[0] : '-', d ? (char)d->name[1] : '-',
-               d == &s_netif ? " (this link!)" : "");
-    }
-  }
-
   // The whole frame goes in, header and all: this netif is ethernet-addressed,
   // so tcpip_input() runs ethernet_input(), which answers ARP for 10.7.0.1 and
   // hands IPv4 to ip4_input() - the place where forwarding and NAPT live.
@@ -259,12 +226,8 @@ static void apply_cb(void* arg) {
   // station gets a lease, i.e. after the SDIO log channel exists. Anything
   // logged while the app boots (netif_add, uplink_init) is written before
   // there is anywhere to send it, which is why the numbers belong here.
-  ip4_addr_t host;
-  ip4_addr_set_u32(&host, kHostAddr);
-  struct netif* via = ip4_route(&host);
-  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d mask=%08lx route=%s",
-           s_napt_wanted ? 1 : 0, rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added,
-           (unsigned long)kOurMask, via != NULL ? "yes" : "NO");
+  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d", s_napt_wanted ? 1 : 0, rc,
+           s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added);
 }
 
 void uplink_netif_set_napt(bool on) {

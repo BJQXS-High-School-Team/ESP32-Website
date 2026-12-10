@@ -1,3 +1,42 @@
+## 未发布 — 从同一个 Wi-Fi 用 IP 就能打开板子：C5 的入站转发通了
+
+`http://192.168.1.63/`（C5 的租约地址）现在能打开门户，和 `http://192.168.1.53/`
+一模一样：6,078 字节的登录页逐字节相同，连续 30 次连接没有一次失败。这条路一共卡了
+五个缺陷，其中**前四个在 C5 侧、第五个在 S3 侧**，而每一个的表现都是同一句
+"连不上"。
+
+1. **`CONFIG_LWIP_TCPIP_CORE_LOCKING` 不是 `y`**。`firmware/c5/sdkconfig` 里这一项
+   默认是关的，关着的时候 `LOCK_TCPIP_CORE()` / `UNLOCK_TCPIP_CORE()` 展开成**空语句**：
+   转发任务"在锁里"调 `tcp_write`/`tcp_output`，其实和 tcpip 线程同时改同一个 pcb。
+   症状是每两次连接就有一次 `Guru Meditation Error: Core 0 panic'ed (Load access fault)`，
+   `MEPC` 落在 `lwip/src/core/tcp_out.c` 的 `lwip_ntohl(seg->tcphdr->seqno)`，`MTVAL`
+   是 `0xa04412cd` 这种堆毒化值——pcb 已经被 free，`c->pcb` 还非 NULL。写进
+   `sdkconfig.defaults` 之后 12 轮、30 轮连着跑都不再崩。
+2. **uplink netif 少了 `NETIF_FLAG_ETHARP`**。`lwip/src/netif/ethernet.c` 的
+   `ethernet_input()` 在缺这个 flag 时 `goto free_and_return`，入站 IPv4 帧整包丢弃，
+   而 C5 的日志里 SYN-ACK 明明"已经到了"。
+3. **`tcp_connect()` 的第二参被强转成 `ip_addr_t*`**。地址字节对、SYN 也发出去了，但
+   `ip_addr_set()` 会拷进越界的 `type`，于是 `tcp_input()` 的
+   `ip_addr_eq(&pcb->remote_ip, ip_current_src_addr())` 永不成立，每个 SYN-ACK 都被丢。
+   改成 `IP_ADDR4(&remote, 10, 7, 0, 2)`。
+4. **`tcp_bind_netif(pcb, NULL)` 必须在 `tcp_connect()` 成功后立刻调**：`tcp_input()`
+   会跳过 `pcb->netif_idx` 与入包 netif 不一致的 pcb。另外连接结构体要放堆上、由
+   `tcpip_callback_with_block(release_conn_cb, …)` 在 tcpip 线程里释放——放栈上会被
+   `vTaskDelete()` 在 lwIP 还在回调里时释放。
+5. **门户把 C5 的租约地址当成了外部主机**。`src/HttpPortal.cpp` 的 `isDeviceHost()`
+   只认 AP 地址、S3 的 STA 地址和 SSID，于是 `Host: 192.168.1.63` 被判定"不是本机"，
+   请求被塞进 `RelayGateway::pass()` 中继回**它自己来的那个地址**——反射一圈之后
+   四条中继槽占满，页面开始回 `503 pass-through busy`。现在把 `C5Link::ipInfo()` 报的
+   租约也算本机（`UPLINK_VIA_C5=0` 时也能拿到，因为它是链路层的事实，不是路由选择）。
+
+顺手做的两件事：`tools/c5_inbound_check.py` 成为永久验收工具（匿名 `GET /`，分别打
+S3 与 C5 租约，比较状态码和字节数）；`firmware/c5/README.md` 的"当前状态"从
+"尚未编译验证"改成实测事实，并记下这五个坑。
+
+**还没有的**：C5 复位后不会自己重连 Wi-Fi（凭据只在 RAM，`net_sta_connect()` 只在收到
+命令时跑），所以板子重启后要重新 `POST /api/c5/connect`；`UPLINK_VIA_C5` 仍然是 0——
+等这条入站路径在"只有 AP"的形态下多跑几次再切，切了之后 NAT 一旦闪失板子就没有第二条路。
+
 ## 未发布 — C5 的日志不再吞掉 UART，入站转发的失败被拆成了四个可数的回答
 
 `esp_log_set_vprintf()` 是**替换**而不是包裹：装上转发钩子以后，凡是不转发给 S3

@@ -52,6 +52,9 @@ firmware/c5/
     coproc_main.c       app_main：初始化顺序、命令分发、心跳
     net_sta.c/.h        STA 状态机、扫描、连接、计数
     sdio_link.c/.h      SDIO slave 链路（帧收发、队列、计数）
+    uplink_netif.c/.h   给 S3 用的 lwIP netif（10.7.0.1/30）+ NAPT + portmap
+    port_forward.c/.h   入站 TCP :80 的哑管道（原始 TCP API，每连接一个任务）
+    tcp_relay.c/.h      出站中继 :1080（S3 把"走 C5 出口"的请求交给它）
   components/           预留：自研组件（现阶段为空）
 protocol/               ../protocol（S3/C5 共同编译，纯 C，无 Arduino/无 IDF 依赖）
 ```
@@ -65,8 +68,40 @@ protocol/               ../protocol（S3/C5 共同编译，纯 C，无 Arduino/�
 C5 的 SDIO slave 引脚由 `sdio_slave_pins.h` 固定为 CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13，
 与 GOAL §3 的接线表一致，`sdio_link.c` 里有编译期断言守着这件事。
 
-## 当前状态（Phase 1.2）
+## 从 LAN 进来：TCP :80 的哑管道
 
-- 代码已按 IDF 5.x 的组件布局写好，**尚未编译验证**（工具链 14.2.0 安装中）。
-- `PROTO_MSG_DATA` 目前返回 `PROTO_ERR_UNSUPPORTED`：IP 转发（lwIP `IP_FORWARD` + NAPT）尚未实现。
-- 上电时序、C5 复位（S3 GPIO42）与 `HELLO` 重连策略见 `ARCHITECTURE.md` §5。
+S3 只开 AP 的时候，从同一个 Wi-Fi 访问板子必须靠 C5：它在自己的 STA 地址上监听
+`:80`，每来一个连接就 `tcp_connect()` 到 `10.7.0.2:80`（S3 的 C5 netif 地址），
+然后两个方向对拷字节。整个文件不看 HTTP，也不知道自己在转发什么。
+
+写成用户态代理而不是纯 `ip_portmap_add()` 是有原因的：portmap 的 DNAT 把 SYN 交给
+S3 之后，S3 的回包按自己的默认路由出去，源地址是 S3 的地址而不是 C5 的租约地址，
+客户端看到 SYN-ACK 的源不对就直接丢弃——表现是"连得上、就是没有响应"。`UPLINK_PORTMAP_INBOUND`
+留着那条路（默认 0）只作复现用。
+
+踩过的坑，按代价从大到小：
+
+1. **`CONFIG_LWIP_TCPIP_CORE_LOCKING` 必须是 `y`**（`sdkconfig.defaults` 里已固定）。
+   不是 `y` 的时候 `LOCK_TCPIP_CORE()` 展开成空语句，转发任务和 tcpip 线程会同时改同一个
+   pcb，最终在 `tcp_out.c` 里对着已经 free 的 segment 解引用，`Load access fault`，
+   `MTVAL` 是 `0xa0…` 这类堆毒化值。
+2. **uplink netif 必须带 `NETIF_FLAG_ETHARP`**：`ethernet_input()` 在缺这个 flag 时
+   `goto free_and_return`，入站 IPv4 帧整包丢弃（日志里 SYN-ACK 已经"到了"）。
+3. **`tcp_connect()` 要真 `ip_addr_t`**：把 4 字节 `ip4_addr_t` 强转成 `ip_addr_t*` 时地址字节
+   是对的、SYN 能发出去，但 `ip_addr_set()` 会拷进越界的 `type`，于是
+   `ip_addr_eq(&pcb->remote_ip, ip_current_src_addr())` 永不成立，回包被丢。
+4. **`tcp_bind_netif(pcb, NULL)` 要在 `tcp_connect()` 成功后立刻调**：`tcp_input()` 会跳过
+   `pcb->netif_idx` 与入包 netif 不一致的 pcb。
+5. **连接结构体放堆上、由 tcpip 线程释放**（`tcpip_callback_with_block(release_conn_cb, …)`）：
+   放栈上会被 `vTaskDelete()` 在 lwIP 还在回调里时释放。
+
+验收：`tools/c5_inbound_check.py`（PC 侧）比对"直连 S3"与"经 C5 租约地址"两条路的
+状态码与字节数；实测 6,078 B 的 `/` 完全一致，30 次连续连接无一失败。
+
+## 当前状态
+
+- 能编、能烧、能跑：`tools/c5_build.py`（IDF 5.5）→ `tools/c5_flash.py`（经 S3 的 SDIO 写 C5）。
+- 出站中继 `:1080`（`tcp_relay.c`）与入站转发 `:80`（`port_forward.c`）都在跑。
+- NAPT 与 portmap 已生效（`apply napt=1 live=1 addr=<租约> add=1`），但入站不走 portmap。
+- **没有**做的事：上电不自动重连 Wi-Fi（`net_sta_connect()` 只在收到命令时跑，凭据只在 RAM，
+  所以 C5 复位后要重新 `POST /api/c5/connect`）；没有 OTA 分区；没有省电。

@@ -41,6 +41,16 @@ CONFIG_LWIP_MAX_SOCKETS=8
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11680
 CONFIG_LWIP_TCP_WND_DEFAULT=11680
 
+# lwIP core locking: the port forwarder calls the raw TCP API (tcp_new,
+# tcp_connect, tcp_write, tcp_output) from its own FreeRTOS task, and
+# LOCK_TCPIP_CORE() is only a real mutex when this is set. With it off the
+# macros expand to nothing: the tcpip thread and the forwarder mutate the same
+# pcb concurrently, and the failure on 2026-12-11 was a Load access fault inside
+# tcp_output on a pcb whose segment pointer had already been through the heap.
+# Measured cost: none worth reporting - a 6 KB page still crosses the link in
+# ~300 ms.
+CONFIG_LWIP_TCPIP_CORE_LOCKING=y
+
 # Flash: built for the TARGET part, which is 4 MB. The dev board on the bench
 # reports 16 MB (esptool flash_id: manufacturer 68, device 4018), and it is
 # tempting to build for what is plugged in - but an image that assumes 16 MB
