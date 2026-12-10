@@ -338,7 +338,7 @@ bool streamAsync(WiFiClient* client, const String& method, const String& body, N
   // waiting client watches the queue instead of staring at a spinner.
 
   Job* job = new Job{client, method, body, net, user, token};
-  if (xTaskCreatePinnedToCore(taskBody, "aiagent", 12288, job, 1, nullptr, 1) != pdPASS) {
+  if (xTaskCreatePinnedToCore(taskBody, "aiagent", AI_TASK_STACK, job, 1, nullptr, 1) != pdPASS) {
     delete job->client;
     delete job;
     return false;

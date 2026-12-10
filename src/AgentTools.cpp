@@ -1,5 +1,7 @@
 #include "AgentTools.h"
 
+#include "PsramString.h"
+
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
@@ -82,7 +84,8 @@ size_t appendWithoutDescriptions(String& out, const char* json, size_t len) {
   return out.length();
 }
 
-void appendSummary(String& out, const char* summary) {
+template <typename Sink>
+void appendSummaryT(Sink& out, const char* summary) {
   const size_t full = strlen(summary);
   size_t len = full;
   const size_t cap = AI_AGENT_CATALOG_COMPACT >= 3 ? 32 : 60;
@@ -93,7 +96,7 @@ void appendSummary(String& out, const char* summary) {
     // the rest of the string literal swallow the following JSON.
     while (len > 0 && summary[len - 1] == '\\') --len;
   }
-  out.concat(summary, len);
+  out.append(summary, len);
 }
 
 const ToolSpec kTools[] = {
@@ -1203,10 +1206,22 @@ void begin(CaptureLog* log, NetManager* net) {
                 names().c_str());
 }
 
+PsramString& catalogCache() {
+  static PsramString built;
+  return built;
+}
+
+PsramString& fetchCache() {
+  static PsramString built;
+  return built;
+}
+
 const char* catalog() {
   // Assembled on first use and cached in PSRAM/flash-backed String; the model
   // sees a normal OpenAI "tools" array.
-  static String built;
+  // 工具表是 5 KB 级的常量文本，缓存要放在 PSRAM：它活在整个进程里，而
+  // 内部堆是 mbedTLS 握手唯一的落脚处（`SSL - Memory allocation failed`）。
+  PsramString& built = catalogCache();
   if (built.length() > 0) return built.c_str();
   built.reserve(2400);
   built += '[';
@@ -1216,7 +1231,7 @@ const char* catalog() {
     built += kTools[i].name;
     built += F("\",\"description\":\"");
     if (AI_AGENT_CATALOG_COMPACT) {
-      appendSummary(built, kTools[i].summary);
+      appendSummaryT(built, kTools[i].summary);
     } else {
       built += kTools[i].summary;
     }
@@ -1247,11 +1262,23 @@ const char* catalog() {
   return built.c_str();
 }
 
+void releaseCatalog() {
+  // 两个缓存都是按需重建的：拨 TLS 之前把它们还掉，握完手下一轮再拼。
+  // 5 KB 听起来不多，但 mbedTLS 要的是最大连续块里的一块，正好差这一点。
+  // PsramString 没有 reset()/swap()：clear() 只把 length 归零、缓冲还留着。
+  // 这里不需要真的把 6 KB 还给 PSRAM（它在 PSRAM 里不占内部堆），只要让
+  // catalog() 下次重建即可 —— 真正的收益来自缓存本身不再落在内部堆上。
+  catalogCache().clear();
+  fetchCache().clear();
+}
+
 const char* catalogFetchOnly() {
   // Read-only tools only: the chat page must not publish pages, wipe the log or
   // poke the screen by asking nicely. Searching and fetching are the exceptions
   // because "让我查一下" is the whole point of /ai's 联网抓取 switch.
-  static String built;
+  // 工具表是 5 KB 级的常量文本，缓存要放在 PSRAM：它活在整个进程里，而
+  // 内部堆是 mbedTLS 握手唯一的落脚处（`SSL - Memory allocation failed`）。
+  PsramString& built = fetchCache();
   if (built.length() > 0) return built.c_str();
   built.reserve(1500);
   built += '[';

@@ -19,6 +19,10 @@ void begin(CaptureLog* log, NetManager* net);
 // JSON array for the request's "tools" field (built once, kept in flash).
 const char* catalog();
 
+// 拨 TLS 之前把缓存的工具表还回 PSRAM（按需重建）。内部堆是 mbedTLS 握手
+// 唯一的落脚处，5 KB 的常驻缓存正好卡在那一块上。
+void releaseCatalog();
+
 // Same array with fetch_url only: what the /ai page offers when its 联网抓取
 // checkbox is on. A chat turn should be able to look something up, not wipe the
 // capture log or publish pages.

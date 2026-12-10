@@ -314,6 +314,10 @@
 // owns a 12 KB task stack inside that same largest block, so a 40 KB floor would
 // deadlock (the waiter's own stack keeps the door shut).
 #define AI_RUN_MIN_HEAP 24576
+// 12 KB -> 10 KB：握手要的是内部堆里的连续块，任务栈整块占着它。10 KB 是
+// 实测能跑完 mbedTLS 握手与一整个 SSE 回合的下限（6 KB 会 stack overflow，
+// 报的是 `A stack overflow in task aiagent has been detected`）。
+#define AI_TASK_STACK 10240
 #define AI_MIN_FREE_HEAP 52000
 
 // --------------------- /ai with web access (tool calls) ---------------------

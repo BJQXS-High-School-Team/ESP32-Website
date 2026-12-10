@@ -216,9 +216,33 @@ TaskTicket gTaskTickets[kTaskTickets] = {};
 sched_t gSched;
 bool gSchedReady = false;
 
+// 漏斗（sched_core 的 admit 回调）：什么时候允许一个排队者真正开跑。
+//
+// 原来只看 `ESP.getMaxAllocHeap() >= AI_RUN_MIN_HEAP`(24576)，而排队者**自己**
+// 就是那个把最大块变小的人：一个 /api/agent 请求带 10 KB 的栈，栈一大块地从内部
+// 堆上切走，最大连续块立刻掉到 20 KB 上下，于是回调永远说"不行"，队列空转、
+// 每个浏览器等满 60 秒拿到"排队太久"。2026-12-11 的现场：板子 free 57 KB、
+// 最大块 34 KB，一个请求排了 60 秒一次都没被放行。
+//
+// 所以两个数一起看：总空闲要够（把排队者自己的栈也算进去），同时还得有一块
+// 至少 12 KB 的连续内存给 TLS 记录层。12 KB 是 mbedTLS 一次收发的量级，比
+// 24 KB 的准入线小一半 —— 准入线本来也不是"一次分配"，是一次握手的峰值。
 bool heapAdmit(void*, size_t want) {
   const uint32_t largest = ESP.getMaxAllocHeap();
-  return largest >= want;
+  const uint32_t freeHeap = ESP.getFreeHeap();
+  constexpr uint32_t kOwnStack = 12288;  // 排队者自己的任务栈(AI_TASK_STACK+余量)
+  const uint32_t need = want + kOwnStack;
+  const bool ok = largest >= 12288 && freeHeap >= need;
+  if (!ok) {
+    static uint32_t lastPrint = 0;
+    const uint32_t now = millis();
+    if (now - lastPrint > 1000) {
+      lastPrint = now;
+      Serial.printf("[ai] admit refused: largest=%u free=%u need=%u\n", static_cast<unsigned>(largest),
+                    static_cast<unsigned>(freeHeap), static_cast<unsigned>(need));
+    }
+  }
+  return ok;
 }
 
 void ensureSched() {

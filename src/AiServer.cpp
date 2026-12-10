@@ -395,7 +395,7 @@ bool streamAsync(WiFiClient* client, const String& method, const String& body, N
   // so the waiting browser gets queue frames instead of a bare 503.
 
   Job* job = new Job{client, method, body, net, user, token};
-  if (xTaskCreatePinnedToCore(taskBody, "aichat", 12288, job, 1, nullptr, 1) != pdPASS) {
+  if (xTaskCreatePinnedToCore(taskBody, "aichat", AI_TASK_STACK, job, 1, nullptr, 1) != pdPASS) {
     delete job->client;
     delete job;
     return false;

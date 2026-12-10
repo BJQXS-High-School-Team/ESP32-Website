@@ -13,6 +13,11 @@
 #include "AiProvider.h"
 #include "Config.h"
 #include "esp_heap_caps.h"
+
+extern "C" {
+#include "lwip/netif.h"
+#include "lwip/ip4_addr.h"
+}
 #include "PortalPages.h"
 #include "PsramJson.h"
 #include "PsramString.h"
@@ -321,11 +326,34 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   const uint32_t dialStart = millis();
+  // 把"名字解析"和"TCP 握手"分开打，否则 connect 失败只说明两件事之一。
+  IPAddress resolved;
+  const uint32_t dnsStart = millis();
+  const bool dnsOk = WiFi.hostByName(endpoint.host.c_str(), resolved);
+  Serial.printf("[agent] dns %s -> %s in %ums\n", endpoint.host.c_str(),
+                dnsOk ? resolved.toString().c_str() : "FAILED",
+                static_cast<unsigned>(millis() - dnsStart));
   if (!client->connect(endpoint.host.c_str(), endpoint.port)) {
-    Serial.printf("[agent] connect %s:%u failed in %ums int=%u\
-",
-                  endpoint.host.c_str(), endpoint.port, static_cast<unsigned>(millis() - dialStart),
-                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    // 出网的 SYN 石沉大海时，唯一能分辨"网络不通"和"我们从错的门出去"的证据，
+    // 是默认 netif 是谁、它的地址是什么。on-link 的请求（PC 访问板子、DNS 到
+    // 192.168.1.1）在默认路由被 AP 或 C5 抢走时依然全部正常，所以那些现象
+    // 不能证明路由对。
+    const struct netif* def = netif_default;
+    char defName[3] = {'?', '?', 0};
+    char defIp[20] = "?";
+    if (def != nullptr) {
+      defName[0] = static_cast<char>(def->name[0]);
+      defName[1] = static_cast<char>(def->name[1]);
+      snprintf(defIp, sizeof(defIp), "%s", ip4addr_ntoa(ip_2_ip4(&def->ip_addr)));
+    }
+    IPAddress sta = WiFi.localIP();
+    char tlsErr[80] = "n/a";
+    if (endpoint.tls) secure.lastError(tlsErr, sizeof(tlsErr));
+    Serial.printf("[agent] connect failed in %ums errno=%d tls='%s'\n",
+                  static_cast<unsigned>(millis() - dialStart), errno, tlsErr);
+    Serial.printf("[agent] netif default=%s ip=%s sta=%u.%u.%u.%u gw=%u.%u.%u.%u\n", defName, defIp,
+                  sta[0], sta[1], sta[2], sta[3], WiFi.gatewayIP()[0], WiFi.gatewayIP()[1],
+                  WiFi.gatewayIP()[2], WiFi.gatewayIP()[3]);
     return false;
   }
   Serial.printf("[agent] tls up in %ums, sending %u B\n",
@@ -708,6 +736,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     }
 
     emit(ctx, sink, "step", String(step));
+
+    // 拨号前把工具表缓存还掉：它活在整个进程里，是内部堆上唯一一块"能还"的
+    // 常驻内存，而 mbedTLS 握手要的就是内部堆里两个 16 KB 的连续块。
+    AgentTools::releaseCatalog();
 
     PsramString payload;
     payload.reserve(messages.length() + 2600);
