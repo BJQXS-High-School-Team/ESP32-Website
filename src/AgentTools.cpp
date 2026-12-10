@@ -41,6 +41,61 @@ struct ToolSpec {
   const char* schema;
 };
 
+// The catalog is spliced into every request body, and a body the board cannot
+// finish writing takes the whole portal down with it (the socket dies at 5 KB
+// when the internal heap runs out mid-write). Compact mode keeps the shape the
+// model needs - tool name, one line of why, parameter names and types - and
+// drops the per-parameter prose plus most of the summary.
+size_t appendWithoutDescriptions(String& out, const char* json, size_t len) {
+  // Drops every `"description":"..."` pair and the comma *before* it. The comma
+  // after it is kept, so both `{...,"description":"x","b":2}` and the last-member
+  // case `{...,"description":"x"}` come out as valid JSON. The first version kept
+  // the leading comma and dropped the trailing one, which turned the last member
+  // into `{...,}` - the provider answered 400 "Request body is not valid JSON"
+  // on the very first paced run.
+  size_t i = 0;
+  while (i < len) {
+    const char* hit = strstr(json + i, "\"description\":");
+    if (hit == nullptr) {
+      out.concat(json + i, len - i);
+      break;
+    }
+    size_t end = static_cast<size_t>(hit - json);
+    size_t cut = end;
+    while (cut > i && json[cut - 1] == ' ') --cut;
+    if (cut > i && json[cut - 1] == ',') --cut;  // the separator in front
+    out.concat(json + i, cut - i);
+    const char* p = hit + 14;  // past the quoted key and its colon
+    while (*p == ' ') ++p;
+    if (*p != '"') {  // not a string value: keep walking from here
+      i = static_cast<size_t>(p - json);
+      continue;
+    }
+    ++p;
+    while (*p != '\0' && *p != '"') {
+      if (*p == '\\' && *(p + 1) != '\0') ++p;
+      ++p;
+    }
+    if (*p == '"') ++p;
+    i = static_cast<size_t>(p - json);
+  }
+  return out.length();
+}
+
+void appendSummary(String& out, const char* summary) {
+  const size_t full = strlen(summary);
+  size_t len = full;
+  const size_t cap = AI_AGENT_CATALOG_COMPACT >= 3 ? 32 : 60;
+  if (len > cap) {
+    len = cap;
+    while (len > 0 && summary[len - 1] == ' ') --len;
+    // Never cut inside an escape: a summary that ends on a backslash would make
+    // the rest of the string literal swallow the following JSON.
+    while (len > 0 && summary[len - 1] == '\\') --len;
+  }
+  out.concat(summary, len);
+}
+
 const ToolSpec kTools[] = {
     {"device_status", "Read heap, uptime, uplink and capture counters from the board",
      R"({"type":"object","properties":{},"additionalProperties":false})"},
@@ -1160,9 +1215,32 @@ const char* catalog() {
     built += F("{\"type\":\"function\",\"function\":{\"name\":\"");
     built += kTools[i].name;
     built += F("\",\"description\":\"");
-    built += kTools[i].summary;
+    if (AI_AGENT_CATALOG_COMPACT) {
+      appendSummary(built, kTools[i].summary);
+    } else {
+      built += kTools[i].summary;
+    }
     built += F("\",\"parameters\":");
-    built += kTools[i].schema;
+    if (AI_AGENT_CATALOG_COMPACT) {
+      // Level 2 also blanks the parameter list of the tools whose schema is
+      // long. Every byte here is paid for twice: once in the request body the
+      // board can barely push, and once in the pbufs that body eats (the heap
+      // dipped to 1,552 B mid-write with a 10 KB body, which is what starved
+      // lwIP and took the portal down). The model still sees the tool name and
+      // its one-line purpose; the handlers answer a missing argument with a
+      // sentence that says what to pass, so a call without a schema is
+      // recoverable rather than fatal.
+      String compact = kTools[i].schema;
+      appendWithoutDescriptions(compact, kTools[i].schema, strlen(kTools[i].schema));
+      if (AI_AGENT_CATALOG_COMPACT >= 3 ||
+          (AI_AGENT_CATALOG_COMPACT >= 2 && compact.length() > 90)) {
+        built += F("{\"type\":\"object\",\"properties\":{}}");
+      } else {
+        built += compact;
+      }
+    } else {
+      built += kTools[i].schema;
+    }
     built += F("}}");
   }
   built += ']';

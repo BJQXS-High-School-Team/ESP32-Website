@@ -118,11 +118,28 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
   const uint32_t heapBefore = ESP.getFreeHeap();
+  // Writing a long body is what starves lwIP: every kilobyte needs an internal
+  // pbuf, and after the TLS handshake there are only about ten kilobytes left.
+  // On 2026-12-10 a 14,453 B body died at 5,120 B with the heap at 10,540 B and
+  // took the whole portal down with it. Refuse instead, while there is still
+  // enough memory to say why.
+  if (heapBefore < AI_AGENT_WRITE_MIN_HEAP) {
+    Serial.printf("[agent] body write refused: internal heap %u B < %u B\n",
+                  static_cast<unsigned>(heapBefore),
+                  static_cast<unsigned>(AI_AGENT_WRITE_MIN_HEAP));
+    return false;
+  }
   int tries = 0;
-  // 1 KB per call: a write that big fits in one TLS record and in one lwIP send
-  // buffer, so it either goes out or fails at once instead of blocking for the
-  // socket timeout halfway through an eleven-kilobyte body.
-  constexpr size_t kChunk = 1024;
+  // Paced, not batched. `WiFiClientSecure::write()` calls `stop()` on ANY
+  // negative return from mbedTLS - including MBEDTLS_ERR_SSL_WANT_WRITE, which
+  // only means "the TCP send window is full right now". So a body written as
+  // fast as the loop allows kills its own connection the moment the window
+  // fills: the 2026-12-10 trace stops at exactly 5,120 B, which is the ESP-IDF
+  // TCP_SND_BUF (5,744 B) minus a little. 512 B per call with a short pause
+  // between them keeps the window from ever filling, and that is cheap next to
+  // a failed run.
+  constexpr size_t kChunk = 256;
+  constexpr uint32_t kPaceMs = 8;
   while (sent < total) {
     const size_t offer = total - sent > kChunk ? kChunk : total - sent;
     const size_t n = client.write(bytes + sent, offer);
@@ -150,6 +167,11 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
     }
     if (n > 0) {
       sent += n;
+      if (sent % 4096 < kChunk) {
+        Serial.printf("[agent] write %u/%u heap=%u\n", static_cast<unsigned>(sent),
+                      static_cast<unsigned>(total), static_cast<unsigned>(ESP.getFreeHeap()));
+      }
+      delay(kPaceMs);
       continue;
     }
     if (millis() - started > deadlineMs) {
@@ -702,9 +724,13 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     payload += messages;
     payload += F("]}");
 
-    Serial.printf("[agent] step %d payload=%u heap=%u psram=%u\n", step,
+    Serial.printf("[agent] step %d payload=%u heap=%u psram=%u sys=%u tools=%u msgs=%u\n", step,
                   static_cast<unsigned>(payload.length()), ESP.getFreeHeap(),
-                  static_cast<unsigned>(Psram::freeBytes()));
+                  static_cast<unsigned>(Psram::freeBytes()),
+                  static_cast<unsigned>(strlen(systemPrompt)),
+                  static_cast<unsigned>(strlen(fetchOnly ? AgentTools::catalogFetchOnly()
+                                                         : AgentTools::catalog())),
+                  static_cast<unsigned>(messages.length()));
     PsramString content;
     size_t callCount = 0;
     size_t thinkBytes = 0;

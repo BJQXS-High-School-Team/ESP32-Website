@@ -64,6 +64,17 @@
 // 兜底：C5 迟迟不 ready（没插、固件没烧、链路坏了）时回落到 S3 自己的 STA，
 // 否则一块 C5 掉线的板子会完全断网——而那正是最需要日志的时候。
 #define UPLINK_VIA_C5 0
+
+// 工具目录要不要把每个参数的描述也发给模型。36 个工具带描述是 13.5 KB，而这块板子在
+// TLS 握手之后内部堆只剩 10 KB 左右：2026-12-10 的串口里，14,453 B 的请求体写到
+// 5,120 B 就把 lwIP 的 pbuf 用光了，连接被判死、整个 portal 跟着沉默。置 1 只发
+// 参数名和类型（工具自己的 summary 保留前 60 字节），目录降到约 6 KB。
+#define AI_AGENT_CATALOG_COMPACT 3
+// 写请求体之前至少要留这么多内部堆。低于它就不写：宁可失败并说清楚，也不要
+// 让 lwIP 在半路把 pbuf 用完，那会把整块板子的网络一起带走（2026-12-10 实测）。
+// 这块只是"连内存都没有就别写"的下限。真正卡住大正文的不是内存，而是
+// WiFiClientSecure::write() 把 WANT_WRITE 当成致命错误（见 AgentLoop.cpp 的 writeAll）。
+#define AI_AGENT_WRITE_MIN_HEAP 8192
 #define UPLINK_VIA_C5_FALLBACK_MS 45000
 
 // Upstream (STA) credentials are no longer compiled in: open www.iflytek.com

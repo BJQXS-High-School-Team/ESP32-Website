@@ -36,6 +36,20 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — agent 卡住的真凶不是内存，是 TLS 把"发送窗口满"当成了断线
+
+上一节写完"写到 5,120 字节就死"，这一节把它拆到底：
+
+- **`WiFiClientSecure::write()` 在 `send_ssl_data()` 返回任何负数时直接 `stop()`**，而 `MBEDTLS_ERR_SSL_WANT_WRITE` 只是"TCP 发送窗口现在满了"。所以"一次把 11 KB 都丢进去"的写法必然在窗口填满的那一刻杀死自己的连接 —— 那个 5,120 字节正好是 ESP-IDF 的 `TCP_SND_BUF`（5,744）减一点。**不是 lwIP 缺 pbuf，也不是内存不够**。
+- 改法：`writeAll()` 改成 **256 字节一片、每片 8 ms**，每 4 KB 打一行 `[agent] write N/M heap=…`。这样窗口永远填不满，`WANT_WRITE` 也就不会出现。
+- **每步的请求体压到 6,171 字节**（原来是 14,453）：新增 `AI_AGENT_CATALOG_COMPACT`，目前用 3 —— 工具目录只发名字 + 32 字节简介、参数表留空（模型仍会按名字调，参数错了由工具自己的报错纠正）。这是拿"schema 精度"换"能跑完"的取舍，README 的配置表里写清了 0/1/2/3 四档。
+- 新增 `AI_AGENT_WRITE_MIN_HEAP`（8,192）：写请求体之前内部堆低于它就失败并打印原因，而不是把 pbuf 用光。这一条也顺手解释了上一轮那个"内部堆 10,540 B 时 socket died"的读数 —— 那是结果，不是原因。
+- 顺带修掉 `appendWithoutDescriptions()` 的第一版缺陷：它删掉的是 `"description":"x",` 里的**后**一个逗号，于是最后一个成员变成 `{...,}`，网关回 `400 {"error":{"message":"Request body is not valid JSON."}}`。现在删的是前一个逗号、保留后一个。
+
+板上现在能跑完：`[agent] step 1 payload=6171 … write 4096/6171 … stream done text=0 think=346 calls=1` → `step 2 … stream done text=224 calls=0` → `done`，一轮 9–11 秒。
+
+**仍然会偶发**：连跑三次时第三次的第 2 步读流卡住，然后整个 portal 一起沉默（串口停在 `write 4096/6623` 之后，没有 `stream done`、没有重启记录）。下一步查读路径（`BodyReader`）与 lwIP pbuf 的关系，不是写路径。
+
 ## 未发布 — 一个单位错、一条死路由、一段太大的正文
 
 `/api/agent` 在板上跑一轮大一点的对话，整块板子的 HTTP 与 ICMP 会一起沉默几分钟（固件没重启、`uptime` 继续走）。串口把这一轮记了下来：

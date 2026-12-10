@@ -639,6 +639,8 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `BOOT_BTN_PIN` / `BOOT_SHORT_MS` / `BOOT_LONG_MS` | 0 / 1200 / 3000 | BOOT 键（S3 与 C5 各一个，C5 的脚号在它自己的 `coproc_main.c` 里）：按一下松手切模式、按住 3 秒擦存储 |
 | `UPLINK_VIA_C5` | 0 | 上行是否只走 C5 的站点。置 1 时 S3 只要 `WIFI_AP` 并不连网；现在**默认 0**，因为 C5 的入站 NAT 还没通，置 1 就只剩"连板子自己的热点"这一条进站路 |
 | `UPLINK_VIA_C5_FALLBACK_MS` | 45000 | C5 这么久还没 ready 就让 S3 自己开 STA 顶上（读不到网总比连不上好） |
+| `AI_AGENT_CATALOG_COMPACT` | 3 | 工具目录的精简档位。0 = 原样；1 = 去掉参数描述、简介截到 60 字节；2 = 再给长 schema 的工具留空参数表；3 = **一律留空参数表**、简介截到 32 字节。目前用 3：每步请求体从 14,453 B 压到 6,171 B，模型仍会按工具名调（参数靠工具自己的报错纠正）。想换回完整 schema 就把这里改成 0，但要先接受"写 5 KB 就断"的老问题 |
+| `AI_AGENT_WRITE_MIN_HEAP` | 8192 | 写请求体之前至少要留这么多内部堆，否则直接失败并打印原因（低于它硬写会把 lwIP 的 pbuf 用光，整块板子的网络一起沉默） |
 | `CAPTURE_TLS_PORTAL` | 1 | 关掉就只嗅探 ClientHello，不做 TLS 服务端 |
 | `CAPTURE_DOT_SNIFF` | 1 | 是否监听 853 |
 | `CAPTURE_JA3` | 1 | 计算 JA3 MD5 |
