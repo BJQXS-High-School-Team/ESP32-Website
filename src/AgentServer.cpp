@@ -11,6 +11,7 @@
 #include "NetManager.h"
 #include "PortalRoutes.h"
 #include "PsramJson.h"
+#include "PsramString.h"
 
 namespace {
 
@@ -231,7 +232,7 @@ void taskBody(void* arg) {
 
 namespace AgentServer {
 
-void stream(StreamSink& sink, const String& method, const String& body, NetManager* net) {
+void stream(StreamSink& sink, const String& method, String& body, NetManager* net) {
   if (!method.equalsIgnoreCase("POST")) {
     sendPlain(sink, 405, "Method Not Allowed", F("{\"ok\":false,\"message\":\"POST only\"}"));
     return;
@@ -265,6 +266,16 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
     return;
   }
+  // The request text is as big as the page's history (14 KB in the report that
+  // triggered this), it lives in the internal heap, and everything needed from
+  // it has just been copied out. Holding it through the run is what made the
+  // gate below refuse with 43,884 B free while PSRAM had megabytes idle.
+  if (body.length() >= 1024) {
+    const unsigned freed = static_cast<unsigned>(body.length());
+    body = String();
+    Serial.printf("[agent] released %u B of request text, heap=%u\n", freed,
+                  static_cast<unsigned>(ESP.getFreeHeap()));
+  }
   if (net == nullptr || !net->staConnected()) {
     sendPlain(sink, 503, "Service Unavailable",
               F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
@@ -282,8 +293,20 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     return;
   }
   if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
+    // Say the three numbers, not "内存不足": the conversation already lives in
+    // PSRAM, so the only thing this floor protects is the TLS handshake, which
+    // cannot be moved out of internal RAM.
+    String why;
+    why.reserve(200);
+    why += F("内部堆只剩 ");
+    why += String(static_cast<unsigned>(ESP.getFreeHeap() / 1024));
+    why += F(" KB（这轮至少要 ");
+    why += String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024));
+    why += F(" KB 给 TLS 握手），PSRAM 还有 ");
+    why += String(static_cast<unsigned>(Psram::freeBytes() / 1024));
+    why += F(" KB —— 对话正文本来就在 PSRAM 里，卡住的是内部堆：关掉一个标签页或等一下再试");
     sendPlain(sink, 503, "Service Unavailable",
-              F("{\"ok\":false,\"message\":\"内存不足，请稍后重试\"}"));
+              String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(why) + F("\"}"));
     return;
   }
 

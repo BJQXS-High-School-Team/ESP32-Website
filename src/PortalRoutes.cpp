@@ -638,7 +638,7 @@ String pingProviderJson(const String& id) {
       secure.stop();
     } else {
       WiFiClient plain;
-      plain.setTimeout(5000);
+      plain.setTimeout(5);  // seconds, not ms
       connected = plain.connect(ip, ep.port);
       plain.stop();
     }

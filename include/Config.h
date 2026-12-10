@@ -342,6 +342,13 @@
 #define AI_AGENT_FETCH_MS 12000   // one page, whole response
 #define AI_AGENT_STEP_FLOOR_MS 9000   // only used when AI_AGENT_TOTAL_TIMEOUT_MS > 0
 #define AI_AGENT_TOOL_MAX (16 * 1024)     // one tool result handed back to the model
+// Request body we accept for one /api/agent turn. The page used to post its
+// whole transcript back (14 KB in the report that found this), and a body that
+// big wedged the portal outright: no /api/agent, no /api/healthz, until reset.
+// The agent keeps its own turns in PSRAM and can reload a session, so the client
+// does not need to echo anything - 8 KB is room for a prompt plus the last few
+// messages, and anything bigger gets a 413 that says what to do.
+#define AI_AGENT_BODY_MAX (8 * 1024)
 // Markdown fallback for a refused UI document (ui_render). Bounded by what a
 // tool result can carry, not by what the document could contain: a fallback that
 // silently outweighs the document it replaces is not a fallback, it is a second

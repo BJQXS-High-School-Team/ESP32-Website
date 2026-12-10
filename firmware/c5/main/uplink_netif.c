@@ -26,7 +26,11 @@ static const char* TAG = "c5net";
 // Network order, i.e. the octets as they sit in memory: 0A 07 00 01 is
 // 10.7.0.1. Written the dotted way (0x0A070001) it is 1.0.7.10 on the wire.
 static const uint32_t kOurAddr = 0x0100070Au;  // 10.7.0.1
-static const uint32_t kOurMask = 0xFFFFFFFCu;  // /30
+// Network order, like kOurAddr: the bytes on the wire are ff ff ff fc, so the
+// little-endian word holding them is 0xFCFFFFFF. 0xFFFFFFFC would mean
+// 252.255.255.255, which matches no address and makes ip4_route() return NULL
+// for 10.7.0.2 - that is what turned every connect() into errno 113.
+static const uint32_t kOurMask = 0xFCFFFFFFu;  // 255.255.255.252
 
 #define UPLINK_MTU 1500
 #define ETH_HDR_LEN 14
@@ -50,6 +54,14 @@ static const uint32_t kHostAddr = 0x0200070Au;  // 10.7.0.2
 // portal (include/Config.h HTTP_PORT). Everything the board does - pages,
 // /api/*, published apps under /a/ - hangs off that one listener.
 #define UPLINK_FORWARD_PORT 80
+// Packet-level port mapping for the board's own HTTP port looks right and
+// cannot work: the DNATed SYN is delivered to the S3 with a 10.7.0.x source,
+// and the S3's reply to the LAN address leaves through its own station with
+// 192.168.1.53 as the source, so the client drops a SYN-ACK it never asked
+// for and times out. `port_forward.c` does the same job in userspace, one
+// socket per connection, and keeps the reply path symmetric. Flip this to 1
+// only to reproduce the asymmetric case.
+#define UPLINK_PORTMAP_INBOUND 0
 
 // Outbound scratch. Only the tcpip thread runs uplink_output(), and it runs one
 // packet at a time, so one buffer is enough and a stack copy of 1514 bytes on a
@@ -168,7 +180,17 @@ static void add_netif_cb(void* arg) {
   s_netif_up = true;
   // Replay whatever the caller asked for before this netif existed.
   tcpip_callback_with_block(apply_cb, NULL, 0);
-  ESP_LOGI(TAG, "sdio netif up: 10.7.0.1/30, mtu %d", UPLINK_MTU);
+  // Say the numbers, not the story: a mask in the wrong byte order still
+  // prints as "10.7.0.1/30" here while ip4_route() returns NULL for every
+  // address on the far side (2026-12-10: kOurMask was 0xFFFFFFFC, i.e.
+  // 252.255.255.255, and the proxy dialled into a void with errno 113).
+  // W, not I: the log hook on this link forwards warnings and errors only,
+  // so an info line here is a line nobody ever reads.
+  ESP_LOGW(TAG, "sdio netif up: addr=%08lx mask=%08lx mtu %d",
+           (unsigned long)kOurAddr, (unsigned long)kOurMask, UPLINK_MTU);
+  ip4_addr_t probe;
+  ip4_addr_set_u32(&probe, kHostAddr);
+  ESP_LOGW(TAG, "route to host: %s", ip4_route(&probe) != NULL ? "yes" : "NO");
 }
 
 esp_err_t uplink_netif_start(void) {
@@ -226,15 +248,23 @@ static void apply_cb(void* arg) {
   // ip_napt_enable() returns 1 on success and 0 on failure - it is not an err_t.
   s_napt_on = s_napt_wanted && rc != 0;
   int added = -1;
-  if (s_napt_on && s_portmap_addr != 0) {
+  if (s_napt_on && s_portmap_addr != 0 && UPLINK_PORTMAP_INBOUND) {
     added = ip_portmap_add(IP_PROTO_TCP, s_portmap_addr, UPLINK_FORWARD_PORT, kHostAddr,
                            UPLINK_FORWARD_PORT)
                 ? 1
                 : 0;
   }
   const uint8_t* a = (const uint8_t*)&s_portmap_addr;
-  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d", s_napt_wanted ? 1 : 0, rc,
-           s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added);
+  // This line is the only one that reliably reaches the S3: it runs when the
+  // station gets a lease, i.e. after the SDIO log channel exists. Anything
+  // logged while the app boots (netif_add, uplink_init) is written before
+  // there is anywhere to send it, which is why the numbers belong here.
+  ip4_addr_t host;
+  ip4_addr_set_u32(&host, kHostAddr);
+  struct netif* via = ip4_route(&host);
+  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d mask=%08lx route=%s",
+           s_napt_wanted ? 1 : 0, rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added,
+           (unsigned long)kOurMask, via != NULL ? "yes" : "NO");
 }
 
 void uplink_netif_set_napt(bool on) {

@@ -1,4 +1,4 @@
-"""Float the S3's reset line, flash the freshly built C5 app over COM9, then hand
+"""Float the S3's reset line, flash the freshly built C5 app over its USB-serial port, then hand
 the reset line back and reboot the C5 from the S3.
 
 Why the last step exists: esptool leaves the C5 in its ROM download mode often
@@ -8,7 +8,9 @@ notices. The S3 owns GPIO42, so the recovery belongs here, at the end of the fla
 rather than in the next poor human's afternoon:
 
   float   - S3 lets go of GPIO42 so esptool can drive the C5's reset
-  flash   - esptool writes over COM9 (the C5's own USB-serial chip)
+  flash   - esptool writes over the C5's own USB-serial chip; the port comes
+          from ESP32_C5_PORT, else whatever COM number Windows gave the
+          CH340 right now (it was COM9 for months, then COM7)
   release - S3 takes the line back
   reset   - S3 pulses it: the C5 leaves download mode and boots the new image
   wait    - poll /api/status until c5link.ready, because "flashed" is not "alive"
@@ -24,6 +26,7 @@ Run:
 import http.cookiejar
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -114,10 +117,36 @@ def wake_c5(label):
     return False
 
 
+def c5_port():
+    """The C5's USB-serial port.
+
+    It was COM9 for months and then Windows handed the same CH340 a different
+    number (2026-12-10: it came back as COM7), so a hard-coded port turns a
+    working board into "could not open port". ESP32_C5_PORT overrides, and the
+    fallback asks Windows which COM port the CH340 is on right now.
+    """
+    forced = os.environ.get('ESP32_C5_PORT')
+    if forced:
+        return forced
+    try:
+        out = subprocess.run(
+            ['powershell', '-NoProfile', '-Command',
+             "Get-CimInstance Win32_PnPEntity | "
+             "Where-Object { $_.Name -match 'CH340' } | "
+             "Select-Object -ExpandProperty Name"],
+            capture_output=True, text=True, timeout=20).stdout
+        found = re.findall(r'\(COM\d+\)', out)
+        if found:
+            return found[0].strip('()')
+    except Exception:  # noqa: BLE001 - a missing port is reported by esptool itself
+        pass
+    return 'COM9'
+
+
 def esptool_cmd():
     env_py = os.path.expandvars(
         r'%USERPROFILE%\.espressif\python_env\idf5.5_py3.13_env\Scripts\python.exe')
-    return [env_py, '-m', 'esptool', '--chip', 'esp32c5', '-p', 'COM9', '-b', '460800',
+    return [env_py, '-m', 'esptool', '--chip', 'esp32c5', '-p', c5_port(), '-b', '460800',
             '--before', 'default_reset', '--after', 'hard_reset', '--connect-attempts', '8',
             'write_flash', '--flash_mode', 'dio', '--flash_freq', '80m', '--flash_size', '4MB',
             '0x2000', BUILD + r'\bootloader\bootloader.bin',

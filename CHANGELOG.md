@@ -36,6 +36,29 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — 一个单位错、一条死路由、一段太大的正文
+
+`/api/agent` 在板上跑一轮大一点的对话，整块板子的 HTTP 与 ICMP 会一起沉默几分钟（固件没重启、`uptime` 继续走）。串口把这一轮记了下来：
+
+```
+[agent] step 1 payload=14453 heap=54472 psram=8241807
+[agent] dial api.commandcode.ai:443 heap=52040 int=52040 psram=8241807
+[agent] tls up in 1693ms, sending 14453 B
+[agent] socket died at 5120/14453 (heap=10540->46176)
+[agent] attempt 1 failed in 16956ms (status=0 text=0 heap=48996 body=5120/14453)
+[agent] body cut at 5120/14453, not retrying
+```
+
+握手是成功的（走 S3 自己的 STA），死在**写 14,453 字节的请求体**：写到 5,120 字节时内部堆只剩 **10,540 字节**，lwIP 拿不出下一段的 pbuf，连接就被判死了。三条根因分别修：
+
+- **`setTimeout()` 的单位是秒，不是毫秒。** 核心 `WiFiClient::setTimeout(uint32_t seconds)` 里是 `tv.tv_sec = seconds`，所以传毫秒等于把超时放大一千倍：`src/HttpPortal.cpp` 原来是 `setTimeout(1500)`（25 分钟，注释里写的却是"1.5 s"）、`src/AgentLoop.cpp` 传 `AI_AGENT_READ_TIMEOUT_MS`（90,000 ⇒ 25 小时）。面板一旦撞上一个不说话的客户端，整个 http 任务就停在那里，这也是"板子能 ping 通但页面打不开"的来源。18 处全部改成秒（`(X + 999) / 1000` 或直接写小整数），都带 `// seconds, not ms`。`src/Cloud.cpp` 早就写着 `setTimeout(CLOUD_TIMEOUT_MS / 1000)`，那是现成的证据，我当时没往这边想。
+- **默认路由被一块没有租约的 C5 黑掉。** 上一版为了"上行只走 C5"在 `C5Netif::begin()` 里常驻 `netif_set_default(added)`，C5 一掉线，板子自己的回包（SYN-ACK、echo reply、TLS）全被路由进死链路 —— 能收到请求、回不出去。改成 `refreshRoute()`：每 500 ms 判一次**租约**（`link_->ready() && ipInfo().ip != 0`），有租约才切默认路由，没有就还回原来的（`prev_default_`），打 `[c5net] default route -> …`。`src/UpstreamRouter.cpp` 本来就是"一个请求期间临时换默网"的设计，常驻切换是错的。
+- **`/api/agent` 不再收整段历史。** 页面点一次"重开"之前，每次请求都会把整段对话再传一遍；6 KB 的 history 就足以把整个 portal 卡死过。新增 `AI_AGENT_BODY_MAX`（8 KB），超过直接回 413 并说清怎么办（"点新建会话重开一个，或者只留最近几条"）。
+
+`UPLINK_VIA_C5` 因此回到默认 **0**（C5 的入站 NAT 还没通，置 1 就只剩热点这一条进站路），`README.md` 的表与正文一起改。
+
+**还没修的**：14.4 KB 的请求体（系统提示 + 36 个工具 schema）本身的固定开销没降下来，TLS 握手后内部堆只有约 10 KB，写 5 KB 就断。`WiFiClientSecure::setBufferSizes()` 在这个 core（2.0.17）上不存在，所以省不了那 16 KB 的接收缓冲。下一步是把这份固定开销压小（按策略掩码筛 schema、或去掉长描述），以及在 `writeAll()` 里加"内部堆低于 12 KB 就主动放弃并报清楚"。
+
 ## 未发布 — 上行只有 C5：S3 不再开 STA
 
 操作者 2026-12-10 的规矩：「有了 c5sta 后访问上游网络请使用 c5sta，s3 不开 sta，只开 ap」。

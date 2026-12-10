@@ -44,6 +44,10 @@ class C5Netif {
   // Called from the link's poll task. Two jobs: inject whatever the C5 pushed
   // down, and expire half-assembled packets whose sender went quiet.
   void poll();
+  // Keeps netif_default pointing at whichever side can actually carry a
+  // packet: the C5 while it holds a lease, the S3's own route otherwise.
+  void refreshRoute();
+
 
   bool started() const { return started_; }
 
@@ -85,6 +89,11 @@ class C5Netif {
 
   bool started_ = false;
   void* netif_ = nullptr;  // struct netif*, held as void* to keep lwIP out of the header
+  // Saved in begin(): the netif that was default before the C5 showed up,
+  // so a lost lease can hand routing back instead of blackholing it.
+  void* prev_default_ = nullptr;
+  bool default_is_c5_ = false;
+  uint32_t route_checked_ms_ = 0;
   // What the C5's lease said, and what we last handed to lwIP. Kept apart so
   // poll() only pays for netif_set_addr when the answer actually changed.
   uint32_t up_ip_ = 0;

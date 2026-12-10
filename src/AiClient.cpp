@@ -512,7 +512,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     secure.setHandshakeTimeout(15);
     client = &secure;
   }
-  client->setTimeout(AI_READ_TIMEOUT_MS);
+  client->setTimeout((AI_READ_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
 
   const uint32_t started = millis();
   String line;

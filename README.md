@@ -625,6 +625,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
   入站端口映射，所以从家里的 5 GHz 网段**打不开**板子的面板 —— 这不是缺陷，是这条拓扑的样子。
 - 时钟（SNTP）、DNS 转发的上游、OTA、云端同步、AI 出站，全部经 C5 出去；日志里能看到
   `[sta] ntp configured through the C5 uplink`。
+- 现在是**默认关**（`UPLINK_VIA_C5 0`）：C5 的入站 NAT 还没通，打开就只剩热点这一条路，调试太难受。
 - 兜底：C5 在 `UPLINK_VIA_C5_FALLBACK_MS`（45 秒）内没 ready，S3 会自己开 STA 顶上，
   免得一块 C5 掉线的板子连日志都看不到。真要长期用 S3 的 STA，把 `UPLINK_VIA_C5` 置 0。
 
@@ -636,7 +637,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `AP_IP_*` | 192.168.4.1 | 热点网段地址，DNS 应答也用它（局域网模式换成第三段 `AP_IP_LAN_C`） |
 | `AP_IP_LAN_C` | 40 | 局域网模式的第三段：`192.168.40.1`。和家用常见的 `192.168.4.x` 岔开，两个网段不会撞 |
 | `BOOT_BTN_PIN` / `BOOT_SHORT_MS` / `BOOT_LONG_MS` | 0 / 1200 / 3000 | BOOT 键（S3 与 C5 各一个，C5 的脚号在它自己的 `coproc_main.c` 里）：按一下松手切模式、按住 3 秒擦存储 |
-| `UPLINK_VIA_C5` | 1 | 上行只走 C5 的站点：S3 只要 `WIFI_AP`，并把 C5 的 SDIO 网卡设成默认网卡。置 0 就回到"两块芯片各自开 STA" |
+| `UPLINK_VIA_C5` | 0 | 上行是否只走 C5 的站点。置 1 时 S3 只要 `WIFI_AP` 并不连网；现在**默认 0**，因为 C5 的入站 NAT 还没通，置 1 就只剩"连板子自己的热点"这一条进站路 |
 | `UPLINK_VIA_C5_FALLBACK_MS` | 45000 | C5 这么久还没 ready 就让 S3 自己开 STA 顶上（读不到网总比连不上好） |
 | `CAPTURE_TLS_PORTAL` | 1 | 关掉就只嗅探 ClientHello，不做 TLS 服务端 |
 | `CAPTURE_DOT_SNIFF` | 1 | 是否监听 853 |

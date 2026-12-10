@@ -548,7 +548,7 @@ HttpPortal* HttpPortal::active_ = nullptr;
 HttpPortal* HttpPortal::active() { return active_; }
 
 void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloadLen) {
-  client.setTimeout(1500);
+  client.setTimeout(2);  // seconds! a stalled peer must not park the loop task
   // Registered here rather than in begin() so the counter is reported by
   // whoever actually served a request, including the cleartext-on-:443 path.
   active_ = this;
@@ -861,8 +861,36 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // 一条提示词最多 2 KB，加 JSON 包装也远小于这个数；默认的 512 字节会把
     // 提示词截断成半个 JSON，而截断后的解析失败和"提示词是空的"长得一样。
     bodyCap = WF_HTTP_BODY_MAX;
-  } else if (aiCall || agentCall) {
+  } else if (agentCall) {
+    // Deliberately smaller than one /api/ai turn: the agent keeps its own turns
+    // in PSRAM, so the client echoing a transcript is pure risk. A 6 KB body was
+    // enough to wedge the whole portal on 2026-12-10 (healthz stopped answering
+    // too, and only a reset brought it back).
+    bodyCap = AI_AGENT_BODY_MAX;
+  } else if (aiCall) {
     bodyCap = AI_CHAT_BODY_MAX;
+  }
+
+  if (agentCall) {
+    // Refuse *before* reading: truncating a transcript to the cap and handing the
+    // fragment to the agent produces a parse failure that looks like the model
+    // being confused, which is exactly the wrong story.
+    const String declared = headerValue(request, "Content-Length");
+    const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
+    if (want > AI_AGENT_BODY_MAX) {
+      String why;
+      why.reserve(220);
+      why += F("{\"ok\":false,\"bytes\":");
+      why += String(static_cast<unsigned>(want));
+      why += F(",\"limit\":");
+      why += String(static_cast<unsigned>(AI_AGENT_BODY_MAX));
+      why += F(",\"message\":\"请求太大了：/agent 不再接收整段历史（上限 ");
+      why += String(static_cast<unsigned>(AI_AGENT_BODY_MAX / 1024));
+      why += F(" KB）。点「新建会话」重开一个，或者只留最近几条\"}");
+      sendResponse(client, 413, "Payload Too Large", "application/json", why);
+      client.stop();
+      return true;
+    }
   }
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200, bodyCap);
 

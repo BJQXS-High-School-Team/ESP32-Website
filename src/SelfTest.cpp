@@ -136,7 +136,7 @@ void reportBody(const char* tag, const String& body) {
 // One-shot request helper: returns the whole response (head + body).
 String request(const IPAddress& ip, const String& payload, uint32_t budgetMs, String& head) {
   WiFiClient client;
-  client.setTimeout(budgetMs);
+  client.setTimeout((budgetMs + 999) / 1000);  // seconds, not ms
   if (!client.connect(ip, HTTP_PORT, 2000)) {
     head = F("connect failed");
     return String();
@@ -255,7 +255,7 @@ void testConfigApi(const IPAddress& ip) {
 
 void testPlainHttp(const IPAddress& ip) {
   WiFiClient client;
-  client.setTimeout(4000);
+  client.setTimeout(4);  // seconds, not ms
   if (!client.connect(ip, HTTP_PORT, 2000)) {
     Serial.println("[selftest] http connect failed");
     return;
@@ -271,7 +271,7 @@ void testPlainHttp(const IPAddress& ip) {
 
   // The landing page must also answer over plain http when the Host matches.
   WiFiClient page;
-  page.setTimeout(4000);
+  page.setTimeout(4);  // seconds, not ms
   if (!page.connect(ip, HTTP_PORT, 2000)) {
     Serial.println("[selftest] http page connect failed");
     return;
@@ -287,7 +287,7 @@ void testPlainHttp(const IPAddress& ip) {
   // The root dashboard (Host is the AP, not the hijacked name) must carry the
   // nav links to /chat, /ai and /setup.
   WiFiClient dash;
-  dash.setTimeout(4000);
+  dash.setTimeout(4);  // seconds, not ms
   if (!dash.connect(ip, HTTP_PORT, 2000)) {
     Serial.println("[selftest] dashboard connect failed");
     return;
@@ -304,7 +304,7 @@ void testPlainHttp(const IPAddress& ip) {
 void testSecurePortal(const IPAddress& ip) {
   WiFiClientSecure client;
   client.setInsecure();  // the portal key is our own throwaway demo key
-  client.setTimeout(9000);
+  client.setTimeout(9);  // seconds, not ms
   const uint32_t started = millis();
   if (!client.connect(ip, TLS_PORT, 9000)) {
     Serial.printf("[selftest] tls connect failed (%lums)\n",
@@ -326,7 +326,7 @@ void testSecurePortal(const IPAddress& ip) {
 String postJson(const IPAddress& ip, const String& path, const String& json, uint32_t budgetMs,
                 String& head) {
   WiFiClient client;
-  client.setTimeout(budgetMs);
+  client.setTimeout((budgetMs + 999) / 1000);  // seconds, not ms
   if (!client.connect(ip, HTTP_PORT, 3000)) {
     head = F("connect failed");
     return String();
@@ -446,7 +446,7 @@ int tlsRecv(void* ctx, unsigned char* buf, size_t len) {
 // with a foreign certificate proves the pass-through works.
 void tlsProbe(const IPAddress& ip, const char* sni, const char* tag) {
   WiFiClient sock;
-  sock.setTimeout(12000);
+  sock.setTimeout(12);  // seconds, not ms
   if (!sock.connect(ip, TLS_PORT, 5000)) {
     Serial.printf("[selftest] %s: socket to portal failed\n", tag);
     return;
@@ -511,7 +511,7 @@ void testPassThrough(const IPAddress& ip) {
   // 1) Plain HTTP to a host that is not part of the demo: the portal must splice
   //    the request to the real server and hand its answer back verbatim.
   WiFiClient client;
-  client.setTimeout(12000);
+  client.setTimeout(12);  // seconds, not ms
   if (!client.connect(ip, HTTP_PORT, 5000)) {
     Serial.println("[selftest] pass-http: socket to portal failed");
   } else {

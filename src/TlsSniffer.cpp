@@ -99,7 +99,7 @@ bool TlsSniffer::readSome(WiFiClient& client, uint8_t* dst, size_t want, uint32_
 }
 
 void TlsSniffer::handle(WiFiClient& client, uint16_t port) {
-  client.setTimeout(1500);
+  client.setTimeout(2);  // seconds, not ms
 
   // TLS record header: type(1) version(2) length(2).
   if (!readSome(client, buffer_, 5, 2500)) {

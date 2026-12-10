@@ -293,7 +293,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     secure.setHandshakeTimeout(15);
     client = &secure;
   }
-  client->setTimeout(AI_AGENT_READ_TIMEOUT_MS);
+  client->setTimeout((AI_AGENT_READ_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
   Serial.printf("[agent] dial %s:%u heap=%u int=%u psram=%u\n", endpoint.host.c_str(), endpoint.port,
                 ESP.getFreeHeap(),
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
@@ -534,7 +534,12 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     return false;
   }
   if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
-    emit(ctx, sink, "err", "内存不足（" + String(ESP.getFreeHeap()) + " B），稍后再试");
+    // Internal heap only, and on purpose: `messages`, `payload` and the tool
+    // results are all PsramString, so PSRAM cannot rescue a handshake.
+    emit(ctx, sink, "err",
+         "内部堆不足（" + String(static_cast<unsigned>(ESP.getFreeHeap() / 1024)) + " KB / 需要 " +
+             String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024)) + " KB），PSRAM 还有 " +
+             String(static_cast<unsigned>(Psram::freeBytes() / 1024)) + " KB");
     emit(ctx, sink, "end", "");
     return false;
   }

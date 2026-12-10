@@ -213,8 +213,14 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   // this was deliberately NOT the default - the board still had its own station
   // and the C5 was one egress among several (see UpstreamRouter).
   netif_set_up(added);
+  // Remembered, not assumed: this is the only place that knows what lwIP used
+  // before us. refreshRoute() swaps between the two when the lease comes or goes.
+  prev_default_ = netif_default;
   if (UPLINK_VIA_C5) {
+    LOCK_TCPIP_CORE();
     netif_set_default(added);
+    UNLOCK_TCPIP_CORE();
+    default_is_c5_ = true;
   }
   netif_ = added;
   // Publish the address the router binds to. It is fixed, not negotiated: the
@@ -339,6 +345,31 @@ bool C5Netif::onFragment(const uint8_t* payload, size_t len) {
   return true;
 }
 
+void C5Netif::refreshRoute() {
+#if UPLINK_VIA_C5
+  if (netif_ == nullptr) return;
+  const uint32_t now = static_cast<uint32_t>(millis());
+  if (route_checked_ms_ != 0 && now - route_checked_ms_ < 500) return;
+  route_checked_ms_ = now == 0 ? 1 : now;
+  // A lease is the test, not "the SDIO link is up": the C5 keeps answering on
+  // SDIO long after its Wi-Fi association died, and that was the state which
+  // blackholed the board's own replies on 2026-12-10 (healthz and ping both
+  // timed out, only a reset helped).
+  proto_ipinfo_t info{};
+  const bool up = link_ != nullptr && link_->ready() && link_->ipInfo(&info) && info.ip != 0;
+  if (up == default_is_c5_) return;
+  struct netif* want = up ? static_cast<struct netif*>(netif_)
+                          : static_cast<struct netif*>(prev_default_);
+  if (want == nullptr) return;
+  LOCK_TCPIP_CORE();
+  netif_set_default(want);
+  UNLOCK_TCPIP_CORE();
+  default_is_c5_ = up;
+  Serial.printf("[c5net] default route -> %s\n",
+                up ? "the C5 (it has a lease)" : "this chip (the C5 has none)");
+#endif
+}
+
 void C5Netif::poll() {
   if (!started_) return;
   // Half-assembled packets whose sender went silent hold slots forever
@@ -347,6 +378,8 @@ void C5Netif::poll() {
   if (expired > 0) {
     stats_.reassembly_timeout += (uint32_t)expired;
   }
+
+  refreshRoute();
 
   // The address on this netif is now a fixed private one (10.7.0.2/30), not the
   // lease the C5 holds. Since Phase 1.6's L3 step the C5 runs a private netif

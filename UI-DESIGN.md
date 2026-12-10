@@ -1,6 +1,6 @@
 # ESP32-Website · UI/UX 改造任务
 
-![image-20261209231316359](C:\Users\zuoqirun\AppData\Roaming\Typora\typora-user-images\image-20261209231316359.png)
+![ESP32 工作台界面总览-1](C:\Users\zuoqirun\Downloads\ESP32 工作台界面总览-1.png)
 
 ## 1. 任务目标
 

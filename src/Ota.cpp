@@ -210,7 +210,7 @@ bool pullUrl(const String& url, const String& expectSha, String& err, size_t& wr
     err = String("cannot reach ") + authority;
     return false;
   }
-  client->setTimeout(500);
+  client->setTimeout(1);  // seconds, not ms
 
   const uint32_t deadline = millis() + OTA_TIMEOUT_MS;
   String req;

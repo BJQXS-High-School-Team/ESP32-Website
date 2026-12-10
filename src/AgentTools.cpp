@@ -661,7 +661,7 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
   const uint32_t started = millis();
   WiFiClientSecure client;
   client.setInsecure();
-  client.setTimeout(SEARCH_TIMEOUT_MS);
+  client.setTimeout((SEARCH_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
   client.setHandshakeTimeout(15);
   if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
     out += F("{\"error\":\"connect to api.deepseek.com failed\"}");
@@ -772,7 +772,7 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
 
   WiFiClientSecure client;
   client.setInsecure();
-  client.setTimeout(FETCH_API_TIMEOUT_MS);
+  client.setTimeout((FETCH_API_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
   client.setHandshakeTimeout(15);
   const uint32_t dialStart = millis();
   if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
@@ -940,7 +940,7 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
     if (secure) {
       WiFiClientSecure client;
       client.setInsecure();
-      client.setTimeout(AI_AGENT_FETCH_MS);
+      client.setTimeout((AI_AGENT_FETCH_MS + 999) / 1000);  // seconds, not ms
       client.setHandshakeTimeout(15);
       if (!client.connect(host.c_str(), port)) {
         out += F("{\"error\":\"connect failed\"}");
@@ -955,7 +955,7 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
       client.stop();
     } else {
       WiFiClient client;
-      client.setTimeout(AI_AGENT_FETCH_MS);
+      client.setTimeout((AI_AGENT_FETCH_MS + 999) / 1000);  // seconds, not ms
       if (!client.connect(host.c_str(), port)) {
         out += F("{\"error\":\"connect failed\"}");
         return;

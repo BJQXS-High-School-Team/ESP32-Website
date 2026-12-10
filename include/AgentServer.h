@@ -11,7 +11,10 @@ class WiFiClient;
 // Everything the model asks the board to do happens through AgentTools.
 namespace AgentServer {
 
-void stream(StreamSink& sink, const String& method, const String& body, NetManager* net);
+// `body` is mutable on purpose: once the fields are parsed the request text is
+// dropped, because it is an Arduino String (internal RAM) and the run needs
+// that heap back for the TLS handshake. See AgentServer.cpp.
+void stream(StreamSink& sink, const String& method, String& body, NetManager* net);
 
 // Same run, executed in its own task with ownership of `client`: the portal
 // returns at once and stays able to serve /api/agent/stop while the model talks.
