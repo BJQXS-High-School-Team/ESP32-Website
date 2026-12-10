@@ -1,5 +1,7 @@
 #include "CloudPage.h"
 
+#include "UiKit.h"
+
 #include "Config.h"
 #include "PageStore.h"
 #include "PortalPages.h"
@@ -10,53 +12,35 @@ namespace {
 String shell(bool secure, const char* title, const char* body, size_t bodyLen) {
   String out;
   out.reserve(bodyLen + 2200);
-  out += F("<!DOCTYPE html><html lang=zh-CN><head><meta charset=utf-8>"
-           "<meta name=viewport content='width=device-width,initial-scale=1'>"
-           "<title>");
-  out += title;
-  out += F("</title><style>"
-           ":root{--bg:#0b1220;--panel:#141c2b;--line:#243044;--line2:#2f3f5a;--txt:#dbe4f3;"
-           "--dim:#93a2bb;--acc:#5ad1ff;--ok:#6ee7a8;--warn:#ffcb6b;--err:#ff7b72}"
-           "*{box-sizing:border-box}"
-           "body{margin:0;background:var(--bg);color:var(--txt);"
-           "font:14px/1.55 ui-sans-serif,-apple-system,'Segoe UI',Roboto,sans-serif}"
-           "header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;"
-           "border-bottom:1px solid var(--line);background:#0d1526;position:sticky;top:0;z-index:5}"
-           "header b{font-size:14px}header .sp{flex:1}"
-           ".nav{display:flex;gap:6px;flex-wrap:wrap}"
-           ".nav a{color:var(--dim);text-decoration:none;border:1px solid var(--line);border-radius:9px;"
-           "padding:5px 9px;font-size:12.5px}"
-           ".nav a.cur{color:#04121b;background:var(--acc);border-color:var(--acc);font-weight:600}"
-           "main{max-width:980px;margin:0 auto;padding:14px}"
-           "h1{font-size:17px;margin:4px 0 10px}h2{font-size:14px;margin:18px 0 8px;color:var(--dim)}"
-           "table{width:100%;border-collapse:collapse;font-size:13px}"
-           "th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}"
-           "th{color:var(--dim);font-weight:500}"
-           "a{color:var(--acc)}"
-           ".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
-           "input,textarea,button{font:inherit}"
-           "input[type=text]{background:#0f1728;color:var(--txt);border:1px solid var(--line2);"
-           "border-radius:9px;padding:7px 10px;min-width:180px}"
-           "button,.btn{background:var(--acc);color:#04121b;border:0;border-radius:9px;"
-           "padding:7px 12px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}"
-           "button.ghost,.btn.ghost{background:#1b2531;color:var(--txt);border:1px solid var(--line2);"
-           "font-weight:500}"
-           "textarea{width:100%;min-height:52vh;background:#0f1728;color:var(--txt);"
-           "border:1px solid var(--line2);border-radius:10px;padding:10px;"
-           "font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}"
-           ".note{color:var(--dim);font-size:12.5px;margin:6px 0}"
-           ".err{color:var(--warn);border:1px solid #4a3a1c;background:#241c0e;border-radius:9px;"
-           "padding:8px 10px;margin:8px 0}"
-           ".tag{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:7px;padding:1px 6px}"
+  out += F("<!DOCTYPE html><html lang=zh-CN>");
+  out += UiKit::head();
+  out += F("<style>"
+           ".clwrap{max-width:980px;margin:0 auto;padding:2px 0 60px}"
+           ".clwrap h1{font-size:17px;margin:4px 0 10px}"
+           ".clwrap h2{font-size:14px;margin:18px 0 8px;color:var(--dim)}"
+           ".clwrap table{width:100%;border-collapse:collapse;font-size:13px}"
+           ".clwrap th,.clwrap td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}"
+           ".clwrap th{color:var(--dim);font-weight:500}"
+           ".clwrap a{color:var(--accent)}"
+           ".clwrap .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
+           ".clwrap input,.clwrap textarea,.clwrap button{font:inherit}"
+           ".clwrap input[type=text],.clwrap textarea{background:var(--surface-2);color:var(--text);"
+           "border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:180px}"
+           ".clwrap textarea{width:100%;min-height:220px;font-family:ui-monospace,Menlo,Consolas,monospace;line-height:1.5}"
+           ".clwrap button,.clwrap .btn{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;"
+           "padding:8px 13px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}"
+           ".clwrap button.ghost,.clwrap .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}"
+           ".clwrap button.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}"
+           ".clwrap .tag{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:8px;padding:1px 7px}"
+           ".clwrap .muted{color:var(--dim)}"
+           ".clwrap .warnbox{color:var(--warn);border:1px solid var(--line);background:var(--surface-2);"
+           "border-radius:10px;padding:8px 10px;margin:8px 0}"
            "</style></head><body>");
-  out += F("<header><b>网页仓库</b><span class=sp></span><nav class=nav>"
-           "<a href=\"" SITE_ORIGIN "/\">首页</a>"
-           "<a href=\"" SITE_ORIGIN "/cloud\" class=cur>网页仓库</a>"
-           "<a href=\"" SITE_ORIGIN "/p\">板上页面</a>"
-           "<a href=\"" SITE_ORIGIN "/agent\">Agent</a>"
-           "<a href=\"" SITE_ORIGIN "/setup\">设置</a></nav></header><main>");
+  out += UiKit::shell("/cloud", title,
+                      secure ? "服务端密钥：手机令牌只在板子里" : "连接你自己的云端", "");
+  out += F("<div class=clwrap>");
   out += body;
-  out += F("</main></body></html>");
+  out += F("</div></main></div></div><script src=\"/shell.js\"></script></body></html>");
   (void)secure;
   return out;
 }
@@ -71,7 +55,7 @@ namespace CloudPage {
 String page(bool secure, const String& err) {
   String body;
   body.reserve(3600);
-  body += F("<h1>网页仓库</h1>"
+  body += F(""
             "<div class=note>页面存在中继主机 <code>" CLOUD_HOST "</code> 上，断电不丢。"
             "点「载入」把页面拉到 PSRAM 里，之后由 <code>/p/&lt;名字&gt;</code> 提供；"
             "改完点「提交」就写回服务器。</div>");
@@ -255,9 +239,9 @@ String editor(bool secure, const String& name, const Cloud::Item& item, const ch
               size_t len, bool fromServer) {
   String body;
   body.reserve(len + 2600);
-  body += F("<h1>编辑 <code>");
+  body += F("<h2>编辑 <code>");
   body += PortalPages::escape(name);
-  body += F("</code></h1><div class=note>");
+  body += F("</code></h2><div class=note>");
   if (fromServer) {
     body += F("内容来自服务器的 ");
     body += humanBytes(item.bytes);

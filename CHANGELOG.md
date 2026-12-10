@@ -36,6 +36,19 @@ portmap 条目真的加进去了。**但转发仍然不通**：`ip4_input()` 的
 
 ---
 
+## 未发布 — `/cloud` 也进了壳层，顺手把 viewport 收进 `UiKit::head()`
+
+`/cloud` 原来自己拼 `<head>`（连 viewport、`--bg`、导航条都是页面自带的一套），两个屏幕（浏览与编辑）共用那个本地 `shell()`。现在那个 `shell()` 只留"页面自己的正文"：`UiKit::head()` 出 `<head>`，`UiKit::shell("/cloud", …)` 出侧栏与顶栏，页面 CSS 全部收在 `.clwrap` 下，色值走 `/ui.css` 的 token。
+
+搬的时候踩到两件只有巡检能发现的事：
+
+1. **正文被整段吃掉**：替换 `out += F("<header>…<main>")` 到 `out += F("</main></body></html>")` 那一段时，夹在中间的 `out += body;` 一起被删了，页面变成 `ok /cloud 160 chars`——壳在、内容空。补回 `out += body;` 后 `1275 chars 407 nodes`。
+2. **`UiKit::head()` 里没有 viewport**：`/config` 那种页面自带 `<meta name=viewport>`，`/cloud` 没有，于是 `--mobile` 直接报 `[] no <meta name=viewport>`。把它收进 `head()`（套壳的页面不该各写一份），顺手在函数注释里写明这次是怎么发现的。
+
+另外把正文里那句重复的 `<h1>网页仓库</h1>` 去掉（标题已经在壳里），编辑屏的 `<h1>` 降成 `<h2>`。
+
+验收：`pio run -e esp32-s3-n16r8` SUCCESS 34.2 s、`pages_browser_check.py` 15 页全过（`PAGES OK (24 checks)`）、`--only /cloud --mobile` 绿、`after_run_check.py --static` 九步全绿、截图看过（同步冲突、定时同步、服务器上的 24 个页面）。
+
 ## 未发布 — `/config` 也进了壳层，顺手发现"页面自己的 button 会把壳的图标按钮压扁"
 
 `/config` 是最后一批"自带一套深色 CSS"的页面。把它搬进 `oranger()` 那条壳层时踩到一个只有手机视口能看见的坑：页面 CSS 里有一条裸 `button{font:inherit}`，套壳之后它同样命中壳里的 `#sideToggle`/`#themeBtn`/`#drawerBtn`，三个图标按钮被压成 **4×19 px**，`tools/pages_browser_check.py --mobile` 当场报 `3 control(s) under 24 px`。收窄选择器（54 条规则里所有裸元素选择器统一加 `.cfgwrap ` 前缀）之后恢复。

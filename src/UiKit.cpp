@@ -446,7 +446,11 @@ const char* script() { return kScript; }
 size_t scriptLength() { return sizeof(kScript) - 1; }
 
 String head() {
-  return String(F("<script>try{var t=localStorage.getItem('ui-theme');"
+  // 视口与主题都写在这里：套壳的页面不必各写一份（2026-12-11 之前 /cloud 的
+  // head 是它自己拼的，换成壳之后漏了 viewport，手机视口巡检当场报
+  // `[] no <meta name=viewport>`）。
+  return String(F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                  "<script>try{var t=localStorage.getItem('ui-theme');"
                   "if(t)document.documentElement.dataset.theme=t;"
                   "var s=localStorage.getItem('ui-side');if(s)document.documentElement.dataset.side=s;}"
                   "catch(e){}if(!document.documentElement.dataset.theme)"
