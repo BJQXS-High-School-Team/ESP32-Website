@@ -91,6 +91,9 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .bot .text ul,.bot .text ol{margin:0 0 10px;padding-left:20px}
 .bot .text li{margin:2px 0}
 .bot .text strong{color:#fff}
+.bot .text .h1,.bot .text .h2,.bot .text .h3,.bot .text .h4{font-weight:600;color:#fff;margin:12px 0 6px}
+.bot .text .h1{font-size:17px}
+.bot .text .h2{font-size:16px}
 .think{border:1px solid var(--line);background:var(--panel-2);border-radius:11px;margin-bottom:10px;font-size:13px}
 .think summary{cursor:pointer;padding:8px 12px;color:var(--dim);list-style:none;display:flex;align-items:center;gap:8px}
 .think summary::-webkit-details-marker{display:none}
@@ -340,11 +343,34 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
           });
           frag.appendChild(list); return;
         }
+        // A heading is its own block, like /agent's md(): both pages answer in
+        // markdown, and a line starting with # showing up as a paragraph with the
+        // hashes still in it is the sort of difference a reader notices first.
+        // A block can hold several lines, and a heading line does not need a blank
+        // line after it: `## 一\n### 二` is one block with two headings. Consuming
+        // the whole block made the second heading part of the first one's text.
+        var h=/^(#{1,4})\s+/.exec(block);
+        if(h){
+          lines.forEach(function(l){
+            var hh=/^(#{1,4})\s+/.exec(l);
+            if(hh){
+              var hd=el('div','h'+hh[1].length);
+              inline(l.slice(hh[0].length),hd); frag.appendChild(hd); return;
+            }
+            var pl=el('p'); inline(l,pl); frag.appendChild(pl);
+          });
+          return;
+        }
         var p=el('p'); inline(lines.join('\n'),p); frag.appendChild(p);
       });
     });
     return frag;
   }
+  // The renderer is reachable from outside for one reason: the /ai vs /agent
+  // markdown parity check (tools/ui_browser_check.py) has to call both directly.
+  // Going through a real model turn to get one answer out would make the check
+  // depend on the network.
+  window.AiMarkdown=function(box,text){ box.appendChild(render(text)); return box; };
   function inline(text,parent){
     var re=/(\*\*[^*]+\*\*|`[^`]+`)/g, last=0, m;
     while((m=re.exec(text))){

@@ -1,3 +1,36 @@
+## 两个聊天页的 Markdown 也是两份，而且已经漂了
+
+`docs/UI-SCHEMA.md` 第 5 条待确认的尾巴上留着一句："仍**没有**比对的是两页的 Markdown 渲染器"。
+这一轮把它比了 —— 比的结论是**已经漂了**：`/agent` 的 `md()` 认 `#` 标题（`div.h1` 到 `div.h4`，
+`src/AgentPage.cpp:33` 有对应样式），`/ai` 的 `render()` 不认，于是同一份回答在 `/ai` 上是一段带着
+井号的正文。两个页面都是终端式回答，这是读者第一眼就能看见的差异。
+
+做法不是把两份合成一份 —— 它们挂在不同容器上、样式本来就该不一样（`.bot .text` 对 `.agwrap .ans`）
+—— 而是**把行为钉住**：
+
+- 两页各把渲染器挂到 `window.AiMarkdown(box,text)` / `window.AgentMarkdown(box,text)`，
+  只为这条检查；走一趟真模型回合去拿一份回答会让检查依赖网络。
+- `tools/ui_browser_check.py` 新增 `MARKDOWN` 电池：同一份 Markdown（`## 小标题`、`### 三级`、
+  列表、粗体、行内代码、围栏）喂给两页，比**标签 + 文本**（class 只在标题上有意义，因为两页的容器
+  前缀不同），并要求标题层级正确、列表两条、围栏成一个 `pre`，最后逐字比两页的签名。
+
+```
+/ai the page exposes AiMarkdown             ok
+/ai a heading becomes a heading             ok   小标题
+/ai the heading level is kept               ok   三级
+/ai bold survives                           ok   二|粗
+/ai a fence becomes a pre                   ok   逐行打印
+/ai a list keeps its items                  ok   2 item(s)
+/ai and /agent render the same markdown identically  ok  identical (22 nodes)
+UI BROWSER OK (51 checks)
+```
+
+**电池一上线就抓到一个两页共有的缺陷**：`## 一\n### 二`（中间没有空行）是**一个** block，
+而标题分支把整个 block 当成了标题正文，于是第二个标题连同它的井号一起变成第一个标题的一部分。
+第一版电池的期望值写错了两处（`querySelector('strong')` 拿到的是列表项里那个、`text('.h3')` 是空），
+也正是那两处错让我看到"两页完全一致但都不对"—— 一致不等于正确，跟上一节的 `mountUi` 是同一个道理。
+现在标题分支按行展开：一个 block 里每行要么是自己层级的标题，要么是一段正文。
+
 ## 15 KB 的成品表进了函数的栈，于是导出不再回答
 
 上一节把同步表从 96 格抬到 192 格。表本身没事（`records 157` 落地、复位后照常读回），但紧接着跑整套

@@ -311,10 +311,15 @@ const char kScript[] =
     "mdInline(l.replace(/^\\s*([-*+]|\\d+\\.)\\s+/,''),li);list.appendChild(li)});"
     "frag.appendChild(list);return}"
     "var h=/^(#{1,4})\\s+/.exec(block);"
-    "if(h){var hd=el('div','h'+h[1].length);mdInline(block.slice(h[0].length),hd);"
+    "if(h){lines.forEach(function(l){var hh=/^(#{1,4})\\s+/.exec(l);"
+    "if(hh){var hd=el('div','h'+hh[1].length);mdInline(l.slice(hh[0].length),hd);"
     "frag.appendChild(hd);return}"
+    "var pl=el('p');mdInline(l,pl);frag.appendChild(pl)});return}"
     "var p=el('p');mdInline(lines.join('\\n'),p);frag.appendChild(p)});"
     "});return frag}"
+    // Same seam as /ai: the markdown parity check calls md() directly instead of
+    // spending a model turn to get one answer.
+    "window.AgentMarkdown=function(box,text){box.appendChild(md(text));return box};"
     // 4.4: a rendered panel is live here too. Controls keep state across a
     // repaint and across a page reload; an action comes back as the next prompt,
     // which is the only way a button inside an answer can mean anything.

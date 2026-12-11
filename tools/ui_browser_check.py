@@ -234,6 +234,55 @@ PARITY = r"""
 """
 
 
+
+# docs/UI-SCHEMA.md item 5: the two chat pages each carry a small markdown renderer,
+# and nobody ever compared them. They had already drifted - /agent knew `#` headings,
+# /ai did not, so the same answer looked different on the two pages. Both now expose
+# their renderer on window (AiMarkdown / AgentMarkdown) so this can call them without
+# spending a model turn, and the check compares the two resulting trees node by node.
+MARKDOWN = r"""
+(function(){
+  var out=[];
+  function push(n,ok,d){out.push([n,!!ok,String(d==null?'':d)]);}
+  var hook=window.location.pathname==='/ai'?window.AiMarkdown:window.AgentMarkdown;
+  var name=window.location.pathname==='/ai'?'AiMarkdown':'AgentMarkdown';
+  push('the page exposes '+name, typeof hook==='function', typeof hook);
+  if(typeof hook!=='function') return {rows:out,sig:''};
+  var src='## 小标题\n### 三级\n\n- 一\n- **二** 有 `x`\n\n正文 **粗** 与 `代码` 结束\n\n```\n逐行打印\n```\n';
+  var box=document.createElement('div');
+  hook(box,src);
+  function text(sel){var n=box.querySelector(sel);return n?String(n.textContent||'').trim():null;}
+  push('a heading becomes a heading', text('.h2')==='小标题', text('.h2'));
+  push('the heading level is kept', text('.h3')==='三级', text('.h3'));
+  var strongs=[],all=box.querySelectorAll('strong');
+  for(var i=0;i<all.length;i++) strongs.push(String(all[i].textContent||'').trim());
+  var code=text('code');
+  push('bold survives', strongs.indexOf('粗')>=0&&strongs.indexOf('二')>=0, strongs.join('|'));
+  push('inline code survives', code==='代码'||code==='x', code);
+  var pre=box.querySelector('pre');
+  push('a fence becomes a pre', !!pre&&/逐行打印/.test(String(pre.textContent||'')),
+       pre?String(pre.textContent||'').trim().slice(0,24):'no pre');
+  var li=box.querySelectorAll('li');
+  push('a list keeps its items', li.length===2, li.length+' item(s)');
+  // Node-by-node, tags and text only: the two pages style answers differently on
+  // purpose, so class names are compared only where they carry meaning (headings).
+  var sig=[];
+  (function walk(n){
+    for(var i=0;i<n.childNodes.length;i++){
+      var c=n.childNodes[i];
+      if(c.nodeType===1){
+        var cls=String(c.className||'');
+        sig.push(c.tagName+(/^h[1-4]$/.test(cls)?('.'+cls):''));
+        walk(c);
+      }else if(c.nodeType===3&&String(c.nodeValue||'').trim()){
+        sig.push('#'+String(c.nodeValue).trim());
+      }
+    }
+  })(box);
+  return {rows:out, sig:sig.join(';')};
+})()
+"""
+
 def login(board, user="admin", password="iflytek2026"):
     """Return the session cookie the asset routes need."""
     body = json.dumps({"user": user, "pass": password}).encode("utf-8")
@@ -292,6 +341,31 @@ async def run(board, profile_dir):
                 for name, ok, detail in got["rows"]:
                     rows.append(["%s %s" % (page, name), ok, detail])
                 signatures[page] = got["sig"]
+
+            # The same markdown answer, twice, through each page's own renderer.
+            mdsig = {}
+            for page in ("/ai", "/agent"):
+                await dev.call("Page.navigate", url="http://%s%s" % (board, page))
+                await dev.drain(3.0)
+                res = await dev.call("Runtime.evaluate", expression=MARKDOWN,
+                                     returnByValue=True, awaitPromise=True)
+                if res.get("exceptionDetails"):
+                    detail = res["exceptionDetails"]
+                    real = ((detail.get("exception") or {}).get("description")
+                            or detail.get("text") or "")
+                    rows.append([page + " markdown", False, str(real)[:300]])
+                    continue
+                got = res["result"]["value"]
+                for name, ok, detail in got["rows"]:
+                    rows.append(["%s %s" % (page, name), ok, detail])
+                mdsig[page] = got["sig"]
+            if len(mdsig) == 2:
+                same = mdsig["/ai"] == mdsig["/agent"]
+                detail = ("identical (%d nodes)" % len(mdsig["/ai"].split(";")) if same
+                          else "differs:\n  /ai    %s\n  /agent %s"
+                               % (mdsig["/ai"][:400], mdsig["/agent"][:400]))
+                rows.append(["/ai and /agent render the same markdown identically", same, detail])
+
             if len(signatures) == 2:
                 same = signatures["/ai"] == signatures["/agent"]
                 detail = ("identical (%d nodes)" % len(signatures["/ai"].split(";")) if same
