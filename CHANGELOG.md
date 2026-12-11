@@ -1,3 +1,44 @@
+## 一轮同步要四十秒，而转发器只等四十秒
+
+上一节把同步表从 96 格抬到 192 格之后，`records 157` 落地了。但同一轮实验里还有一件怪事：
+
+```
+POST /api/cloud/sync          (客户端)
+RemoteDisconnected            ← 40 秒，客户端被掐
+cloud | done: 36 pushed, 20 pulled, …   ← 板子上同一轮还在跑，而且跑完了
+```
+
+两条事实叠在一起：一轮同步要 40–70 秒（TLS 握手 + 157 条逐条 `GET`/`PUT`），而中间那道 C5 转发器
+对"已经收到请求、还没写回一个字节"的连接只等 **40 秒**（`port_forward.c` 的 `kResponseWaitMs`）。
+于是每个客户端都在同步跑完之前先被关掉 —— 而板子什么都不知道，照样把这一轮跑完，写进日志。
+
+**修法不是把 40 秒改大**（那只是把"客户端等多久"变成另一个魔数，且一个卡住的请求会占着槽
+两分钟），而是**别让请求跨着一轮**：`POST /api/cloud/sync` 现在只排队。
+
+- 新 `CloudSync::requestRun(why, cap)`：已经在跑或已经排上就回 false + 一句中文。
+- 真正的一轮跑在 `taskCloud` 那一拍里（每 5 秒一次），和定时同步共用 `runOnce(who)`；三道闸
+  （令牌/同步表、模型回合、45 KB 堆）一模一样，只是理由写日志而不是回答体。
+- 路由：排上回 **202** `{"ok":true,"queued":true}`，排不上回 **409** 带 `running`/`queued`/`why`。
+- `GET /api/cloud` 多两个字段 `running`/`queued`，`last` 就是这一轮的账。
+
+实测（复位后第一件事）：
+
+```
+POST /api/cloud/sync -> 202 in 0.14s: {"ok":true,"queued":true,"message":"同步排上了…"}
+POST /api/cloud/sync -> 409 in 0.15s: {"ok":false,"running":false,"queued":true,"why":"已经排上一轮了…"}
+GET  /api/cloud      -> running=true  queued=false   (t+5s)
+GET  /api/cloud      -> running=false queued=false   last.pushed=0
+log  cloud | manual sync ok: pushed 0, pulled 0, deleted 0, conflicts 2 (queued 4324 ms)
+```
+
+**顺带修掉一个自己写的 bug**：`running`/`queued` 第一次被我插进了 `last` 对象里，于是
+`GET /api/cloud` 回的是 `{"why":","running":false,…}` —— `last.why` 少一个收尾引号，JSON 直接
+解析失败。是"打印原文"那一步看出来的，不是日志。
+
+三个验收工具（`cloudsync_check.py`、`conflict_resolve_check.py`、`mem_probe.py`）本来直接读
+那次 POST 的回答，现在都改成"排队 + 轮询 `GET /api/cloud`"，`sync()` 仍返回老形状
+`(200, {"ok":…, "pushed":…})`，下面的断言一个字都没改。
+
 ## 同步表也是 96 格，而这块板子上已经有 157 个对象
 
 修完备份那张表（128 → 256）之后，同一类毛病在同步这边露头了。日志原文：

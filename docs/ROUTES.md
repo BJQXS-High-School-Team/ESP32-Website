@@ -100,7 +100,7 @@
 | `/api/backup/upload` | PUT/POST/DELETE | 分块上传到 RAM（`?ofs=`），DELETE 放弃 |
 | `/api/backup/apply` | POST/PUT | 应用/预演（`?dry=1` 只报数）；写盘时索引最后写 |
 | `/api/cloud` | GET | 云客户端状态：`configured`、上次结果、计数器 |
-| `/api/cloud/sync` | POST/PUT | 跑一轮同步（push/pull/墓碑/冲突计数） |
+| `/api/cloud/sync` | POST/PUT | 排一轮同步：立刻回 **202** `{"ok":true,"queued":true}`，跑在板子的 cloud 任务里（每 5 秒一拍）；已在跑/已排上回 **409** 带 `running`/`queued`。结果看 `GET /api/cloud` 的 `last`（`at/pushed/pulled/deleted/conflicts/why`）|
 | `/api/cloud/auto` | POST/PUT | 定时同步：`{"minutes":N}`（0 = 关，上限 1440，超了 400） |
 | `/api/cloud/backup` | POST/PUT | 把当前备份推到云端，回 `backupId` |
 | `/api/cloud/backups` | GET | 云端有哪几份包（服务器原样的 JSON：`id`/`label`/`bytes`/`created`） |

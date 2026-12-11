@@ -2352,30 +2352,25 @@ void resolveInner(const String& method, const String& path, const String& query,
 
     if (path == "/api/cloud/sync" &&
         (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      CloudSync::Stats stats;
+      // 排队而不是当场跑完。一轮实测 40–70 秒（157 条逐条 GET/PUT），而这个
+      // 请求要跨着它活着 —— 中间那道 C5 转发器对"收到请求、还没写回一个字节"
+      // 的连接只等 40 秒，客户端于是拿到 RemoteDisconnected，而板子还在同步。
+      // 结果看 GET /api/cloud 的 last（at/pushed/pulled/conflicts）。
       char why[96] = {0};
-      const bool ok = CloudSync::run(&stats, why, sizeof(why));
-      out.code = ok ? 200 : 502;
-      out.body = F("{\"ok\":");
-      out.body += ok ? F("true") : F("false");
-      out.body += F(",\"pushed\":");
-      out.body += String(stats.pushed);
-      out.body += F(",\"pulled\":");
-      out.body += String(stats.pulled);
-      out.body += F(",\"deleted\":");
-      out.body += String(stats.deleted);
-      out.body += F(",\"skipped\":");
-      out.body += String(stats.skipped);
-      out.body += F(",\"conflicts\":");
-      out.body += String(stats.conflicts);
-      out.body += F(",\"objects\":");
-      out.body += String(stats.objects);
-      if (!ok) {
+      if (!CloudSync::requestRun(why, sizeof(why))) {
+        out.code = 409;
+        out.body = F("{\"ok\":false,\"running\":");
+        out.body += CloudSync::running() ? F("true") : F("false");
+        out.body += F(",\"queued\":");
+        out.body += CloudSync::queued() ? F("true") : F("false");
         out.body += F(",\"why\":\"");
         out.body += jsonString(String(why));
-        out.body += F("\"");
+        out.body += F("\"}");
+        return;
       }
-      out.body += F("}");
+      out.code = 202;
+      out.body = F("{\"ok\":true,\"queued\":true,\"message\":\"同步排上了：一轮要几十秒，"
+                   "结果看 GET /api/cloud 的 last.pushed / last.pulled\"}");
       return;
     }
 

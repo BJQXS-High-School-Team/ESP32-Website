@@ -74,8 +74,30 @@ class Board(object):
         except Exception:
             return status, {'raw': raw.decode('utf-8', 'replace')[:200]}
 
-    def sync(self):
-        return self.json('POST', '/api/cloud/sync', {})
+    def sync(self, timeout=300):
+        """排一轮同步，然后等它跑完。
+
+        `POST /api/cloud/sync` 现在只排队（202）——一轮要 40–70 秒，而这个请求要
+        跨着它活着，中间那道 C5 转发器对"收到请求、还没写回一个字节"的连接只等
+        40 秒，客户端会先拿到 RemoteDisconnected。结果在 `GET /api/cloud` 的
+        `last` 里，这里把它折成老形状 `(200, {"ok":…, "pushed":…})`，下面的断言
+        一个字都不用改。
+        """
+        status, body = self.json('POST', '/api/cloud/sync', {}, timeout=60)
+        if status not in (202, 409):
+            return status, body
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(3)
+            st, doc = self.json('GET', '/api/cloud', timeout=30)
+            if st != 200 or doc.get('running') or doc.get('queued'):
+                continue
+            last = doc.get('last') or {}
+            return 200, {'ok': bool(last.get('ok')), 'pushed': last.get('pushed', 0),
+                         'pulled': last.get('pulled', 0), 'deleted': last.get('deleted', 0),
+                         'conflicts': last.get('conflicts', 0), 'why': last.get('why', ''),
+                         'at': last.get('at', 0)}
+        return 504, {'ok': False, 'why': '同步 %d 秒还没结束' % timeout}
 
     def record(self, key):
         """同步表里这一条：`R|键|本地哈希|远端哈希|共同祖先|本地时间|远端时间|字节|墓碑|版本`。"""

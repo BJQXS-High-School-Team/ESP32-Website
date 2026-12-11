@@ -27,6 +27,21 @@ bool ready();  // 有设备令牌、同步表也起来了
 // 跑一轮。失败时 why 是一句中文，且表里的东西不会被改成"已经同步"。
 bool run(Stats* out, char* why, size_t whyCap);
 
+// 排一轮同步（Phase 6.8h）。**不在这里跑**：一轮实测要 40–70 秒（TLS 握手 +
+// 157 条逐条 GET/PUT），而 HTTP 请求要跨着这一整轮活着。中间隔着 C5 转发器，
+// 它对"已经收到请求、还没写回一个字节"的连接只等 40 秒 —— 于是客户端拿到
+// `RemoteDisconnected`，板子那边却还在老老实实地同步（日志里能看到
+// `done: 36 pushed, …` 就在客户端断掉之后）。
+//
+// 所以路由只负责排队，真正跑在 taskCloud 那一拍里（每 5 秒一次）。结果看
+// `GET /api/cloud` 的 `last`：`at/pushed/pulled/conflicts` 就是这一轮的账。
+// 同一时刻只排一轮：已经在跑或已经排上，都回 false + 一句中文。
+bool requestRun(char* why, size_t whyCap);
+
+// 现在有没有一轮在跑、有没有排着的。给 statusJson 和测试用。
+bool running();
+bool queued();
+
 // 把当前内容打成一个包推到云端（POST /api/v1/backups）。包的内容和
 // /api/backup/export 下载的是同一份字节，只是不经过浏览器。
 bool pushBackup(char* why, size_t whyCap, size_t* bytes, int* backupId);

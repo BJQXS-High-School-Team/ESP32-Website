@@ -39,6 +39,12 @@ char gLastWhy[128] = {0};
 
 // 定时同步的开关。默认 0（关）；开机从 `cauto` 里读回来。
 uint32_t gAutoMinutes = 0;
+
+// 手动同步的队列。一次只排一轮，一次只跑一轮：两轮并行会同时改同一张同步表，
+// 也会同时开两条 TLS 会话（各约 38 KB 内部堆）。
+bool gRunning = false;
+bool gWantRun = false;
+uint32_t gWantSince = 0;
 // 下一轮的到时时刻（millis 基准，允许回绕比较）。
 uint32_t gAutoNextAt = 0;
 
@@ -826,7 +832,15 @@ String statusJson() {
   json += String(gLastConflicts);
   json += F(",\"why\":\"");
   json += gLastWhy;
-  json += F("\"},\"auto\":{\"minutes\":");
+  json += F("\"}");
+  // running / queued 属于这一份状态，不属于"上一轮"（`last`）。放进 last 里会让
+  // `last.why` 永远少一个收尾引号 —— 实测页面拿到的是
+  // {"why":","running":false,…}，JSON 直接解析失败。
+  json += F(",\"running\":");
+  json += gRunning ? F("true") : F("false");
+  json += F(",\"queued\":");
+  json += gWantRun ? F("true") : F("false");
+  json += F(",\"auto\":{\"minutes\":");
   json += String(static_cast<unsigned long>(gAutoMinutes));
   json += F(",\"nextIn\":");
   json += String(static_cast<unsigned long>(autoNextInSeconds()));
@@ -893,7 +907,49 @@ bool setAutoMinutes(uint32_t minutes, char* why, size_t whyCap) {
 // 到点了就自己跑一轮。三道闸和手动同步一样，只是理由写进日志而不是回答体：
 // 内存不够、模型正在跑、没配令牌——这些时候"等下一拍"比"跑到一半失败"好，
 // 失败会在表里留下"这一条动过"的假记录，下一轮就变成冲突。
+//
+// 手动排的那一轮优先：它不受"定时同步关着"的影响（开关只决定"自己多久跑一次"，
+// 不是"允许不允许跑"）。三道闸一样要过，理由只写日志——请求早就回过了。
+// 手动与定时共用的那一轮：同样的三道闸，理由进日志。
+//
+// 闸不是形式：一轮同步要开一条 TLS 会话（约 38 KB 内部堆），它和模型回合、
+// 备份导出、上行流量分同一块内存。内存不够时"等下一拍"比"跑到一半失败"好——
+// 失败会在表里留下"这一条动过"的假记录，下一轮就变成冲突。
+void runOnce(const char* who) {
+  if (!ready()) {
+    logLine("%s sync skipped: no device token or no sync table", who);
+    return;
+  }
+  if (AiClient::runBusy()) {
+    logLine("%s sync skipped: a model turn is running", who);
+    return;
+  }
+  const uint32_t waitMs = static_cast<uint32_t>(millis() - gWantSince);
+  const uint32_t heap = ESP.getFreeHeap();
+  if (heap < 45000) {
+    logLine("%s sync skipped: heap %u B", who, static_cast<unsigned>(heap));
+    return;
+  }
+  gRunning = true;
+  Stats st;
+  char why[96] = {0};
+  const bool ok = run(&st, why, sizeof(why));
+  gRunning = false;
+  if (ok) {
+    logLine("%s sync ok: pushed %d, pulled %d, deleted %d, conflicts %d (queued %lu ms)",
+            who, st.pushed, st.pulled, st.deleted, st.conflicts,
+            static_cast<unsigned long>(waitMs));
+  } else {
+    logLine("%s sync failed: %s", who, why[0] != '\0' ? why : "没给理由");
+  }
+}
+
 void poll() {
+  if (gWantRun && !gRunning) {
+    gWantRun = false;
+    runOnce("manual");
+    return;
+  }
   if (gAutoMinutes == 0 || gAutoNextAt == 0) return;
   if (static_cast<int32_t>(millis() - gAutoNextAt) < 0) return;
   scheduleAuto();  // 先排下一轮：这一轮失败也不能让定时器停住
@@ -901,23 +957,25 @@ void poll() {
     logLine("auto sync skipped: no device token or no sync table");
     return;
   }
-  if (AiClient::runBusy()) {
-    logLine("auto sync skipped: a model turn is running");
-    return;
-  }
-  const uint32_t heap = ESP.getFreeHeap();
-  if (heap < 45000) {
-    logLine("auto sync skipped: heap %u B", static_cast<unsigned>(heap));
-    return;
-  }
-  Stats st;
-  char why[96] = {0};
-  const bool ok = run(&st, why, sizeof(why));
-  if (ok) {
-    logLine("auto sync ok: pushed %d, pulled %d, deleted %d, conflicts %d",
-            st.pushed, st.pulled, st.deleted, st.conflicts);
-  } else {
-    logLine("auto sync failed: %s", why[0] != '\0' ? why : "没给理由");
-  }
+  runOnce("auto");
 }
+
+bool requestRun(char* why, size_t whyCap) {
+  if (gRunning) {
+    setWhy(why, whyCap, "上一轮同步还没跑完，等它跑完再说");
+    return false;
+  }
+  if (gWantRun) {
+    setWhy(why, whyCap, "已经排上一轮了，几秒后就开始");
+    return false;
+  }
+  gWantRun = true;
+  gWantSince = millis();
+  logLine("manual sync queued");
+  return true;
+}
+
+bool running() { return gRunning; }
+bool queued() { return gWantRun; }
+
 }  // namespace CloudSync

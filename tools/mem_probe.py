@@ -93,10 +93,25 @@ def main():
         print('  took %.1f s' % (time.time() - started))
         sample(5, 'after an agent turn')
 
-    print('cloud sync (96-record table + per-object reads)')
+    # 同步现在只排队：POST 秒回 202，真正的一轮跑在板子的 cloud 任务里。
+    # 所以这里量的是"从排队到跑完"，而峰值内存要等它跑完再采。
+    print('cloud sync (192-record table + per-object reads)')
     started = time.time()
-    code, raw = call('POST', '/api/cloud/sync', {}, timeout=600)
-    print('  %s %s  %.1f s' % (code, raw.decode()[:110], time.time() - started))
+    code, raw = call('POST', '/api/cloud/sync', {}, timeout=60)
+    print('  queue: %s %s  %.1f s' % (code, raw.decode()[:110], time.time() - started))
+    while time.time() - started < 600:
+        time.sleep(5)
+        code, raw = call('GET', '/api/cloud', timeout=30)
+        try:
+            doc = json.loads(raw.decode('utf-8'))
+        except Exception:
+            continue
+        if not doc.get('running') and not doc.get('queued'):
+            last = doc.get('last') or {}
+            print('  done in %.1f s: pushed %s, pulled %s, conflicts %s' %
+                  (time.time() - started, last.get('pushed'), last.get('pulled'),
+                   last.get('conflicts')))
+            break
     sample(5, 'after a cloud sync')
 
     print('backup export (every whitelisted object read once)')

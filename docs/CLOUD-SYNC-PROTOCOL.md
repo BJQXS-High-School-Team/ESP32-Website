@@ -134,7 +134,7 @@ DELETE /api/v1/accounts {"name"}             删号，连带对象、版本、�
 
 1. `protocol/sync_core.h` 的 `sync_record_t` 加了 `remote_version`，序列化行是第 10 个字段；旧索引只有 9 个字段时按 0 读、不拒绝（现场已有板子在跑）。云端版本号必须记在本地：下一次 `PUT`/`DELETE` 要拿它当 `base`，否则为问一个已经见过的号码再下载一次。
 2. `src/CloudSync.cpp`：`GET /api/v1/sync` → `cl_plan()`（内部是唯一那张 `sync_decide()` 表）→ 逐个 `GET`/`PUT`/`DELETE`，把 `version` 记回记录里；云端有、本地表里没有的对象单独补一轮（那是别的设备写的）。
-3. `/api/cloud`（状态）、`/api/cloud/sync`（跑一轮）、`/api/cloud/backup`（推当前备份包）、
+3. `/api/cloud`（状态，含 `running`/`queued` 与 `last`）、`/api/cloud/sync`（排一轮，202）、`/api/cloud/backup`（推当前备份包）、
    `/api/cloud/backups`（云端有哪几份）、`/api/cloud/restore?id=N[&dry=1]`（取回来落地）；五条都是管理员限定。
    恢复走的是和页面上传同一条通道：整包先进内存、`bk_parse` 校验通过才开始写 flash，任何一条不对就整体拒绝——
    "尽量恢复"不是恢复，是一半旧一半新。`apply()` 只写不删，所以恢复不会清掉备份之后新建的对象。
