@@ -69,7 +69,12 @@ bool parseUrl(const char* url, ip4_addr_t* dst, uint16_t* port, char* target, si
   if (colon != nullptr && (slash == nullptr || colon < slash)) {
     char hostbuf[16] = {0};
     const size_t n = (size_t)(colon - host);
-    if (n == 0 || n >= sizeof(hostbuf)) return false;
+    if (n == 0 || n >= sizeof(hostbuf)) {
+      if (why != nullptr) {
+        snprintf(why, why_cap, n == 0 ? "地址是空的" : "只认 IPv4 字面量（%.24s 不是）", host);
+      }
+      return false;
+    }
     memcpy(hostbuf, host, n);
     if (!ip4addr_aton(hostbuf, dst)) {
       if (why != nullptr) snprintf(why, why_cap, "只认 IPv4 字面量（%s 不是）", hostbuf);
@@ -85,7 +90,15 @@ bool parseUrl(const char* url, ip4_addr_t* dst, uint16_t* port, char* target, si
   } else {
     char hostbuf[16] = {0};
     const size_t n = slash != nullptr ? (size_t)(slash - host) : strlen(host);
-    if (n == 0 || n >= sizeof(hostbuf)) return false;
+    if (n == 0 || n >= sizeof(hostbuf)) {
+      // A 19-byte hostname used to leave `why` untouched, and the caller then
+      // reported `"message":""` — which reads like a network fault, not like
+      // "this endpoint only dials IPv4 literals".
+      if (why != nullptr) {
+        snprintf(why, why_cap, n == 0 ? "地址是空的" : "只认 IPv4 字面量（%.24s 不是）", host);
+      }
+      return false;
+    }
     memcpy(hostbuf, host, n);
     if (!ip4addr_aton(hostbuf, dst)) {
       if (why != nullptr) snprintf(why, why_cap, "只认 IPv4 字面量（%s 不是）", hostbuf);

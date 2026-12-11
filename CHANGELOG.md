@@ -1,3 +1,24 @@
+## 拒掉的地址现在会说是拒掉了什么
+
+`/api/c5/fetch?url=http://esp32.zuoqirun.top/` 一直回
+`{"ok":false,"egress":"default","source":"","ms":0,"message":""}` —— 36 毫秒、
+零字节、零解释。读 `src/UpstreamRouter.cpp` 的 `parseUrl()` 才明白：这个端点
+**只拨 IPv4 字面量**（它的注释就是这么写的），而 19 字节的主机名落进
+`n >= sizeof(hostbuf)` 那条分支时直接 `return false`，一个字都没往 `why` 里写。
+于是"这个接口不收域名"看起来像"网络坏了"。
+
+两处 `n == 0 || n >= sizeof(hostbuf)` 现在都写清原因：
+
+```
+只认 IPv4 字面量（esp32.zuoqirun.top/ 不是）
+```
+
+顺手把同一件事的另一半也验了 —— `egress=default` 在 `UPLINK_VIA_C5 1` 的形态下
+走的是 C5 的 NAPT，实测 `http://223.5.5.5/` 200（58 ms，服务器自己回 404），
+`/api/cloud/backups` 200、7 份、3.8 秒 —— 也就是说**域名解析 + TLS + 出网在
+"C5 是唯一上行"这条路上是通的**，之前那些"连不上"全是 C5 掉了 station 造成的
+（见上一条：它一直在用一把记错的钥匙）。
+
 ## C5 每次开机都用一把记错的钥匙去开门
 
 下午板子反复进入"关联成功、2.9 秒后掉线"的循环，`/api/c5/wifi` 永远是
