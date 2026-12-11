@@ -106,6 +106,17 @@ size_t fs_free_bytes(void*) {
   return StorageService::instance().freeBytes();
 }
 
+// Size of an already open handle. storage_get() only asks for a separate stat
+// when this is missing -- and on LittleFS that stat is a second open/close. With
+// ~100 ms per open on this board (94 objects -> 18 s for one /api/sync/export)
+// the difference is half of the whole request.
+int fs_size_of(void*, int handle, size_t* out) {
+  if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return -1;
+  if (out == nullptr) return -1;
+  *out = static_cast<size_t>(g_handles[handle].file.size());
+  return 0;
+}
+
 int fs_size(void*, const char* path, size_t* out) {
   if (!LittleFS.exists(path)) return -1;
   File f = LittleFS.open(path, FILE_READ);
@@ -155,6 +166,7 @@ storage_transport_t make_transport() {
   t.rename = fs_rename;
   t.free_bytes = fs_free_bytes;
   t.size = fs_size;
+  t.size_of = fs_size_of;
   t.list_names = fs_list_names;
   t.ctx = NULL;
   return t;
