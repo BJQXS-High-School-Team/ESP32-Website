@@ -26,7 +26,13 @@ extern "C" {
 
 // 96 而不是 32：一张表得装得下"云端和我自己都有多少东西"。32 条时实测
 // 板子上已经有 47 个可同步对象，多出来的那些永远进不了表，也就永远推不上去。
-#define SYNC_MAX_RECORDS 96
+//
+// 192 而不是 96：同样的道理第二次发生。2026-12-12 备份那边数出这块板子有 **137 个
+// 可备份对象**（同步对象还要多几个），而这里还是 96 —— 日志里是
+// `sync table full (96 records) - wsmrgp941-tpwfs0a has nowhere to go`，
+// `/api/sync` 回 `records 96`、`conflicts 6`，一次同步 `stopped early after 42 pushed`。
+// 128 格紧贴着 137 这个数字，留不出新对象的余量；192 在 PSRAM 里约 15 KB。
+#define SYNC_MAX_RECORDS 192
 #define SYNC_NAME_MAX 48      // 一条记录在同步层的名字（sess0 / wskb / page.demo）
 #define SYNC_QUEUE_MAX 16
 #define SYNC_WHY_MAX 96

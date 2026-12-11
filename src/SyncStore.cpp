@@ -40,7 +40,10 @@ bool gReady = false;
 bool gLoaded = false;
 
 constexpr const char* kStateName = "syncstate";  // 不在可同步白名单里
-constexpr size_t kStateMax = 16 * 1024;
+// 192 条记录 × 约 100 字节 + 头 ≈ 20 KB。16 KB 是 96 条时的尺寸，留着它会让
+// saveLocked() 里 sync_serialize() 返回 0，于是**状态从来没被落盘**（而每次开机
+// 都从表满开始）。40 KB 给 192 条留了余量，这块缓冲在 PSRAM。
+constexpr size_t kStateMax = 40 * 1024;
 constexpr const char* kBodiesMarker = "#BODIES\n";
 // 用 sizeof 数，不手数："#BODIES\n" 是 8 个字节，手写成 9 的话比较时会多算上
 // 终止符，于是永远找不到标记 —— 导出能写、导入读不回来，两边看起来都对。

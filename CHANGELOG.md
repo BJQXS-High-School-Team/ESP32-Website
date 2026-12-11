@@ -1,3 +1,46 @@
+## 同步表也是 96 格，而这块板子上已经有 157 个对象
+
+修完备份那张表（128 → 256）之后，同一类毛病在同步这边露头了。日志原文：
+
+```
+sync | sync table full (96 records) - wsmrgp941-tpwfs0a has nowhere to go
+sync | state unreadable (记录条数对不上（写了一半？）) - starting empty
+cloud | stopped early after 42 pushed / 0 pulled
+```
+
+`/api/sync` 那一侧只肯报 `records 96 / conflicts 6`。也就是说：**这张表满的那天起，新写的东西
+就再也推不上云了，而且没有人被告知这件事** —— 同步照样回"成功"，只是少了后面那 60 多个对象。
+
+96 这个数字不是随手写的。`protocol/sync_core.h` 的注释里留着上一版的理由："32 条时实测板子上
+已经有 47 个可同步对象，多出来的那些永远进不了表"。同一个理由第二次成立：备份那边量出这里的
+可备份对象是 **137 个**，而表还是 96。
+
+**两处改动**：
+
+1. `SYNC_MAX_RECORDS` 96 → **192**。128 紧贴着 137，留不出新对象的余量；192 一份记录约 80 字节，
+   在 PSRAM 里约 15 KB。
+2. `src/SyncStore.cpp` 的 `kStateMax` 16 KB → **40 KB**。这一条是顺带查出来的：`saveLocked()` 用
+   `kStateMax` 当缓冲，192 条（约 20 KB）塞不进 16 KB 时 `sync_serialize()` 返回 0，于是**状态
+   从来没被落盘** —— 那条 `state unreadable … starting empty` 就是它的回声，每次开机都从"表里
+   什么都没有"开始。
+
+上板实测（`http://192.168.1.63`，先 `POST /api/cloud/sync` 再复位 S3）：
+
+```
+before   records 96  conflicts 6  bytes 16375
+sync     cloud | done: 36 pushed, 20 pulled, 0 deleted, 2 conflicts, 103 unchanged
+after    records 157 conflicts 6  bytes 18459
+reboot   records 157 conflicts 6  bytes 18459  lastSync 1797025024   ← 落盘、读回都在
+log      table full / state unreadable 各 0 行
+```
+
+`PASS sync_core (397 checks)`、`ALL HOST TESTS PASSED (30 suite(s)`。
+
+**还留着两件事**（写进 `ROADMAP.md` 6.8 的追记，不在这一个提交里）：一次完整云同步要 40 秒以上，
+而 C5 转发器的"已收到请求、还没写回一个字节"的上限正是 40 秒 —— 客户端会拿到
+`RemoteDisconnected`，板子侧却继续把这一轮跑完（要真正修，得让同步分次返回）；另外
+`wsp` 与 `page.wf-daily-mem` 两条是 `both sides changed, left alone`，得由人来裁决一次。
+
 ## 备份说它成功了，而它少带了工作区索引
 
 `tools/regress.py` 里那条 `nothing was left out of the backup` 红了：导出回 200、23,227 字节、
