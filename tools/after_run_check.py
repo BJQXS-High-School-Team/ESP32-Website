@@ -230,10 +230,15 @@ def main():
     width = max(len(r[0]) for r in results)
     bad = 0
     for name, code, took, last in results:
-        ok = code == 0
+        # 2 是"这一步今天没法测"：cloudtime 在板子到云端那一跳断了的时候这么退
+        # （五个 502 "连不上"，每个 15 s）。那是天气，不是计时回归 —— 记成 skip，
+        # 但照样打印出来，别让人以为测过了。
+        skipped = code == 2
+        ok = code == 0 or skipped
         if not ok:
             bad += 1
-        print('%-*s  %-7s %6.1fs  %s' % (width, name, 'ok' if ok else ('exit %s' % code), took, last))
+        print('%-*s  %-7s %6.1fs  %s' % (width, name, 'skip' if skipped else
+                                         ('ok' if ok else ('exit %s' % code)), took, last))
     label = 'STATIC CHECK' if args.static else 'AFTER RUN'
     print('\n%s' % ('%s OK (%d step(s)' % (label, len(results)) if bad == 0
                     else '%s FAILED (%d of %d step(s)' % (label, bad, len(results))))

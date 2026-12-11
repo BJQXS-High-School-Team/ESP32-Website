@@ -1,3 +1,51 @@
+## 备份说它成功了，而它少带了工作区索引
+
+`tools/regress.py` 里那条 `nothing was left out of the backup` 红了：导出回 200、23,227 字节、
+头里写着 `X-Backup-Entries: 128`、`X-Backup-Left-Out: 9`。归档格式本身没坏，坏的是**表装不下**：
+
+```
+left out (name or table refused it: entries)
+  wsp            ← 工作区索引
+  wstrev55
+  wstcounter
+  wsmsbxprobe-tpw{4j,4a,fr,8d,7l,7d}
+```
+
+被挤掉的第一个就是 `wsp` —— 一份"恢复得回去"的备份里没有项目索引，用户拿到的是一堆正文和
+没有目录的文档。这是 `BK_MAX_ENTRIES`（128）与板上真实对象数（137）撞上了：多出来的只记成
+`left out`，而调用方要读这个头才知道少了东西。
+
+**两处改动**：
+
+1. `protocol/backup_core.h` 的表从 128 抬到 **256**（PSRAM 里约 18 KB）。数字不是"再猜大一点"：
+   这次是量出来的 —— 128 格、137 个对象，少 9 条。
+2. `src/BackupStore.cpp` 的导出**分两遍走同一份名单**：先正文、后索引，第一遍在表里留 24 格给
+   索引（`kIndexReserve`）。表真要再满一次，先被丢的会是末尾的会话，不是目录 —— 而且那 24 格
+   的牺牲一次说清（`left out (%u entries: the table keeps %u slots for the indexes)`），不刷 137 行日志
+   （日志环只有 64 条）。
+
+**同一天还修了 `/api/apps` 的同类毛病**：应用表只有 4 格，和工作区项目数一样大，而
+`AppManager::refresh()` 会特意留下"已经不在工作区、但曾经报过错"的条目（那是这一页最该显示的
+东西）。可一条这样的旧条目就能把一个活着的项目挤出表外：一次被打断的 regress 留下 `rgp379`，
+紧接着跑的 regress 里 `/api/apps` 只列 `rgp379`，真项目不见了。现在 `refresh()` 先算"几个活项目"，
+装不下时按顺序丢掉僵住的旧行，再往表里写 —— 报错的应用仍然留着，只是不许它挤掉活的应用。
+
+**实测**：`X-Backup-Entries: 137`、**`X-Backup-Left-Out: 0`**、24,078 字节；连打三次导出都是
+200 / 24,494 字节 / 0.4–0.5 秒（改前 18 秒，PSRAM 镜像与列表缓存生效之后）。`PASS backup_core
+(83 checks)`、`ALL HOST TESTS PASSED (30 suite(s)`、整套巡检 **`AFTER RUN OK (8 step(s)`**。
+
+## 云端那一跳断了，别记成"会话没复用"
+
+同一次巡检里 `cloudtime` 还红着：5 次全是 **502 `{"ok":false,"why":"连不上 esp32.zuoqirun.top"}`**、
+每次 15.05 秒（板侧连超时）。五分钟后同一个请求连打五次全是 200、均值 2,021 ms。这不是计时回归，
+是板子到云上那一跳断了 —— 而工具把它算成了 FAIL，于是"今天网络不好"会让整套验收变红。
+
+改法：所有响应都不是 200、且正文里都是"连不上"时，`tools/cloud_timing.py` 打印
+`the board cannot reach the cloud right now …: nothing to measure` 并以 **2** 退出；
+`tools/after_run_check.py` 把 2 记成 `skip`（照常打印，不算失败）。顺手把 `call()` 里那个
+`args.board`（可能带 `http://`）换成已经去过 scheme 的 `board` —— 文件头注释里写着
+"`--board http://192.168.1.63` 会报一个看起来像板子关机的 DNS 错误"，可只有登录那一处修过。
+
 ## 二十个 25 KB 的请求打不死这块板子了
 
 上一节记的是现场的三个数字（心跳还在、先死的是 pbuf、`conn done` 一条没打）。这一节是把它

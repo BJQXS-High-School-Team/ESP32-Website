@@ -83,9 +83,11 @@ def main():
         return 1
 
     times = []
+    bodies = []
     bad = 0
     for i in range(args.count):
-        status, _, body, ms = call(args.board, "GET", args.path, None, cookie)
+        status, _, body, ms = call(board, "GET", args.path, None, cookie)
+        bodies.append(body or "")
         ok = status == 200
         if not ok:
             bad += 1
@@ -106,6 +108,14 @@ def main():
             times[0], sum(times[1:]) / (len(times) - 1)))
     if bad:
         print("%d of %d not 200" % (bad, len(times)))
+        # 5 次全 502 "连不上 <宿主>"、每次 15 s：板子到云端那一跳断了，和"会话没复用"
+        # 没有关系。这一条不能记成计时回归 —— 2026-12-12 就是这样，五分钟后同一个请求
+        # 全部 200。用 2 退出，调用方会把它记成 skip 而不是 FAIL。
+        unreachable = bad == len(times) and all("连不上" in b for b in bodies)
+        if unreachable:
+            print("the board cannot reach the cloud right now (%s): nothing to measure"
+                  % bodies[0][:80].replace("\n", " "))
+            return 2
         return 1
     if args.budget_ms and mean > args.budget_ms:
         # 预算是在安静网络下量的（3,303 -> 2,073 ms）。天气不好时暖请求也能到

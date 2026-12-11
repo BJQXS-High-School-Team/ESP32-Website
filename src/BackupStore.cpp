@@ -219,46 +219,68 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
   uint32_t offs[BK_MAX_ENTRIES];
   uint32_t lens[BK_MAX_ENTRIES];
   size_t skipped = 0;
-  size_t pos = 0;
   char name[BK_NAME_MAX];
-  while (nextName(listing, listed, &pos, name, sizeof(name))) {
-    // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
-    // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
-    // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
-    const uint32_t ty = millis();
-    delay(1);
-    tYieldMs += millis() - ty;
-    const size_t nameLen = std::strlen(name);
-    if (nameLen == 0 || !backupable(name, nameLen)) continue;
-    size_t got = 0;
-    const uint32_t tg = millis();
-    const storage_status_t read = StorageService::instance().get(name, body, BK_VALUE_MAX, &got);
-    tGetMs += millis() - tg;
-    if (read == STORAGE_ERR_NOT_FOUND) {
-      // 列名单和读正文之间被删掉了（工作区回收、同步墓碑、探针删项目都会这样）。
-      // 这不是"这一份备份漏了东西"，是"这个东西已经不存在了"——混在一起数会
-      // 让一个正常的导出看起来像残缺的导出。
-      continue;
+  // 两遍走同一份名单：先正文、后索引（索引指向前面的东西，恢复时要最后写才一致）。
+  // 第二遍一定有位置：第一遍在表里给索引留出 kIndexReserve 格。2026-12-12 实测这块
+  // 板子有 137 个可备份对象、表只有 128 格，先被挤掉的正是 `wsp` —— 一份"成功"的
+  // 备份里没有项目索引，而调用方只能从 X-Backup-Left-Out 看出少了东西。
+  // 栈上三张表（offs/lens/values 各 256 项，共 3 KB）随 BK_MAX_ENTRIES 一起长大，
+  // 2026-12-12 在同一份固件上连打四次导出、全部 0.4 s 返回，没有溢出迹象。
+  constexpr size_t kIndexReserve = 24;
+  size_t droppedForReserve = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    size_t pos = 0;
+    while (nextName(listing, listed, &pos, name, sizeof(name))) {
+      // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
+      // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
+      // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+      const uint32_t ty = millis();
+      delay(1);
+      tYieldMs += millis() - ty;
+      const size_t nameLen = std::strlen(name);
+      if (nameLen == 0 || !backupable(name, nameLen)) continue;
+      if (isIndexName(name, nameLen) != (pass == 1)) continue;
+      if (pass == 0 && archive.count >= BK_MAX_ENTRIES - kIndexReserve) {
+        // 名额留给索引。这一条不是"读不出来"，是"这份包装不下这么多东西"。
+        ++droppedForReserve;
+        continue;
+      }
+      size_t got = 0;
+      const uint32_t tg = millis();
+      const storage_status_t read = StorageService::instance().get(name, body, BK_VALUE_MAX, &got);
+      tGetMs += millis() - tg;
+      if (read == STORAGE_ERR_NOT_FOUND) {
+        // 列名单和读正文之间被删掉了（工作区回收、同步墓碑、探针删项目都会这样）。
+        // 这不是"这一份备份漏了东西"，是"这个东西已经不存在了"——混在一起数会
+        // 让一个正常的导出看起来像残缺的导出。
+        continue;
+      }
+      if (read != STORAGE_OK || got > BK_VALUE_MAX) {
+        ++skipped;
+        logObject(name, "left out (unreadable or over %u B)", static_cast<unsigned>(BK_VALUE_MAX));
+        continue;
+      }
+      if (bodies.length() + got > kBundleMax) {
+        ++skipped;  // 装不下了，剩下的都算没进这份包
+        logObject(name, "left out (%u B over budget)", static_cast<unsigned>(got));
+        continue;
+      }
+      bk_status_t add = BK_OK;
+      if (!bk_entry_add(&archive, name, nameLen, static_cast<uint32_t>(got), bk_hash(body, got), 0, &add)) {
+        ++skipped;
+        logObject(name, "left out (name or table refused it: %s)", bk_status_name(add));
+        continue;
+      }
+      offs[archive.count - 1] = static_cast<uint32_t>(bodies.length());
+      lens[archive.count - 1] = static_cast<uint32_t>(got);
+      bodies.append(body, got);
     }
-    if (read != STORAGE_OK || got > BK_VALUE_MAX) {
-      ++skipped;
-      logObject(name, "left out (unreadable or over %u B)", static_cast<unsigned>(BK_VALUE_MAX));
-      continue;
-    }
-    if (bodies.length() + got > kBundleMax) {
-      ++skipped;  // 装不下了，剩下的都算没进这份包
-      logObject(name, "left out (%u B over budget)", static_cast<unsigned>(got));
-      continue;
-    }
-    bk_status_t add = BK_OK;
-    if (!bk_entry_add(&archive, name, nameLen, static_cast<uint32_t>(got), bk_hash(body, got), 0, &add)) {
-      ++skipped;
-      logObject(name, "left out (name or table refused it: %s)", bk_status_name(add));
-      continue;
-    }
-    offs[archive.count - 1] = static_cast<uint32_t>(bodies.length());
-    lens[archive.count - 1] = static_cast<uint32_t>(got);
-    bodies.append(body, got);
+  }
+  if (droppedForReserve > 0) {
+    // 一次说清，不逐条刷日志：日志环只有 64 条，137 行会把现场挤掉。
+    skipped += droppedForReserve;
+    logObject("(table)", "left out (%u entries: the table keeps %u slots for the indexes)",
+              static_cast<unsigned>(droppedForReserve), static_cast<unsigned>(kIndexReserve));
   }
   free(listing);
   free(body);

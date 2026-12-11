@@ -87,6 +87,16 @@ bool begin(CaptureLog* log) {
     return true;
 }
 
+// 工作区里还有没有这个项目。refresh() 里两处都要问同一个问题，所以提出来一份。
+bool projectAlive(const ws_state_t* ws, const char* name) {
+    if (ws == nullptr || name == nullptr) return false;
+    for (int j = 0; j < WS_MAX_PROJECTS; ++j) {
+        if (!ws->items[j].used) continue;
+        if (strcmp(ws->items[j].name, name) == 0) return true;
+    }
+    return false;
+}
+
 bool ready() { return gReady; }
 
 size_t refresh() {
@@ -95,6 +105,29 @@ size_t refresh() {
     WorkspaceStore::ensureLoaded();
     const ws_state_t* ws = WorkspaceStore::core();
     if (ws == nullptr) return 0;
+
+    // 表只有 APMGR_MAX_APPS 格，而工作区最多 WS_MAX_PROJECTS 个项目 —— 两个数字一样大。
+    // 一条"已经不在工作区、但曾经报过错"的旧条目（下面那段特意留下的东西）就能把一个
+    // 活着的项目挤出这张表，页面于是少显示一个应用。2026-12-12 实测：一次被打断的
+    // regress 留下 rgp379，紧接着跑的 regress 里 /api/apps 只列 rgp379，真项目不见了。
+    size_t liveProjects = 0;
+    for (int i = 0; i < WS_MAX_PROJECTS; ++i) {
+        if (ws->items[i].used) ++liveProjects;
+    }
+    for (int guard = 0; guard < APMGR_MAX_APPS; ++guard) {
+        size_t deadRows = 0;
+        char victim[APMGR_NAME_MAX + 1] = {0};
+        for (int i = 0; i < APMGR_MAX_APPS; ++i) {
+            const apmgr_app_t& row = s->items[i];
+            if (!row.used || projectAlive(ws, row.name)) continue;
+            ++deadRows;
+            if (victim[0] == '\0') snprintf(victim, sizeof victim, "%s", row.name);
+        }
+        if (deadRows == 0 || liveProjects + deadRows <= APMGR_MAX_APPS) break;
+        apmgr_remove(s, victim);
+        logLine("%s: stale row dropped, %u project(s) need the table", victim,
+                static_cast<unsigned>(liveProjects));
+    }
 
     size_t seen = 0;
     for (int i = 0; i < WS_MAX_PROJECTS; ++i) {
@@ -123,17 +156,10 @@ size_t refresh() {
     for (int i = 0; i < APMGR_MAX_APPS; ++i) {
         apmgr_app_t& app = s->items[i];
         if (!app.used) continue;
-        bool alive = false;
-        for (int j = 0; j < WS_MAX_PROJECTS; ++j) {
-            if (!ws->items[j].used) continue;
-            if (strcmp(ws->items[j].name, app.name) == 0) {
-                alive = true;
-                break;
-            }
-        }
         // 只有“从没错过”的条目才跟着项目一起消失：一个被请求了却不存在
-        // 的应用，正是这一页最该留下的东西。
-        if (!alive && app.errors == 0) apmgr_remove(s, app.name);
+        // 的应用，正是这一页最该留下的东西。表要是装不下活项目了，上面那段会先
+        // 拿这些条目开刀。
+        if (!projectAlive(ws, app.name) && app.errors == 0) apmgr_remove(s, app.name);
     }
     return seen;
 }
