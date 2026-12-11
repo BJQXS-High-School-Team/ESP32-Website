@@ -396,6 +396,47 @@ static void test_states() {
   checkTrue(!harness_checkpoint_adopt(nullptr), "null checkpoint");
 }
 
+// -------------------------------------------------------- 3.4 confirmations
+//
+// Two questions, two tables. The role mask says whether an account MAY; this one
+// says whether a person should WATCH. Keeping them apart is the whole point of
+// the feature, so the test pins both: every confirm-gated tool must also be
+// admin-gated (a guest cannot be asked about something they cannot do), and the
+// everyday writers must NOT be gated (a confirmation on every file_write trains
+// people to click through, which is worse than no confirmation).
+static void test_confirm() {
+  const harness_mask_t confirm = harness_confirm_mask();
+  checkEq(confirm & ~harness_mask_all(), 0, "confirm mask is a subset of the tools");
+  checkEq(confirm & ~harness_default_mask(HARNESS_ROLE_ADMIN), 0,
+          "everything that asks is also admin-only");
+
+  const int expected[] = {HARNESS_TOOL_PAGE_REMOVE, HARNESS_TOOL_LOG_CLEAR,
+                          HARNESS_TOOL_WORKSPACE_REMOVE,
+                          HARNESS_TOOL_WORKSPACE_ROLLBACK, HARNESS_TOOL_OTA_PULL,
+                          HARNESS_TOOL_APP_UNPUBLISH};
+  const int n = static_cast<int>(sizeof(expected) / sizeof(expected[0]));
+  harness_mask_t marked = 0;
+  for (int i = 0; i < n; ++i) marked |= (harness_mask_t)1u << expected[i];
+  checkEq(confirm, marked, "the list is exactly what we decided to ask about");
+
+  for (int i = 0; i < n; ++i) {
+    checkTrue(harness_needs_confirm(expected[i]),
+              harness_tool_name(static_cast<harness_tool_t>(expected[i])));
+  }
+  const int everyday[] = {HARNESS_TOOL_FILE_WRITE, HARNESS_TOOL_FILE_PATCH,
+                          HARNESS_TOOL_FILE_READ, HARNESS_TOOL_WORKSPACE_CREATE,
+                          HARNESS_TOOL_PAGE_WRITE, HARNESS_TOOL_APP_PUBLISH,
+                          HARNESS_TOOL_WORKSPACE_SNAPSHOT};
+  for (int i = 0; i < static_cast<int>(sizeof(everyday) / sizeof(everyday[0])); ++i) {
+    checkTrue(!harness_needs_confirm(everyday[i]),
+              harness_tool_name(static_cast<harness_tool_t>(everyday[i])));
+  }
+  // A name that is not in the table cannot be confirmed: the role gate skips it
+  // too, so "-1" and "past the end" have to answer false rather than read memory.
+  checkTrue(!harness_needs_confirm(-1), "no such tool: -1");
+  checkTrue(!harness_needs_confirm(HARNESS_TOOL_COUNT), "no such tool: past the end");
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 
@@ -406,6 +447,7 @@ int main() {
   test_serialize_bounds();
   test_parse_rejects();
   test_states();
+  test_confirm();
 
   if (gFailed == 0) {
     std::printf("PASS harness_core (%d checks)\n", gChecks);

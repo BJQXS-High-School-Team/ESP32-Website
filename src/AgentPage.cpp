@@ -22,6 +22,16 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .tool pre{margin:0;padding:0 .7rem .6rem;white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--text);max-height:220px;overflow:auto}
 .agwrap .err{color:var(--err);border-color:color-mix(in srgb,var(--bad) 35%,var(--line));background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .agwrap .step{color:var(--warn);font-size:.75rem;margin:.2rem 0 .4rem}
+.agwrap .askcard{margin:.5rem 0;padding:.6rem .7rem;border-radius:9px;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));background:color-mix(in srgb,var(--warn) 9%,var(--surface))}
+.agwrap .askcard h4{margin:0 0 .35rem;font-size:12px;font-weight:600;color:var(--warn)}
+.agwrap .askcard code{display:block;margin:0 0 .5rem;padding:.35rem .45rem;border-radius:6px;background:var(--bg);border:1px solid var(--line);font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--text);white-space:pre-wrap;word-break:break-all;max-height:120px;overflow:auto}
+.agwrap .askcard .row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.agwrap .askcard button{font:12px/1 inherit;padding:.4rem .8rem;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
+.agwrap .askcard button.ok{border-color:color-mix(in srgb,var(--ok) 55%,var(--line));color:var(--ok)}
+.agwrap .askcard button.no{border-color:color-mix(in srgb,var(--bad) 55%,var(--line));color:var(--bad)}
+.agwrap .askcard button:disabled{opacity:.45;cursor:default}
+.agwrap .askcard .why{font-size:12px;color:var(--dim)}
+.agwrap .askcard.settled h4{color:var(--dim)}
 .agwrap .think{margin:.35rem 0 .5rem}
 .agwrap .think summary{color:var(--dim)}
 .agwrap .think pre{color:var(--dim);max-height:220px}
@@ -245,7 +255,10 @@ const char kScript[] =
     "if(p.length>70)p=p.slice(0,70)+'…';"
     "var l=(st.live||'').replace(/\\s+/g,' ');"
     "banner.textContent='板子正在跑：'+p+' · 第 '+st.step+' 步'+(l?' · '+l.slice(-50):'')}"
-    "else{banner.style.display='none'}}).catch(function(){})}"
+    "else{banner.style.display='none'}"
+    "if(st.ask){if(!askBox){askBox=askCard(String(st.ask));log.appendChild(askBox);scroll()}}"
+    "else if(askBox&&!busy){askBox=null}}).catch(function(){})}"
+
     "function el(t,c,x){var n=document.createElement(t);if(c)n.className=c;"
     "if(x!=null)n.textContent=x;return n}"
     "function bubble(who){var d=el('div','turn '+who);"
@@ -261,6 +274,25 @@ const char kScript[] =
     "d.appendChild(el('em',null,'思考'));"
     "var tail=el('span',null,'…');d.appendChild(tail);"
     "return {box:d,tail:tail}}"
+    "var askBox=null;"
+    "function askCard(text){"
+    "var d=el('div','askcard');"
+    "d.appendChild(el('h4',null,'这一步要改东西，等你看一眼'));"
+    "d.appendChild(el('code',null,text||'（没有参数）'));"
+    "var row=el('div','row'),yes=el('button','ok','允许'),no=el('button','no','拒绝'),"
+    "why=el('span','why','一分钟内不回答就当作不同意');"
+    "row.appendChild(yes);row.appendChild(no);row.appendChild(why);d.appendChild(row);"
+    "function answer(allow){"
+    "yes.disabled=true;no.disabled=true;"
+    "why.textContent=allow?'已允许，等它跑完':'已拒绝，让它换个做法';"
+    "fetch('/api/agent/approve'+qs('&allow='+(allow?1:0)),{method:'POST',cache:'no-store'})"
+    ".then(function(r){if(!r.ok)throw new Error('HTTP '+r.status)})"
+    ".catch(function(e){yes.disabled=false;no.disabled=false;"
+    "why.textContent='没送到（'+String(e.message||e).slice(0,40)+'）：可能已经超时，问它一句再来'})}"
+    "yes.addEventListener('click',function(){answer(true)});"
+    "no.addEventListener('click',function(){answer(false)});"
+    "return d}"
+    ""
     // The board sends name(args) -> result (args <=200, result <=700 B). Splitting it
     // here is what turns a wall of text into a card: name, arguments, verdict.
     "function toolCard(text){var k=text.indexOf(') -> '),name=text,args='',out='';"
@@ -370,6 +402,12 @@ const char kScript[] =
     "var t=thinkText.replace(/\\s+/g,' ').trim();"
     "if(t.length>60){t='…'+t.slice(-60);var cut=t.indexOf(' ');if(cut>0&&cut<14)t='…'+t.slice(cut+1)}"
     "think.tail.textContent=t;think.tail.title=thinkText.slice(-400)}"
+    "else if(ev.t==='ask'){if(askBox)askBox.remove();askBox=askCard(ev.d||'');"
+    "body.insertBefore(askBox,txt);setState('等待确认','wait');"
+    "note('wait','等你确认',(ev.d||'').slice(0,80))}"
+    "else if(ev.t==='askdone'){if(askBox){askBox.className='askcard settled';"
+    "var r=askBox.querySelector('.row');if(r){r.textContent=(ev.d==='allowed')?'已允许':"
+    "(ev.d==='refused')?'已拒绝':'没人回答，跳过'}}askBox=null;setState('运行中','run')}"
     "else if(ev.t==='tool'){body.insertBefore(toolCard(ev.d||''),txt);"
     "note('tool',(ev.d||'').split('(')[0].slice(0,18),'');planTool(ev.d||'')}"
     "else if(ev.t==='step'){stepNo=ev.d;stStep.textContent=String(ev.d);"

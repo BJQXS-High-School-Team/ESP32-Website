@@ -31,6 +31,18 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
          bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN);
 
+// 3.4 待确认操作: a run that reaches a tool which changes stored bytes (delete a
+// project or a published page, wipe the log, take a site offline, flash the
+// board) stops before running it and waits for a person. The page shows a card
+// and posts the answer back here; the run then either runs the call or hands the
+// model a refusal it has to work around. `allow` is ignored when nothing is
+// waiting for that session - the caller answers 409 rather than pretending.
+bool decideConfirmation(const String& sessionId, bool allow);
+// What is on screen waiting for an answer (empty when nothing is): the page
+// re-learns the card from /api/agent/state after a reload, so a run is never
+// waiting for a click nobody can see.
+String confirmationWait(const String& sessionId);
+
 // Control surface, reachable while a run is streaming because the run lives in
 // its own task and the portal stays free to serve /api/agent/stop. With several
 // clients each run has its own flags: pass the session id the page sent, or an

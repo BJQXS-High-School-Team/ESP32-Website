@@ -39,6 +39,13 @@ struct RunCtx {
   volatile bool stop = false;
   volatile bool pause = false;
   volatile bool clientGone = false;
+  // 3.4 待确认操作. A confirm-gated tool parks the run here: 0 = still waiting,
+  // 1 = allowed, 2 = refused. `askWaiting` is what the page and /api/agent/state
+  // read - the loop clears it as soon as it has the answer, so a card can never
+  // outlive the question.
+  volatile int askVerdict = 0;
+  volatile bool askWaiting = false;
+  String askPreview;
 };
 
 RunCtx* gActive[AI_MAX_RUNS] = {nullptr};
@@ -858,7 +865,72 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
           callSignature(calls[i].name.c_str(), calls[i].name.length(),
                         calls[i].args.c_str(), calls[i].args.length());
       PsramString result;
-      if (haveSig && sig == lastSig) {
+      // 3.4 待确认操作: refuse to run first, ask second. The model gets a real tool
+      // result either way, so an answer it cannot have does not leave it thinking
+      // the tool silently did nothing.
+      int askVerdict = 0;  // 0 = no question asked, 1 = allowed, 2 = refused
+      const int toolIndex = harness_tool_from_name(calls[i].name.c_str(), calls[i].name.length());
+      if (harness_needs_confirm(toolIndex)) {
+        String preview = calls[i].name.toString();
+        preview += '(';
+        preview.concat(calls[i].args.c_str(),
+                       static_cast<unsigned>(calls[i].args.length() < 200 ? calls[i].args.length()
+                                                                         : 200));
+        preview += ')';
+        ctx.askPreview = preview;
+        ctx.askVerdict = 0;
+        ctx.askWaiting = true;
+        emit(ctx, sink, "ask", preview);
+        Serial.printf("[agent] %s waits for a person\n", preview.c_str());
+        // A person thinking about a delete is, from inside the proxy, a connection
+        // that has already started answering and then goes quiet - and the C5
+        // relay reaps those after kIdleMs (6 s), because that is what a dead tab
+        // looks like too. A comment frame ("": something"") is ignored by
+        // EventSource and by our own parser, so the pipe stays warm without
+        // inventing events the page would have to filter.
+        const uint32_t askUntil = millis() + AI_AGENT_CONFIRM_WAIT_MS;
+        uint32_t beat = millis();
+        while (ctx.askVerdict == 0 && millis() < askUntil && !ctx.stop && !ctx.clientGone) {
+          vTaskDelay(pdMS_TO_TICKS(100));
+          if (millis() - beat >= 2000) {
+            beat = millis();
+            if (sink.print(F(": wait\n\n")) == 0) ctx.clientGone = true;
+          }
+        }
+        askVerdict = ctx.askVerdict;
+        ctx.askWaiting = false;
+        ctx.askPreview = "";
+        ctx.askVerdict = 0;
+        if (askVerdict != 1) {
+          Serial.printf("[agent] %s %s\n", preview.c_str(),
+                        askVerdict == 2 ? "refused by the user" : "nobody answered");
+          result += F("{\"ok\":false,\"error\":\"needs_confirm\",\"message\":\"");
+          result += askVerdict == 2
+                        ? F("用户拒绝了这个操作，它没有执行。换一种做法，或者先问清楚再动手；"
+                            "不要换个参数重试同一个工具。")
+                        : F("等了一分钟没有人在页面上确认，这个操作没有执行。告诉用户它还在等确认，"
+                            "然后把你能做的其他事做完。");
+          result += F("\"}");
+        }
+        emit(ctx, sink, "askdone",
+             askVerdict == 1 ? "allowed" : (askVerdict == 2 ? "refused" : "timeout"));
+      }
+      if (askVerdict == 1) {
+        // A confirmed call is still a call: the next identical one is a repeat,
+        // exactly like an unguarded tool.
+        lastSig = sig;
+        haveSig = true;
+        const uint32_t toolStarted = millis();
+        HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
+        AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
+                        calls[i].args.length(), result);
+        Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums (confirmed)\n",
+                      calls[i].name.c_str(), calls[i].args.c_str(),
+                      static_cast<unsigned>(result.length()),
+                      static_cast<unsigned>(millis() - toolStarted));
+      } else if (harness_needs_confirm(toolIndex)) {
+        // asked, not allowed: `result` already holds the refusal
+      } else if (haveSig && sig == lastSig) {
         result += F("{\"ok\":false,\"error\":\"\u91cd\u590d\u8c03\u7528\u5df2\u8df3\u8fc7"
                     "\uff1a\u4e0a\u4e00\u6b65\u5df2\u7ecf\u7528\u76f8\u540c\u53c2\u6570"
                     "\u8c03\u7528\u8fc7\u8fd9\u4e2a\u5de5\u5177\uff0c\u8bf7\u6362\u53c2"
@@ -995,6 +1067,21 @@ void requestPause(const String& sessionId, bool paused) {
     if (sessionId.length() > 0 && ctx->id != sessionId) continue;
     ctx->pause = paused;
   }
+}
+
+bool decideConfirmation(const String& sessionId, bool allow) {
+  RunCtx* ctx = findRun(sessionId);
+  if (ctx == nullptr || !ctx->askWaiting) return false;
+  ctx->askVerdict = allow ? 1 : 2;
+  Serial.printf("[agent] confirmation %s for %s\n", allow ? "allowed" : "refused",
+                ctx->askPreview.c_str());
+  return true;
+}
+
+String confirmationWait(const String& sessionId) {
+  RunCtx* ctx = findRun(sessionId);
+  if (ctx == nullptr || !ctx->askWaiting) return String();
+  return ctx->askPreview;
 }
 
 void requestPause(bool paused) { requestPause(String(), paused); }

@@ -62,6 +62,7 @@
 | `/api/ai` | POST | 一问一答（SSE） |
 | `/api/agent` | POST | agent 回合（SSE，工具调用、会话 id）。body 里 `fetchOnly` 为真时换成聊天形态：小工具集（`AgentTools::catalogFetchOnly()`）、聊天提示词、步数与时长按 `AI_CHAT_*` 走——**不是**跳到 `/api/ai/ping` |
 | `/api/agent/state` | GET/POST | 当前回合状态、运行队列位置 |
+| `/api/agent/approve` | POST | 3.4 待确认操作：`?s=<会话 id>&allow=1` 允许、`allow=0` 拒绝（也可以放在 body 里）。破坏性工具（`page_remove`、`log_clear`、`workspace_remove`、`workspace_rollback`、`ota_pull`、`app_unpublish`）执行前会停下来等这里的一句话；没在等的时候回 409（多半是已经回答过，或者那一轮已经结束）。等待期间答案流每 2 秒发一个 SSE 注释帧，免得中继把静默当死连接 |
 | `/api/agent/reset` | POST | 中止当前回合 |
 | `/api/agent/stop` | POST/PUT | 同 reset，但 `?s=<会话 id>` 只停那个客户端的那一轮（不带 `s` 全停）。回合在独立任务里跑，所以这条在它说话时也能被服务 |
 | `/api/agent/pause` | POST/PUT | 暂停/继续：`{"paused":true}` 或 `?on=1` 开、`?on=0` 关，`?s=` 限定会话。回 `{ok,paused}` |

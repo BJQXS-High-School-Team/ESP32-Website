@@ -51,6 +51,23 @@ static harness_mask_t admin_only_mask(void) {
                           ((harness_mask_t)1u << HARNESS_TOOL_APP_UNPUBLISH));
 }
 
+harness_mask_t harness_confirm_mask(void) {
+  // Written out as one expression rather than a `needs_confirm` list, so the
+  // question "what does this firmware ask about?" has exactly one answer and the
+  // host test can print it.
+  return (harness_mask_t)(((harness_mask_t)1u << HARNESS_TOOL_PAGE_REMOVE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_LOG_CLEAR) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_ROLLBACK) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
+                          ((harness_mask_t)1u << HARNESS_TOOL_APP_UNPUBLISH));
+}
+
+bool harness_needs_confirm(int tool) {
+  if (tool < 0 || tool >= HARNESS_TOOL_COUNT) return false;
+  return (harness_confirm_mask() & ((harness_mask_t)1u << tool)) != 0;
+}
+
 harness_mask_t harness_mask_all(void) {
   return (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u);
 }

@@ -222,6 +222,17 @@ void argText(const char* args, size_t len, const char* quotedKey, PsramString& o
   if (!PsramJson::stringValue(args, len, quotedKey, out)) out.clear();
 }
 
+// The workspace tools declare `project`, but a model that has just created one
+// with `{"name": "x"}` says `name` again when it deletes it. Measured on
+// 2026-12-12: `workspace_remove({"name": "askchk"})` came back "没有这个项目", and
+// the model spent an extra step guessing the key while the project sat there.
+// Accepting the alias costs nothing and stops one object having two names inside
+// the same conversation.
+void argProject(const char* args, size_t len, PsramString& out) {
+  argText(args, len, "\"project\"", out);
+  if (out.empty()) argText(args, len, "\"name\"", out);
+}
+
 int argInt(const char* args, size_t len, const char* quotedKey, int fallback) {
   long number = 0;
   if (PsramJson::numberValue(args, len, quotedKey, number)) return static_cast<int>(number);
@@ -1535,7 +1546,7 @@ void toolKbList(const char* args, size_t argsLen, PsramString& out) {
 
 void toolFileList(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   char why[WS_WHY_MAX] = {0};
   String json;
@@ -1549,7 +1560,7 @@ void toolFileList(const char* args, size_t argsLen, PsramString& out) {
 void toolFileRead(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString path;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"path\"", path);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
@@ -1578,7 +1589,7 @@ void toolFileWrite(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString path;
   PsramString text;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"path\"", path);
   // `text` is what the schema advertises, but "content" is what nearly every
   // other API calls it, and a model that guessed "content" used to get a
@@ -1618,7 +1629,7 @@ void toolFilePatch(const char* args, size_t argsLen, PsramString& out) {
   PsramString path;
   PsramString find;
   PsramString replace;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"path\"", path);
   argText(args, argsLen, "\"find\"", find);
   argText(args, argsLen, "\"replace\"", replace);
@@ -1644,7 +1655,7 @@ void toolFilePatch(const char* args, size_t argsLen, PsramString& out) {
 
 void toolWorkspaceRemove(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
     appendRefusal(out, "没有这个项目");
@@ -1663,7 +1674,7 @@ void toolWorkspaceRemove(const char* args, size_t argsLen, PsramString& out) {
 void toolAppPublish(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString label;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"label\"", label);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
@@ -1716,7 +1727,7 @@ bool ciMatch(const char* hay, size_t hayLen, const char* lowNeedle, size_t needl
 void toolFileSearch(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString needle;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"query\"", needle);
   int limit = argInt(args, argsLen, "\"limit\"", 8);
   if (limit <= 0) limit = 8;
@@ -1802,7 +1813,7 @@ void toolFileSearch(const char* args, size_t argsLen, PsramString& out) {
 
 void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
     appendRefusal(out, "没有这个项目");
@@ -1871,7 +1882,7 @@ void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
 void toolWorkspaceSnapshot(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString label;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"label\"", label);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
@@ -1892,7 +1903,7 @@ void toolWorkspaceSnapshot(const char* args, size_t argsLen, PsramString& out) {
 void toolWorkspaceRollback(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
   PsramString version;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   argText(args, argsLen, "\"version\"", version);
   if (version.length() == 0) {
     appendRefusal(out, "要给一个版本号（app_preview 里有）");
@@ -1926,7 +1937,7 @@ void toolWorkspaceRollback(const char* args, size_t argsLen, PsramString& out) {
 
 void toolAppUnpublish(const char* args, size_t argsLen, PsramString& out) {
   PsramString project;
-  argText(args, argsLen, "\"project\"", project);
+  argProject(args, argsLen, project);
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
     appendRefusal(out, "没有这个项目");

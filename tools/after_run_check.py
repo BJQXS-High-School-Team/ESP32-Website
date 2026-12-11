@@ -77,6 +77,10 @@ STEPS = [
      [PY, '-X', 'utf8', 'tools/cloud_restore_page_check.py']),
     ('features', '新落地的两项：技能正文可改、C5 告警能过来',
      [PY, '-X', 'utf8', 'tools/board_features_check.py']),
+    # 3.4：破坏性工具先问人。跑两次模型（一次拒绝、一次允许），所以排在页面与
+    # 沙箱之后、cloudtime 之前 —— 它要的是能用的模型，不是刚刷完的板子。
+    ('confirm', '待确认操作（问一句、拒绝、允许，9 秒静默里流不能死）',
+     [PY, '-X', 'utf8', 'tools/agent_confirm_check.py']),
 
     # Last on purpose: it needs the clock (SNTP) and a working TLS session, both
     # of which settle a couple of minutes after a flash. The budget encodes the

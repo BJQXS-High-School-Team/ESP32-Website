@@ -60,6 +60,15 @@ static const uint32_t kIdleMs = 6000;
 // 最慢的请求总是被中继在 6 秒处掐断——客户端看到的是 RemoteDisconnected，
 // 而不是"板子正在打包"。测量：直接走 S3 自己的 STA 是 200、19 秒、12,910 B。
 static const uint32_t kResponseWaitMs = 40000;
+// 一条**已经开始回答**的连接又安静下来时，该等多久。
+//
+// 6 秒对"聊完天就回收预连接"是对的，对一条流是错的：`/agent` 的答案流在两次分块
+// 之间、在模型想第二步的那次 TLS 握手期间，都会安静几秒。真实事故（2026-12-12）：
+// 卡片答完、模型开始第二步，握手期间静默 6 秒以上，中继把连接回收，页面上是
+// `network error`，而板子那一轮还在跑 —— 于是紧接着的下一轮拿到
+// `HTTP 429 该账号已有任务在跑`。板子自己没有任何日志（run 正常结束）。
+// 25 秒跨得过握手与思考；真死掉的标签页仍然只占槽 25 秒。
+static const uint32_t kAnswerIdleMs = 25000;
 static const uint32_t kSelectUs = 10000;
 // A half-open socket that never answers should not pin a task forever.
 static const uint32_t kDialTimeoutMs = 4000;
@@ -510,8 +519,15 @@ static void forward_task(void* arg) {
       if (moved) {
         last = xTaskGetTickCount();
       } else {
-        // 一个已经问过、还没回答的连接按"慢服务器"算，别在 6 秒处把它掐死。
-        const uint32_t budget = (asked && !answered) ? kResponseWaitMs : kIdleMs;
+        // 三种连接三种耐心：没发过请求的（浏览器预连接）6 秒；问过但一个字
+        // 都没回的（`/api/sync/export` 在板子上要跑 20 秒）40 秒；已经开始
+        // 回的（SSE 的分块之间、模型思考时）25 秒。
+        uint32_t budget = kIdleMs;
+        if (asked && !answered) {
+          budget = kResponseWaitMs;
+        } else if (answered) {
+          budget = kAnswerIdleMs;
+        }
         if ((xTaskGetTickCount() - last) * portTICK_PERIOD_MS > budget) break;
       }
       // Nothing else to do this pass: sleep on the wake semaphore, which the

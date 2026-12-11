@@ -174,7 +174,7 @@ String stateJson(const String& id) {
   if (slot == nullptr) {
     out.reserve(160);
     out += F("{\"running\":0,\"paused\":0,\"ok\":1,\"step\":0,\"uptime_ms\":0,\"prompt\":\"\",");
-    out += F("\"live\":\"\",\"messages\":[]}");
+    out += F("\"live\":\"\",\"ask\":\"\",\"messages\":[]}");
     return out;
   }
   out.reserve(360 + (slot->messages.length() < kStateMessagesMax ? slot->messages.length()
@@ -200,6 +200,10 @@ String stateJson(const String& id) {
   const size_t liveLen = slot->answer.length();
   const size_t liveStart = liveLen > 1200 ? liveLen - 1200 : 0;
   out += PortalPages::jsonEscape(String(slot->answer.c_str() + liveStart, liveLen - liveStart));
+  // 3.4 待确认操作: a reload while the run waits must still show the card, and
+  // the SSE frame that announced it is long gone by then.
+  out += F("\",\"ask\":\"");
+  out += PortalPages::jsonEscape(AgentLoop::confirmationWait(slot->id));
   out += F("\",\"messages\":[");
   const size_t total = slot->messages.length();
   if (total > 0) {

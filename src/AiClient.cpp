@@ -190,6 +190,39 @@ bool readLine(Client& client, String& line, uint32_t idleMs) {
   }
 }
 
+// readLine(), but it keeps the answer stream warm while it waits: a model can be
+// quiet for ten seconds between chunks, and every proxy on the way here treats
+// that as a dead client (our own C5 relay reclaims an answered connection after
+// 6 s of silence). An SSE comment frame - a line starting with ':' - is ignored
+// by EventSource and by this repository's own parsers, so the page never sees it.
+bool readLineLive(Client& client, String& line, uint32_t idleMs, StreamSink& sink,
+                  uint32_t& lastBeat) {
+  line = "";
+  const uint32_t deadline = millis() + idleMs;
+  while (true) {
+    if (client.available() > 0) {
+      const int c = client.read();
+      if (c < 0) return false;
+      if (c == '\n') {
+        if (line.endsWith("\r")) line.remove(line.length() - 1);
+        return true;
+      }
+      if (line.length() < 8192) line += static_cast<char>(c);
+      continue;
+    }
+    if (!client.connected()) return line.length() > 0;
+    if (static_cast<int32_t>(millis() - deadline) > 0) return line.length() > 0;
+    vTaskDelay(pdMS_TO_TICKS(2));
+    if (millis() - lastBeat >= 2000) {
+      lastBeat = millis();
+      // A zero-length write means the socket is gone; the caller's sink already
+      // knows what to do with that, so leave the decision to it.
+      sink.print(F(": wait\n\n"));
+      if (!sink.alive()) return line.length() > 0;
+    }
+  }
+}
+
 }  // namespace
 
 namespace AiClient {
@@ -661,6 +694,9 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   // first text delta, because reasoning chunks arrive before the answer and are
   // not what the reader is waiting for.
   uint32_t firstTextMs = 0;
+  // Last time a frame went out; readLineLive() beats every 2 s while the model
+  // is quiet so the relay between the board and the page does not reap us.
+  uint32_t lastBeat = millis();
   // Token counts as the provider reported them. Stays zeroed when it reports
   // nothing, which is the signal to fall back to the character estimate.
   usage_tokens_t usage = {};
@@ -669,7 +705,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       emitEvent(sink, "err", "上游超时，已断开");
       break;
     }
-    if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) break;
+    if (!readLineLive(*client, line, AI_READ_TIMEOUT_MS, sink, lastBeat)) break;
     if (!sink.alive()) {
       Serial.println("[ai] browser hung up, stopping");
       break;

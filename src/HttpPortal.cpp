@@ -1042,6 +1042,26 @@ void HttpPortal::route(WiFiClient& client, const String& method, const String& p
                  on ? "{\"ok\":true,\"paused\":true}" : "{\"ok\":true,\"paused\":false}");
     return;
   }
+  if (path == "/api/agent/approve") {
+    // 3.4 待确认操作. The run is asleep in its own task waiting for this bit, and
+    // this task is free to serve it (that is the whole reason the run was moved
+    // off the HTTP task in 2.x). ?s=<id> names the run, ?allow=1 or 0 the answer.
+    const String answer = formValue(query, "allow");
+    const bool allow = answer == "1" || answer == "true" || body.indexOf("\"allow\":true") >= 0;
+    if (!AgentLoop::decideConfirmation(formValue(query, "s"), allow)) {
+      // Nothing was waiting: the click arrived late, twice, or for another
+      // session. Saying 200 here would teach the page to lie to its user.
+      sendResponse(client, 409, "Conflict", "application/json",
+                   "{\"ok\":false,\"message\":\"现在没有在等确认的操作：可能已经回答过，"
+                   "或者那一轮已经结束\"}",
+                   "Cache-Control: no-store\r\n");
+      return;
+    }
+    sendResponse(client, 200, "OK", "application/json",
+                 allow ? "{\"ok\":true,\"allow\":true}" : "{\"ok\":true,\"allow\":false}",
+                 "Cache-Control: no-store\r\n");
+    return;
+  }
   if (path == "/api/agent/state") {
     // One view per client: the transcript and the live state of the session the
     // page names, so two people can hold two threads and both survive a reload.

@@ -1,3 +1,122 @@
+## 删一个项目之前，先问一句；而问的这一句差点被 6 秒静默掐死
+
+3.4 要的是"破坏性操作先让人看一眼"。这轮做完了，并且在真浏览器里验到了**卡片真的出现、
+点拒绝真的挡得住、点允许真的执行**——顺手挖出一个把整件事作废的坑：**问人的时候，答案流会死**。
+
+### 两张表，不是一个开关
+
+`protocol/harness_core.h` 里原本只有角色掩码，回答的是"这个账号**能不能**做某件事"。这次加了
+第二张表 `harness_confirm_mask()`，回答的是"要不要**先让人看一眼**"。两个问题分开，因为答案不同：
+
+```c
+harness_mask_t harness_confirm_mask(void) {
+  return bit(HARNESS_TOOL_PAGE_REMOVE) | bit(HARNESS_TOOL_LOG_CLEAR) |
+         bit(HARNESS_TOOL_WORKSPACE_REMOVE) | bit(HARNESS_TOOL_WORKSPACE_ROLLBACK) |
+         bit(HARNESS_TOOL_OTA_PULL) | bit(HARNESS_TOOL_APP_UNPUBLISH);
+}
+```
+
+只挂真正不可逆的六个。`file_write`、`file_patch`、`page_write`、`app_publish`、
+`workspace_snapshot` **不挂**：往项目里写文件就是这活的本身，每写一次弹一次确认，人会学会不看就点，
+那比没有确认更糟。宿主测试（`tests/host/harness_core_test.cpp` 的 `test_confirm()`）把这六个、日常七个、
+以及越界的 `-1` / `HARNESS_TOOL_COUNT` 全部钉住，`PASS harness_core (196 checks)`。
+
+### 停下来、等、然后如实告诉模型
+
+`src/AgentLoop.cpp` 在工具分发**之前**拦一道：拼出 `workspace_remove({"name": "askchk"})` 这样的预览，
+发一帧 `ask` 给页面，然后 `AI_AGENT_CONFIRM_WAIT_MS`（60 秒）里每 100 ms 看一次答案：
+
+- 允许 → 照常执行，这一帧之后序列里只有 `tool`；
+- 拒绝 → 模型收到的**是一个真的工具结果**：`{"ok":false,"error":"needs_confirm","message":"用户拒绝了
+  这个操作，它没有执行。换一种做法，或者先问清楚再动手；不要换个参数重试同一个工具。"}`；
+- 没人回答 → 同样是 `needs_confirm`，文案换成"等了一分钟没有人在页面上确认"，并让模型把话说完。
+
+三种结果都发一帧 `askdone`（`allowed` / `refused` / `timeout`），页面据此把按钮换成结论。
+`/api/agent/state` 也带上了 `"ask"`，所以刷新页面卡片还在（不然一刷新就没法回答了）。
+`/api/agent/approve?s=<会话>&allow=1|0` 是回答口，不在等的时候回 **409**，不撒谎。
+
+### 卡片
+
+`/agent` 的 `.askcard`：标题「这一步要改东西，等你看一眼」、等宽的调用、两个按钮（`允许` / `拒绝`）、
+一行「一分钟内不回答就当作不同意」。答完变成灰色的结论行。真浏览器验收：
+
+```
+card: 这一步要改东西，等你看一眼workspace_remove({"name": "askui"})允许拒绝一分钟内不回答就当作不同意
+buttons: ['允许', '拒绝']
+state after the wait: '等待确认'
+after the click: '一眼workspace_remove({"name": "askui"})已拒绝'
+project survived the refusal: True (GET 200, 414 B)
+ASK CARD OK
+```
+
+### 差点白做的那个坑：静默 6 秒，中继把连接回收了
+
+第一版卡片上线时，`/agent` 在卡片出现的十秒后显示 `network error`。查下来是三层叠加：
+
+1. 页面在等，板子在等，**两边都不发字节**；
+2. C5 那张哑管道 `firmware/c5/main/port_forward.c:55` 有一条 `kIdleMs = 6000`：连接已经开始回答、
+   然后 6 秒没字节，就当死连接回收（`kResponseWaitMs 40000` 只照顾"请求发出来了但一个字还没回"的那种）；
+3. 于是"一个人正在读卡片"和"一个死掉的标签页"在中继眼里是同一件事。
+
+第一处修在等确认的循环里：每 2 秒 `sink.print(F(": wait\n\n"))` 一个 **SSE 注释帧**
+（EventSource 按规范忽略它，本仓库自己的解析器只认 `data:` 行，所以页面什么都不会多出来）。
+刷进去之后验收脚本在卡片前面故意**静默 9 秒**：
+
+```
+staying quiet for 9 s (longer than the relay's 6 s idle rule)…
+refuse after the quiet -> 200 {"ok":true,"allow":false}
+refuse again -> 409 {"ok":false,"message":"现在没有在等确认的操作：…"}
+askdone: refused
+project survived the refusal: True
+```
+
+可这还不够。第二处在**模型思考**的时候：同一个 6 秒规则，让"模型想第二步"也变成静默。
+第一次跑永久检查时第二个回合直接拿到 `HTTP 429 该账号已有任务在跑` —— 因为第一个回合的流在第二步
+被掐了，板子那边还在跑。所以 `src/AiClient.cpp` 的 SSE 行读取换成了 `readLineLive()`：语义与
+`readLine()` 完全一样（同样 8192 字节上限、同样把"超时但有半行"当真），只是在等的每 2 秒里发一个
+注释帧。改完连跑两个回合，帧序列完整走到 `end`：
+
+```
+frames: ['step', 'think' × 17, 'ask', 'askdone', 'tool', 'step', 'think' × 6, 'text' × 9, 'end']
+answer: 没有删除成功：确认弹窗被拒绝，askchk 仍在。需要我重试吗？
+askdone: allowed / answer: 删了 / project gone after the allow: True
+ASK GATE OK
+```
+
+### 中继的耐心：一个已经开始回答的连接，从 6 秒改成 25 秒
+
+心跳解决的是"我们知道自己在等"的沉默；还有一半是天生的 —— 模型开始第二步之前那次
+TLS 握手（实测 `tls up in 1,355-1,581 ms`，加上 DNS 与打包能到 3-4 秒）也走同一条连接。
+所以 `firmware/c5/main/port_forward.c` 的回收规则从两种改成三种：
+
+```c
+uint32_t budget = kIdleMs;                                  // 6 s，浏览器预连接
+if (asked && !answered) budget = kResponseWaitMs;           // 40 s，慢服务器
+else if (answered) budget = kAnswerIdleMs;                  // 25 s，流的分块之间
+```
+
+6 秒对预连接是对的，对"已经开始回复"的连接太紧。代价写进注释：一个真死掉的标签页
+现在占槽 25 秒而不是 6 秒，十个槽、一个用户，这个买卖划算。刷完实测
+`ASK GATE OK`，第二个回合的流完整走到 `end`。
+
+### 一套会自己分清的检查
+
+`tools/agent_confirm_check.py` 是这一节的验收，也进了整套（新步骤 `confirm`）。它有两条
+不显眼但必要的规矩：**答题是循环**（模型会先拿空参数问一次、被拒之后带正确参数再问一次，
+所以"等一个 `ask` 就答"不够）；**供应商掉线不算门坏了** —— 一轮里只有 `step`/`err`/`end`
+三帧时它退 2（skip）并打出原因，跟 `cloudtime` 在云端不通时的做法一样。一次真实发生：
+整套跑到这一步时云端正好不通，`cloudtime` 报 `the board cannot reach the cloud right now`，
+`confirm` 报 `ASK GATE SKIP (the model never answered: …)`。
+
+### 顺手的两个
+
+- **`workspace_remove({"name": …})` 不再白花一步**：模型自然地说 `name`，工具只认 `project`，于是它
+  拿到 `没有这个项目` 再猜一次。`src/AgentTools.cpp` 新增 `argProject()`（先 `project`，没有再 `name`），
+  11 处调用一起换掉。
+- **验收进了永久巡检**：`tools/agent_confirm_check.py`（`ASK GATE OK`）与整套里的新步骤 `confirm`，
+  连"9 秒静默里答案还能被收下"一起验。`docs/ROUTES.md` 补了 `/api/agent/approve` 一行
+  （`ROUTES DOC OK (129 served, 125 documented)`）。
+
 ## 两个聊天页的 Markdown 也是两份，而且已经漂了
 
 `docs/UI-SCHEMA.md` 第 5 条待确认的尾巴上留着一句："仍**没有**比对的是两页的 Markdown 渲染器"。

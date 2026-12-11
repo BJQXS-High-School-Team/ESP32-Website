@@ -429,6 +429,11 @@
 // 24 KB 与对话侧的 AI_RUN_MIN_HEAP 同档；再高就会在 39 KB 这种"其实能跑"
 // 的状态下把 agent 拒掉（实测过一次 39 KB 被拒，PSRAM 还有 8 MB）。
 #define AI_AGENT_MIN_FREE_HEAP 24000
+// 3.4 待确认操作：一个会删东西的调用在等屏幕前的人点头时，最多等这么久。
+// 一分钟是取舍：页面每 2 秒拉一次状态，人手点一下通常不到 10 秒；再长下去，
+// 一条打着但是没人在看的流会一直占着唯一的名额（AI_MAX_RUNS 是 1），
+// 而等着的人只会看到一切都卡住了。
+#define AI_AGENT_CONFIRM_WAIT_MS 60000
 // A run that is already streaming holds ~38 KB of heap for its handshake, and a
 // second request that only parks in the queue still costs a 12 KB task. Below
 // this much free heap the second stream is refused with a sentence instead of

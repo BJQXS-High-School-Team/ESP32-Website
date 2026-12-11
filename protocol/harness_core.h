@@ -149,6 +149,21 @@ const char* harness_tool_name(harness_tool_t tool);
 // checkpoint does not have to be NUL-terminated first.
 int harness_tool_from_name(const char* name, size_t len);
 
+// Tools that stop and ask the person in front of the page before they run.
+//
+// The role mask above answers "may this account do it at all"; this one answers
+// "should a human look at it first". They are different questions: an admin may
+// delete a project, and an admin still wants to be asked before it happens.
+//
+// Only the irreversible ones are here. file_write / file_patch / page_write are
+// NOT: writing files into a project IS the job, and a confirmation on every write
+// turns the page into a click-through that people learn to approve without
+// reading - which is worse than no confirmation at all.
+harness_mask_t harness_confirm_mask(void);
+// False for an unknown name (-1), the same way the role gate skips it: a tool that
+// is not in the table cannot be confirmed, and it cannot run either.
+bool harness_needs_confirm(int tool);
+
 // Comma-separated names of the allowed tools, for the page and for /api/status.
 // Writes at most `cap` bytes including the terminator and returns the length.
 size_t harness_mask_names(harness_mask_t mask, char* out, size_t cap);
