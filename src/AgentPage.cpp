@@ -81,12 +81,21 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .insp>header button{margin-left:auto;background:none;border:0;color:var(--dim);font:inherit;font-size:16px;line-height:24px;width:28px;height:28px;cursor:pointer;padding:0}
 .agwrap .insp .ilist{flex:1 1 auto;min-height:0;overflow:auto;padding:6px 12px 12px;font-size:12px;color:var(--dim)}
 .agwrap .insp .irow{display:flex;align-items:baseline;gap:6px;padding:4px 0;border-bottom:1px dashed color-mix(in srgb,var(--line) 55%,transparent)}
-.agwrap .insp .irow b{color:var(--text);font-weight:600;flex:none}
+.agwrap .insp .irow b{color:var(--text);font-weight:600;flex:none;min-width:3.2em}
 .agwrap .insp .irow .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agwrap .insp .irow .t{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums;flex:none}
 .agwrap .insp .irow.step b{color:var(--warn)}
 .agwrap .insp .irow.bad b,.agwrap .insp .irow.bad .x{color:var(--bad)}
 .agwrap .insp .iempty{color:var(--faint);padding:10px 0}
+.agwrap .insp .itabs{display:flex;gap:2px;padding:0 10px 4px;border-bottom:1px solid var(--line)}
+.agwrap .insp .itab{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);font:inherit;font-size:12px;line-height:24px;min-height:26px;padding:0 7px;cursor:pointer}
+.agwrap .insp .itab[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent)}
+.agwrap .insp .itab .n{color:var(--faint);font-size:10px;margin-left:2px}
+.agwrap .insp .ilist[hidden]{display:none}
+.agwrap .insp .irow.sub{padding-left:9px;border-bottom:0}
+.agwrap .insp .irow.sub b{color:var(--dim);font-weight:400}
+.agwrap .insp .irow.file b{color:var(--accent);font-weight:600;flex:none}
+.agwrap .insp .irow.wrap .x{white-space:normal;word-break:break-all}
 @media (min-width:1000px){
   body.insp-open #main{padding-right:330px;transition:padding-right .16s ease}
 }
@@ -132,7 +141,12 @@ const char kBody[] =
     "</div><div class=meta id=meta></div></footer>"
     "<aside id=insp class=insp aria-hidden=true><header>运行详情<span id=inspSub></span>"
 "<button type=button id=inspX title='关闭'>×</button></header>"
-"<div class=ilist id=inspList><div class=iempty>还没有事件。发一句话，这里会按步骤列出工具调用、耗时和错误。</div></div></aside>";
+"<div class=itabs role=tablist><button type=button class=itab role=tab id=tabRun aria-selected=true>运行</button>"
+"<button type=button class=itab role=tab id=tabPlan aria-selected=false>计划</button>"
+"<button type=button class=itab role=tab id=tabFile aria-selected=false>文件<span class=n id=fileCount></span></button></div>"
+"<div class=ilist id=inspList role=tabpanel><div class=iempty>还没有事件。发一句话，这里会按步骤列出工具调用、耗时和错误。</div></div>"
+"<div class=ilist id=planList role=tabpanel hidden><div class=iempty>按步骤列出它用了哪些工具；参数的前半截就写在这里。</div></div>"
+"<div class=ilist id=fileList role=tabpanel hidden><div class=iempty>这一轮改过的项目和文件会列在这里；失败的标红。</div></div></aside>";
 
 const char kScript[] =
     // The declarative-UI runtime is shared with /ai; if it fails to load, the
@@ -156,7 +170,11 @@ const char kScript[] =
     // 侧栏留"这次到底做了什么"——步、工具、错误、各自耗时。
     "var insp=document.getElementById('insp'),inspBtn=document.getElementById('inspBtn'),"
     "inspX=document.getElementById('inspX'),inspList=document.getElementById('inspList'),"
-    "inspSub=document.getElementById('inspSub'),inspRows=0;"
+    "inspSub=document.getElementById('inspSub'),inspRows=0,"
+    "planList=document.getElementById('planList'),fileList=document.getElementById('fileList'),"
+    "fileCount=document.getElementById('fileCount'),"
+    "tabs=[document.getElementById('tabRun'),document.getElementById('tabPlan'),document.getElementById('tabFile')],"
+    "lists=[inspList,planList,fileList],inspTab=0;"
     "function inspToggle(open){var v=(open===undefined)?!insp.classList.contains('open'):open;"
     "insp.classList.toggle('open',v);insp.setAttribute('aria-hidden',v?'false':'true');"
     "document.body.classList.toggle('insp-open',v);"
@@ -167,6 +185,35 @@ const char kScript[] =
     "if(text)row.appendChild(el('span','x',text.length>80?text.slice(0,80)+'…':text));"
     "row.appendChild(el('span','t',t0?((Date.now()-t0)/1000).toFixed(1)+'s':''));"
     "inspList.appendChild(row);inspList.scrollTop=inspList.scrollHeight}"
+    // The same events feed two structured views. Nothing new is sent by the board:
+    // a `step` frame is a heading, and a `tool` frame carries name(args) -> result.
+    "function resetList(list,text){if(!list)return;list.textContent='';list.appendChild(el('div','iempty',text))}"
+    "function addRow(list,kind,name,text,extra){if(!list)return null;"
+    "var empty=list.querySelector('.iempty');if(empty)empty.remove();"
+    "var row=el('div','irow'+(kind==='step'?' step':'')+(kind==='bad'?' bad':'')+(extra?' '+extra:''));"
+    "row.appendChild(el('b',null,name));"
+    "if(text)row.appendChild(el('span','x',text.length>90?text.slice(0,90)+'…':text));"
+    "list.appendChild(row);list.scrollTop=list.scrollHeight;return row}"
+    "var FILE_TOOLS={file_write:'写',file_patch:'改',file_delete:'删',app_publish:'发布',app_unpublish:'下线',workspace_create:'建项目',workspace_remove:'删项目'};"
+    "function splitTool(text){var s2=String(text||'');var at=s2.indexOf('(');"
+    "var name=at>0?s2.slice(0,at):s2.slice(0,24);var rest=at>0?s2.slice(at+1):'';"
+    "var cut=rest.indexOf(') -> ');"
+    "return [name.slice(0,24),cut>=0?rest.slice(0,cut):rest,cut>=0?rest.slice(cut+5):'']}"
+    "function planTool(text){var p=splitTool(text);"
+    "addRow(planList,'sub','· '+p[0],(p[1]||'').replace(/\\s+/g,' ').slice(0,60),'sub');"
+    "fileTool(p[0],p[1],p[2])}"
+    "function fileTool(name,args,result){var verb=FILE_TOOLS[name];if(!verb)return;"
+    "function pick(s2,key){var t=String(s2||'');var a=t.indexOf('\"'+key+'\"');if(a<0)return '';"
+    "var q=t.indexOf('\"',a+key.length+2);if(q<0)return '';"
+    "var z=t.indexOf('\"',q+1);return z<0?'':t.slice(q+1,z).slice(0,64)}"
+    "var m=pick(args,'path')||pick(args,'name')||pick(args,'project');"
+    "var bad=/\"ok\"\\s*:\\s*false/.test(result||'')||/^(error|failed)/i.test((result||'').trim());"
+    "addRow(fileList,bad?'bad':'file',verb,m?m:'（没写名字）','wrap');"
+    "var n=fileList.querySelectorAll('.irow').length;"
+    "fileCount.textContent=n?String(n):''}"
+    "function inspTabTo(idx){inspTab=idx;for(var i=0;i<tabs.length;i++){"
+    "tabs[i].setAttribute('aria-selected',i===idx?'true':'false');lists[i].hidden=(i!==idx)}}"
+    "for(var ti=0;ti<tabs.length;ti++)(function(i){tabs[i].addEventListener('click',function(){inspTabTo(i)})})(ti);"
     "inspBtn.addEventListener('click',function(){inspToggle()});"
     "inspX.addEventListener('click',function(){inspToggle(false)});"
     "document.addEventListener('keydown',function(e){if(e.key==='Escape')inspToggle(false)});"
@@ -297,6 +344,8 @@ const char kScript[] =
     "ctl=('AbortController' in window)?new AbortController():null;"
     "stepNo=0;stStep.textContent='0';setState('运行中','run');timerRun();"
     "inspRows=0;inspList.textContent='等待第一个事件…';inspSub.textContent=sid||'';"
+    "resetList(planList,'等待第一个事件…');resetList(fileList,'这一轮还没动过文件。');"
+    "fileCount.textContent='';inspTabTo(0);"
     "setBusy(true);scroll();"
     "fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},"
     "body:JSON.stringify({prompt:prompt.trim(),history:history,image:hasImage,session:sid}),cache:'no-store',"
@@ -328,9 +377,10 @@ const char kScript[] =
     "if(t.length>60){t='…'+t.slice(-60);var cut=t.indexOf(' ');if(cut>0&&cut<14)t='…'+t.slice(cut+1)}"
     "think.tail.textContent=t;think.tail.title=thinkText.slice(-400)}"
     "else if(ev.t==='tool'){body.insertBefore(toolCard(ev.d||''),txt);"
-    "note('tool',(ev.d||'').split('(')[0].slice(0,18),'')}"
+    "note('tool',(ev.d||'').split('(')[0].slice(0,18),'');planTool(ev.d||'')}"
     "else if(ev.t==='step'){stepNo=ev.d;stStep.textContent=String(ev.d);"
     "note('step','第 '+ev.d+' 步','');"
+    "addRow(planList,'step','第 '+ev.d+' 步','');"
     "var s=el('div','step','第 '+ev.d+' 步');"
     "out.box.insertBefore(s,body)}"
     "else if(ev.t==='err'){setState('失败','bad');note('bad','错误',ev.d||'');"
