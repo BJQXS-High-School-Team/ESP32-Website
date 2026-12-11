@@ -34,6 +34,21 @@ sync_state_t* syncState() {
   return table;
 }
 
+// 导出/导入要一份"成品表"：192 条 × 80 字节 ≈ 15 KB。这曾经是函数里的局部变量，
+// 96 条时 7.7 KB 勉强躺在 HTTP 任务的栈上；抬到 192 之后它把栈打穿了 ——
+// 实测 `/api/sync/export` 不再回答，而 `/api/status` 回 `reset {"code":4,"why":"panic"}`。
+// 和上面那张表一样放 PSRAM；导出与导入都拿着 Lock，所以两块可以共用一份。
+sync_state_t* syncScratch() {
+  static sync_state_t* table = nullptr;
+  if (table == nullptr) {
+    table = static_cast<sync_state_t*>(
+        heap_caps_malloc(sizeof(sync_state_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (table == nullptr) table = static_cast<sync_state_t*>(malloc(sizeof(sync_state_t)));
+    if (table != nullptr) sync_init(table);
+  }
+  return table;
+}
+
 #define gState (*syncState())
 sync_queue_t gQueue;
 bool gReady = false;
@@ -458,8 +473,13 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
   // 就改不了了：某条正文读不出来、或者长度和记录对不上时只能跳过，于是包里
   // 出现了"头上有 162 字节、后面没有"的记录，导入端从那里开始全部错位。
   // 导出要么完整，要么少一条并说清楚少了几条 —— 不能写出一个自己都读不回来的包。
-  sync_state_t pick;
-  sync_init(&pick);
+  // 15 KB 的成品表不进栈（见 syncScratch 的注释）。
+  sync_state_t* pick = syncScratch();
+  if (pick == nullptr) {
+    setWhy(why, whyCap, "PSRAM 不够放这份包");
+    return false;
+  }
+  sync_init(pick);
   PsramString bodies;
   if (!bodies.reserve(kBundleBodyMax + 1024)) {
     setWhy(why, whyCap, "PSRAM 不够放这份包");
@@ -479,10 +499,10 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
 
     if (r->local_hash == 0) {
       // 墓碑：只带"删过"这件事，没有正文，所以占 0 字节。
-      sync_record_t* slot = &pick.items[pick.count];
+      sync_record_t* slot = &pick->items[pick->count];
       *slot = *r;
       slot->bytes = 0;
-      ++pick.count;
+      ++pick->count;
       ++count;
       continue;
     }
@@ -519,10 +539,10 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
       ++skipped;
       continue;
     }
-    sync_record_t* slot = &pick.items[pick.count];
+    sync_record_t* slot = &pick->items[pick->count];
     *slot = *r;
     slot->bytes = static_cast<uint32_t>(bodyLen);
-    ++pick.count;
+    ++pick->count;
     bodyBytes += bodyLen;
     ++count;
   }
@@ -532,7 +552,7 @@ bool exportBundle(PsramString* out, size_t* records, size_t* leftOut, char* why,
     setWhy(why, whyCap, "PSRAM 不够放这份包");
     return false;
   }
-  const size_t headerLen = sync_serialize(&pick, nullptr, header.mutableData(), header.capacity());
+  const size_t headerLen = sync_serialize(pick, nullptr, header.mutableData(), header.capacity());
   if (headerLen == 0) {
     setWhy(why, whyCap, "状态头写不出来");
     return false;
@@ -690,12 +710,16 @@ bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflic
   }
   const size_t headerLen = static_cast<size_t>(marker - text);
 
-  sync_state_t incoming;
+  sync_state_t* incoming = syncScratch();
   sync_queue_t incomingQueue;
-  sync_init(&incoming);
+  if (incoming == nullptr) {
+    setWhy(why, whyCap, "PSRAM 不够放这份包");
+    return false;
+  }
+  sync_init(incoming);
   sync_queue_init(&incomingQueue);
   char parseWhy[SYNC_WHY_MAX] = {0};
-  if (sync_parse(text, headerLen, &incoming, &incomingQueue, parseWhy, sizeof(parseWhy)) !=
+  if (sync_parse(text, headerLen, incoming, &incomingQueue, parseWhy, sizeof(parseWhy)) !=
       SYNC_OK) {
     setWhy(why, whyCap, parseWhy[0] != '\0' ? parseWhy : "包里的状态头读不出来");
     return false;
@@ -710,7 +734,7 @@ bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflic
       return false;
     }
     for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
-      const sync_record_t* remote = &incoming.items[i];
+      const sync_record_t* remote = &incoming->items[i];
       if (!remote->used) continue;
       if (remote->bytes > len - check) {
         setWhy(why, whyCap, "包里的正文长度和记录对不上");
@@ -738,7 +762,7 @@ bool importBundle(const char* text, size_t len, size_t* applied, size_t* conflic
   size_t nSkipped = 0;
 
   for (int i = 0; i < SYNC_MAX_RECORDS; ++i) {
-    const sync_record_t* remote = &incoming.items[i];
+    const sync_record_t* remote = &incoming->items[i];
     if (!remote->used) continue;
 
     const char* body = text + pos;

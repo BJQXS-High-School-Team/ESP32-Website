@@ -1,3 +1,40 @@
+## 15 KB 的成品表进了函数的栈，于是导出不再回答
+
+上一节把同步表从 96 格抬到 192 格。表本身没事（`records 157` 落地、复位后照常读回），但紧接着跑整套
+巡检时出现三处互不相干的红：`/agent` 连接被重置、`sandbox` 连不上、`regress` 跑了 **268 秒**还报
+`the sync bundle exports :: 401`。三件事看着毫不相干，其实是同一下 —— 只有 `GET /api/status` 会说：
+
+```
+GET /api/status -> reset {"code":4,"why":"panic"}, uptime 152
+GET /api/sync/export -> 180 秒不返回（TimeoutError）
+```
+
+**真凶**：`src/SyncStore.cpp` 的 `exportBundle()` 里写着 `sync_state_t pick;`，`importBundle()` 里写着
+`sync_state_t incoming;` —— 这两张"成品表"是**函数栈上的局部变量**。96 条记录时它 7.7 KB，勉强躺得住；
+192 条记录时是 **15 KB**，HTTP 任务的栈直接被穿透。panic 之后立起来的任务还能接住一部分请求，于是
+401、超时、连接重置各自出现一次，看上去像三个 bug。
+
+**修法**：和那张常驻表一样放 PSRAM。新增 `sync_state_t* syncScratch()`（`src/SyncStore.cpp`，紧挨着
+`syncState()`），导出与导入都从它拿缓冲区 —— 两边都拿着 `Lock`，所以共用一份是安全的；PSRAM 分配
+失败才退回 `malloc`，仍然失败就 `setWhy("PSRAM 不够放这份包")` 并返回 false，绝不拿栈去赌。
+
+实测（刷完复位，`uptime 31`）：
+
+```
+GET /api/sync/export -> 200 in 1.6s, 25307 bytes, left-out=0
+GET /api/status      -> reset {"code":1,"why":"poweron"}, heap free 69624 / min 56836 / psram 8210295
+复位后 /api/sync     -> records 146, maxRecords 192, bytes 17136
+state unreadable / table full 行数 = 0
+```
+
+顺带一件事：panic 那次正好发生在写状态文件的中间，那份文件坏了，日志里留下
+`state unreadable (记录条数对不上（写了一半？）) - starting empty` —— 表从空开始、靠 rescan 自愈，
+这是设计好的退路，没有再改。
+
+教训：**把一张表的容量从 96 抬到 192，真正改变的是"谁在付这笔内存"**。表本身搬进 PSRAM 了，可
+打包/解包时的两份副本留在栈上，容量一翻倍它们就从"勉强"变成"必炸"。改容量的时候要数一遍所有
+同尺寸的局部变量，而不是只数那张表。
+
 ## 一轮同步要四十秒，而转发器只等四十秒
 
 上一节把同步表从 96 格抬到 192 格之后，`records 157` 落地了。但同一轮实验里还有一件怪事：
