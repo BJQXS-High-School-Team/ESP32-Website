@@ -75,6 +75,9 @@ class NetManager {
   uint8_t attempts_ = 0;
   bool ntpStarted_ = false;
   bool apOnly_ = false;
+  // One-way: after the first fallback the station stays, because the C5
+  // comes and goes and a moving address breaks every check mid-run.
+  bool fellBack_ = false;
   uint32_t apOnlySince_ = 0;
 };
 

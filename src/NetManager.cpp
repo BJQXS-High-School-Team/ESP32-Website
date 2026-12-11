@@ -405,7 +405,12 @@ void NetManager::poll() {
       return;
     }
     if (millis() - apOnlySince_ > UPLINK_VIA_C5_FALLBACK_MS) {
+      // Sticky on purpose: 一旦回落过一次，就一直留着这条 station。C5 的关联会
+      // 反复掉，如果它一拿到租约就把我们的 station 收掉，板子的地址会在
+      // `.63` 与 `.53` 之间来回跳 —— 巡检正好在跳的那一刻去打，就会看到
+      // "session lost" 和 15 秒超时。多一个 DHCP 租约，换一个下午都同一个地址。
       apOnly_ = false;
+      fellBack_ = true;
       Serial.printf("[sta] the C5 has no link (%s), falling back to this chip's own station\n",
                     C5Link::instance().stateName());
       WiFi.mode(WIFI_AP_STA);
