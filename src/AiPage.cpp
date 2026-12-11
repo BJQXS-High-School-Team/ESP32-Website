@@ -397,40 +397,10 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
   // 4.4: a rendered panel is live. Its controls keep state, its `when` follows
   // that state, and an action comes back to the Agent as the next message —
   // a button in an answer that does nothing is worse than a bullet list.
-  function uiHash(text){
-    var h=5381;
-    for(var i=0;i<text.length;i++) h=((h*33)^text.charCodeAt(i))>>>0;
-    return h.toString(36);
-  }
-
+  // The plumbing lives in /ui.js (`UIPage.mount`), shared with /agent: one copy
+  // per page is how the two pages drifted apart in the first place.
   function mountUi(box,body){
-    var doc;
-    try{ doc=JSON.parse(body); }
-    catch(e){ return '这段 UI 不是合法 JSON：'+((e&&e.message)||'解析失败'); }
-    // State is keyed by the conversation and the document, so re-opening a
-    // history turn brings back the slider the reader had moved, and two
-    // different answers never share a name.
-    var key='uir:'+(sessionId||sid||'')+':'+uiHash(body);
-    var saved={};
-    try{ saved=JSON.parse(localStorage.getItem(key)||'{}')||{}; }catch(e){ saved={}; }
-    var ctl=window.UIRender.mount(doc,box,saved);
-    if(ctl.error) return ctl.error;
-    ctl.onSet=function(state){
-      try{ localStorage.setItem(key,JSON.stringify(state)); }catch(e){}
-    };
-    box.addEventListener('uir-action',function(ev){
-      var d=(ev&&ev.detail)||{};
-      if(d.action) sendText(String(d.action));
-    });
-    box.addEventListener('uir-submit',function(ev){
-      var d=(ev&&ev.detail)||{};
-      var state={};
-      for(var k in ctl.state){
-        if(Object.prototype.hasOwnProperty.call(ctl.state,k)) state[k]=ctl.state[k];
-      }
-      sendText((d.action?String(d.action):'表单提交')+'：'+JSON.stringify(state));
-    });
-    return null;
+    return window.UIPage.mount(box,body,{session:sessionId||sid||'',send:sendText});
   }
 
   function sendText(text){

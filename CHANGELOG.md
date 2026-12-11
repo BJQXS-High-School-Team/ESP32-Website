@@ -1,3 +1,40 @@
+## 两个聊天页各有一份挂载器，而它们已经漂了
+
+` ```ui ` 文档在页面上是活的：控件保持状态、`when` 跟着状态变、按钮把动作变成下一条消息。
+这套逻辑原来在两个聊天页各写了一遍 —— 三十行，几乎一样，只差一处：
+
+```js
+/ai     var key='uir:'+(sessionId||sid||'')+':'+uiHash(body);   sendText(...)
+/agent  var key='uir:'+sid+':'+uiHash(body),saved={};           send(...)
+```
+
+"几乎一样"就是问题本身：`docs/UI-SCHEMA.md` 的第 5 条待确认写的是"两页是否渲染得完全一样，"
+`只看代码看不出差异"，而实际上没人能保证下一个人改其中一份时会想起另一份。
+
+`/ui.js` 现在出货 `UIPage.mount(box, body, {session, send})`（`src/UiRuntime.cpp:1268`）：
+`localStorage` 键 `uir:<会话>:<文档 hash>`、`uir-action` → 下一条消息、`uir-submit` → 整份状态快照，
+全在一处。两个页面各留一行桥（`src/AiPage.cpp:403`、`src/AgentPage.cpp:323`），
+真正的实现只有一份。
+
+判据也补上了（`tools/ui_browser_check.py`，23 → **36 条**）：
+
+- 同一份文档（滑杆 + 输入框 + 绑定文本 + 复选框的表单）在 `/ai` 与 `/agent` 各挂一次，
+  **比 DOM 签名**（标签、class、值、文本逐个比）——第一次跑就抓到了差别：`/ai` 那次挂着上一轮
+  留在 `localStorage` 里的 `level:6`，`/agent` 是干净的 `0`。同一个源共用一份仓库，
+  所以每次开跑先清键，否则"不一样"只是上一个页面的余温。
+- 动作变消息、提交带快照、拖动滑杆把状态写回 `uir:<session>:<hash>`，两页各三条。
+- 假 DOM 套件同步加 10 条 `UIPage` 断言（`UI RENDER DOM OK (249 checks)`）。
+
+顺手改了两处文档里已经不成立的话：
+
+- `ROADMAP.md` 4.4 的 `❌ 事件只到聊天页` 换成实测 ✅；留下的 `❌ 状态没有服务端副本`
+  补上为什么这是选择而不是遗漏（状态属于"谁在看这块板子"，搬上板子就要先回答"两个人同时拖
+  同一个滑杆"）。
+- `docs/UI-SCHEMA.md` 第 5 条待确认销掉，并写明还没比的是**两页各自的 Markdown 渲染器**
+  （`/ai` 的 `render()` 不认 `#` 标题）——那是回答正文的排版，不是 UI 文档。
+  同文件第 6 条里"`len = SESS_TURN_BYTES` 硬截"也改成现在的事实：裁完会接一句
+  "…（这一轮太长，只留下前 N 字节，原文 M 字节）"。
+
 ## 一条被截断的回复，现在自己会说它被截断了
 
 `SESS_TURN_BYTES` 是 4 KB：存一条轮次（一问或一答）的上限。超了就在 `text.length()`

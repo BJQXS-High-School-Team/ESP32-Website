@@ -163,6 +163,77 @@ BATTERY = r"""
 """
 
 
+# The same document on both chat pages. 4.4's open question was "does one schema
+# render identically on /ai and /agent" - the two pages each had their own copy of
+# the mounting glue, so the honest answer was "looks the same, nobody checked".
+# Now both call /ui.js's UIPage.mount, and this battery holds them to it: the same
+# document must produce the same DOM signature, and an action must come back as a
+# message on both.
+PARITY = r"""
+(async function(){
+  var out=[];
+  function push(n,ok,d){out.push([n,!!ok,String(d==null?'':d)]);}
+  // /ui.js is a separate request; on a slow boot the page can be visible before
+  // it arrives. Waiting here is the difference between "the page is broken" and
+  // "we looked too early".
+  for(var i=0;i<100&&!window.UIPage;i++){
+    await new Promise(function(r){setTimeout(r,100);});
+  }
+  var form={v:1,root:{t:'form',props:{submit:'保存'},children:[
+    {t:'slider',props:{value:{bind:'level'},min:0,max:10}},
+    {t:'input',props:{value:{bind:'name'},label:'名字'}},
+    {t:'text',props:{text:{bind:'label'}}},
+    {t:'checkbox',props:{value:{bind:'on'},label:'开关'}}
+  ]}};
+  var body=JSON.stringify(form);
+  // Both pages share one origin, so a value written by the previous page's run is
+  // still there. Start clean, otherwise the second page "differs" only because the
+  // first one saved a state - which is the point of the next check, not this one.
+  var key='uir:parity:'+window.UIPage.hash(body);
+  try{ localStorage.removeItem(key); }catch(e){}
+  push('shared UIPage is on this page', !!(window.UIPage&&typeof window.UIPage.mount==='function'),
+       'UIPage.mount');
+  var sent=[];
+  var box=document.createElement('div');
+  document.body.appendChild(box);
+  // The page-local bridge (mountUi) is inside the page's IIFE, so what is checked
+  // here is the thing it calls: one implementation, the same on both pages.
+  var why=window.UIPage.mount(box,body,{session:'parity',send:function(t){sent.push(String(t));}});
+  push('a valid document mounts', why===null, why);
+  var sig=[];
+  (function walk(n){
+    for(var i=0;i<n.childNodes.length;i++){
+      var c=n.childNodes[i];
+      if(c.nodeType===1){
+        sig.push(c.tagName+'.'+(c.className||'')+(c.value!=null&&c.value!==''?('='+c.value):''));
+        walk(c);
+      }else if(c.nodeType===3&&String(c.nodeValue||'').trim()){
+        sig.push('#'+String(c.nodeValue).trim());
+      }
+    }
+  })(box);
+  push('the panel is not empty', sig.length>0, sig.length+' node(s)');
+  box.dispatchEvent(new CustomEvent('uir-action',{detail:{action:'按一下'}}));
+  push('an action becomes a message', sent.length===1&&sent[0]==='按一下', sent.join('|'));
+  box.dispatchEvent(new CustomEvent('uir-submit',{detail:{}}));
+  push('a submit carries a state snapshot', sent.length===2&&/^表单提交：\{/.test(sent[1]||''),
+       sent[1]);
+  // Moving a bound control writes the state back under uir:<session>:<hash>.
+  var range=null,all=box.querySelectorAll('input');
+  for(var i=0;i<all.length;i++){ if(String(all[i].type)==='range') range=all[i]; }
+  if(range){
+    range.value='6';
+    range.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  var saved=null;
+  try{ saved=localStorage.getItem(key); }catch(e){ saved='x'; }
+  push('moving a control persists the panel state', saved!==null&&/\"level\":6/.test(String(saved)),
+       String(saved));
+  return {rows:out, sig:sig.join(';')};
+})()
+"""
+
+
 def login(board, user="admin", password="iflytek2026"):
     """Return the session cookie the asset routes need."""
     body = json.dumps({"user": user, "pass": password}).encode("utf-8")
@@ -202,7 +273,32 @@ async def run(board, profile_dir):
                                  returnByValue=True, awaitPromise=True)
             if res.get("exceptionDetails"):
                 raise RuntimeError(json.dumps(res["exceptionDetails"])[:600])
-            return res["result"]["value"]
+            rows = list(res["result"]["value"])
+
+            # The same document, twice, on the two pages that show answers.
+            signatures = {}
+            for page in ("/ai", "/agent"):
+                await dev.call("Page.navigate", url="http://%s%s" % (board, page))
+                await dev.drain(3.0)
+                res = await dev.call("Runtime.evaluate", expression=PARITY,
+                                     returnByValue=True, awaitPromise=True)
+                if res.get("exceptionDetails"):
+                    detail = res["exceptionDetails"]
+                    real = ((detail.get("exception") or {}).get("description")
+                            or detail.get("text") or "")
+                    rows.append([page + " parity", False, str(real)[:300]])
+                    continue
+                got = res["result"]["value"]
+                for name, ok, detail in got["rows"]:
+                    rows.append(["%s %s" % (page, name), ok, detail])
+                signatures[page] = got["sig"]
+            if len(signatures) == 2:
+                same = signatures["/ai"] == signatures["/agent"]
+                detail = ("identical (%d nodes)" % len(signatures["/ai"].split(";")) if same
+                          else "differs:\n  /ai    %s\n  /agent %s"
+                               % (signatures["/ai"][:400], signatures["/agent"][:400]))
+                rows.append(["/ai and /agent render the same document identically", same, detail])
+            return rows
     finally:
         proc.terminate()
         try:

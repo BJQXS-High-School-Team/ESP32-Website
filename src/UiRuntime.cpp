@@ -1250,8 +1250,53 @@ function fromText(text,host,state){
   return render(doc,host,state);
 }
 
+// ---- page-level glue -------------------------------------------------------
+// A ```ui block inside an answer is a live panel: it keeps its own state in
+// localStorage under a key built from the conversation and the document, and a
+// button press or a form submit becomes the next message. Both chat pages did
+// this themselves, with two copies of the same thirty lines - and the copies had
+// already drifted (the /ai one used `sessionId||sid`, the /agent one only `sid`).
+// One implementation, here, next to the runtime it drives.
+function pageHash(text){
+  var h=5381;
+  for(var i=0;i<text.length;i++)h=((h*33)^text.charCodeAt(i))>>>0;
+  return h.toString(36);
+}
+
+// Returns null when the panel is live, or a sentence explaining why it is not -
+// the caller prints the JSON and that sentence instead of a blank box.
+function mountPage(box,body,opts){
+  opts=opts||{};
+  var doc;
+  try{doc=JSON.parse(body);}
+  catch(e){return '这段 UI 不是合法 JSON：'+((e&&e.message)||'解析失败');}
+  var key='uir:'+(opts.session||'')+':'+pageHash(body);
+  var saved={};
+  try{saved=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(e){saved={};}
+  var ctl=mount(doc,box,saved);
+  if(ctl.error)return ctl.error;
+  ctl.onSet=function(state){
+    try{localStorage.setItem(key,JSON.stringify(state));}catch(e){}
+  };
+  var send=typeof opts.send==='function'?opts.send:function(){};
+  box.addEventListener('uir-action',function(ev){
+    var d=(ev&&ev.detail)||{};
+    if(d.action)send(String(d.action));
+  });
+  box.addEventListener('uir-submit',function(ev){
+    var d=(ev&&ev.detail)||{};
+    var state={};
+    for(var k in ctl.state){
+      if(Object.prototype.hasOwnProperty.call(ctl.state,k))state[k]=ctl.state[k];
+    }
+    send((d.action?String(d.action):'表单提交')+'：'+JSON.stringify(state));
+  });
+  return null;
+}
+
 window.UIRender={render:render,fromText:fromText,mount:mount,evalExpr:evalExpr,version:1,
   caps:function(){return {nodes:CAP_NODES,depth:CAP_DEPTH,expr:EXPR_MAX,points:CHART_POINTS};}};
+window.UIPage={mount:mountPage,hash:pageHash};
 })();
 )JS";
 

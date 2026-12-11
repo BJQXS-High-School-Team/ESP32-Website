@@ -119,7 +119,16 @@ document.createElement = (t) => {
   return n;
 };
 
-const ctx = { window, document, console };
+// The page-level helper keeps panel state in localStorage; the fake one is a
+// plain map so the test can prove a repaint/reopen comes back to the same values.
+const store = {};
+window.localStorage = {
+  getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); },
+  removeItem: (k) => { delete store[k]; },
+};
+
+const ctx = { window, document, console, localStorage: window.localStorage };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(js, ctx);
@@ -554,6 +563,74 @@ function pathsAll() { return opsAll('moveTo') + opsAll('lineTo'); }
   const hostile = render(doc({ t: 'math', props: { expr: '<img src=x onerror=alert(1)>' } })).h;
   check(hostile.querySelectorAll('IMG').length === 0, 'a formula cannot create elements from text');
   check(textOf(hostile).indexOf('<img') === 0, 'the hostile formula is shown verbatim');
+}
+
+// ---- UIPage: the one page-level mount both chat pages use -----------------
+// 4.4's ❌ was "two chat pages each implement mountUi". These assertions hold the
+// shared one to what the pages need: a saved value reaches the panel's state, an
+// interaction writes it back, a button press becomes a message, and a submit
+// carries the whole state snapshot.
+const UIPage = ctx.window.UIPage;
+check(!!UIPage && typeof UIPage.mount === 'function', 'UIPage.mount is exported');
+check(typeof UIPage.hash === 'function', 'UIPage.hash is exported');
+
+{
+  // A bind is a prop VALUE (`value: {"bind":"level"}`), not a `bind` key:
+  // props.bind would be a plain string and no control would adopt it.
+  const slider = { v: 1, root: { t: 'slider', props: { value: { bind: 'level' }, min: 0, max: 10 } } };
+  const body = JSON.stringify(slider);
+  const key = 'uir:s1:' + UIPage.hash(body);
+  check(UIPage.hash(body) === UIPage.hash(body), 'the document hash is stable');
+  check(key.indexOf('uir:s1:') === 0, 'state key is uir:<session>:<hash>');
+
+  // A saved value has to reach the panel's own state: ask the panel to submit and
+  // read the snapshot it sends.
+  store[key] = JSON.stringify({ level: 7 });
+  const sent = [];
+  const h = host();
+  check(UIPage.mount(h, body, { session: 's1', send: (t) => sent.push(t) }) === null,
+        'a valid document mounts through UIPage (null = no complaint)');
+  h.dispatchEvent({ type: 'uir-submit', detail: {} });
+  check(sent.length === 1, 'a submit sends one message');
+  check(/"level":7/.test(sent[0] || ''), 'the saved value comes back as the panel state');
+
+  // A different session must start from the document's own defaults.
+  const sent2 = [];
+  const h2 = host();
+  UIPage.mount(h2, body, { session: 's2', send: (t) => sent2.push(t) });
+  h2.dispatchEvent({ type: 'uir-submit', detail: {} });
+  check(!/"level":7/.test(sent2[0] || ''), 'another session does not see the first session value');
+
+  // Interacting writes the state back under the same key.
+  delete store[key];
+  const h3 = host();
+  UIPage.mount(h3, body, { session: 's1', send: () => {} });
+  const input = h3.querySelectorAll('INPUT')[0];
+  input.value = 5;
+  input.dispatchEvent({ type: 'input' });
+  input.dispatchEvent({ type: 'change' });
+  check(/\"level\":5/.test(store[key] || ''), 'an interaction is written back to localStorage');
+
+  // A button becomes the next message; an action with no name sends nothing.
+  const sent3 = [];
+  const h4 = host();
+  UIPage.mount(h4, body, { session: 's3', send: (t) => sent3.push(t) });
+  h4.dispatchEvent({ type: 'uir-action', detail: { action: '刷新一下' } });
+  check(sent3.length === 1 && sent3[0] === '刷新一下', 'a button becomes the next message');
+  h4.dispatchEvent({ type: 'uir-action', detail: {} });
+  check(sent3.length === 1, 'an action with no name sends nothing');
+
+  // A bad document is refused with a sentence, and no panel is built.
+  const h5 = host();
+  const bad = UIPage.mount(h5, '{oops', { session: 's4', send: () => {} });
+  check(/JSON/.test(bad || ''), 'bad JSON is explained, not thrown');
+  check(h5.childNodes.length === 0, 'a refused document leaves the box empty');
+
+  // No send callback must not throw: a panel on a page without a chat still renders.
+  const h6 = host();
+  check(UIPage.mount(h6, body, {}) === null, 'mount works without a send callback');
+  h6.dispatchEvent({ type: 'uir-action', detail: { action: 'x' } });
+  check(true, 'an action without a send callback is a no-op, not a crash');
 }
 
 console.log((failures === 0 ? 'UI RENDER DOM OK ' : 'UI RENDER DOM FAILED ') + checks + ' checks');

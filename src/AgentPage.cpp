@@ -318,20 +318,9 @@ const char kScript[] =
     // 4.4: a rendered panel is live here too. Controls keep state across a
     // repaint and across a page reload; an action comes back as the next prompt,
     // which is the only way a button inside an answer can mean anything.
-    "function uiHash(t){var h=5381;for(var i=0;i<t.length;i++)h=((h*33)^t.charCodeAt(i))>>>0;"
-    "return h.toString(36)}"
-    "function mountUi(box,body){var doc;try{doc=JSON.parse(body)}"
-    "catch(e){return '这段 UI 不是合法 JSON：'+((e&&e.message)||'解析失败')}"
-    "var key='uir:'+sid+':'+uiHash(body),saved={};"
-    "try{saved=JSON.parse(localStorage.getItem(key)||'{}')||{}}catch(e){saved={}}"
-    "var c=window.UIRender.mount(doc,box,saved);if(c.error)return c.error;"
-    "c.onSet=function(st){try{localStorage.setItem(key,JSON.stringify(st))}catch(e){}};"
-    "box.addEventListener('uir-action',function(ev){var d=(ev&&ev.detail)||{};"
-    "if(d.action)send(String(d.action))});"
-    "box.addEventListener('uir-submit',function(ev){var d=(ev&&ev.detail)||{},st={};"
-    "for(var k in c.state){if(Object.prototype.hasOwnProperty.call(c.state,k))st[k]=c.state[k]}"
-    "send((d.action?String(d.action):'表单提交')+'：'+JSON.stringify(st))});"
-    "return null}"
+    // The plumbing is /ui.js (`UIPage.mount`), shared with /ai.
+    "function mountUi(box,body){"
+    "return window.UIPage.mount(box,body,{session:sid||'',send:send})}"
     "function send(prompt){"
     "if(busy||!prompt.trim())return;"
     "var hint=document.getElementById('hint');if(hint)hint.remove();"
