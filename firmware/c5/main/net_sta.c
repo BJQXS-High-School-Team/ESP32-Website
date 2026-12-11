@@ -99,30 +99,6 @@ static void refresh_ap_info(void) {
 
 // Runs in the esp_timer task, so it may take the driver's mutex; the wifi event
 // task must not block. This is the only caller of esp_wifi_connect() after a drop.
-// A new locally administered station address. The router is holding something
-// against the old one; nothing on our side is bound to it, so trading it in is
-// cheaper than waiting out whatever timer the router keeps.
-static void rotate_mac(void) {
-    nvs_handle_t h;
-    uint8_t salt = 1;
-    if (nvs_open(kStaNamespace, NVS_READWRITE, &h) == ESP_OK) {
-        uint8_t stored = 0;
-        if (nvs_get_u8(h, "salt", &stored) == ESP_OK) salt = (uint8_t)(stored + 1);
-        nvs_set_u8(h, "salt", salt);
-        nvs_commit(h);
-        nvs_close(h);
-    }
-
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    mac[0] = (uint8_t)((mac[0] & 0xFCu) | 0x02u);  // locally administered, unicast
-    mac[5] = (uint8_t)(mac[5] ^ salt);
-    const esp_err_t err = esp_wifi_set_mac(WIFI_IF_STA, mac);
-    ESP_LOGW(TAG, "handshake timed out %u times, new station mac %02x:%02x:%02x:%02x:%02x:%02x (%s)",
-             (unsigned)s_handshake_fails, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-             esp_err_to_name(err));
-}
-
 // Forward declaration: the radio policy is applied again after a restart.
 static void apply_radio_policy(void);
 
@@ -161,12 +137,13 @@ static void retry_cb(void* arg) {
         restart_station();
         return;
     }
+    // Three handshake timeouts in a row used to trade in a new station address
+    // right here. Don't: the locally administered address is exactly what this
+    // router refuses - it associates it and then deauthenticates. Retrying with
+    // the factory address is the only thing that ever worked.
     if (s_handshake_fails >= 3) {
-        rotate_mac();
+        ESP_LOGW(TAG, "handshake timed out %u times in a row", (unsigned)s_handshake_fails);
         s_handshake_fails = 0;
-        // The ladder has already reached a minute; a new face deserves a fresh
-        // start rather than another 60 s wait.
-        if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
     }
     esp_wifi_connect();
 }
@@ -203,8 +180,7 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         // (out of range), 3 the AP kicking us deliberately.
         const int reason = info->reason;
         // 15 is the four-way handshake timing out. Three in a row and the
-        // address changes (see rotate_mac).
-        if (reason == 15 && s_handshake_fails < 200) ++s_handshake_fails;
+                if (reason == 15 && s_handshake_fails < 200) ++s_handshake_fails;
         if (reason == 201) {
             // The scan list can come back empty with the AP right there, and the
             // driver answers esp_wifi_connect() with ESP_OK while nothing happens.
@@ -470,17 +446,26 @@ esp_err_t net_sta_autostart(void) {
 // over and over. That is the classic 11ax interop hang, and this relay only ever
 // needs a few Mbps, so the station is capped at 11a/b/g/n. Power save goes off
 // too: a sleepy station that misses the group-key update drops exactly this way.
+//
+// The first version of this function called esp_wifi_set_protocol(), which the
+// driver refuses while the chip is in WIFI_BAND_MODE_AUTO (it wants the per-band
+// call instead) — and the failure was only visible as one `E wifi:` line at
+// boot, so for two rounds the "11n cap made no difference" finding was really
+// "the cap was never applied": `E (1164) wifi:can not set wifi protocol under
+// WiFi band mode WIFI_BAND_MODE_AUTO`. Both bands are set here because the C5
+// picks the band at connect time.
 
 static void apply_radio_policy(void) {
     if (s_radio_tuned) return;
     s_radio_tuned = true;
 
     esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
-    esp_err_t proto = esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11A |
-                                                       WIFI_PROTOCOL_11B |
-                                                       WIFI_PROTOCOL_11G |
-                                                       WIFI_PROTOCOL_11N);
-    ESP_LOGW(TAG, "radio: ps=off(%s) protocol=11abgn(%s)", esp_err_to_name(ps),
+    wifi_protocols_t protocols = {
+        .ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N,
+        .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N,
+    };
+    esp_err_t proto = esp_wifi_set_protocols(WIFI_IF_STA, &protocols);
+    ESP_LOGW(TAG, "radio: ps=off(%s) protocol=11bgn/11an(%s)", esp_err_to_name(ps),
              esp_err_to_name(proto));
 }
 

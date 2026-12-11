@@ -24,6 +24,7 @@
 // side by binding the source address. Bytes from the target arrive as pbufs in
 // the tcpip thread; the pump task owns the client fd and moves them across.
 #include "port_forward.h"
+#include "esp_system.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -62,11 +63,23 @@ static const uint32_t kResponseWaitMs = 40000;
 static const uint32_t kSelectUs = 10000;
 // A half-open socket that never answers should not pin a task forever.
 static const uint32_t kDialTimeoutMs = 4000;
-// One page load opens six sockets. Eight slots were tried and cost 40 KB of task
-// stack: under a burst the coprocessor restarted, and the S3 counted 1,408 frames
-// dropped into a full transmit ring while it was away. The shorter idle is what
-// actually frees a slot for the next page.
-static const int kMaxClients = 6;
+// One page load opens six sockets, which is why six was the cap. Eight was tried
+// and the coprocessor restarted under a burst - but that restart turned out to be
+// the stack copy of fwd_conn_t (see forward_task: lwIP was still inside on_recv()
+// for a struct vTaskDelete() had already freed), not the slot count. With the
+// struct on the heap the cap is what the C5's heap can carry: ten connections cost
+// about 65 KB (4 KB of up buffer plus semaphores and a 5,120 byte stack each) and
+// a fourteen page browser check needs about that many. Measured peak is logged
+// every time it rises, so this number stops being a guess.
+static const int kMaxClients = 10;
+// Refusing a connection costs the browser a page; running the chip out of heap
+// costs every page. Keep a floor between the two - but a floor set too high is
+// just as expensive: 45,000 refused a plain 15 KB upload with
+// "W fwd: busy, 0 connection(s) already open, heap 41992" while the chip was
+// perfectly healthy (its free heap lives between 42 and 58 KB, and a big request
+// in flight pushes it to the low end). One connection costs ~6 KB, so 20 KB left
+// is room for three plus the lwIP pbufs the burst needs.
+static const uint32_t kMinFreeHeap = 20000;
 // Enough pbufs for one read-ahead while the client is slow; more than this and
 // the target is faster than the panel, which a bounded window is supposed to
 // show, not to hide in RAM.
@@ -496,7 +509,7 @@ static void listen_task(void* arg) {
     vTaskDelete(NULL);
     return;
   }
-  if (listen(fd, 4) != 0) {
+  if (listen(fd, 12) != 0) {
     ESP_LOGE(TAG, "listen failed, errno %d", errno);
     close(fd);
     vTaskDelete(NULL);
@@ -510,14 +523,22 @@ static void listen_task(void* arg) {
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
-    if (s_clients >= kMaxClients) {
+    if (s_clients >= kMaxClients || esp_get_free_heap_size() < kMinFreeHeap) {
       // Refusing is honest: the S3 serves one connection at a time anyway and a
       // queue of half-open sockets only hides that from the browser.
-      ESP_LOGW(TAG, "busy, %d connection(s) already open", s_clients);
+      ESP_LOGW(TAG, "busy, %d connection(s) already open, heap %u", s_clients,
+               (unsigned)esp_get_free_heap_size());
       close(client);
       continue;
     }
     ++s_clients;
+    // How many sockets a real browser keeps open is the number this cap should be
+    // sized from; log every new high-water mark instead of guessing again.
+    static int peak;
+    if (s_clients > peak) {
+      peak = s_clients;
+      ESP_LOGW(TAG, "clients %d (peak), heap %u", s_clients, (unsigned)esp_get_free_heap_size());
+    }
     if (xTaskCreate(forward_task, "fwd", 5120, (void*)(intptr_t)client, 4, NULL) != pdPASS) {
       --s_clients;
       close(client);

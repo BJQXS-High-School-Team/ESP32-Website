@@ -363,6 +363,28 @@ String collectBody(WiFiClient& client, const char* request, size_t got, uint32_t
   return body;
 }
 
+// A body we refused to read stays in the socket. Closing on top of it makes the
+// peer see ECONNRESET instead of the status line we just wrote - which is how a
+// perfectly good 413 or 400 turns into "[WinError 10054]" on the client and a
+// mystery in the logs. Read and drop the rest first; bounded, because a client
+// can always lie about its Content-Length.
+void drainBody(WiFiClient& client, size_t remaining, uint32_t budgetMs) {
+  if (remaining == 0) return;
+  const uint32_t deadline = millis() + budgetMs;
+  size_t left = remaining;
+  while (left > 0 && static_cast<int32_t>(millis() - deadline) < 0) {
+    if (!client.available()) {
+      if (!client.connected()) break;
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+    while (client.available() && left > 0) {
+      client.read();
+      --left;
+    }
+  }
+}
+
 // Firmware is ~1.2 MB, so it is never buffered: the bytes go straight from the
 // socket into the idle OTA slot as they arrive.
 void handleOtaUpload(WiFiClient& client, const char* request, size_t got) {
@@ -944,11 +966,19 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
       why += String(static_cast<unsigned>(AI_AGENT_BODY_MAX / 1024));
       why += F(" KB）。点「新建会话」重开一个，或者只留最近几条\"}");
       sendResponse(client, 413, "Payload Too Large", "application/json", why);
+      drainBody(client, want, 800);
       client.stop();
       return true;
     }
   }
   const String body = collectBody(client, request, static_cast<size_t>(length), 1200, bodyCap);
+  {
+    // Truncated at the cap? Then the rest is still in the socket, and closing
+    // over it would turn our answer into a reset.
+    const String declaredNow = headerValue(request, "Content-Length");
+    const size_t wantNow = declaredNow.isEmpty() ? 0 : static_cast<size_t>(declaredNow.toInt());
+    if (wantNow > body.length()) drainBody(client, wantNow - body.length(), 800);
+  }
 
   route(client, String(method), path, query, host, agent, body);
   if (detached_) {

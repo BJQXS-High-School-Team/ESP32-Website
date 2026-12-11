@@ -1,5 +1,6 @@
 #include "BackupStore.h"
 
+#include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -182,12 +183,17 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
     return nullptr;
   }
   size_t listed = 0;
+  const uint32_t tList0 = millis();
   if (StorageService::instance().list(listing, kListingMax, &listed) != STORAGE_OK) {
     free(listing);
     free(body);
     setWhy(why, whyCap, "读不到文件清单");
     return nullptr;
   }
+
+  const uint32_t tListMs = millis() - tList0;
+  uint32_t tGetMs = 0;
+  uint32_t tYieldMs = 0;
 
   // 128 条记录的档案约 9 KB：HTTP 任务栈只有 20 KB，而且这里还要放 16 KB 的读缓冲。
   bk_archive_t* archivePtr = static_cast<bk_archive_t*>(
@@ -219,11 +225,15 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
     // 让出一拍：这一个循环是纯 flash 读取，中间没有阻塞点，而 IDLE0 正是靠
     // "被调度到"来喂任务看门狗的。2026-12-08 实测连读 74 个对象、17 秒没让出，
     // task_wdt 把整块板子 abort 掉。1 毫秒换不重启，值得。
+    const uint32_t ty = millis();
     delay(1);
+    tYieldMs += millis() - ty;
     const size_t nameLen = std::strlen(name);
     if (nameLen == 0 || !backupable(name, nameLen)) continue;
     size_t got = 0;
+    const uint32_t tg = millis();
     const storage_status_t read = StorageService::instance().get(name, body, BK_VALUE_MAX, &got);
+    tGetMs += millis() - tg;
     if (read == STORAGE_ERR_NOT_FOUND) {
       // 列名单和读正文之间被删掉了（工作区回收、同步墓碑、探针删项目都会这样）。
       // 这不是"这一份备份漏了东西"，是"这个东西已经不存在了"——混在一起数会
@@ -277,6 +287,9 @@ const char* exportBundle(size_t* len, size_t* entries, size_t* leftOut, char* wh
   target.setLength(written);
   logLine("export: %u entries, %u bytes, %u left out", static_cast<unsigned>(archive.count),
           static_cast<unsigned>(written), static_cast<unsigned>(skipped));
+  logLine("export timing: list %u ms, get %u ms, yield %u ms (%u entries)",
+          static_cast<unsigned>(tListMs), static_cast<unsigned>(tGetMs),
+          static_cast<unsigned>(tYieldMs), static_cast<unsigned>(archive.count));
   *len = written;
   return target.data();
 }

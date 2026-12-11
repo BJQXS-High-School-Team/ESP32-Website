@@ -75,6 +75,7 @@ class StorageService {
   storage_status_t erase(const char* name);
   storage_status_t list(char* out, size_t cap, size_t* out_len);
 
+
   storage_status_t logAppend(const char* stream, const void* data, size_t len);
   storage_status_t logRead(const char* stream, size_t from, void* out,
                            size_t max_bytes, size_t* out_len, size_t* next_from);
@@ -107,6 +108,34 @@ class StorageService {
   // Refresh the cached usage when it is missing or older than the TTL.
   void refreshUsage() const;
 
+  // RAM mirror of the setting files.
+  //
+  // Every LittleFS open() on this board measured 60 ms and a 120-byte read
+  // 24 ms (probe inside exportBundle, 2026-12-12). A backup export walks ~120
+  // files, so it spent 10 s in the flash layer -- and while it did, an
+  // occasional client saw the socket closed instead of a response. The whole
+  // store is a few tens of KB and the board has 7.8 MB of PSRAM, so reads are
+  // served from memory: each entry is read from flash once, then kept. Writes
+  // update both copies, so the mirror can only be stale for a file written by
+  // something that bypasses put()/erase() -- nothing does.
+  static constexpr size_t kCacheSlots = 192;
+  static constexpr size_t kCacheNameLen = 48;
+  static constexpr size_t kCacheTotalMax = 512 * 1024;
+
+  struct CacheSlot {
+    char name[kCacheNameLen];
+    uint8_t* data;
+    uint16_t len;
+    uint16_t cap;
+  };
+
+  CacheSlot* cacheFind(const char* name);
+  CacheSlot* cacheReserve(const char* name, size_t len);
+  void cacheStore(const char* name, const void* data, size_t len);
+  void cacheDrop(const char* name);
+  void cacheWarm();
+  static void cacheTaskEntry(void* arg);
+
   storage_core_t* core_ = nullptr;
   bool mounted_ = false;
   void* mutex_ = nullptr;  // SemaphoreHandle_t
@@ -116,4 +145,10 @@ class StorageService {
   mutable size_t usage_used_ = 0;
   mutable uint32_t usage_at_ = 0;
   mutable bool usage_valid_ = false;
+
+  static constexpr size_t kListCacheMax = 16384;
+  CacheSlot* cache_ = nullptr;   // kCacheSlots entries, allocated on first use
+  char* list_cache_ = nullptr;   // the root listing, read once
+  size_t list_len_ = 0;          // 0 = stale, re-read on the next list()
+  size_t cache_bytes_ = 0;       // payload bytes currently held
 };

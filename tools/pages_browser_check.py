@@ -442,6 +442,30 @@ async def run(args):
                 else:
                     print("ok   %-11s %4d chars %4d nodes" % (label, info["text"], info["nodes"]))
 
+        # A page that fails inside the sweep may simply have lost a request while
+        # the previous page was still holding its sockets; the same page on its own
+        # tells the two apart. One retry, and a page that is really broken fails
+        # both times - measured on 2026-12-12: /apps failed once in fourteen pages
+        # and answered every probe when asked alone a minute later.
+        if failures and not only and not args.no_recheck:
+            print()
+            print("re-checking %d failed page(s) on their own" % len(failures))
+            still_bad = []
+            for label in failures:
+                cmd = [sys.executable, "-X", "utf8", __file__,
+                       "--board", base.split("//")[-1], "--only", label,
+                       "--user", args.user, "--pass", args.password, "--no-recheck"]
+                if args.mobile:
+                    cmd += ["--mobile", "%dx%d" % args.mobile]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                if proc.returncode == 0:
+                    print("ok   %-11s (re-check alone)" % label)
+                else:
+                    still_bad.append(label)
+                    tail = [ln for ln in proc.stdout.strip().splitlines() if ln.startswith("FAIL")]
+                    print("FAIL %-11s (re-check alone) %s" % (label, tail[-1] if tail else ""))
+            failures = still_bad
+
         print()
         if failures:
             print("PAGES FAILED (%d check(s) ran, %d page(s) bad): %s"
@@ -469,6 +493,8 @@ def main():
     ap.add_argument("--keep", action="store_true", help="leave Chrome running (debugging)")
     ap.add_argument("--only", default="", metavar="PATHS",
                     help="只跑这些页面（逗号分隔，例如 /ai,/skills）——调一个页面时不用等 15 个")
+    ap.add_argument("--no-recheck", action="store_true",
+                    help="do not retry a failed page on its own")
     ap.add_argument("--show-probes", action="store_true",
                     help="把每条探针的返回值也打出来（探针返回字符串时尤其有用）")
     args = ap.parse_args()

@@ -288,7 +288,16 @@ esp_err_t link_init(void) {
     // wires carry our traffic perfectly in the other direction.
     .timing = SDIO_SLAVE_TIMING_NSEND_PSAMPLE,
         .sending_mode = SDIO_SLAVE_SEND_PACKET,
-        .send_queue_size = LINK_SEND_QUEUE,
+        // Twice our own slot count on purpose. The driver pushes one entry per
+        // finished buffer into a return queue of this depth, and the host does
+        // occasionally abort a whole batch at once (it resets the card when the
+        // S3 reboots). With the depth equal to the slot count such a burst has
+        // nowhere to go and the ISR asserts: `assert failed: sdio_intr_send
+        // sdio_slave.c:598 (ret == pdTRUE)` -> `rst:0xc (SW_CPU)`, measured
+        // 2026-12-12 while the test sweep was uploading a package. The extra
+        // descriptors cost a few hundred bytes of internal RAM; the alternative
+        // was a coprocessor that reboots when its partner does.
+        .send_queue_size = LINK_SEND_QUEUE * 2,
         .recv_buffer_size = LINK_RECV_BUF_SIZE,
         .event_cb = NULL,
         // Dev-board bring-up only: with no external resistors the bus floats and the

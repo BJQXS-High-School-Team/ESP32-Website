@@ -11,6 +11,12 @@
 
 #include <FS.h>
 #include <LittleFS.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 
 #endif  // STORAGE_FLASH_ENABLED
@@ -278,6 +284,11 @@ bool StorageService::begin(CaptureLog* log) {
   sweepTemps();
   logLine("mounted %u KB total, %u KB free", (unsigned)(total_ / 1024),
           (unsigned)(freeBytes() / 1024));
+  // Read every setting file once in the background: the first backup export
+  // after a boot then costs milliseconds instead of ten seconds.
+  if (xTaskCreate(cacheTaskEntry, "fs_cache", 7168, this, 1, nullptr) != pdPASS) {
+    logLine("cache: warm task did not start");
+  }
   // The setup page shows free space. Without this it learned the number only when
   // its five-second timer came round, which is up to five seconds of a page
   // claiming a filesystem that is not there yet.
@@ -360,20 +371,204 @@ size_t StorageService::usedBytes() const {
   } while (0)
 
 storage_status_t StorageService::put(const char* name, const void* data, size_t len) {
-  STORAGE_LOCKED(storage_put(core_, name, data, len));
+  if (mutex_ == nullptr || !mounted_) return STORAGE_ERR_NOT_MOUNTED;
+  xSemaphoreTakeRecursive(static_cast<SemaphoreHandle_t>(mutex_), portMAX_DELAY);
+  const storage_status_t result = storage_put(core_, name, data, len);
+  if (result == STORAGE_OK) {
+    cacheStore(name, data, len);
+    list_len_ = 0;  // a new name may have appeared
+  }
+  xSemaphoreGiveRecursive(static_cast<SemaphoreHandle_t>(mutex_));
+  return result;
+}
+
+// --- the RAM mirror -------------------------------------------------------
+
+StorageService::CacheSlot* StorageService::cacheFind(const char* name) {
+  if (cache_ == nullptr || name == nullptr) return nullptr;
+  for (size_t i = 0; i < kCacheSlots; ++i) {
+    if (cache_[i].name[0] != '\0' && std::strcmp(cache_[i].name, name) == 0) {
+      return &cache_[i];
+    }
+  }
+  return nullptr;
+}
+
+StorageService::CacheSlot* StorageService::cacheReserve(const char* name, size_t len) {
+  if (name == nullptr || len == 0 || len > 0xFFFF || std::strlen(name) >= kCacheNameLen) {
+    return nullptr;
+  }
+  if (cache_ == nullptr) {
+    void* raw = heap_caps_calloc(kCacheSlots, sizeof(CacheSlot),
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (raw == nullptr) raw = calloc(kCacheSlots, sizeof(CacheSlot));
+    if (raw == nullptr) return nullptr;
+    cache_ = static_cast<CacheSlot*>(raw);
+  }
+  CacheSlot* slot = cacheFind(name);
+  if (slot == nullptr) {
+    // A new file: take the first free cell, and if there is none, stop caching
+    // rather than evicting -- the store is small and this never happened yet.
+    for (size_t i = 0; i < kCacheSlots; ++i) {
+      if (cache_[i].name[0] == '\0') {
+        slot = &cache_[i];
+        break;
+      }
+    }
+    if (slot == nullptr) return nullptr;
+  } else if (slot->cap >= len) {
+    return slot;
+  }
+  if (cache_bytes_ + len > kCacheTotalMax) return nullptr;
+  uint8_t* fresh = static_cast<uint8_t*>(
+      heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (fresh == nullptr) fresh = static_cast<uint8_t*>(malloc(len));
+  if (fresh == nullptr) return nullptr;
+  if (slot->data != nullptr) {
+    cache_bytes_ -= slot->cap;
+    heap_caps_free(slot->data);
+  }
+  slot->data = fresh;
+  slot->cap = static_cast<uint16_t>(len);
+  slot->len = 0;
+  std::snprintf(slot->name, sizeof(slot->name), "%s", name);
+  cache_bytes_ += len;
+  return slot;
+}
+
+void StorageService::cacheStore(const char* name, const void* data, size_t len) {
+  CacheSlot* slot = cacheReserve(name, len);
+  if (slot == nullptr) return;
+  if (len > 0 && data != nullptr) std::memcpy(slot->data, data, len);
+  slot->len = static_cast<uint16_t>(len);
+}
+
+void StorageService::cacheDrop(const char* name) {
+  CacheSlot* slot = cacheFind(name);
+  if (slot == nullptr) return;
+  if (slot->data != nullptr) {
+    cache_bytes_ -= slot->cap;
+    heap_caps_free(slot->data);
+  }
+  slot->data = nullptr;
+  slot->cap = 0;
+  slot->len = 0;
+  slot->name[0] = '\0';
+}
+
+// Read every setting file once, so the first export after a boot does not pay
+// 60 ms per open. Runs in its own task: it is 120 flash reads and the portal
+// must keep answering while it happens.
+void StorageService::cacheWarm() {
+  // Both buffers live in PSRAM: an 8 KB listing on a 6 KB task stack is what
+  // overflowed it the first time (`A stack overflow in task fs_cache`).
+  char* listing = static_cast<char*>(
+      heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (listing == nullptr) listing = static_cast<char*>(malloc(8192));
+  uint8_t* buf = static_cast<uint8_t*>(
+      heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (buf == nullptr) buf = static_cast<uint8_t*>(malloc(2048));
+  if (listing == nullptr || buf == nullptr) {
+    free(listing);
+    free(buf);
+    return;
+  }
+  size_t listed = 0;
+  if (list(listing, 8192, &listed) != STORAGE_OK) {
+    free(listing);
+    free(buf);
+    return;
+  }
+  size_t pos = 0;
+  size_t warmed = 0;
+  char name[64];
+  while (pos < listed) {
+    size_t n = 0;
+    while (pos + n < listed && listing[pos + n] != '\n') ++n;
+    const size_t take = n < sizeof(name) - 1 ? n : sizeof(name) - 1;
+    std::memcpy(name, listing + pos, take);
+    name[take] = '\0';
+    pos += n + 1;
+    if (name[0] == '\0') continue;
+    size_t got = 0;
+    if (get(name, buf, 2048, &got) == STORAGE_OK) ++warmed;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  free(listing);
+  free(buf);
+  logLine("cache: warmed %u file(s), %u B in ram",
+          static_cast<unsigned>(warmed), static_cast<unsigned>(cache_bytes_));
+}
+
+void StorageService::cacheTaskEntry(void* arg) {
+  static_cast<StorageService*>(arg)->cacheWarm();
+  vTaskDelete(nullptr);
 }
 
 storage_status_t StorageService::get(const char* name, void* out, size_t cap,
                                      size_t* out_len) {
-  STORAGE_LOCKED(storage_get(core_, name, out, cap, out_len));
+  if (mutex_ == nullptr || !mounted_) return STORAGE_ERR_NOT_MOUNTED;
+  xSemaphoreTakeRecursive(static_cast<SemaphoreHandle_t>(mutex_), portMAX_DELAY);
+  storage_status_t result = STORAGE_OK;
+  CacheSlot* slot = out != nullptr ? cacheFind(name) : nullptr;
+  if (slot != nullptr) {
+    if (slot->len > cap) {
+      result = STORAGE_ERR_TOO_LARGE;
+    } else {
+      if (slot->len > 0) std::memcpy(out, slot->data, slot->len);
+      if (out_len != nullptr) *out_len = slot->len;
+    }
+  } else {
+    result = storage_get(core_, name, out, cap, out_len);
+    if (result == STORAGE_OK && out != nullptr) {
+      cacheStore(name, out, out_len != nullptr ? *out_len : 0);
+    }
+  }
+  xSemaphoreGiveRecursive(static_cast<SemaphoreHandle_t>(mutex_));
+  return result;
 }
 
 storage_status_t StorageService::erase(const char* name) {
-  STORAGE_LOCKED(storage_erase(core_, name));
+  if (mutex_ == nullptr || !mounted_) return STORAGE_ERR_NOT_MOUNTED;
+  xSemaphoreTakeRecursive(static_cast<SemaphoreHandle_t>(mutex_), portMAX_DELAY);
+  const storage_status_t result = storage_erase(core_, name);
+  if (result == STORAGE_OK) {
+    cacheDrop(name);
+    list_len_ = 0;
+  }
+  xSemaphoreGiveRecursive(static_cast<SemaphoreHandle_t>(mutex_));
+  return result;
 }
 
 storage_status_t StorageService::list(char* out, size_t cap, size_t* out_len) {
-  STORAGE_LOCKED(storage_list(core_, out, cap, out_len));
+  if (out == nullptr || cap == 0) return STORAGE_ERR_INVALID_NAME;
+  // The root listing is 120 names and re-reading it from LittleFS costs 400 ms,
+  // which was the last slow part of a backup export. Read it once, keep it in
+  // PSRAM, drop the copy whenever a file appears or disappears.
+  xSemaphoreTakeRecursive(static_cast<SemaphoreHandle_t>(mutex_), portMAX_DELAY);
+  storage_status_t rc = STORAGE_OK;
+  size_t len = 0;
+  if (list_len_ != 0) {
+    len = list_len_ < cap - 1 ? list_len_ : cap - 1;
+    memcpy(out, list_cache_, len);
+    out[len] = '\0';
+  } else {
+    rc = storage_list(core_, out, cap, &len);
+    if (rc == STORAGE_OK && len > 0 && len < kListCacheMax) {
+      if (list_cache_ == nullptr) {
+        list_cache_ = static_cast<char*>(
+            heap_caps_malloc(kListCacheMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      }
+      if (list_cache_ != nullptr) {
+        memcpy(list_cache_, out, len);
+        list_cache_[len] = '\0';
+        list_len_ = len;
+      }
+    }
+  }
+  xSemaphoreGiveRecursive(static_cast<SemaphoreHandle_t>(mutex_));
+  if (out_len != nullptr) *out_len = len;
+  return rc;
 }
 
 storage_status_t StorageService::logAppend(const char* stream, const void* data,

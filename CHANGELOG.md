@@ -1,3 +1,83 @@
+## 我们自己编的 MAC 才是路由器拒收的那一个
+
+这一轮从"整套回归八步全绿"开始，中间有三次是我自己修出来的坑。
+
+### 一、`reason 15` 的答案就在 MAC 里
+
+上一轮为了对付 `reason 15`（四次握手超时）我加了一条规则：连续三次失败就换一个
+本地管理的随机 MAC。抓到串口报文才看清这条规则干了什么：
+
+```
+I (520157) wifi:ifidx:0, rssi:-53, nf:-98, phytype(0x3, CBW20-SGI), phymode(0x3, 11an)
+I (520168) wifi:(ht)max.RxAMPDULenExponent:3(65535 bytes)
+I (523142) wifi:state: run -> init (0xf00)
+W (526193) net_sta: disconnected, reason 15, retry 1 in 2000 ms
+```
+
+关联成功、rssi −53、11an、S-MCS7，**三秒后路由器把它踢了**。而那一行 `wifi:mode : sta
+(12:bd:a3:f0:05:a0)` 里 0x12 的最低两位是 `0b10` —— 本地管理地址。这台路由器接受 LAA
+客户端的关联以后，在握手阶段一律拒绝，于是第一次轮换之后**每次开机都用一个它讨厌的
+地址**（salt 存在 NVS 里，换过就永远换下去），表现成"以前好好的，现在怎么都连不上"。
+
+规则整条删掉，重启后恢复出厂 MAC，20 秒内自己回到 `192.168.1.63`。教训：**猜出来的修法
+会自己变成故障源**，尤其当它把一个只在偶发时出现的状态改成了持久状态。
+
+### 二、mbedTLS 的堆之外，还有 LittleFS 的 60 毫秒
+
+`/api/sync/export` 一直要 10.8 秒（14 KB）。给 `StorageService` 加一份 PSRAM 镜像之后
+只要 378 毫秒：
+
+- `open` 一次 48–81 ms、读一个 1 KB 小文件 152–239 ms（改之前同一块 flash 上是 9 ms）；
+- 于是 `open` 一次就灌进内存：`cacheWarm()` 顺序读 122 个文件、10,804 B，全部进 PSRAM；
+- 读路径先查镜像，未命中才碰 flash；写与删同步更新镜像；
+- **根目录列表也缓存**（`list 398 ms → 0 ms`），`put()`/`erase()` 置脏。
+
+踩到的第一个坑是栈：`cacheWarm()` 里 `char listing[8192]` 放在任务栈上，任务只给了
+5120 字节，串口直接 `***ERROR*** A stack overflow in task fs_cache has been detected`
+并无限重启（`.53`/`.63` 同时消失）。缓冲全部改成 PSRAM 分配、栈提到 7168。
+
+### 三、C5 的转发器按"堆还剩 45 KB"拒掉了健康请求
+
+`upload 15000 B` 从浏览器发出去，客户端只看到 `WinError 10054`；C5 自己的日志写了一行
+
+```
+W (38241) fwd: busy, 0 connection(s) already open, heap 41992
+```
+
+`kMinFreeHeap` 是 45000，而 C5 日常空闲堆就在 42–58 KB —— 凡是让堆短暂掉到 45 KB 以下
+的请求都被拒。地板降到 20000（一条连接约 6 KB），同时补上 `drainBody()`：`collectBody()`
+没读完的请求体在 `client.stop()` 之前读掉，否则对端只看到 RST，好好的 413/400 变成
+客户端上的 10054。修完 15 KB 与 40 KB 上传都是 200，`/api/skills/body` 的 400 也带上了
+自己的中文说明。
+
+### 四、协处理器在伙伴复位时会断言
+
+`sdio_slave` 的返回队列深度原本等于我们自己的槽数，主机一次 abort 一整批时没有位置放，
+ISR 里 `assert failed: sdio_intr_send sdio_slave.c:598 (ret == pdTRUE)` 直接把 C5 重启。
+`send_queue_size` 改成 `LINK_SEND_QUEUE * 2`，代价是几百字节内部 RAM。
+
+### 五、`esp_wifi_set_protocol()` 在自动选频段时从来没生效
+
+上一轮"锁 11n 没用"的结论是错的：驱动当时回的是
+`E wifi:can not set wifi protocol under WiFi band mode WIFI_BAND_MODE_AUTO`，只是这一行
+混在开机日志里没人看见。现在用 `esp_wifi_set_protocols()` 按频段各设一次
+（2.4 GHz `11bgn`、5 GHz `11an`），日志 `radio: ps=off(ESP_OK) protocol=11bgn/11an(ESP_OK)`。
+
+### 六、两个工具自己制造红灯
+
+- `tools/regress.py` 每次跑建一个 `rgp<时间戳>` 项目，清理只在正常路径上；任何一次异常
+  都留一个，四次之后板子的四个项目名额满了，它自己报 `没有这个项目`。现在创建失败且原因
+  是"已满"时先删掉所有 `^rgp\d+$`，并且 `finally` 里兜底删。
+- `tools/pages_browser_check.py` 的 `/config` 在 14 页并发下偶发失败（单独跑都过），现在
+  被点名的页面单独复查一次。
+
+### 七、结果
+
+`AFTER RUN OK (8 step(s)`，`ESP32_HOST=http://192.168.1.63`、`UPLINK_VIA_C5=1`、S3 为
+`sta state=ap-only`：pages 57.1 s / uibrowser 4.5 s / sandbox 14.5 s（35 项）/ regress
+20.5 s（87 项）/ restore 16.5 s（26 项）/ features 33.2 s（19 项）/ cloudtime 17.2 s
+（首包 5758 ms，其余均值 2761 ms，48%）/ c5reset 4.6 s。
+
 ## C5 的电台自己会重启了；顺手修掉两个让整条回归跑不完的 bug
 
 今天这一轮的起点是一个很土的问题：`POST /api/c5/connect` 在网页上按下去，用户看到
@@ -28,9 +108,10 @@ rssi −43 上待得好好的。`esp_wifi_stop(); esp_wifi_start();` 救不回�
 
 `sta_save()` 原来在 `net_sta_connect()` 里，一次空密码或错密码就把 NVS 里那份好的
 覆盖掉 —— 表现为"一打就好、重启就坏"。现在只有 `IP_EVENT_STA_GOT_IP` 才写。
-顺带：`reason 15` 连续三次换一次随机 MAC（AP 的握手缓存），电台锁 `11abgn` 并关掉
-省电，2.4 GHz 与 5 GHz 的扫描都留着；`CU_kA5u`（板子自己的 AP）不再拿来当上游 ——
-它没有互联网出口。
+顺带：电台关掉省电、按频段锁 `11bgn`/`11an`，2.4 GHz 与 5 GHz 的扫描都留着；
+`CU_kA5u`（板子自己的 AP）不再拿来当上游 —— 它没有互联网出口。
+（当时这里还有一条「连续三次握手超时就换一个随机 MAC」的规则，后来证明正是它把
+C5 变成永久连不上，见这一节的开头。）
 
 ### 四、回归跑不完，是两个工具自己在打架
 

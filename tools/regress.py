@@ -128,6 +128,9 @@ def js(data):
 
 
 # ---------------------------------------------------------------- the checks
+PROJECT = [None]  # the probe project, so the driver can drop it in a finally
+
+
 def run():
     note('regress %s%s' % (HOST, ' (full)' if FULL else ''))
 
@@ -176,8 +179,21 @@ def run():
 
     # --- workspace end to end
     project = 'rgp%d' % (int(time.time()) % 1000)
+    PROJECT[0] = project
     st, _, data = admin.call('POST', '/api/workspace',
                              {'name': project, 'title': '回归', 'root': 'index.html'})
+    if st != 200 and '已满' in data.decode('utf-8', 'replace'):
+        # Our own droppings from runs that died before the cleanup. Matching the
+        # name is safe: nothing else on the board is called rgp<digits>.
+        import re as _re
+        _, listed, _ = admin.call('GET', '/api/workspace')
+        for p in (js(listed) or {}).get('projects', []):
+            name = p.get('name') or ''
+            if _re.match(r'^rgp\d+$', name):
+                note('       dropping leftover %s' % name)
+                admin.call('DELETE', '/api/workspace?name=' + name)
+        st, _, data = admin.call('POST', '/api/workspace',
+                                 {'name': project, 'title': '回归', 'root': 'index.html'})
     check(st == 200 and (js(data) or {}).get('ok'), 'a project can be created',
           data.decode('utf-8', 'replace')[:120])
     body = '<h1>regress v1</h1>\n'
@@ -323,7 +339,8 @@ def run():
     st, _, data = admin.call('GET', '/api/apps')
     apps = (js(data) or {}).get('apps') or []
     check(st == 200 and any(a.get('name') == project for a in apps),
-          'the app manager lists the project', json.dumps(apps, ensure_ascii=False)[:160])
+          'the app manager lists the project',
+          'st=%s %s' % (st, data.decode('utf-8', 'replace')[:200]))
     mine = [a for a in apps if a.get('name') == project]
     if mine:
         check(mine[0].get('files', 0) >= 2, 'the stats count the real files',
@@ -377,6 +394,14 @@ try:
 except Exception as e:  # a transport failure is a failed check, not a crash
     failures.append('exception: %s' % e)
     note('FAIL exception: %s' % e)
+finally:
+    # An aborted run used to leave its project behind; four of those fill the
+    # board and every later run fails at the first workspace call.
+    if PROJECT[0] and admin.cookie:
+        try:
+            admin.call('DELETE', '/api/workspace?name=' + PROJECT[0])
+        except Exception:
+            pass
 
 note('')
 if failures:
