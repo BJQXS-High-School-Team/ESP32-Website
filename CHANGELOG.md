@@ -1,3 +1,41 @@
+## C5 连不上就永远不连了；`/api/log` 一度根本不是 JSON
+
+`CU_kA5u_5G` 这个下午连着把 C5 踢下线。它按老策略试了五次就放弃：
+
+    W (7643)  net_sta: disconnected, retry 1/5
+    E (58877) net_sta: giving up on "CU_kA5u_5G"
+
+之后它就一直 `state -> 3`（FAILED），而一台不上网的协处理器等于没有上行 ——
+板子要么回落到 S3 自己的 station，要么谁都进不来。副处理器五分钟就永久放弃，
+那不叫策略，叫死路。
+
+三条改动（`firmware/c5/main/net_sta.c`）：
+
+1. **退避重试，永不放弃**：2 s → 4 s → 8 s → 16 s → 32 s → 60 s 封顶，用
+   `esp_timer` 一次性定时器排下一次（Wi-Fi 事件任务里不能阻塞）。`esp_timer`
+   加了进组件的 `REQUIRES`，定时器在 `net_sta_init()` 里建。
+2. **断线原因要看得见**：`disconnected, reason %d`。15 是四次握手超时（密码错或
+   WPA3），200 是 beacon 超时（离得远），3 是 AP 主动踢。
+3. **"断开"要真的断开**：`net_sta_disconnect()` 停掉挂起的重试，`net_sta_connect()`
+   把退避重置回 2 s —— 否则刚说的"断开"一分钟后又自己连回来了。
+
+同一条 `reason` 一开始还是读不到：`LOG_FWD_PER_SEC` 是每秒 2 行，而 Wi-Fi 驱动
+在同一次掉线上要打三四行 `wifi:` 警告，预算全被它吃掉。现在把原因和重试合成
+一行，并把预算放到 4 行。
+
+`/api/log` 那边是两个独立的错，一起暴露：
+
+- `logJson()` 用的是 **HTML** 转义器，`->` 变成了 `-&gt;`，控制字节原样穿过去。
+  C5 有一行 `apply napt=… route=st\x01\x01\x03->…` 带着裸 0x01，于是整份文档
+  在 `json.loads` 里报 `Invalid control character at: line 1 column 466`。换成
+  `jsonEscape()`。
+- 那行 `\x01` 本身是 C5 的 bug：lwIP 的 `netif->name` 是 `char[2]`，没有结尾
+  0，`%s` 会顺着读进相邻字段。现在先拷两个字符再打印，日志是 `route=st->st`。
+
+验收：`/api/log` 解析通过（21 个事件），C5 的 `apply napt=1 rc=1 live=1
+addr=192.168.1.63 add=-1 route=st->st` 干净；重试阶梯在日志里可见
+（`retry 2 in 4000 ms` … `retry 6 in 60000 ms`）；S3 与 C5 都重新编译烧写。
+
 ## C5 掉线时板子不该消失：回落到 S3 自己的 station
 
 `UPLINK_VIA_C5 1` 之后 S3 只开 `WIFI_AP`，进站只剩 C5 的租约。问题出在

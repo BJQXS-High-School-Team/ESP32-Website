@@ -147,7 +147,7 @@ static void button_task(void* arg) {
 // (sending can log, and a log that logs forever is a hang).
 
 #define LOG_FWD_MAX         120
-#define LOG_FWD_PER_SEC     2
+#define LOG_FWD_PER_SEC     4
 #define LOG_FWD_LINE        192
 
 static DMA_ATTR uint8_t s_log_scratch[PROTO_MAX_FRAME + 4];

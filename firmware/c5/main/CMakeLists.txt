@@ -13,6 +13,7 @@ idf_component_register(
         esp_wifi
         esp_netif
         esp_event
+        esp_timer
         nvs_flash
         esp_driver_sdio
         esp_driver_gpio

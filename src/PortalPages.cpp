@@ -290,12 +290,15 @@ String PortalPages::logJson(const CaptureLog& log) {
     if (i > 0) json += ',';
     json += F("{\"kind\":\"");
     json += kindLabel(e.kind);
+    // jsonEscape, not escape: the latter is the HTML escaper and turns `->` into
+    // `-&gt;` and lets control bytes through, which made the whole document
+    // unparseable the moment a C5 log line carried a stray 0x01.
     json += F("\",\"host\":\"");
-    json += escape(String(e.host));
+    json += jsonEscape(String(e.host));
     json += F("\",\"info\":\"");
-    json += escape(String(e.info));
+    json += jsonEscape(String(e.info));
     json += F("\",\"peer\":\"");
-    json += escape(String(e.peer));
+    json += jsonEscape(String(e.peer));
     json += F("\",\"port\":");
     json += String(e.port);
     json += F(",\"hits\":");

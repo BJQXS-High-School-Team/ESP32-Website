@@ -14,6 +14,7 @@ static const char* const kStaNamespace = "netsta";
 
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_private/wifi.h"
@@ -28,7 +29,8 @@ static const char* TAG = "net_sta";
 // No connect timeout here: esp_wifi_connect() reports through the event handler
 // and IDF owns the retry timing (a local 15 s constant was measured once and never
 // read, so it is gone rather than left as a second, wrong source of truth).
-#define STA_MAX_RETRY          5
+#define STA_RETRY_BASE_MS     2000
+#define STA_RETRY_MAX_MS      60000
 
 static esp_netif_t* s_netif;
 static sta_event_cb_t s_on_change;
@@ -37,6 +39,8 @@ static char s_ssid[33];
 static char s_pass[65];
 static SemaphoreHandle_t s_lock;
 static int s_retry;
+static int s_retry_ms = STA_RETRY_BASE_MS;
+static esp_timer_handle_t s_retry_timer;
 static uint32_t s_connect_attempts;
 static uint32_t s_connect_failures;
 static net_counters_t s_counters;
@@ -77,6 +81,17 @@ static void refresh_ap_info(void) {
     }
 }
 
+// Runs in the esp_timer task, so it may take the driver's mutex; the wifi event
+// task must not block. This is the only caller of esp_wifi_connect() after a drop.
+static void retry_cb(void* arg) {
+    (void)arg;
+    if (s_ssid[0] == '\0') return;
+    ++s_connect_attempts;
+    ESP_LOGW(TAG, "retry: connecting to \"%s\" again", s_ssid);
+    set_state(PROTO_STA_PHASE_CONNECTING);
+    esp_wifi_connect();
+}
+
 static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* data) {
     (void)arg;
     (void)data;
@@ -91,6 +106,8 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
     }
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t* const info =
+            (const wifi_event_sta_disconnected_t*)data;
         s_rssi = 0;
         s_channel = 0;
         s_band = 0;
@@ -100,22 +117,33 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
             set_state(PROTO_STA_PHASE_IDLE);
             return;
         }
-        if (s_retry < STA_MAX_RETRY) {
-            ++s_retry;
-            ++s_connect_attempts;
-            ESP_LOGW(TAG, "disconnected, retry %d/%d", s_retry, STA_MAX_RETRY);
-            set_state(PROTO_STA_PHASE_CONNECTING);
-            esp_wifi_connect();
-        } else {
-            ++s_connect_failures;
-            ESP_LOGE(TAG, "giving up on \"%s\"", s_ssid);
-            set_state(PROTO_STA_PHASE_FAILED);
+        // One line, because the log forwarding budget is two lines a second and the
+        // driver spends all of it on its own `wifi:` warnings for the same drop.
+        // The reason code is the only clue to *why*: 15 means the four-way
+        // handshake timed out (wrong password, or a WPA3 AP), 200 a beacon timeout
+        // (out of range), 3 the AP kicking us deliberately.
+        const int reason = info->reason;
+        ++s_retry;
+        ++s_connect_failures;
+        set_state(PROTO_STA_PHASE_CONNECTING);
+        int delay_ms = 0;
+        if (s_retry_timer != NULL) {
+            esp_timer_stop(s_retry_timer);
+            delay_ms = s_retry_ms;
+            esp_timer_start_once(s_retry_timer, (uint64_t)s_retry_ms * 1000);
+            s_retry_ms *= 2;
+            if (s_retry_ms > STA_RETRY_MAX_MS) s_retry_ms = STA_RETRY_MAX_MS;
         }
+        ESP_LOGW(TAG, "disconnected, reason %d, retry %d in %d ms", reason, s_retry, delay_ms);
         return;
     }
 
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         s_retry = 0;
+    s_retry_ms = STA_RETRY_BASE_MS;
+    if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
+        s_retry_ms = STA_RETRY_BASE_MS;
+        if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
         refresh_ap_info();
         ESP_LOGI(TAG, "got ip, rssi %d, channel %d (%s)", s_rssi, s_channel,
                  s_band ? "5 GHz" : "2.4 GHz");
@@ -128,6 +156,15 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     s_on_change = on_change;
     s_lock = xSemaphoreCreateMutex();
     if (s_lock == NULL) return ESP_ERR_NO_MEM;
+
+    const esp_timer_create_args_t targs = {
+        .callback = retry_cb,
+        .arg = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "sta_retry",
+    };
+    const esp_err_t terr = esp_timer_create(&targs, &s_retry_timer);
+    if (terr != ESP_OK) return terr;
 
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK) return err;
@@ -341,10 +378,14 @@ esp_err_t net_sta_disconnect(void) {
     // Forgetting is the honest reading of "disconnect": a saved network that
     // comes back on the next reset is not disconnected.
     sta_forget();
+    // Otherwise a retry that is already scheduled re-joins a minute later and the
+    // "disconnect" did not disconnect anything.
+    if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ssid[0] = '\0';
     s_pass[0] = '\0';
     s_retry = 0;
+    s_retry_ms = STA_RETRY_BASE_MS;
     xSemaphoreGive(s_lock);
     esp_err_t err = esp_wifi_disconnect();
     s_rssi = 0;

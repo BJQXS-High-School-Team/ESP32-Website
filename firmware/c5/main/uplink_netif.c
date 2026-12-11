@@ -261,8 +261,14 @@ static void apply_cb(void* arg) {
   // station gets a lease, i.e. after the SDIO log channel exists. Anything
   // logged while the app boots (netif_add, uplink_init) is written before
   // there is anywhere to send it, which is why the numbers belong here.
+  // lwIP's netif name is char[2] with no terminator, so `%s` on it walks into the
+  // neighbouring fields and printed route=st\x01\x01\x03->st\x01\x01\x03.
+  char before[3] = {0};
+  char after[3] = {0};
+  for (int i = 0; i < 2 && dflt_before[i] != '\0'; ++i) before[i] = dflt_before[i];
+  for (int i = 0; i < 2 && dflt_after[i] != '\0'; ++i) after[i] = dflt_after[i];
   ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d route=%s->%s", s_napt_wanted ? 1 : 0,
-           rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added, dflt_before, dflt_after);
+           rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added, before, after);
 }
 
 void uplink_netif_set_napt(bool on) {
