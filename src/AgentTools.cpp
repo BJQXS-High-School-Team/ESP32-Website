@@ -1580,7 +1580,17 @@ void toolFileWrite(const char* args, size_t argsLen, PsramString& out) {
   PsramString text;
   argText(args, argsLen, "\"project\"", project);
   argText(args, argsLen, "\"path\"", path);
-  argText(args, argsLen, "\"text\"", text);
+  // `text` is what the schema advertises, but "content" is what nearly every
+  // other API calls it, and a model that guessed "content" used to get a
+  // cheerful {"ok":true,"changed":true,"bytes":0} together with an EMPTY file:
+  // the write looked like it worked and the body was dropped on the floor.
+  // Alias it, and refuse a call that carries neither key - that is a request
+  // with no body at all, not an intentional empty write.
+  if (!PsramJson::stringValue(args, argsLen, "\"text\"", text) &&
+      !PsramJson::stringValue(args, argsLen, "\"content\"", text)) {
+    appendRefusal(out, "缺少 text：要写的内容放在 text 里（这个工具不认 content，写进去会是空文件）");
+    return;
+  }
   const int index = WorkspaceStore::findProject(String(project.c_str()));
   if (index < 0) {
     appendRefusal(out, "没有这个项目");

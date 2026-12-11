@@ -1,3 +1,57 @@
+## `file_write` 收下了 `content`，然后写了一个空文件
+
+模型很自然地会把要写的内容叫 `content`，而 `file_write` 只认 `text`。于是发生了一件
+最难发现的事：
+
+```
+file_write({"project":"prh1","path":"a.txt","content":"hi"})
+  -> {"ok":true,"changed":true,"bytes":0}
+file_read({"project":"prh1","path":"a.txt"})
+  -> {"bytes":0,"text":""}
+```
+
+**文件建出来了、返回说成功、内容是空的。** 那一轮模型自己读回来发现 0 字节，猜了两次
+才猜中 `text`，中间还生了三个空文件（b.txt、c.txt、d.txt）。这不是模型笨，是工具没有
+把"我不认识这个参数"讲出来。
+
+两处改动都在 `src/AgentTools.cpp` 的 `toolFileWrite()`：
+
+- `text` 没给时接受 `content`（和 `search`/`replace` 那套命名不冲突，是独立的键）；
+- 两个键都没有就拒绝：`缺少 text：要写的内容放在 text 里（这个工具不认 content，写进去会是空文件）`，
+  并且**不建文件** —— 一个没有正文的写入请求，和"我要一个空文件"不是一回事。
+
+实测（真模型，`tools/agent_run.py`）：
+
+```
+file_write({"project":"rgp355","path":"d.txt","content":"hello-from-content"})
+  -> {"ok":true,"changed":true,"bytes":18}
+file_read({"project":"rgp355","path":"d.txt"}) -> {"bytes":18,"text":"hello-from-content"}
+
+file_write({"project":"rgp355","path":"e.txt","body":"hello"})
+  -> {"error":"缺少 text：要写的内容放在 text 里（这个工具不认 content，写进去会是空文件）"}
+file_read({"project":"rgp355","path":"e.txt"}) -> {"error":"没有这个文件"}
+```
+
+### 顺手记下的一笔：一步一行的堆
+
+为了查"长轮次把内部堆吃到 3 KB、SSE 流被掐断"，抓了一次十步的串口（`[agent] step`
+与 `[agent] dial` 两行本来就打了堆）：
+
+```
+step 1  payload=6309 heap=53632 psram=8187015 msgs=839
+step 10 payload=9891 heap=55016 psram=8178939 msgs=4421
+dial     heap=51000 int=51000 dma=43416 dmax=40948 psram=8187015
+```
+
+- 内部堆**十步之间不漂**（53.4–55.0 KB 来回），每步的 TLS 握手会把最低点压到 24–25 KB
+  然后弹回来；`tls_peak 46635`；
+- PSRAM 每步掉约 800 B（`messages` 涨 358 B，剩下的 450 B 目前没有归属）；
+- 所以"吃掉堆"的不是步数累积，而是**每一次握手那一下**；十四步那轮掉到 2.9 KB 的那次
+  是在浏览器里同时开着页面和流，没复现。
+
+结论先记在这里：流水线本身每步是平的，需要一次带并发的最小复现，才能决定是给每步加
+"内部堆不够就别开这一步"的闸，还是把 mbedTLS 的小分配再挪一部分进 PSRAM。
+
 ## 检查器学会了分页：这一轮到底做了什么，不用再从十二个气泡里往外挑
 
 `/agent` 的右侧检查器原来只有一栏"运行"，步骤、工具、错误、耗时全挤在一条时间线上。
