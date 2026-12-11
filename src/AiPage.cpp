@@ -48,6 +48,30 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .chip{border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-size:13px;
   padding:9px 14px;border-radius:999px;cursor:pointer;transition:border-color .15s,transform .1s}
 .chip:hover{border-color:var(--accent);transform:translateY(-1px)}
+/* 矮视口（把笔记本窗口压扁、或者手机的横屏）里，四个建议按钮原来会被
+   sticky 的输入区挤到折叠线以下 —— 量到的高度还是 41 px，只是看不见。
+   这里把那几块让出来的间距收掉，而不是把按钮删掉。 */
+@media (max-height:640px){
+  main{padding:8px 16px 8px;gap:10px}
+  /* 工具栏在矮视口里换行会把空态整个顶下去：一条横向滚动的行比两行更省。
+     选择器都带 id/父类：kit 的 /ui.css 在页面自己的 <style> 之后加载，
+     同优先级的 .chip 会被它盖掉（这就是第一版看起来完全没生效的原因）。 */
+  .ap .toolbar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+    /* 右侧留一道渐隐：不然"新对话"被硬切一半，看起来像坏了而不是可以划 */
+    mask-image:linear-gradient(to right,#000 90%,transparent);
+    -webkit-mask-image:linear-gradient(to right,#000 90%,transparent)}
+  .ap .toolbar::-webkit-scrollbar{display:none}
+  .ap .toolbar>*{flex:0 0 auto}
+  .ap .tb-title{margin-right:0}
+  #aiMain .hero{margin:0 auto}
+  #aiMain .hero h2{font-size:18px;margin-bottom:4px}
+  #aiMain .hero p{font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:1;
+    -webkit-box-orient:vertical;overflow:hidden}
+  #aiMain .chips{margin-top:10px;gap:6px}
+  #aiMain .chip{padding:7px 11px;font-size:12px}
+  .ap footer .hint{margin-top:6px;font-size:10px;line-height:1.35}
+  .ap footer{padding-top:8px}
+}
 .turn{display:flex;gap:12px}
 .turn .avatar{width:28px;height:28px;border-radius:9px;flex:0 0 auto;display:grid;place-items:center;
   font-size:11px;font-weight:700;margin-top:2px}
@@ -99,7 +123,8 @@ button.primary{background:linear-gradient(135deg,var(--blue),var(--cyan));color:
 button.stop{background:var(--surface-2);color:var(--bad);border:1px solid var(--line)}
 button.primary:hover{filter:brightness(1.08)}
 button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
-.hint{max-width:820px;margin:8px auto 0;font-size:11px;color:var(--dim);text-align:center}
+.hint{max-width:820px;margin:8px auto 0;padding:0 10px;font-size:11px;line-height:1.45;
+  color:var(--dim);text-align:center;text-wrap:pretty}
 /* 会话抽屉：板子上存着的对话。它是固定定位的，因为它盖住正文而不是挤走正文——
    手机上少一列比让两个区域一起变窄要好用。 */
 .drawer{position:fixed;inset:0 auto 0 0;width:min(340px,88vw);z-index:20;display:flex;
