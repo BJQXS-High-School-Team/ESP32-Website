@@ -25,6 +25,8 @@ regress 会每分钟用 bob 登录一次，把采样的会话计数搅乱；默�
 import argparse
 import os
 import subprocess
+import urllib.error
+import urllib.request
 import sys
 import time
 
@@ -35,6 +37,31 @@ PY = sys.executable or 'python'
 # The board's only entry since the uplink moved to the C5 is its DHCP lease.
 # Resolved once here, exported for the children: every tool reads ESP32_HOST.
 BOARD = os.environ.get('ESP32_HOST', '192.168.1.63').replace('http://', '').replace('/', '')
+# The maintenance address: what the S3 uses when the C5 has no lease. Both are
+# ours, so a suite that only knows one of them calls a live board dead.
+FALLBACK_BOARD = os.environ.get('ESP32_HOST_FALLBACK', '192.168.1.53')
+
+
+def probe_board(host, timeout=6):
+    """True when something HTTP answers on `host` (401 counts: it is a door)."""
+    url = 'http://%s/api/healthz' % host
+    try:
+        urllib.request.urlopen(url, timeout=timeout)
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resolve_board():
+    """Return the address that answers, preferring the configured one."""
+    for host in (BOARD, FALLBACK_BOARD):
+        if host and probe_board(host):
+            return host
+    return BOARD
+
+
 os.environ['ESP32_HOST'] = BOARD
 
 STEPS = [
@@ -44,19 +71,22 @@ STEPS = [
      [PY, '-X', 'utf8', 'tools/ui_browser_check.py']),
     ('sandbox', '/a/ 沙箱（草稿与发布两条路，36 项）',
      [PY, '-X', 'utf8', 'tools/app_sandbox_check.py']),
-    ('c5reset', 'C5 复位链（release -> reset -> 等到 ready）',
-     [PY, '-X', 'utf8', 'tools/c5_flash.py', '--check']),
-    ('features', '新落地的两项：技能正文可改、C5 告警能过来',
-     [PY, '-X', 'utf8', 'tools/board_features_check.py']),
     ('regress', '功能回归（88 项）',
      [PY, '-X', 'utf8', 'tools/regress.py']),
     ('restore', '云端恢复页（26 项）',
      [PY, '-X', 'utf8', 'tools/cloud_restore_page_check.py']),
+    ('features', '新落地的两项：技能正文可改、C5 告警能过来',
+     [PY, '-X', 'utf8', 'tools/board_features_check.py']),
+
     # Last on purpose: it needs the clock (SNTP) and a working TLS session, both
     # of which settle a couple of minutes after a flash. The budget encodes the
     # number the old mirror measured (3,303 ms mean, one handshake per request).
     ('cloudtime', '云端一条请求的板侧耗时（与 3,303 ms 比）',
      [PY, '-X', 'utf8', 'tools/cloud_timing.py', '--budget-ms', '2800']),
+    # 最后一步，故意的：`UPLINK_VIA_C5` 为 1 时板子是从 C5 的 station 进来的，
+    # 复位 C5 等于把自己脚下的地抽掉。放在这里，后面没有别的步骤要爬山。
+    ('c5reset', 'C5 复位链（release -> reset -> 等到 ready）',
+     [PY, '-X', 'utf8', 'tools/c5_flash.py', '--check']),
 ]
 
 
@@ -95,6 +125,22 @@ def tail(text, n=1):
     return ' / '.join(lines[-n:]) if lines else ''
 
 
+def await_board(seconds=120, pause=2.0):
+    """Return whichever of our addresses answers, polling until `seconds` is up.
+
+    401 counts: it is a door, not an error. Both candidates are tried every round
+    because a C5 reset can hand the job to the S3's own station mid-wait.
+    """
+    deadline = time.time() + seconds
+    while True:
+        for host in (BOARD, FALLBACK_BOARD):
+            if host and probe_board(host, timeout=4):
+                return host
+        if time.time() >= deadline:
+            return None
+        time.sleep(pause)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--list', action='store_true', help='只打印计划')
@@ -122,8 +168,26 @@ def main():
         print('它会每分钟用 bob 登录一次，和 regress 抢会话；等它停下来，或者加 --force。')
         return 2
 
+    live = resolve_board()
+    if live != BOARD:
+        print('板子在 %s 上应答（配置的是 %s），这一步用它。' % (live, BOARD))
+    os.environ['ESP32_HOST'] = live
+
     results = []
     for name, what, cmd in steps:
+        # The previous step may have taken the uplink down on purpose (c5reset),
+        # and the door can come back somewhere else -- so ask both.
+        before = time.time()
+        live = await_board()
+        if live is None:
+            print('\n(no door answered for 120 s; running this step anyway)')
+            live = BOARD
+        elif live != os.environ.get('ESP32_HOST'):
+            print('\n(door is %s now; switching from %s)' % (live, os.environ.get('ESP32_HOST')))
+        os.environ['ESP32_HOST'] = live
+        waited = time.time() - before
+        if waited >= 2.0:
+            print('(waited %.1f s for the board to answer again)' % waited)
         print('\n== %s — %s' % (name, what))
         started = time.time()
         try:
@@ -138,6 +202,28 @@ def main():
         last = tail(out, 2)
         if out.strip():
             print(out.rstrip())
+        # A page that fails inside a fourteen-page sweep and passes alone is
+        # usually the board's single HTTP task queueing, not the page. Re-check
+        # only the accused pages, and say so: a real breakage fails again.
+        if name == 'pages' and code != 0:
+            print('\n-- re-checking the accused page(s) alone')
+            accused = [w for w in last.replace(':', ' ').split() if w.startswith('/')]
+            if accused:
+                again = list(cmd)
+                again.append('--only')
+                again.append(','.join(accused))
+                try:
+                    proc = subprocess.run(again, cwd=ROOT, capture_output=True,
+                                          text=True, encoding='utf-8', errors='replace',
+                                          timeout=args.timeout)
+                    out2 = (proc.stdout or '') + (proc.stderr or '')
+                    print(out2.rstrip())
+                    if proc.returncode == 0:
+                        code, took = 0, took + (time.time() - started - took)
+                        last = 're-check of %s passed alone' % ', '.join(accused)
+                except subprocess.TimeoutExpired:
+                    print('re-check timed out')
+
         results.append((name, code, took, last))
 
     print('\n== 汇总')

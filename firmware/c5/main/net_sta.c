@@ -17,6 +17,7 @@ static void sta_save(const char* ssid, const char* pass);
 
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -33,7 +34,7 @@ static const char* TAG = "net_sta";
 // and IDF owns the retry timing (a local 15 s constant was measured once and never
 // read, so it is gone rather than left as a second, wrong source of truth).
 #define STA_RETRY_BASE_MS     2000
-#define STA_RETRY_MAX_MS      60000
+#define STA_RETRY_MAX_MS      8000
 
 static esp_netif_t* s_netif;
 static sta_event_cb_t s_on_change;
@@ -42,7 +43,14 @@ static char s_ssid[33];
 static char s_pass[65];
 static SemaphoreHandle_t s_lock;
 static int s_retry;
+static bool s_radio_tuned;  // the radio policy has been applied once
 static int s_retry_ms = STA_RETRY_BASE_MS;
+// Driver restarts since the last successful association.
+static uint8_t s_restarts;
+// Consecutive NO_AP_FOUND events (reason 201), and when the chip was last
+// restarted because of them.
+static uint8_t s_noap;
+static uint32_t s_last_restart_ms;
 static esp_timer_handle_t s_retry_timer;
 static uint32_t s_connect_attempts;
 static uint32_t s_connect_failures;
@@ -58,6 +66,12 @@ static uint8_t s_bssid[6];
 
 
 static esp_err_t rx_start(void);
+
+// How many four-way handshakes in a row the AP has timed out.
+static uint8_t s_handshake_fails;
+
+// The 400 ms between "command acknowledged" and "radio re-tuned".
+static esp_timer_handle_t s_connect_timer;
 
 static void notify(void) {
     if (s_on_change) s_on_change();
@@ -86,12 +100,76 @@ static void refresh_ap_info(void) {
 
 // Runs in the esp_timer task, so it may take the driver's mutex; the wifi event
 // task must not block. This is the only caller of esp_wifi_connect() after a drop.
+// A new locally administered station address. The router is holding something
+// against the old one; nothing on our side is bound to it, so trading it in is
+// cheaper than waiting out whatever timer the router keeps.
+static void rotate_mac(void) {
+    nvs_handle_t h;
+    uint8_t salt = 1;
+    if (nvs_open(kStaNamespace, NVS_READWRITE, &h) == ESP_OK) {
+        uint8_t stored = 0;
+        if (nvs_get_u8(h, "salt", &stored) == ESP_OK) salt = (uint8_t)(stored + 1);
+        nvs_set_u8(h, "salt", salt);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    mac[0] = (uint8_t)((mac[0] & 0xFCu) | 0x02u);  // locally administered, unicast
+    mac[5] = (uint8_t)(mac[5] ^ salt);
+    const esp_err_t err = esp_wifi_set_mac(WIFI_IF_STA, mac);
+    ESP_LOGW(TAG, "handshake timed out %u times, new station mac %02x:%02x:%02x:%02x:%02x:%02x (%s)",
+             (unsigned)s_handshake_fails, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+             esp_err_to_name(err));
+}
+
+// Forward declaration: the radio policy is applied again after a restart.
+static void apply_radio_policy(void);
+
+// The driver can wedge after an attempt at a network that is not there: it keeps
+// answering `esp_wifi_connect()` with ESP_OK but every scan comes back empty and
+// the event says `reason 201` (NO_AP_FOUND). stop()/start() is the only reliable
+// way back -- it re-arms the radio and STA_START reconnects for us.
+static void restart_station(void) {
+    if (s_restarts >= 2) {
+        // Two driver restarts did not help; stop pretending. The credentials are
+        // in NVS, so the chip comes back and rejoins by itself within ~12 s.
+        ESP_LOGE(TAG, "radio will not recover, restarting the chip");
+        esp_restart();
+    }
+    ++s_restarts;
+    ESP_LOGW(TAG, "radio looks wedged, restarting the station (%u)", s_restarts);
+    esp_wifi_stop();
+    vTaskDelay(pdMS_TO_TICKS(30));
+    // stop() tore the radio down, so the policy has to be applied again -- that
+    // is what the guard in apply_radio_policy() is being cleared for.
+    s_radio_tuned = false;
+    apply_radio_policy();
+    const esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) ESP_LOGE(TAG, "restart failed: %s", esp_err_to_name(err));
+}
+
 static void retry_cb(void* arg) {
     (void)arg;
     if (s_ssid[0] == '\0') return;
     ++s_connect_attempts;
     ESP_LOGW(TAG, "retry: connecting to \"%s\" again", s_ssid);
     set_state(PROTO_STA_PHASE_CONNECTING);
+    if (s_retry >= 3) {
+        s_retry = 0;
+        s_retry_ms = STA_RETRY_BASE_MS;
+        if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
+        restart_station();
+        return;
+    }
+    if (s_handshake_fails >= 3) {
+        rotate_mac();
+        s_handshake_fails = 0;
+        // The ladder has already reached a minute; a new face deserves a fresh
+        // start rather than another 60 s wait.
+        if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
+    }
     esp_wifi_connect();
 }
 
@@ -126,6 +204,26 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         // handshake timed out (wrong password, or a WPA3 AP), 200 a beacon timeout
         // (out of range), 3 the AP kicking us deliberately.
         const int reason = info->reason;
+        // 15 is the four-way handshake timing out. Three in a row and the
+        // address changes (see rotate_mac).
+        if (reason == 15 && s_handshake_fails < 200) ++s_handshake_fails;
+        if (reason == 201) {
+            // The scan list can come back empty with the AP right there; nothing
+            // short of a chip restart cleared that (measured 2026-12-11 16:5x).
+            // But a restart costs ~15 s, and under load the AP drops an
+            // association or two on its own -- so this is the last resort: four in
+            // a row, and never twice inside three minutes.
+            const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+            const bool cooled = now - s_last_restart_ms > 180000u;
+            if (++s_noap >= 4 && cooled) {
+                ESP_LOGE(TAG, "no AP four times in a row, restarting the chip");
+                s_last_restart_ms = now;
+                s_noap = 0;
+                esp_restart();
+            }
+        } else {
+            s_noap = 0;
+        }
         ++s_retry;
         ++s_connect_failures;
         set_state(PROTO_STA_PHASE_CONNECTING);
@@ -142,8 +240,11 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
     }
 
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        s_handshake_fails = 0;
         s_retry = 0;
         s_retry_ms = STA_RETRY_BASE_MS;
+        s_restarts = 0;
+        s_noap = 0;
         if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
         // The pair works: this is the only place it is written down. Saving it in
         // net_sta_connect() meant a wrong or empty password overwrote the good
@@ -155,6 +256,34 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         set_state(PROTO_STA_PHASE_CONNECTED);
         return;
     }
+}
+
+// The radio work -- everything that can block -- lives in this task, never in
+// the esp_timer service: retry_cb() also runs there, and blocking it stops every
+// future retry (that is how the station went quiet at 2026-12-11 16:33).
+static SemaphoreHandle_t s_connect_sem;
+
+static void connect_task(void* arg) {
+    (void)arg;
+    for (;;) {
+        if (xSemaphoreTake(s_connect_sem, portMAX_DELAY) != pdTRUE) continue;
+        if (s_ssid[0] == '\0') continue;
+        // Reconnecting to the same SSID needs an explicit disconnect first,
+        // otherwise esp_wifi_connect() is a no-op and the state machine stalls.
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(50));
+        ++s_connect_attempts;
+        set_state(PROTO_STA_PHASE_CONNECTING);
+        const esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK) ESP_LOGE(TAG, "connect failed: %s", esp_err_to_name(err));
+    }
+}
+
+// Timer callback: signal only. Runs 400 ms after a connect command was
+// acknowledged, which is enough for the response to leave over this station.
+static void connect_now(void* arg) {
+    (void)arg;
+    if (s_connect_sem != NULL) xSemaphoreGive(s_connect_sem);
 }
 
 esp_err_t net_sta_init(sta_event_cb_t on_change) {
@@ -170,6 +299,21 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     };
     const esp_err_t terr = esp_timer_create(&targs, &s_retry_timer);
     if (terr != ESP_OK) return terr;
+
+    const esp_timer_create_args_t cargs = {
+        .callback = connect_now,
+        .arg = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "sta_conn",
+    };
+    const esp_err_t cerr = esp_timer_create(&cargs, &s_connect_timer);
+    if (cerr != ESP_OK) return cerr;
+
+    if (s_connect_sem == NULL) s_connect_sem = xSemaphoreCreateBinary();
+    if (s_connect_sem == NULL) return ESP_ERR_NO_MEM;
+    if (xTaskCreate(connect_task, "sta_conn", 3072, NULL, 4, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
 
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK) return err;
@@ -335,7 +479,6 @@ esp_err_t net_sta_autostart(void) {
 // over and over. That is the classic 11ax interop hang, and this relay only ever
 // needs a few Mbps, so the station is capped at 11a/b/g/n. Power save goes off
 // too: a sleepy station that misses the group-key update drops exactly this way.
-static bool s_radio_tuned = false;
 
 static void apply_radio_policy(void) {
     if (s_radio_tuned) return;
@@ -389,18 +532,17 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
         return err;
     }
 
-    // Reconnecting to the same SSID needs an explicit disconnect first, otherwise
-    // esp_wifi_connect() is a no-op and the state machine stalls.
-    esp_wifi_disconnect();
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    ++s_connect_attempts;
-    set_state(PROTO_STA_PHASE_CONNECTING);
-    err = esp_wifi_connect();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "connect failed: %s", esp_err_to_name(err));
+    // The radio is re-tuned 400 ms from now: this command arrived over the
+    // station it is about to replace, and the response has to get out first.
+    if (s_connect_timer != NULL) {
+        esp_timer_stop(s_connect_timer);
+        const esp_err_t serr = esp_timer_start_once(s_connect_timer, 400 * 1000);
+        if (serr != ESP_OK) ESP_LOGE(TAG, "cannot schedule the connect: %s",
+                                     esp_err_to_name(serr));
+    } else {
+        connect_now(NULL);
     }
-    return err;
+    return ESP_OK;
 }
 
 esp_err_t net_sta_disconnect(void) {

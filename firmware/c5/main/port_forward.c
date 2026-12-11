@@ -47,11 +47,18 @@ static const char* TAG = "fwd";
 #define FORWARD_DEST_ADDR 0x0200070Au  // 10.7.0.2, network order
 #define FORWARD_PORT 80
 // Browsers keep websockets and idle keep-alives open; a connection that moves
-// nothing for this long is closed so the task (and its stack) comes back.
-static const uint32_t kIdleMs = 30000;
+// nothing for this long is closed so the task (and its stack) comes back. Thirty
+// seconds was too generous: a sweep of fifteen pages left the slots held by the
+// previous page's keep-alives, and the next page was refused with `busy` (the
+// browser reported it as `session check never answered`).
+static const uint32_t kIdleMs = 6000;
 static const uint32_t kSelectUs = 10000;
 // A half-open socket that never answers should not pin a task forever.
 static const uint32_t kDialTimeoutMs = 4000;
+// One page load opens six sockets. Eight slots were tried and cost 40 KB of task
+// stack: under a burst the coprocessor restarted, and the S3 counted 1,408 frames
+// dropped into a full transmit ring while it was away. The shorter idle is what
+// actually frees a slot for the next page.
 static const int kMaxClients = 6;
 // Enough pbufs for one read-ahead while the client is slow; more than this and
 // the target is faster than the panel, which a bounded window is supposed to

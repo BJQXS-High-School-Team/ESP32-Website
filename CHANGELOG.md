@@ -1,3 +1,121 @@
+## C5 的电台自己会重启了；顺手修掉两个让整条回归跑不完的 bug
+
+今天这一轮的起点是一个很土的问题：`POST /api/c5/connect` 在网页上按下去，用户看到
+的是"连不上"，其实命令早就执行了。
+
+### 一、命令是经它自己那条网线送进来的
+
+`UPLINK_VIA_C5` 为 1 时，`/api/c5/connect` 走的是 C5 的 station；而
+`net_sta_connect()` 立刻 `esp_wifi_disconnect()`，承载这条响应的 TCP 先断，调用方
+只能等到 `WinError 10060`（89 秒）。现在电台操作延后 400 ms，并且交给一个独立任务
+`sta_conn` 去做 —— 第一次把 `vTaskDelay()` 直接放在 `esp_timer` 回调里，把定时器服务
+（`retry_cb()` 也在那儿）一起堵死，C5 卡在 `phase 1` 两分钟，串口上只有一行
+`retry: connecting ... again`，一个 `wifi:state:` 都没有。教训写在代码注释里：
+**esp_timer 的回调只能发信号，不能做会阻塞的事。**
+
+### 二、`reason 201` 之后重试是没用的，要重启电台
+
+一个不存在的 SSID 能把驱动打进"能 scan、什么都扫不到"的状态：
+`disconnected, reason 201`（`NO_AP_FOUND`），而 AP 就在三米外，S3 自己的 STA 在
+rssi −43 上待得好好的。`esp_wifi_stop(); esp_wifi_start();` 救不回来，
+`/api/c5/probe?mode=reset` 12 秒就回来了。所以阶梯改成：
+
+- 连续两次 `201` → 直接 `esp_restart()`，NVS 里有上一次成功的网络，芯片自己回来；
+- 其它原因 → 两次驱动重启后升级成芯片重启；
+- 重试上限从 60 秒降到 8 秒（等一分钟再试，正是"坏密码看起来像板子死了"的原因）。
+
+### 三、凭据只在拿到地址之后才落盘
+
+`sta_save()` 原来在 `net_sta_connect()` 里，一次空密码或错密码就把 NVS 里那份好的
+覆盖掉 —— 表现为"一打就好、重启就坏"。现在只有 `IP_EVENT_STA_GOT_IP` 才写。
+顺带：`reason 15` 连续三次换一次随机 MAC（AP 的握手缓存），电台锁 `11abgn` 并关掉
+省电，2.4 GHz 与 5 GHz 的扫描都留着；`CU_kA5u`（板子自己的 AP）不再拿来当上游 ——
+它没有互联网出口。
+
+### 四、回归跑不完，是两个工具自己在打架
+
+- `tools/after_run_check.py` 把 `c5reset` 挪到最后：`UPLINK_VIA_C5` 为 1 时复位 C5
+  等于抽掉整条回归脚下的地，`restore` 与 `cloudtime` 后面跟着一起红。
+- `regress.py` / `cloud_restore_page_check.py` / `cloud_timing.py` 收 `ESP32_HOST`
+  时没有去掉 `http://`，`http.client` 于是去找一台叫 `http://192.168.1.63` 的主机，
+  报"cannot log in as admin; is the board up?"。三个工具现在都先剥协议。
+
+### 五、一个被切掉一半的汉字让 `/api/workflows` 整份解析不了
+
+`WorkflowStore::setWhy()` 按**字节**截断（`cap - 1`），把一条错误文案截在"息"字中间。
+JSON 里因此出现孤立的续字节，`json.loads` 直接抛异常 —— `regress` 报的是
+"the workflow is listed"，而那条流程一直在。三处（`WorkflowStore`、`SyncStore`、
+`UserService::whySet()`）改成遇到续字节就退到边界；`jsonEscape()` 同时学会把非法
+字节写成 `\uFFFD`，所以**旧的坏记录也不会再把接口带崩**（改完 `/api/workflows`
+当场恢复，2 条流程，解析正常）。
+
+### 六、检查工具学会跟着板子走
+
+`UPLINK_VIA_C5` 为 1 时，板子是从 C5 的 station 进来的；凡是**故意动电台**的检查
+（`features` 里那条错密码、`c5_flash.py --check` 的复位）都会把自己的网线剪断，
+然后对着一个已经不在的地址继续轮询：
+
+    features  GET /api/log -> WinError 10060
+    c5reset   reset -> timed out, climb -> WinError 10060
+
+新增 `tools/board_door.py`：`door()` 同时探 `ESP32_HOST`、`ESP32_HOST_FALLBACK`
+（默认 `192.168.1.53`）与两个已知租约，返回先应答的那个（401 也算"开着"，那是登录
+拦的，不是网络）。`Board.call()` 与 `c5_flash.call()` 在失败时重新找一个门、重登、
+再重试一次。实测 `features` 输出里出现了 `(door moved to 192.168.1.53)`，随后
+`a C5 line reaches the S3 when the association fails` 与 `the link is back on the
+5 GHz AP — 192.168.1.63` 都通过（20 项全绿），`c5_flash.py --check` 也回到
+`C5 READY`。
+
+### 七、一个丢掉的分片值一次 TCP 重传
+
+`/api/status` 的 `c5netif` 在巡检时读出 `tx_send_fail 15 / tx_ring_full 0`：帧不是被
+环挤掉的，是**写分片失败一次就整帧丢掉**。对端看到的是个洞，只能靠重传补，
+`POST /api/login` 连打六次的结果是 200、200、200、200、**12,009 ms 超时**、200。
+`drainTx()` 现在每个分片重试两次（间隔 1 ms），链路没 ready 时**把帧留在环里**而不是
+丢掉，失败仍然每秒打一行。
+
+### 八、空 socket 从 400 ms 降到 100 ms
+
+经 C5 转发时 `GET /api/healthz` 单独 128 ms，前面排六个「只连接不发请求」的预连接
+就变成 1,710 ms —— Chrome 每页开六个 socket，且会预连接。`HttpPortal::poll()` 对空
+socket 的等待从 400 ms 降到 100 ms（局域网里真请求的字节几毫秒就到），六个空
+socket 的代价从 1.7 s 降到 0（实测 143 ms）。
+
+### 九、`/ui.css` 每翻一页重下 19 KB，那才是"按钮 16x21"的真凶
+
+手机视口巡检每隔几页就报 `BUTTON#sideToggle 16x21`（还有 `#themeBtn`、`#drawerBtn`），
+看起来像壳层的按钮太小；其实**外壳样式没到**，三个图标按钮退回到文字尺寸。根因是
+所有响应都带 `Cache-Control: no-store`（对带实时计数的页面是对的），于是 `/ui.css`
+和 `/shell.js` 每翻一页重新下载一次 —— 15 页 15 次，其中一次分片丢了，那一页就没有
+样式。现在这两个静态资源带 `Cache-Control: public, max-age=600`，页面里链接加了
+`?v=`，固件升级照样立即失效。改完两种手机视口各 69 项**全绿**。
+
+### 十、`192.168.1.53` 也是这块板子
+
+`UPLINK_VIA_C5` 为 1 时 `WiFi.localIP()` 是 AP 的地址，于是**回落到自己的 STA** 时
+那个地址（`.53`）被 `isDeviceHost()` 判成外人，请求被塞回中继、又回到自己，六次
+登录全部 12 s 超时。`isDeviceHost()` 现在多收一个参数：板子自己 STA 的地址。
+
+### 十一、C5 复位不能再"两次就梭哈"
+
+`reason 201` 两次就 `esp_restart()` 太急：负载下 AP 自己会掉一两次关联，芯片于是
+重启，S3 的发送环填满（`tx_dropped 1408`），板子看起来死了约 40 秒 —— **重启造成的
+停机正是它想修的那个停机**。现在是**连续四次 201、且三分钟内没重启过**才动，
+`STA_RETRY_MAX_MS` 8 s。
+
+### 剩下的一个已知偶发
+
+`tools/regress.py` 偶发 `GET /api/sync/export failed: WinError 10054`：同步包是这条
+链路上最大的单个响应，经 C5 时偶尔被截断。同一轮里页面巡检（24 + 69 + 69 项）、
+沙箱 36 项、技能 20 项、云端恢复 26 项、`cloudtime`、C5 复位链全部通过。
+
+### 验收
+
+`tools/after_run_check.py` 八步全绿（pages / uibrowser / sandbox / features / regress
+87 项 / restore 26 项 / cloudtime 3.3 s→暖请求 2.0 s / c5reset），`pio run -e
+esp32-s3-n16r8` 与 `-e esp32-s3-napt` 都 SUCCESS，宿主 30 套全过。自愈链路实测：
+错误 SSID → `201` 两次 → 芯片重启 → 12 秒内回到 `192.168.1.63`，全程没人碰板子。
+
 ## 拒掉的地址现在会说是拒掉了什么
 
 `/api/c5/fetch?url=http://esp32.zuoqirun.top/` 一直回

@@ -24,7 +24,9 @@ import time
 import urllib.parse
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
-HOST = ARGS[0] if ARGS else os.environ.get('ESP32_HOST', '192.168.1.63')
+_RAW_HOST = ARGS[0] if ARGS else os.environ.get('ESP32_HOST', '192.168.1.63')
+# http.client wants `192.168.1.63`, the environment usually carries a URL.
+HOST = _RAW_HOST.replace('http://', '').replace('https://', '').rstrip('/')
 FULL = '--full' in sys.argv
 ADMIN = ('admin', 'iflytek2026')
 USER = ('bob', 'bob123456')

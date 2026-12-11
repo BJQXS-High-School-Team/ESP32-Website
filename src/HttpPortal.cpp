@@ -69,7 +69,8 @@ bool isC5UplinkClient(const WiFiClient& client) {
 
 // Hosts that belong to the demo: the device itself (dashboard, config, chat,
 // AI) and the www.iflytek.com spoof. Everything else is relayed to the real server.
-bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
+bool isDeviceHost(const String& host, const String& apIp, const String& ssid,
+                   const String& ownStaIp_) {
   if (host.isEmpty()) return true;
   String h = host;
   h.toLowerCase();
@@ -79,6 +80,12 @@ bool isDeviceHost(const String& host, const String& apIp, const String& ssid) {
   // the board is joined to a normal network and a desktop wants the dashboard.
   const String staIp = WiFi.localIP().toString();
   if (staIp != "0.0.0.0" && h == staIp) return true;
+  // `WiFi.localIP()` is the AP's address when the uplink is the C5's station, so
+  // the board's own STA address has to be asked for directly. Without this, a
+  // browser that found the board on its station address (the fallback path)
+  // arrived here as a foreign host and its request went back into the relay.
+  const String ownStaIp = ownStaIp_;
+  if (!ownStaIp.isEmpty() && ownStaIp != "0.0.0.0" && h == ownStaIp) return true;
   // The coprocessor's DHCP lease is a third address this board answers on: the
   // C5 forwards TCP :80 straight to us, so a browser that opened
   // http://<lease>/ arrives with that lease in the Host header. Judging it
@@ -570,11 +577,12 @@ void HttpPortal::poll() {
   // 那 1200 ms 的等待是给"请求头还在路上"留的余量，可它对空 socket 一样
   // 生效：六个预连接就把这条唯一的 HTTP 任务堵住七秒，2026-12-11 的手机
   // 巡检正是这么报出 `session check never answered (6 tries over ~12 s)`。
-  // 空 socket 只给它 400 ms —— 局域网里真请求的 RTT 是几毫秒，预连接则一个
-  // 字节都不会来。
+  // 空 socket 只给它 100 ms —— 局域网里真请求的 RTT 是几毫秒，预连接则一个
+  // 字节都不会来。100 ms 也是量出来的：经 C5 转发时 `GET /api/healthz` 单独
+  // 128 ms，前面排六个空 socket 就变成 1,710 ms，六倍 400 ms 全耗在轮流等。
   if (!client.available()) {
     const uint32_t started = millis();
-    while (millis() - started < 400 && !client.available() && client.connected()) {
+    while (millis() - started < 100 && !client.available() && client.connected()) {
       delay(5);
     }
     if (!client.available()) {
@@ -846,7 +854,8 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   // Captive-portal probes stay local even when they are aimed at a real host:
   // answering them is what pops the "sign in to network" sheet on a phone.
   const bool passThrough = !isC5UplinkClient(client) && !isProbe(path) &&
-                           !isDeviceHost(relayHost, WiFi.softAPIP().toString(), ssid_);
+                           !isDeviceHost(relayHost, WiFi.softAPIP().toString(), ssid_,
+                            net_ != nullptr ? net_->staIp() : String());
 #else
   const bool passThrough = false;
 #endif

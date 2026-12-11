@@ -35,6 +35,10 @@ import time
 import urllib.error
 import urllib.request
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from board_door import door as pick_door  # noqa: E402
+
 MARKER = b'\n<!-- board_features_check -->'
 KEEP = 1200  # bytes of the original body we keep, so the POST always fits
 
@@ -61,6 +65,16 @@ class Board(object):
                 return exc.code, exc.read().decode('utf-8', 'replace')
             except Exception as exc:  # noqa: BLE001 - board may be rebooting
                 last = exc
+                # The radio can be re-tuned out from under us (the C5 section does
+                # that on purpose). Look for the board again before retrying.
+                fresh = pick_door(seconds=90, prefer=None)
+                if fresh and self.base != 'http://%s' % fresh:
+                    print('  (door moved to %s)' % fresh)
+                    self.base = 'http://%s' % fresh
+                    try:
+                        self.login()
+                    except Exception:  # noqa: BLE001
+                        pass
                 time.sleep(1.5)
         raise RuntimeError('%s %s failed: %s' % (method, path, last))
 

@@ -74,7 +74,10 @@ def main():
                     help="fail when the mean is above this (0 = just report)")
     args = ap.parse_args()
 
-    status, cookie, raw = login(args.board, *USER)
+    # http.client wants a bare host: `--board http://192.168.1.63` used to fail
+    # with a DNS error that read like the board was down.
+    board = args.board.replace("http://", "").replace("https://", "").rstrip("/")
+    status, cookie, raw = login(board, *USER)
     if status != 200 or not cookie:
         print("login -> %r %s" % (status, raw[:120]))
         return 1

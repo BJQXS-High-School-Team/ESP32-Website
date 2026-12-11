@@ -359,6 +359,10 @@ void C5Netif::drainTx() {
   for (;;) {
     const uint8_t tail = gTxTail;
     if (tail == gTxHead) return;
+    // While the link is down every write would fail and the frame would be lost
+    // for good; leaving it in the ring lets the next poll try again (and a ring
+    // that stays full is visible as tx_ring_full, not as a silent hole).
+    if (link_ == nullptr || !link_->ready()) return;
     const TxFrame& slot = gTxRing[tail];
 
     struct Ctx {
@@ -377,7 +381,14 @@ void C5Netif::drainTx() {
           if (total > sizeof(gFragPayload)) return false;
           memcpy(payload, hdr, PROTO_DATA_HDR_LEN);
           if (n > 0) memcpy(payload + PROTO_DATA_HDR_LEN, bytes, n);
-          if (!c->self->sendFragmentPayload(payload, total)) {
+          // A refused CMD53 is usually the peer's window, not a dead bus: try
+          // twice more before giving up on the fragment.
+          bool ok = false;
+          for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+            ok = c->self->sendFragmentPayload(payload, total);
+            if (!ok) delay(1);
+          }
+          if (!ok) {
             ++c->dropped;
             return false;
           }

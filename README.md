@@ -630,8 +630,13 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
   `[sta] ntp configured through the C5 uplink`。
 - 现在是**默认开**（`UPLINK_VIA_C5 1`）：入站和出站都通了。出站是 C5 的 NAPT
   （`ip_napt_enable_netif` 打在它的私网接口上，`CONFIG_LWIP_IP_FORWARD`/`IPV4_NAPT` 必须开），
-  实测 `http://1.1.1.1/` 500 ms、`http://192.168.1.1/` 218 ms、`/api/cloud/backups` 8.0 秒拿回
-  7 份备份、`/api/agent` 一轮 4.7 秒。要回到"S3 自己带 STA"的维护形态，置 0 再烧一版即可。
+  实测 `http://223.5.5.5/` 58 ms（服务器自己回 404）、`/api/cloud/backups` 3.8 秒拿回
+  7 份备份、`/api/agent` 三轮 4.4/3.6/5.4 秒、入站 `http://192.168.1.63/api/healthz`
+  153 ms。要回到"S3 自己带 STA"的维护形态，置 0 再烧一版即可。
+- 排查口诀：C5 每 **2.9 秒**掉一次、`/api/c5/wifi` 的 `connected` 永远是 false、
+  `reason 15`（四路握手超时），而**手发一次 `/api/c5/connect` 立刻就好** —— 那不是
+  信号问题，是 NVS 里存的凭据已经错了。`net_sta.c` 现在只在
+  `IP_EVENT_STA_GOT_IP` 之后才落盘，所以错的密码再也覆盖不了对的那份。
 - 兜底：判据是**C5 的 station 真的连上并且有租约**（`staState()` 是
   `PROTO_STA_PHASE_CONNECTED` 且 `ipInfo().ip != 0`），持续
   `UPLINK_VIA_C5_FALLBACK_MS`（45 秒）不成立，S3 就自己开 STA 顶上。只看

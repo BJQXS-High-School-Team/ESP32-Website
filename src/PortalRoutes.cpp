@@ -1008,12 +1008,17 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.contentType = "text/css; charset=utf-8";
     out.raw = UiKit::css();
     out.rawLen = UiKit::cssLength();
+    // The page links this with ?v=<build>, so a firmware update invalidates it;
+    // until then a browser should keep it. `no-store` made every navigation
+    // re-fetch 19 KB through a pipe that serves one request at a time.
+    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
     return;
   }
   if (path == "/shell.js") {
     out.contentType = "application/javascript; charset=utf-8";
     out.raw = UiKit::script();
     out.rawLen = UiKit::scriptLength();
+    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
     return;
   }
   if (path == "/agent" || path == "/agent/") {

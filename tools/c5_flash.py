@@ -45,12 +45,47 @@ jar = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
 
-def call(path, body=None, timeout=40):
+def follow_door():
+    """Point BASE at whichever address answers now.
+
+    The C5's station is the door under `UPLINK_VIA_C5` 1, and `--check` resets the
+    C5: the address we started on stops answering mid-run. Returns True when the
+    base moved.
+    """
+    import sys
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from board_door import door as pick_door
+
+    global BASE
+    fresh = pick_door(seconds=90, prefer=None)
+    if fresh is None:
+        return False
+    if BASE == 'http://%s' % fresh:
+        return False
+    print('(door moved to %s)' % fresh)
+    BASE = 'http://%s' % fresh
+    jar.clear()
+    login()
+    return True
+
+
+def call(path, body=None, timeout=40, retry=True):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data,
                                  headers={'Content-Type': 'application/json'})
-    with op.open(req, timeout=timeout) as r:
-        return r.read().decode()
+    try:
+        with op.open(req, timeout=timeout) as r:
+            return r.read().decode()
+    except Exception:
+        if not retry:
+            raise
+        if follow_door():
+            req2 = urllib.request.Request(BASE + path, data=data,
+                                          headers={'Content-Type': 'application/json'})
+            with op.open(req2, timeout=timeout) as r:
+                return r.read().decode()
+        raise
 
 
 def login():

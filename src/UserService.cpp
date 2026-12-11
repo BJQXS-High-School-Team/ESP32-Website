@@ -181,11 +181,20 @@ void loadLocked() {
   gAuth.audit_count = 0;
 }
 
-void whySet(char* why, size_t cap, const char* text) {
-  if (why == nullptr || cap == 0) return;
-  strncpy(why, text, cap - 1);
-  why[cap - 1] = '\0';
+// Copy free text into a fixed field without cutting a UTF-8 sequence in half.
+// A lone continuation byte makes the JSON this feeds unparseable for every client
+// (2026-12-11: one workflow's error text ended mid-"息" and /api/workflows stopped
+// parsing, which looked like "the workflow was not created").
+static void utf8Copy(char* dst, size_t cap, const char* text) {
+  if (dst == nullptr || cap == 0) return;
+  const size_t len = text == nullptr ? 0 : strlen(text);
+  size_t take = len < cap - 1 ? len : cap - 1;
+  while (take > 0 && (static_cast<unsigned char>(text[take]) & 0xC0) == 0x80) --take;
+  if (take > 0) memcpy(dst, text, take);
+  dst[take] = '\0';
 }
+
+void whySet(char* why, size_t cap, const char* text) { utf8Copy(why, cap, text); }
 
 const char* statusText(auth_status_t st) {
   switch (st) {

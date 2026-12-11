@@ -14,7 +14,9 @@ import re
 import sys
 import time
 
-HOST = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('ESP32_HOST', '192.168.1.63')
+_RAW = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('ESP32_HOST', '192.168.1.63')
+# http.client wants a bare host; the environment carries a URL more often than not.
+HOST = _RAW.replace('http://', '').replace('https://', '').rstrip('/')
 ADMIN = ('admin', 'iflytek2026')
 BOB = ('bob', 'bob123456')
 OUT = []

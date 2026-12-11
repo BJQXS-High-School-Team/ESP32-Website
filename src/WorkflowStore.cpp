@@ -63,13 +63,20 @@ void logLine(const char* fmt, ...) {
   gLog->add(CAP_HTTP, String("wf"), String("workflow"), 0, String(buf), 0);
 }
 
-void setWhy(char* why, size_t cap, const char* text) {
-  if (why == nullptr || cap == 0) return;
-  const size_t len = strlen(text);
-  const size_t take = len < cap - 1 ? len : cap - 1;
-  memcpy(why, text, take);
-  why[take] = '\0';
+// Copy free text into a fixed field without cutting a UTF-8 sequence in half.
+// A lone continuation byte makes the JSON this feeds unparseable for every client
+// (2026-12-11: one workflow's error text ended mid-"息" and /api/workflows stopped
+// parsing, which looked like "the workflow was not created").
+static void utf8Copy(char* dst, size_t cap, const char* text) {
+  if (dst == nullptr || cap == 0) return;
+  const size_t len = text == nullptr ? 0 : strlen(text);
+  size_t take = len < cap - 1 ? len : cap - 1;
+  while (take > 0 && (static_cast<unsigned char>(text[take]) & 0xC0) == 0x80) --take;
+  if (take > 0) memcpy(dst, text, take);
+  dst[take] = '\0';
 }
+
+void setWhy(char* why, size_t cap, const char* text) { utf8Copy(why, cap, text); }
 
 // 板子没有 RTC：SNTP 之前 time() 是开机秒数。和 WorkspaceStore/SyncStore 一样锚在
 // 固定纪元上，好让"刚存的那条"永远比"上电那条"新。
@@ -137,6 +144,16 @@ bool saveLocked() {
   return ok;
 }
 
+// Length of the UTF-8 sequence starting with `lead`, or 0 if that byte cannot
+// start one. Used by jsonEscape to keep malformed input out of the JSON.
+size_t utf8SeqLen(unsigned char lead) {
+  if (lead < 0x80) return 1;
+  if ((lead & 0xE0) == 0xC0) return 2;
+  if ((lead & 0xF0) == 0xE0) return 3;
+  if ((lead & 0xF8) == 0xF0) return 4;
+  return 0;
+}
+
 void jsonEscape(String& out, const char* text, size_t len) {
   for (size_t i = 0; i < len; ++i) {
     const char c = text[i];
@@ -151,8 +168,24 @@ void jsonEscape(String& out, const char* text, size_t len) {
           char hex[8];
           snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned char>(c));
           out += hex;
-        } else {
+        } else if (static_cast<unsigned char>(c) < 0x80) {
           out += c;
+        } else {
+          // Multi-byte: pass a complete, well-formed sequence through and replace
+          // anything else with U+FFFD. A record stored by an older build can still
+          // end mid-character; one such byte used to make the whole document
+          // unparseable for `/api/workflows` (2026-12-11).
+          const size_t need = utf8SeqLen(static_cast<unsigned char>(c));
+          bool good = need > 0 && i + need <= len;
+          for (size_t k = 1; good && k < need; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) good = false;
+          }
+          if (good) {
+            out.concat(text + i, need);
+            i += need - 1;
+          } else {
+            out += F("\uFFFD");
+          }
         }
     }
   }

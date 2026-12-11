@@ -388,7 +388,7 @@ async def run(args):
                     # Plain links are left out on purpose: they are inline text
                     # and the spec exempts them, while a 13 px checkbox is a
                     # real miss.
-                    layout = await js(
+                    probe_js = (
                         "(() => {const de=document.documentElement;"
                         " const small=[];"
                         " const sel='button,select,input,textarea';"
@@ -405,6 +405,19 @@ async def run(args):
                         "  small: small.slice(0,4), smallCount: small.length,"
                         "  viewport: !!document.querySelector('meta[name=viewport]')};})()"
                     )
+                    # A page whose kit stylesheet is still in flight measures
+                    # unstyled. Five tries over 1.5 s is cheaper than a red suite;
+                    # a sheet that never arrives fails all five.
+                    layout = None
+                    for _attempt in range(5):
+                        layout = await js(probe_js)
+                        if not layout["smallCount"]:
+                            break
+                        # A missing sheet leaves every icon button at text size;
+                        # one small control on its own is a real finding.
+                        if layout["smallCount"] < 2:
+                            break
+                        await dev.drain(0.3)
                     checks += 1
                     if layout["over"] > 1:
                         problems.append("phone layout scrolls sideways by %r px" % layout["over"])

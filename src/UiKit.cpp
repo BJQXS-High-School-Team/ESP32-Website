@@ -455,7 +455,7 @@ String head() {
                   "var s=localStorage.getItem('ui-side');if(s)document.documentElement.dataset.side=s;}"
                   "catch(e){}if(!document.documentElement.dataset.theme)"
                   "document.documentElement.dataset.theme='auto';</script>"
-                  "<link rel=\"stylesheet\" href=\"/ui.css\">"));
+                  "<link rel=\"stylesheet\" href=\"/ui.css?v=1\">"));
 }
 
 String shell(const String& active, const String& title, const String& subtitle, const String& actions) {

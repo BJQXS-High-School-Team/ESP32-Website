@@ -70,13 +70,20 @@ void logLine(const char* fmt, ...) {
   gLog->add(CAP_HTTP, String("sync"), String("sync"), 0, String(buf), 0);
 }
 
-void setWhy(char* why, size_t cap, const char* text) {
-  if (why == nullptr || cap == 0) return;
-  const size_t len = strlen(text);
-  const size_t take = len < cap - 1 ? len : cap - 1;
-  memcpy(why, text, take);
-  why[take] = '\0';
+// Copy free text into a fixed field without cutting a UTF-8 sequence in half.
+// A lone continuation byte makes the JSON this feeds unparseable for every client
+// (2026-12-11: one workflow's error text ended mid-"息" and /api/workflows stopped
+// parsing, which looked like "the workflow was not created").
+static void utf8Copy(char* dst, size_t cap, const char* text) {
+  if (dst == nullptr || cap == 0) return;
+  const size_t len = text == nullptr ? 0 : strlen(text);
+  size_t take = len < cap - 1 ? len : cap - 1;
+  while (take > 0 && (static_cast<unsigned char>(text[take]) & 0xC0) == 0x80) --take;
+  if (take > 0) memcpy(dst, text, take);
+  dst[take] = '\0';
 }
+
+void setWhy(char* why, size_t cap, const char* text) { utf8Copy(why, cap, text); }
 
 // 云端用 sha256 认"这份字节和那份字节是不是同一份"，所以板子也必须用同一个
 // 函数：两边各算各的、算法不同的话，一次成功的同步会被下一轮读成"两边都改过"，
