@@ -50,7 +50,6 @@ static uint8_t s_restarts;
 // Consecutive NO_AP_FOUND events (reason 201), and when the chip was last
 // restarted because of them.
 static uint8_t s_noap;
-static uint32_t s_last_restart_ms;
 static esp_timer_handle_t s_retry_timer;
 static uint32_t s_connect_attempts;
 static uint32_t s_connect_failures;
@@ -132,12 +131,11 @@ static void apply_radio_policy(void);
 // the event says `reason 201` (NO_AP_FOUND). stop()/start() is the only reliable
 // way back -- it re-arms the radio and STA_START reconnects for us.
 static void restart_station(void) {
-    if (s_restarts >= 2) {
-        // Two driver restarts did not help; stop pretending. The credentials are
-        // in NVS, so the chip comes back and rejoins by itself within ~12 s.
-        ESP_LOGE(TAG, "radio will not recover, restarting the chip");
-        esp_restart();
-    }
+    // No amount of failing to join is worth rebooting for. Two restarts of the
+    // driver, then back off and keep trying: ESP32-C5 self-restarts cost ~15 s of
+    // downtime each and kill every request in flight behind the relay, which is
+    // far worse than a link that limps. (2026-12-11: the board was restarting the
+    // coprocessor every three minutes under load and clients saw 3-minute hang.)
     ++s_restarts;
     ESP_LOGW(TAG, "radio looks wedged, restarting the station (%u)", s_restarts);
     esp_wifi_stop();
@@ -208,18 +206,11 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         // address changes (see rotate_mac).
         if (reason == 15 && s_handshake_fails < 200) ++s_handshake_fails;
         if (reason == 201) {
-            // The scan list can come back empty with the AP right there; nothing
-            // short of a chip restart cleared that (measured 2026-12-11 16:5x).
-            // But a restart costs ~15 s, and under load the AP drops an
-            // association or two on its own -- so this is the last resort: four in
-            // a row, and never twice inside three minutes.
-            const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-            const bool cooled = now - s_last_restart_ms > 180000u;
-            if (++s_noap >= 4 && cooled) {
-                ESP_LOGE(TAG, "no AP four times in a row, restarting the chip");
-                s_last_restart_ms = now;
-                s_noap = 0;
-                esp_restart();
+            // The scan list can come back empty with the AP right there, and the
+            // driver answers esp_wifi_connect() with ESP_OK while nothing happens.
+            // The cure is restart_station() (see retry_cb), not a chip restart.
+            if (++s_noap == 4) {
+                ESP_LOGE(TAG, "no AP four times in a row - restarting the radio, not the chip");
             }
         } else {
             s_noap = 0;
