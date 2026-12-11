@@ -103,18 +103,34 @@ socket 的代价从 1.7 s 降到 0（实测 143 ms）。
 停机正是它想修的那个停机**。现在是**连续四次 201、且三分钟内没重启过**才动，
 `STA_RETRY_MAX_MS` 8 s。
 
-### 剩下的一个已知偶发
+### 十二、最慢的那个请求总被中继在 6 秒处掐断
 
-`tools/regress.py` 偶发 `GET /api/sync/export failed: WinError 10054`：同步包是这条
-链路上最大的单个响应，经 C5 时偶尔被截断。同一轮里页面巡检（24 + 69 + 69 项）、
-沙箱 36 项、技能 20 项、云端恢复 26 项、`cloudtime`、C5 复位链全部通过。
+`tools/regress.py` 隔几轮就红一次：`GET /api/sync/export failed: WinError 10054`。
+`/api/sync/export` 在板子上要 **20 秒**（它先扫一遍 storage，见下），而 C5 的转发器
+按"两个方向都没有字节就回收"计 6 秒（`kIdleMs`）—— 于是一个正在打包的请求被
+当成死连接扔掉，客户端看到的是 `RemoteDisconnected` 而不是"板子正在打包"。
+
+转发器现在分两种静默：**已经问过、还没回答**的连接按"慢服务器"等 40 秒
+（`kResponseWaitMs`），从没发过请求的空 socket 仍然 6 秒回收（Chrome 的预连接靠
+这条）。实测同一个导出：改之前 6.1 秒 `RemoteDisconnected`，改之后 **200、12,910 B、
+21.7 秒**（走 C5 与直接走 S3 的 STA 得到完全相同的内容）。
+
+### 十三、那个 20 秒本身是未修的（记账）
+
+同一个导出的耗时拆开看（临时探针，已撤）：**列目录 0.3 秒、读 93 个文件 9–90 毫秒、
+收集 0.1 秒、打包 6 毫秒，剩下 18–19 秒全在 `scanLocked()` 每条记录后的 `delay(1)`**。
+把让出频率从每条改成每八条，总时长不变 —— 说明时间不是花在"让"上，而是花在
+让出期间被别的任务占走的切片上（单次 `delay(1)` 实测 1.5 秒）。这不是本次改动
+引入的，`/api/sync` 的扫描一直这么慢；下一步要么找出抢 CPU 的任务，要么把扫描
+挪出 HTTP 任务。先用转发器的宽限把用户可见的截断修掉。
 
 ### 验收
 
-`tools/after_run_check.py` 八步全绿（pages / uibrowser / sandbox / features / regress
-87 项 / restore 26 项 / cloudtime 3.3 s→暖请求 2.0 s / c5reset），`pio run -e
-esp32-s3-n16r8` 与 `-e esp32-s3-napt` 都 SUCCESS，宿主 30 套全过。自愈链路实测：
-错误 SSID → `201` 两次 → 芯片重启 → 12 秒内回到 `192.168.1.63`，全程没人碰板子。
+`pio run -e esp32-s3-n16r8` 与 `-e esp32-s3-napt` 均 SUCCESS；`ALL HOST TESTS PASSED
+(30 suite(s)`；`STATIC CHECK OK (9 step(s)`；`REGRESS OK 87 checks`；页面巡检桌面 24 项、
+两种手机视口各 69 项全绿；`/api/sync/export` 直连与经 C5 都是 200、12,910 B（20 秒左右，
+见十三）；自愈链路实测：错误 SSID → `201` 两次 → 芯片重启 → 12 秒内回到 `192.168.1.63`，
+全程没人碰板子。
 
 ## 拒掉的地址现在会说是拒掉了什么
 

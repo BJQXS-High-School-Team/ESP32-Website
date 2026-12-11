@@ -52,6 +52,13 @@ static const char* TAG = "fwd";
 // previous page's keep-alives, and the next page was refused with `busy` (the
 // browser reported it as `session check never answered`).
 static const uint32_t kIdleMs = 6000;
+// 请求已经发上去、响应一个字节都还没下来时，允许等得更久。
+//
+// 6 秒对"聊完天就回收预连接"是对的，对 `/api/sync/export` 是致命的：那个端点
+// 在板子上要跑 20 秒（它扫一遍 storage），期间两个方向都没有字节，于是这条
+// 最慢的请求总是被中继在 6 秒处掐断——客户端看到的是 RemoteDisconnected，
+// 而不是"板子正在打包"。测量：直接走 S3 自己的 STA 是 200、19 秒、12,910 B。
+static const uint32_t kResponseWaitMs = 40000;
 static const uint32_t kSelectUs = 10000;
 // A half-open socket that never answers should not pin a task forever.
 static const uint32_t kDialTimeoutMs = 4000;
@@ -373,6 +380,8 @@ static void forward_task(void* arg) {
   {
     uint32_t last = xTaskGetTickCount();
     bool client_open = true;
+    bool answered = false;   // 目标已经回过至少一个字节
+    bool asked = false;      // 客户端已经发过至少一个字节
     int up_len = 0;
     int up_off = 0;
     while (true) {
@@ -389,10 +398,12 @@ static void forward_task(void* arg) {
           break;
         }
         moved = true;
+        answered = true;
       }
       if (!client_open) break;
 
       if (up_len > 0) {
+        asked = true;
         const int n = pump_up(c, up + up_off, up_len - up_off);
         if (n < 0) break;
         up_off += n;
@@ -427,8 +438,10 @@ static void forward_task(void* arg) {
       if (!client_open && c->target_dead) break;
       if (moved) {
         last = xTaskGetTickCount();
-      } else if ((xTaskGetTickCount() - last) * portTICK_PERIOD_MS > kIdleMs) {
-        break;
+      } else {
+        // 一个已经问过、还没回答的连接按"慢服务器"算，别在 6 秒处把它掐死。
+        const uint32_t budget = (asked && !answered) ? kResponseWaitMs : kIdleMs;
+        if ((xTaskGetTickCount() - last) * portTICK_PERIOD_MS > budget) break;
       }
       // Nothing else to do this pass: sleep on the wake semaphore, which the
       // tcpip thread gives on every incoming pbuf or close.
