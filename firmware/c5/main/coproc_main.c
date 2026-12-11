@@ -634,10 +634,22 @@ void app_main(void) {
         // (2026-12-12: a 25 KB PATCH to /api/appdata can take .63 off the air).
         static uint32_t beats;
         if ((++beats % (10000 / HEARTBEAT_MS)) == 0) {
-            ESP_LOGI("c5stat", "alive: heap %u, largest int %u, min %u, downlink drops %u",
+            // tasks and fwd: a forward task that never reaches its cleanup holds
+            // 5,120 bytes of stack plus a socket, and that is the only thing on
+            // this chip big enough to explain 47 KB going missing in three
+            // seconds (2026-12-12). If "tasks" climbs per request the leak is a
+            // task; if only "fwd" climbs, the connection is stuck in its pump.
+            int fwd_clients = 0;
+            unsigned fwd_opened = 0, fwd_up = 0, fwd_down = 0;
+            port_forward_stats(&fwd_clients, &fwd_opened, &fwd_up, &fwd_down);
+            ESP_LOGI("c5stat",
+                     "alive: heap %u, largest int %u, min %u, tasks %u, fwd %d/%u, "
+                     "up %u, down %u, drops %u",
                      (unsigned)esp_get_free_heap_size(),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                     (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_down_drop);
+                     (unsigned)esp_get_minimum_free_heap_size(),
+                     (unsigned)uxTaskGetNumberOfTasks(), fwd_clients, fwd_opened,
+                     fwd_up, fwd_down, (unsigned)s_down_drop);
         }
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_MS));
     }

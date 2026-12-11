@@ -13,6 +13,10 @@ extern "C" {
 #endif
 
 esp_err_t port_forward_start(void);
+// Filled in by the heartbeat line in coproc_main.c. "clients" climbing while
+// "opened" climbs faster is the shape of a leaked forward task: each one owns
+// 5,120 bytes of stack plus a socket (2026-12-12, chasing a 47 KB drop).
+void port_forward_stats(int* clients, unsigned* opened, unsigned* up, unsigned* down);
 
 #ifdef __cplusplus
 }

@@ -204,6 +204,17 @@ static struct pbuf* pop_pbuf(fwd_conn_t* c) {
 static bool pump_down(fwd_conn_t* c, struct pbuf* p) {
   uint8_t chunk[512];
   u16_t off = 0;
+  // The only loop in this file that used to have no way out: a client socket
+  // that never becomes writable (its peer stopped reading, or the browser tab
+  // is gone while the kernel still holds the socket) made this task retry
+  // every two milliseconds for as long as the board was up. That task then
+  // never reaches cleanup, so its 5 KB stack and every pbuf of the peer's
+  // unread request - 25 KB in the case that found this - stayed pinned, and
+  // the chip ran out of heap with one connection open: heap 5,824, largest
+  // int 1,472, no pbuf, ARP unanswered, four requests timing out in a row
+  // (2026-12-12). Five seconds is longer than any browser takes to read 512
+  // bytes it asked for.
+  uint32_t blocked_since = 0;
   while (off < p->tot_len) {
     const u16_t n = (u16_t)((p->tot_len - off) > sizeof(chunk) ? sizeof(chunk) : (p->tot_len - off));
     if (pbuf_copy_partial(p, chunk, n, off) != n) return false;
@@ -212,10 +223,19 @@ static bool pump_down(fwd_conn_t* c, struct pbuf* p) {
       const int w = send(c->client, chunk + sent, n - sent, 0);
       if (w > 0) {
         sent += w;
+        blocked_since = 0;
         s_bytes_down += (unsigned)w;
         continue;
       }
       if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        const uint32_t now = xTaskGetTickCount();
+        if (blocked_since == 0) {
+          blocked_since = now;
+        } else if ((now - blocked_since) * portTICK_PERIOD_MS > 5000) {
+          ESP_LOGW(TAG, "client stopped reading %u B into a %u byte response, dropping it",
+                   (unsigned)p->tot_len, (unsigned)off);
+          return false;
+        }
         vTaskDelay(pdMS_TO_TICKS(2));
         continue;
       }
@@ -257,7 +277,25 @@ static int pump_up(fwd_conn_t* c, const uint8_t* data, int len) {
       if (err == ERR_OK) tcp_output(c->pcb);
     }
     UNLOCK_TCPIP_CORE();
-    if (room <= 0 || err == ERR_MEM) break;  // window closed; retry later
+    if (room <= 0 || err == ERR_MEM) {
+      // The window is the place to look when the chip stops answering: whatever
+      // is already written into the pcb stays there (TCP_WRITE_FLAG_COPY), and if
+      // the far side never ACKs it, that memory is pinned until lwIP gives up on
+      // the retransmissions - about ninety seconds on this build. Printing what
+      // is queued turns "48 KB vanished" into "one pcb is holding 25 KB".
+      static uint32_t last_say;
+      const uint32_t now = xTaskGetTickCount();
+      if ((now - last_say) * portTICK_PERIOD_MS > 2000) {
+        last_say = now;
+        LOCK_TCPIP_CORE();
+        const unsigned queued = c->pcb != NULL ? (unsigned)c->pcb->snd_queuelen : 0u;
+        const int state = c->pcb != NULL ? (int)c->pcb->state : -1;
+        UNLOCK_TCPIP_CORE();
+        ESP_LOGW(TAG, "window closed: %d of %d written, snd_queuelen %u, state %d",
+                 sent, len, queued, state);
+      }
+      break;  // window closed; retry later
+    }
     if (err != ERR_OK) return -1;
     sent += want;
     s_bytes_up += (unsigned)want;
@@ -454,6 +492,19 @@ static void forward_task(void* arg) {
         }
       }
 
+      // Mid-flight floor. The admission check above only sees the heap before a
+      // connection starts; the expensive part happens while it runs - a 25 KB
+      // upload pins pbufs faster than the far side ACKs them, and once the heap
+      // is under one pbuf the chip stops answering ARP, so the door disappears
+      // instead of the request failing. Dropping this connection returns those
+      // pbufs (the client gets an RST and can retry); there is no way to buy a
+      // page at the price of the whole board (2026-12-12).
+      if (esp_get_free_heap_size() < 12000) {
+        ESP_LOGW(TAG, "heap %u, dropping this connection",
+                 (unsigned)esp_get_free_heap_size());
+        c->target_dead = true;
+        break;
+      }
       if (c->target_dead && c->q_count == 0 && up_len == 0) break;
       if (!client_open && c->target_dead) break;
       if (moved) {
@@ -479,7 +530,14 @@ cleanup:
       tcp_recv(c->pcb, NULL);
       tcp_err(c->pcb, NULL);
       tcp_poll(c->pcb, NULL, 0);
-      tcp_close(c->pcb);
+      // abort, not close: tcp_close() on a pcb that still has unacked data
+      // returns ERR_MEM and parks the pcb in FIN_WAIT, and its send buffer -
+      // 25 KB of a refused upload, copied in with TCP_WRITE_FLAG_COPY - stays
+      // pinned until retransmission gives up minutes later. That is the shape
+      // of the wedge: heap 6188, largest int 1472, no pbuf, ARP unanswered
+      // (2026-12-12, eight uploads in a row left it there). A proxy has no
+      // reason to be graceful about a connection it already answered.
+      tcp_abort(c->pcb);
       c->pcb = NULL;
     }
     UNLOCK_TCPIP_CORE();
@@ -499,6 +557,13 @@ cleanup:
            (unsigned)esp_get_free_heap_size());
   --s_clients;
   vTaskDelete(NULL);
+}
+
+void port_forward_stats(int* clients, unsigned* opened, unsigned* up, unsigned* down) {
+  if (clients != NULL) *clients = s_clients;
+  if (opened != NULL) *opened = s_opened;
+  if (up != NULL) *up = s_bytes_up;
+  if (down != NULL) *down = s_bytes_down;
 }
 
 static void listen_task(void* arg) {
