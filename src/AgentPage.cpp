@@ -70,6 +70,30 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .chip{background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}
 .agwrap .chip:hover{color:var(--fg);border-color:var(--accent)}
 .agwrap .meta{max-width:820px;margin:.45rem auto 0;color:var(--dim);font-size:.72rem;display:flex;gap:.9rem;flex-wrap:wrap}
+/* 高度别低于 24 px：手机上的触点检查就是按这个线卡的（20 px 会被判成误触） */
+.agwrap .inspBtn{margin-left:auto;background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:0 10px;font:inherit;font-size:11px;line-height:22px;min-height:24px;cursor:pointer;flex:none}
+.agwrap .inspBtn[aria-expanded=true]{color:var(--accent);border-color:var(--accent)}
+/* 检查器：桌面从右侧滑出，窄屏变成底部抽屉（UI-DESIGN 5.3 的"移动端以底部抽屉呈现"） */
+.agwrap .insp{position:fixed;top:0;right:0;bottom:0;width:320px;max-width:86vw;z-index:40;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.14);transform:translateX(102%);transition:transform .16s ease}
+.agwrap .insp.open{transform:none}
+.agwrap .insp>header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--text)}
+.agwrap .insp>header span{color:var(--dim);font-size:11px}
+.agwrap .insp>header button{margin-left:auto;background:none;border:0;color:var(--dim);font:inherit;font-size:16px;line-height:24px;width:28px;height:28px;cursor:pointer;padding:0}
+.agwrap .insp .ilist{flex:1 1 auto;min-height:0;overflow:auto;padding:6px 12px 12px;font-size:12px;color:var(--dim)}
+.agwrap .insp .irow{display:flex;align-items:baseline;gap:6px;padding:4px 0;border-bottom:1px dashed color-mix(in srgb,var(--line) 55%,transparent)}
+.agwrap .insp .irow b{color:var(--text);font-weight:600;flex:none}
+.agwrap .insp .irow .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agwrap .insp .irow .t{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums;flex:none}
+.agwrap .insp .irow.step b{color:var(--warn)}
+.agwrap .insp .irow.bad b,.agwrap .insp .irow.bad .x{color:var(--bad)}
+.agwrap .insp .iempty{color:var(--faint);padding:10px 0}
+@media (min-width:1000px){
+  body.insp-open #main{padding-right:330px;transition:padding-right .16s ease}
+}
+@media (max-width:720px){
+  .agwrap .insp{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;max-height:56vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;transform:translateY(102%);box-shadow:0 -8px 24px rgba(0,0,0,.14)}
+  .agwrap .insp.open{transform:none}
+}
 /* 矮视口：sticky 输入区自己长到 180 px 就把日志区挤没了 —— 页脚先瘦身，
    页脚里的 meta 行和状态栏重复（模型/步数），直接让位。 */
 @media (max-height:640px){
@@ -86,7 +110,8 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 </style></head><body>@@SHELL@@<div class=agwrap>)HTML";
 
 const char kBody[] =
-    "<div class=statusbar><span id=stDot class='dot idle'></span><span id=stState>空闲</span><span class=sep>·</span><span>第 <b id=stStep>0</b> 步</span><span class=sep>·</span><span id=stModel>—</span><span class=sep>·</span><span id=stTime>0.0s</span></div>"
+    "<div class=statusbar><span id=stDot class='dot idle'></span><span id=stState>空闲</span><span class=sep>·</span><span>第 <b id=stStep>0</b> 步</span><span class=sep>·</span><span id=stModel>—</span><span class=sep>·</span><span id=stTime>0.0s</span>"
+    "<button type=button id=inspBtn class=inspBtn aria-expanded=false>详情</button></div>"
     "<div id=log class=aglog><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
     "<br>不限步数：它一直做，直到不再要工具、撞上内存门槛，或者你按<b>停止</b>。"
     "<br>做页面：写完的页面会<b>自动同步到服务器</b>（断电不丢），改已有的会先读回来再整篇重写。"
@@ -104,7 +129,10 @@ const char kBody[] =
     "<span class=chip>最近抓到了哪些请求？</span>"
     "<span class=chip>做个深色状态页发布到 /p/status</span>"
     "<span class=chip>在屏幕上显示一句 hello</span>"
-    "</div><div class=meta id=meta></div></footer>";
+    "</div><div class=meta id=meta></div></footer>"
+    "<aside id=insp class=insp aria-hidden=true><header>运行详情<span id=inspSub></span>"
+"<button type=button id=inspX title='关闭'>×</button></header>"
+"<div class=ilist id=inspList><div class=iempty>还没有事件。发一句话，这里会按步骤列出工具调用、耗时和错误。</div></div></aside>";
 
 const char kScript[] =
     // The declarative-UI runtime is shared with /ai; if it fails to load, the
@@ -124,6 +152,24 @@ const char kScript[] =
     "tick=setInterval(function(){stTime.textContent=((Date.now()-t0)/1000).toFixed(1)+'s'},200)}"
     "function timerStop(){if(tick){clearInterval(tick);tick=0}"
     "if(t0)stTime.textContent=((Date.now()-t0)/1000).toFixed(1)+'s'}"
+    // 检查器（UI-DESIGN 5.3）：同一份 SSE 事件再喂一份到侧栏，主区域保持"聊天"，
+    // 侧栏留"这次到底做了什么"——步、工具、错误、各自耗时。
+    "var insp=document.getElementById('insp'),inspBtn=document.getElementById('inspBtn'),"
+    "inspX=document.getElementById('inspX'),inspList=document.getElementById('inspList'),"
+    "inspSub=document.getElementById('inspSub'),inspRows=0;"
+    "function inspToggle(open){var v=(open===undefined)?!insp.classList.contains('open'):open;"
+    "insp.classList.toggle('open',v);insp.setAttribute('aria-hidden',v?'false':'true');"
+    "document.body.classList.toggle('insp-open',v);"
+    "inspBtn.setAttribute('aria-expanded',v?'true':'false')}"
+    "function note(kind,name,text){if(!inspRows){inspList.textContent='';inspRows=1}"
+    "var row=el('div','irow'+(kind==='step'?' step':'')+(kind==='bad'?' bad':''));"
+    "row.appendChild(el('b',null,name));"
+    "if(text)row.appendChild(el('span','x',text.length>80?text.slice(0,80)+'…':text));"
+    "row.appendChild(el('span','t',t0?((Date.now()-t0)/1000).toFixed(1)+'s':''));"
+    "inspList.appendChild(row);inspList.scrollTop=inspList.scrollHeight}"
+    "inspBtn.addEventListener('click',function(){inspToggle()});"
+    "inspX.addEventListener('click',function(){inspToggle(false)});"
+    "document.addEventListener('keydown',function(e){if(e.key==='Escape')inspToggle(false)});"
     // turns is what the board gets as context on the next question: the user's
     // words and the agent's final answer, nothing else (tool traffic would
     // bloat every later request).
@@ -250,6 +296,7 @@ const char kScript[] =
     "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);"
     "ctl=('AbortController' in window)?new AbortController():null;"
     "stepNo=0;stStep.textContent='0';setState('运行中','run');timerRun();"
+    "inspRows=0;inspList.textContent='等待第一个事件…';inspSub.textContent=sid||'';"
     "setBusy(true);scroll();"
     "fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},"
     "body:JSON.stringify({prompt:prompt.trim(),history:history,image:hasImage,session:sid}),cache:'no-store',"
@@ -269,7 +316,7 @@ const char kScript[] =
     // Another device is talking to the board: this request waits in line, and
     // the line position is a normal frame so the page can show it.
     "if(ev.t==='queue'){if(!queueLine){queueLine=el('div','step','');out.box.insertBefore(queueLine,body)}"
-    "queueLine.textContent=ev.d||'排队中';setState('排队中','wait')}"
+    "queueLine.textContent=ev.d||'排队中';setState('排队中','wait');note('wait','排队',ev.d||'')}"
     "else{if(queueLine){queueLine.remove();queueLine=null}"
     "if(ev.t==='text'){if(think&&think.box.parentNode){think.box.style.display='none';think=null}"
     "ans+=ev.d||'';txt.textContent='';txt.appendChild(md(ans));body.appendChild(caret)}"
@@ -280,11 +327,13 @@ const char kScript[] =
     "var t=thinkText.replace(/\\s+/g,' ').trim();"
     "if(t.length>60){t='…'+t.slice(-60);var cut=t.indexOf(' ');if(cut>0&&cut<14)t='…'+t.slice(cut+1)}"
     "think.tail.textContent=t;think.tail.title=thinkText.slice(-400)}"
-    "else if(ev.t==='tool'){body.insertBefore(toolCard(ev.d||''),txt)}"
+    "else if(ev.t==='tool'){body.insertBefore(toolCard(ev.d||''),txt);"
+    "note('tool',(ev.d||'').split('(')[0].slice(0,18),'')}"
     "else if(ev.t==='step'){stepNo=ev.d;stStep.textContent=String(ev.d);"
+    "note('step','第 '+ev.d+' 步','');"
     "var s=el('div','step','第 '+ev.d+' 步');"
     "out.box.insertBefore(s,body)}"
-    "else if(ev.t==='err'){setState('失败','bad');"
+    "else if(ev.t==='err'){setState('失败','bad');note('bad','错误',ev.d||'');"
     "var e=el('div','bubble err','出错了：'+ev.d);body.appendChild(e)}"
     "else if(ev.t==='end'){done()}}"
     "scroll()})}return pump()})}return pump()})"
