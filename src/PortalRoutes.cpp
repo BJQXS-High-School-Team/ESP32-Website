@@ -1,3 +1,4 @@
+#include <esp_system.h>
 #include "PortalRoutes.h"
 #include "TlsMem.h"
 
@@ -25,6 +26,28 @@
 #include "AiClient.h"
 #include "AiPage.h"
 #include "BuiltinGames.h"
+
+namespace {
+
+// One word per reset reason. `esp_reset_reason()` is asked once, at the first
+// /api/status after boot; it does not change during the run.
+const char* resetReasonName(esp_reset_reason_t why) {
+  switch (why) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    default: return "unknown";
+  }
+}
+
+}  // namespace
 #include "ChatPage.h"
 #include "ChatStore.h"
 #include "ImageStore.h"
@@ -432,6 +455,18 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += '}';
   }
 #endif  // C5LINK_ENABLED
+  // Why this boot happened. A panic shows up as "panic" here even when the log
+  // ring has already rolled over, which is the usual case: the interesting
+  // thing about a crash is that it happened seconds ago, not that its text
+  // survived.
+  {
+    const esp_reset_reason_t why = esp_reset_reason();
+    json += F(",\"reset\":{\"code\":");
+    json += String(static_cast<int>(why));
+    json += F(",\"why\":\"");
+    json += resetReasonName(why);
+    json += F("\"}");
+  }
   // The filesystem, as the board sees it. available/mounted are two different
   // questions: available is "this build has storage at all" (false in the napt
   // env, see StorageService.h), mounted is "it came up on this boot". A board

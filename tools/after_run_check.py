@@ -32,6 +32,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CSV = os.path.join(HERE, 'stability.csv')
 PY = sys.executable or 'python'
+# The board's only entry since the uplink moved to the C5 is its DHCP lease.
+# Resolved once here, exported for the children: every tool reads ESP32_HOST.
+BOARD = os.environ.get('ESP32_HOST', '192.168.1.63').replace('http://', '').replace('/', '')
+os.environ['ESP32_HOST'] = BOARD
 
 STEPS = [
     ('pages', '页面真浏览器巡检（15 个页面 + /backup 点一次刷新）',
@@ -107,6 +111,7 @@ def main():
         return 2
 
     if args.list:
+        print('板子：%s（ESP32_HOST）\n' % BOARD)
         for name, what, cmd in steps:
             print('%-8s %-46s %s' % (name, what, ' '.join(cmd[3:])))
         return 0

@@ -36,7 +36,8 @@ import urllib.request
 # set up: 192.168.1.53 while the S3 holds a station lease of its own, the C5's
 # lease once NAPT forwards tcp/80 back to the S3, and 192.168.4.1 from the board's
 # own access point. Override with --host or ESP32_HOST instead of editing this.
-BASE = os.environ.get('ESP32_HOST') or 'http://192.168.1.53'
+BASE = os.environ.get('ESP32_HOST') or 'http://192.168.1.63'
+if '://' not in BASE: BASE = 'http://' + BASE
 BUILD = r'D:\Github\ESP32-Website\firmware\c5\build'
 USER = ('admin', 'iflytek2026')
 

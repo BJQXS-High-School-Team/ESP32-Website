@@ -23,7 +23,7 @@ does ``fetch('/api/status')``, and the answer must not be 200. Without the
 sandbox the same line returns the visitor's own data. Everything else (script
 ran, localStorage refused, no readable cookies, opaque origin) supports it.
 
-    python -X utf8 tools/app_sandbox_check.py [--board 192.168.1.53]
+    python -X utf8 tools/app_sandbox_check.py [--board 192.168.1.63]
 
 Needs Google Chrome (same requirement as ``pages_browser_check.py``) and the
 ``websockets`` package. Cleans up its own project *and* its `/apps` record; a
@@ -36,6 +36,7 @@ only printed the CSP header: the page's script never ran, so it could not tell a
 working sandbox from a broken one.
 """
 
+import os
 import argparse
 import asyncio
 import http.client
@@ -295,7 +296,7 @@ def csp_checks(head, url, failures):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--board", default="192.168.1.53")
+    ap.add_argument("--board", default=os.environ.get("ESP32_HOST", "192.168.1.63"))
     args = ap.parse_args()
 
     checks = 0
@@ -314,6 +315,12 @@ def main():
     say("project %s -> %d %s" % (PROJECT, status, raw[:120]))
     already = status == 400 and ("已存在" in raw or "exists" in raw)
     if status != 200 and not already:
+        # 项目名额是产品上限（4 个），板子上有四个真项目时这个探针就无处落脚。
+        # 这是板子的状态，不是沙箱坏了 —— 说清楚再退出 0，别把整套巡检染红。
+        if "已满" in raw or "full" in raw:
+            say("SKIP the board already holds all of its projects: %s" % raw[:120])
+            say("     free a slot at /studio and run this again")
+            return 0
         failures.append("create project -> %r %s" % (status, raw[:120]))
         return 1
 

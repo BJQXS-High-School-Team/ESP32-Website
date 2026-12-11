@@ -386,9 +386,17 @@ void NetManager::forgetSta() {
 void NetManager::poll() {
 #if C5LINK_ENABLED
   if (apOnly_) {
-    // C5 的链路没起来就等，起来了就把时钟对上：TLS、会话时间戳都靠它。NTP 从
-    // C5 的 NAT 出去，和站点自己走哪条射频无关。
-    if (C5Link::instance().ready()) {
+    // 判据是"C5 的 station 真的连上了、而且有租约"，不是"SDIO 握手完了"：
+    // 它可能连上 Wi-Fi 又被 AP 踢掉，五次重试后放弃（`net_sta: giving up`），
+    // 而 ready() 一直是 true —— 这种情况守 WIFI_AP 就等于把自己关在门外。
+    proto_sta_state_t sta{};
+    proto_ipinfo_t info{};
+    const bool linked = C5Link::instance().ready() && C5Link::instance().staState(&sta) &&
+                        sta.state == PROTO_STA_PHASE_CONNECTED &&
+                        C5Link::instance().ipInfo(&info) && info.ip != 0;
+    if (linked) {
+      // 链路在就把时钟对上：TLS、会话时间戳都靠它。NTP 从 C5 的 NAT 出去，
+      // 和站点自己走哪条射频无关。
       if (!ntpStarted_) {
         configTime(TIMEZONE_OFFSET_SEC, 0, NTP_SERVER_1, NTP_SERVER_2);
         ntpStarted_ = true;
@@ -398,11 +406,13 @@ void NetManager::poll() {
     }
     if (millis() - apOnlySince_ > UPLINK_VIA_C5_FALLBACK_MS) {
       apOnly_ = false;
-      Serial.println("[sta] the C5 is not ready, falling back to this chip's own station");
+      Serial.printf("[sta] the C5 has no link (%s), falling back to this chip's own station\n",
+                    C5Link::instance().stateName());
       WiFi.mode(WIFI_AP_STA);
       WiFi.setAutoReconnect(true);
-      if (hasCredentials()) startSta();
-      else {
+      if (hasCredentials()) {
+        startSta();
+      } else {
         String fbSsid;
         String fbPass;
         if (chooseFallback(String(), fbSsid, fbPass)) saveSta(fbSsid, fbPass);

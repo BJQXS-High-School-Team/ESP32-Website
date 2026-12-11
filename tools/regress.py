@@ -16,6 +16,7 @@ minute on a board with no model traffic.
 The portal answers `Connection: close`, so every request opens its own
 connection; a stale session cookie is re-earned on a 401 inside call().
 """
+import os
 import http.client
 import json
 import sys
@@ -23,7 +24,7 @@ import time
 import urllib.parse
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
-HOST = ARGS[0] if ARGS else '192.168.1.53'
+HOST = ARGS[0] if ARGS else os.environ.get('ESP32_HOST', '192.168.1.63')
 FULL = '--full' in sys.argv
 ADMIN = ('admin', 'iflytek2026')
 USER = ('bob', 'bob123456')

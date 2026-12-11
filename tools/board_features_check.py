@@ -19,7 +19,7 @@ owned the board, so none of them has ever been exercised against real hardware:
 
 Usage:
     python -X utf8 tools/board_features_check.py
-    python -X utf8 tools/board_features_check.py --board 192.168.1.53
+    python -X utf8 tools/board_features_check.py [--board 192.168.1.63]
     C5_PASS=... python -X utf8 tools/board_features_check.py   # restore the C5
 
 The C5 half leaves the link connected to nothing if C5_PASS is not given: that
@@ -231,7 +231,7 @@ def c5_log_section(board, ck, ssid, password):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--board', default='192.168.1.53')
+    ap.add_argument('--board', default=os.environ.get('ESP32_HOST', '192.168.1.63'))
     ap.add_argument('--user', default='admin')
     ap.add_argument('--pass', dest='passwd', default='iflytek2026')
     ap.add_argument('--ssid', default='CU_kA5u_5G')

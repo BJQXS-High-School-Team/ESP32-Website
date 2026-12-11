@@ -1,6 +1,6 @@
 r"""Drive a real browser over the board's admin pages and say what broke.
 
-    python -X utf8 tools/pages_browser_check.py [--board 192.168.1.53]
+    python -X utf8 tools/pages_browser_check.py [--board 192.168.1.63]
         [--user admin --pass iflytek2026] [--shots tools\shots] [--keep]
         [--mobile [WxH]]
 
@@ -26,6 +26,7 @@ It is read-only: it logs in once, loads pages, clicks at most a couple of
 buttons that only re-read data. Nothing on the board changes.
 """
 
+import os
 import argparse
 import asyncio
 import base64
@@ -445,7 +446,7 @@ async def run(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--board", default="192.168.1.53")
+    ap.add_argument("--board", default=os.environ.get("ESP32_HOST", "192.168.1.63"))
     ap.add_argument("--user", default="admin")
     ap.add_argument("--pass", dest="password", default="iflytek2026")
     ap.add_argument("--port", type=int, default=0, help="DevTools port (0 = pick a free one)")

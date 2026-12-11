@@ -7,13 +7,14 @@ worse than no card: it looks like a feature.
 
 Usage: python tools/cloud_restore_page_check.py [board-ip]
 """
+import os
 import http.client
 import json
 import re
 import sys
 import time
 
-HOST = sys.argv[1] if len(sys.argv) > 1 else '192.168.1.53'
+HOST = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('ESP32_HOST', '192.168.1.63')
 ADMIN = ('admin', 'iflytek2026')
 BOB = ('bob', 'bob123456')
 OUT = []

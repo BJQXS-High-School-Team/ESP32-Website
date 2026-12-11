@@ -1,3 +1,98 @@
+## C5 掉线时板子不该消失：回落到 S3 自己的 station
+
+`UPLINK_VIA_C5 1` 之后 S3 只开 `WIFI_AP`，进站只剩 C5 的租约。问题出在
+"ready" 的含义上：`C5Link::ready()` 只说明 SDIO 握手完成，不代表 C5 在空中有
+租约。今天下午 `CU_kA5u_5G` 连着踢了它五次，它按自己的策略放弃了：
+
+```
+W (7643) net_sta: disconnected, retry 1/5
+E (58877) net_sta: giving up on "CU_kA5u_5G"
+I (58877) net_sta: state -> 3
+```
+
+而 S3 的 `poll()` 先在 `ready()` 分支里 `return` 了，回落分支根本走不到 ——
+板子看起来像砖，其实只是在 AP-only 模式下等着一条不存在的路。
+
+现在判据换成"**C5 的 station 连上了、而且有租约**"（`staState()` 是
+`PROTO_STA_PHASE_CONNECTED` 且 `ipInfo().ip != 0`），45 s 拿不到就
+`WiFi.mode(WIFI_AP_STA)` + 用存下的凭据起 STA，日志
+`[sta] the C5 has no link (ready), falling back to this chip's own station`。
+实测：刷完 50 s 后 `http://192.168.1.53/api/healthz` 恢复应答，板子回来了。
+
+## 一次意外的擦除，以及从云端找回的 80 个文件
+
+排障时我用 pyserial 拨了 COM7 的 DTR/RTS，想复位 C5。这块板子上 **DTR 接的是
+BOOT 键**：C5 打印 `boot button held: erasing everything`，S3 收到同一次按键，
+把 NVS 擦了。表现是 `GET /api/healthz` 回
+`{"ok":false,"need_setup":true,"message":"还没有管理员账号"}` —— 代码没问题，
+账号、项目、页面全没了。
+
+恢复顺序（记下来，下次省一小时）：`POST /api/setup` 重建管理员 →
+`GET /api/cloud/backups`（云上七份）→ `POST /api/cloud/restore?id=10`，
+回 `{"ok":true,"bytes":10938,"added":80}` → `/api/users` 补一个 `bob`（回归和
+云端页检查都用它）→ 删掉备份带回来的四个探针项目（`rgp311`、`cr66585`、
+`cr68437`、`cs69690`），否则项目名额 4/4 被测试残留占满，`/api/workspace`
+直接回 `项目已满（4 个）`。
+
+教训：**COM7/COM8 的 DTR 都可能是 BOOT，抓日志时先把它按低**；`c5_flash.py`
+这套走 HTTP 的路径不动 DTR，是安全的。
+
+## `cloudtime` 判的是比值，不是天气
+
+原来"均值超过 2,800 ms 就算没复用"，这个预算是安静网络下量的（3,303 → 2,073 ms）。
+网络一忙，暖请求也能到 3,000 ms，于是它报"没有复用"，而一分钟后的两次探测是
+8,318 ms → 1,431 / 2,200 / 2,006 ms —— 复用其实好好的。判据改成
+**暖请求必须比冷请求便宜 40% 以上**；超预算但比值成立时打印"是网络慢了，不是
+没复用"并放行。
+
+## 项目名额满了不算回归
+
+`app_sandbox_check.py` 需要自己的草稿项目。板子上有四个真项目时它建不出来，
+`/api/workspace` 回 `项目已满（4 个）`。这属于板子的状态，不是沙箱坏了 ——
+现在打印 `SKIP the board already holds all of its projects` 并退出 0，
+把"要腾一个位置"说清楚，而不是把整套巡检染红。
+
+## 七个步骤连续失败，真因是每个工具各记着一个地址
+
+整套巡检连着两次都是 7 个步骤挂、1 个通过，而且**耗时一模一样**（43.9 s / 21.1 s /
+288.7 s / 67.8 s / 168.2 s / 84.1 s / 21.1 s）—— 数字完全重复说明不是网络抖动，
+而是每一步都在对着一个不存在的地址按固定次数重试。
+
+那个地址是 `192.168.1.53`：它属于 S3 自己还有 station 的年代。上行交给 C5 之后，
+板子唯一的入口是 C5 的 DHCP 租约（现在是 `192.168.1.63`，`:80` 哑管道转到
+`10.7.0.2:80`），而七个工具里地址是这样解析的：
+
+| 工具 | 原来怎么找板子 |
+| --- | --- |
+| `pages_browser_check.py` | `--board` 默认 `192.168.1.53` |
+| `app_sandbox_check.py` | 同上 |
+| `board_features_check.py` | 同上 |
+| `cloud_timing.py` | 同上 |
+| `regress.py` | 没有 `--board`，写死 `192.168.1.53` |
+| `cloud_restore_page_check.py` | 没有 `--board`，写死 `192.168.1.53` |
+| `ui_browser_check.py` / `c5_flash.py` / `c5_inbound_check.py` / `workspace_check.py` | 认 `ESP32_HOST`（或 `.63`）—— 只有它们是对的 |
+
+现在统一成一条规矩：**`ESP32_HOST` 优先，缺省是当前租约**。六个脚本的默认值
+`c5_flash.py` 另外允许不带 `://` 的值 —— 它自己补 `http://`，因为 `ESP32_HOST` 现在存的是裸主机名，而它要拼 URL。
+改成 `os.environ.get('ESP32_HOST', '192.168.1.63')`，`regress.py` 与
+`cloud_restore_page_check.py` 这两个只读 `sys.argv` 的也一起改；
+`after_run_check.py` 在顶部解析一次、写回环境变量、并在计划表头打印
+`板子：192.168.1.63（ESP32_HOST）`，子进程全部继承同一个地址。
+
+## `/api/status` 现在说得出上一次为什么重启
+
+板子自己重启是远程最难判断的一件事：日志环只留抓包，串口要看现场。`/api/status`
+新增一个 `reset` 块：
+
+```json
+"reset": {"code": 1, "why": "poweron"}
+```
+
+`why` 由 `esp_reset_reason()` 映射而来（poweron / external / software / panic /
+int_wdt / task_wdt / wdt / deepsleep / brownout / sdio / unknown）。开了串口看到
+`rst:0x1 (POWERON)` 是烧写后第一次上电，正常；如果哪天变成 `panic`，就不用再猜
+"是崩了还是掉电了"。
+
 ## UI 渲染器第一次在真浏览器里被点过
 
 4.2 与 4.4 的备注一直写着"只有假 DOM 与线上字节，没跑过一台真机"。假 DOM 能证明
