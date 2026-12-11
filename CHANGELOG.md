@@ -1,3 +1,72 @@
+## 下线之后 /a/ 还在服务：一个空串有两种意思
+
+`app_unpublish` 的工具描述写着"`/a/<project>/` 会开始回 404，直到再次发布"，
+实测回的是 200 和整页。原因不在路由，在数据：
+
+- `ws_publish(p, "", 0)` 和 `ws_unpublish()` 都把 `published` 清成空串；
+- `WorkspaceStore::readPublished()` 把空串读成"从没发布过" → 回落草稿 → 照发。
+
+于是"下线"和"没发布过"是同一个状态，一个本该 404 的东西一直能匿名打开。
+
+改法：**用哨兵值区分两种含义**，`#define WS_OFFLINE_MARK "-"`。版本 id 由
+`ws_version_new()` 生成，只有字母数字，永不撞车；索引里 `P|` 行的 `published`
+本来就是一个字段，不用改序列化格式（title 是最后一个字段且可含 `|`，追加字段
+会把解析搞坏）。
+
+- `ws_publish(p,id,0)` / `ws_unpublish()` 写入 `"-"`；`ws_published_offline()`
+  判定；`readPublished()` 在草稿分支之后单独判下线并回 `"这个应用已经下线了"`；
+- `projectJson()` 对哨兵输出 `"published":"" ,"offline":true`；
+- `app_preview` 的 `served` 三态：`published` / `draft` / `offline`，hint 补
+  "已经下线：/a/ 现在回 404，草稿还在（?draft=1 可看）"；
+- `/studio` 的项目列表与详情显示"已经下线（/a/ 回 404）"；
+- 宿主测试跟着改断言：`PASS workspace_core (270 checks)`。
+
+验收（`tools/workspace_check.py`，新加的端到端脚本，不用模型）：
+
+```
+page before unpublish      ok   200 bytes=103 chinese=True
+unpublish                  ok   200 ok=true
+page after unpublish       ok   404
+files survive unpublish    ok   200 files-kept=True
+```
+
+## ui_render 收下三种写法，`props` 键名报错说人话
+
+一个下午里模型把同一份文档发了四种形状：`{"document":{…}}`、裸 `{…}`、
+`{"doc":{…}}`、`{"document":"{…转义字符串…}"}`。前两种现在都能过：
+
+- 没有 `document` 键时，若参数本身是对象就当作文档；若顶层只有一个键而它的
+  值是对象（`{"doc":{…}}`），拆掉这层自起的包装 —— 新函数
+  `onlyObjectValueSpan()` 只认这一种形状，两个键或非对象值照样交给校验器，
+  真语法错还是真报错；
+- 参数确实是字符串才回新文案：「参数要包一层 document：…（document 是对象，
+  不是字符串）」。
+
+顺带两处可观测性：
+
+- `protocol/ui_core.c` 的 `props` 键名规则从 `props 键名不合法` 改成
+  `props 键名不合法（只能小写字母、数字、下划线，小写字母开头）` —— 探针用了
+  驼峰 `bogusProp` 被拒，模型看不出是"名字格式"还是"不认识"，只能瞎猜；
+- `tools/agent_run.py` 的工具帧截断 300 → 1200 字符：工具结果按设计可到 700 B，
+  截在 300 会把结论切掉只留下参数。
+
+`unknown_props` 的实测（合法小写名 `bogus`）：
+
+```
+{"ok":true,"schema":1,"nodes":2,"depth":2,"bytes":114,"unknown_props":1,
+ "unknown_prop":"bogus","unknown_hint":"这个组件不读这个键，渲染时会忽略；可用的键见 docs/UI-SCHEMA.md 的组件表"}
+```
+
+三种形状（`{"doc":…}` / `{"document":…}` / 裸文档）返回完全一致。
+
+## tools/workspace_check.py：不用模型的端到端
+
+建项目 → 写中文文件 → 读回 → snapshot → publish → 匿名读 `/a/<project>/` →
+unpublish → 再读（要 404）→ 查文件还在 → 打 `/api/users`。每步打状态码和
+JSON 里抠出来的字段。两处坑写在脚本里：文件必须叫 `index.html`（`/a/` 落的是
+`root`），以及项目已存在时 `POST /api/workspace` 回 400「项目已存在」——
+那是脚本不幂等，不是接口坏了。
+
 ## 板子不再需要自己的 Wi-Fi：出站从 C5 的 NAPT 走通了
 
 `UPLINK_VIA_C5` 翻到 **1** 并且这次是通的。之前那一版是"入站能进、出站出不去"：帧确实

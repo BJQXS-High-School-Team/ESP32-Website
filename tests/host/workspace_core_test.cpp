@@ -298,7 +298,9 @@ void test_versions() {
   checkStr(p->published, "v1", "the published pointer");
   checkEq(ws_publish(p, "v9", 2), WS_ERR_VERSION, "publishing an unknown version");
   checkEq(ws_publish(p, "", 0), WS_OK, "an empty id unpublishes");
-  checkStr(p->published, "", "unpublished");
+  // 下线留标记而不是清空：清空会让 readPublished 把草稿当成线上内容。
+  checkStr(p->published, WS_OFFLINE_MARK, "unpublish marks the project offline");
+  checkEq(ws_published_offline(p) ? 1 : 0, 1, "and the marker is readable");
   checkEq(ws_publish(p, "v1", 2), WS_OK, "publish v1 again");
 
   // 填满版本表，再加一个：被顶掉的必须是最早的未发布版本，绝不是线上那一份。

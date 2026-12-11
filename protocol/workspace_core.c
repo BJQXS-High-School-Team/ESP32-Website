@@ -573,7 +573,9 @@ ws_status_t ws_version_add(ws_project_t* p, const char* label, size_t label_len,
 ws_status_t ws_publish(ws_project_t* p, const char* id, size_t len) {
   if (p == NULL || !p->used) return WS_ERR_NOT_FOUND;
   if (len == 0) {
-    p->published[0] = '\0';
+    // 下线不是"回到没发布过"：留一个标记，否则 readPublished 会把草稿
+    // 当成线上内容继续发给所有人。
+    copy_field(p->published, sizeof(p->published), WS_OFFLINE_MARK, 1);
     return WS_OK;
   }
   if (ws_version_find(p, id, len) < 0) return WS_ERR_VERSION;
@@ -583,8 +585,12 @@ ws_status_t ws_publish(ws_project_t* p, const char* id, size_t len) {
 
 ws_status_t ws_unpublish(ws_project_t* p) {
   if (p == NULL || !p->used) return WS_ERR_NOT_FOUND;
-  p->published[0] = '\0';
+  copy_field(p->published, sizeof(p->published), WS_OFFLINE_MARK, 1);
   return WS_OK;
+}
+
+bool ws_published_offline(const ws_project_t* p) {
+  return p != NULL && p->published[0] == WS_OFFLINE_MARK[0] && p->published[1] == '\0';
 }
 
 // ------------------------------------------------------------------ 落盘

@@ -187,7 +187,7 @@ bool hashInPublishedManifestLocked(uint32_t hash) {
   char* text = nullptr;
   for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
     const ws_project_t* proj = &gState.items[p];
-    if (!proj->used || proj->published[0] == '\0') continue;
+    if (!proj->used || proj->published[0] == '\0' || ws_published_offline(proj)) continue;
     WorkspaceStore::manifestName(proj->name, proj->published, name, sizeof(name));
     if (text == nullptr) {
       text = static_cast<char*>(malloc(kManifestMax + 64));
@@ -583,6 +583,12 @@ bool readPublished(int index, const String& path, PsramString* out, bool* drafte
     // 还没发布过：草稿就是内容，不然建完项目到发布之间什么也看不到。
     if (drafted != nullptr) *drafted = true;
     return readFile(index, path, out, why, whyCap);
+  }
+  if (ws_published_offline(proj)) {
+    // 发布过、后来被 app_unpublish 拿下来了：匿名访客就该拿到 404。
+    // 作者还能从 /a/<project>/?draft=1 看草稿（那条路不走这里）。
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "这个应用已经下线了");
+    return false;
   }
 
   char name[kNameMax];
@@ -981,7 +987,13 @@ String projectJson(int index) {
   out += F(",\"root\":");
   out += quoted(proj->root, strlen(proj->root));
   out += F(",\"published\":");
-  out += quoted(proj->published, strlen(proj->published));
+  // 下线标记不往页面上露：published 只该是真版本 id，下线另外说一句。
+  if (ws_published_offline(proj)) {
+    out += quoted("", 0);
+    out += F(",\"offline\":true");
+  } else {
+    out += quoted(proj->published, strlen(proj->published));
+  }
   out += F(",\"files\":[");
   bool first = true;
   for (int f = 0; f < WS_MAX_FILES; ++f) {

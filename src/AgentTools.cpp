@@ -1080,6 +1080,66 @@ void toolLogClear(const char* args, size_t argsLen, PsramString& out) {
   out += F("{\"ok\":true}");
 }
 
+// The document under a wrapper the model named itself: {"doc":{...}} has one
+// key and one object value, and the value is the document. Only that exact
+// shape qualifies - two keys or a non-object value go to the validator as they
+// are, so a real syntax error still gets a real diagnostic.
+bool onlyObjectValueSpan(const char* json, size_t len, size_t* off, size_t* span) {
+  size_t i = 0;
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+  if (i >= len || json[i] != '{') return false;
+  ++i;
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+  if (i >= len || json[i] != '"') return false;
+  ++i;
+  while (i < len && json[i] != '"') {
+    if (json[i] == '\\') ++i;
+    ++i;
+  }
+  if (i >= len) return false;
+  ++i;
+  while (i < len && (json[i] == ' ' || json[i] == '\t')) ++i;
+  if (i >= len || json[i] != ':') return false;
+  ++i;
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+  if (i >= len || json[i] != '{') return false;
+  const size_t start = i;
+  int depth = 0;
+  bool inString = false;
+  for (; i < len; ++i) {
+    const char c = json[i];
+    if (inString) {
+      if (c == '\\') {
+        ++i;
+        continue;
+      }
+      if (c == '"') inString = false;
+      continue;
+    }
+    if (c == '"') {
+      inString = true;
+    } else if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      --depth;
+      if (depth <= 0) {
+        ++i;
+        break;
+      }
+    }
+  }
+  const size_t valueEnd = i;
+  // 值后面只允许空白和一个收尾花括号，多一个键就不是"包了一层"。
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+  if (i >= len || json[i] != '}') return false;
+  ++i;
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) ++i;
+  if (i != len) return false;
+  *off = start;
+  *span = valueEnd - start;
+  return true;
+}
+
 // Finds the span of the value stored under `quotedKey` in a JSON object. Used
 // for ui_render's document: it can be 32 KB, and both the validator and the
 // Markdown fallback walk bytes in place, so nothing is copied or unescaped on
@@ -1132,8 +1192,21 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
   size_t off = 0;
   size_t span = 0;
   if (!valueSpan(args, argsLen, "\"document\"", &off, &span)) {
-    out += F("{\"error\":\"需要一个 document 对象：{\\\"v\\\":1,\\\"root\\\":{...}}\"}");
-    return;
+    // 模型经常把文档本身当参数发过来（{"v":1,"root":{...}}），schema 要的是
+    // {"document":{...}}。两种都是同一份文档、同一个校验器，收下就是了 ——
+    // 拒掉只会换来同形状的重试，一个来回就是十几秒。
+    const char* open = args;
+    const char* end = args + argsLen;
+    while (open < end && (*open == ' ' || *open == '\t' || *open == '\r' || *open == '\n')) ++open;
+    if (open < end && *open == '{' && argsLen > 0 && args[argsLen - 1] == '}' && span == 0 &&
+        !onlyObjectValueSpan(args, argsLen, &off, &span)) {
+      off = static_cast<size_t>(open - args);
+      span = argsLen - off;
+    } else if (span == 0) {
+      out += F("{\"error\":\"参数要包一层 document：{\\\"document\\\":{\\\"v\\\":1,"
+               "\\\"root\\\":{...}}}（document 是对象，不是字符串）\"}");
+      return;
+    }
   }
   ui_report_t rep;
   rep.nodes = 0;
@@ -1738,7 +1811,8 @@ void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
     ++files;
     bytes += proj->files[f].bytes;
   }
-  const bool live = proj->published[0] != '\0';
+  const bool offline = ws_published_offline(proj);
+  const bool live = proj->published[0] != '\0' && !offline;
   out += F("{\"ok\":true,\"project\":");
   PsramJson::escapeAppend(out, proj->name, strlen(proj->name));
   out += F(",\"root\":");
@@ -1750,7 +1824,7 @@ void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
     out += F("null");
   }
   out += F(",\"served\":\"");
-  out += live ? F("published") : F("draft");
+  out += live ? F("published") : (offline ? F("offline") : F("draft"));
   out += F("\",\"url\":\"" SITE_ORIGIN "/a/");
   out += proj->name;
   out += F("/\",\"draftUrl\":\"" SITE_ORIGIN "/a/");
@@ -1778,7 +1852,9 @@ void toolAppPreview(const char* args, size_t argsLen, PsramString& out) {
   }
   out += F("],\"hint\":\"");
   out += live ? F("线上页就是这个版本；改文件不会动它，要上线得再 app_publish")
-               : F("还没发布过，谁打开 /a/ 看到的就是草稿");
+               : (offline ? F("已经下线：/a/ 现在回 404，草稿还在（?draft=1 可看），"
+                              "要恢复线上得再 app_publish 一版")
+                          : F("还没发布过，谁打开 /a/ 看到的就是草稿"));
   out += F("\"}");
 }
 

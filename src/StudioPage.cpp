@@ -151,10 +151,12 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     versions.innerHTML = '';
     if (!p || !p.versions || !p.versions.length){
       versions.appendChild(el('div', 'hint', '还没有版本：先「保存为版本」，再发布。'));
-      pubState.textContent = p && p.published ? '（已发布 ' + p.published + '）' : '（未发布）';
+      pubState.textContent = p && p.offline ? '（已下线）'
+        : (p && p.published ? '（已发布 ' + p.published + '）' : '（未发布）');
       return;
     }
-    pubState.textContent = p.published ? '当前线上：' + p.published : '（未发布）';
+    pubState.textContent = p.offline ? '已经下线（/a/ 回 404）'
+      : (p.published ? '当前线上：' + p.published : '（未发布）');
     p.versions.slice().reverse().forEach(function(v){
       var row = el('div', 'ver');
       var lb = el('div', 'lb', (v.label || '（没有说明）') + '  ');

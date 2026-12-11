@@ -176,6 +176,13 @@ ws_status_t ws_version_add(ws_project_t* p, const char* label, size_t label_len,
                            size_t id_len, uint32_t now);
 int ws_version_find(const ws_project_t* p, const char* id, size_t len);
 ws_status_t ws_publish(ws_project_t* p, const char* id, size_t len);
+
+// 明确下线的标记：`published` 里放它而不是空串，才能把"从没发布过"和"发布过、
+// 后来被拿下来了"分开 —— 前者把草稿给作者看（这是建完项目到发布之间的唯一视图），
+// 后者对任何人都是 404。版本 id 只用字母数字（见 ws_version_new），
+// 所以 "-" 永远撞不上真版本。
+#define WS_OFFLINE_MARK "-"
+bool ws_published_offline(const ws_project_t* p);
 ws_status_t ws_unpublish(ws_project_t* p);
 
 // 索引的落盘格式：一行一个项目，行内 '|' 分段，末尾是标题（所以标题里有 '|' 也无所谓）。

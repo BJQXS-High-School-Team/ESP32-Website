@@ -98,7 +98,8 @@ def main():
             elif kind == 'end':
                 print('\n[end]')
             else:
-                print('\n[%s] %s' % (kind, data[:300]))
+                # 工具结果按设计能到 700 B，300 字符会把结论截掉，只留下参数。
+                print('\n[%s] %s' % (kind, data[:1200]))
     print('elapsed %.1fs' % (time.time() - started))
     conn.close()
 

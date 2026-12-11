@@ -747,7 +747,9 @@ static bool validate_props(cur_t* c, vctx_t* v, int depth) {
     if (!read_string(c, &off, &n)) return fail(v, UI_ERR_SYNTAX, "props 键不是字符串", NULL, 0);
     ++v->strings;
     if (!prop_name_ok(c->s + off, n)) {
-      return fail(v, UI_ERR_PROP, "props 键名不合法", c->s + off, n > 24 ? 24 : n);
+      return fail(v, UI_ERR_PROP,
+                    "props 键名不合法（只能小写字母、数字、下划线，小写字母开头）", c->s + off,
+                    n > 24 ? 24 : n);
     }
     if (++count > v->lim->max_props) return fail(v, UI_ERR_PROP, "props 键太多", NULL, 0);
     if (depth >= 0 && depth <= UI_MAX_DEPTH + 1 && v->p_n[depth] < UI_PROPS_MAX) {
