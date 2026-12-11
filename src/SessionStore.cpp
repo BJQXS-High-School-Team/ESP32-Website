@@ -27,6 +27,10 @@ constexpr size_t kSessPrefixLen = 5;
 // compiler's alignment rules.
 constexpr uint8_t kTranscriptVersion = 1;
 constexpr uint8_t kFlagTruncated = 1u << 0;
+// Room reserved at the end of a clipped turn for the marker that explains the
+// clip. It has to sit inside SESS_TURN_BYTES: the marker is the only part of
+// "this reply was cut" that reaches the reader.
+constexpr size_t kTurnMarkerRoom = 160;
 constexpr size_t kEntryHeader = 2;
 constexpr size_t kRecordHeader = 7;
 constexpr uint8_t kRoleUser = 0;
@@ -554,9 +558,28 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
   if (session_find(&gIndex, id.c_str()) < 0) return false;
 
   // One turn is bounded: a model that answers with 20 KB should not be able to
-  // fill the partition in a single reply.
+  // fill the partition in a single reply. But a reply that simply STOPS in the
+  // middle of a sentence reads as a broken model, and a clipped ```ui document
+  // reopens as half a JSON that the page then reports as "UI 没能渲染" - the real
+  // story ("this was too long to keep") never reaches the reader. So the marker
+  // goes INTO the stored text, at the end of the window.
   size_t len = text.length();
-  if (len > (size_t)SESS_TURN_BYTES) len = SESS_TURN_BYTES;
+  PsramString stored;
+  const char* body = text.c_str();
+  if (len > (size_t)SESS_TURN_BYTES) {
+    const String head = utf8Clip(text, (size_t)SESS_TURN_BYTES - kTurnMarkerRoom);
+    stored.reserve(head.length() + kTurnMarkerRoom);
+    stored += head;
+    char marker[kTurnMarkerRoom];
+    snprintf(marker, sizeof(marker),
+             "\n\n…（这一轮太长，只留下前 %u 字节，原文 %u 字节）",
+             static_cast<unsigned>(head.length()), static_cast<unsigned>(len));
+    stored += marker;
+    body = stored.c_str();
+    len = stored.length();
+    logLine("%s clipped a %u B turn to %u B", id.c_str(),
+            static_cast<unsigned>(text.length()), static_cast<unsigned>(len));
+  }
 
   PsramString entry;
   uint8_t flags = 0;
@@ -566,7 +589,7 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
     entry.append("\x01", 1);
     entry.append("\x00", 1);
   }
-  appendRecord(&entry, strcmp(role, "user") == 0 ? kRoleUser : kRoleAssistant, text.c_str(), len,
+  appendRecord(&entry, strcmp(role, "user") == 0 ? kRoleUser : kRoleAssistant, body, len,
                epochS);
 
   // Bounded window: drop the oldest whole records until the entry fits. Dropping
