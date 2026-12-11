@@ -136,10 +136,16 @@ err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* 
   // The C5's own log says the frame was handed to the radio (`58 B handed to
   // the radio`), so the loss is past that point: the frame is L2-forwarded out
   // of a station interface, and an AP will not deliver a station's frame
-  // addressed to somebody else. The real fix is L3: give the C5 an input netif
-  // for SDIO frames and turn on IP_FORWARD + NAPT, so its own stack writes the
-  // ethernet header (see ROADMAP Phase 1.6).
-  static const uint8_t kDst[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  // addressed to somebody else.
+  //
+  // 2026-12-11: the L3 answer exists now (ROADMAP Phase 1.6) and the header is
+  // no longer cosmetic - firmware/c5/main/uplink_netif.c runs ip4_input() on
+  // these frames. So the destination has to be the C5's own netif address
+  // (kOurMac there), not a broadcast: ethernet_input() tags every broadcast
+  // frame PBUF_FLAG_LLBCAST, and ip4_canforward() refuses those before NAPT is
+  // ever consulted. The packet then vanishes with no counter moving and no
+  // ICMP back, which is what made this look like a routing problem for a day.
+  static const uint8_t kDst[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
   memcpy(frame, kDst, 6);
   memcpy(frame + 6, nif->hwaddr, 6);
   // 0x0800: IPv4. IPv6 would be 0x86DD, but this interface only ever carries
@@ -174,6 +180,12 @@ err_t C5Netif::linkOutput(struct netif* nif, struct pbuf* p) {
 }
 
 // --- object ---------------------------------------------------------------
+
+namespace {
+// Defined next to the ring itself, further down: begin() needs it before the
+// anonymous namespace that owns the ring is in scope.
+bool txRingReady();
+}  // namespace
 
 bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   if (started_) return true;
@@ -242,6 +254,14 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
     }
   }
 
+  if (!txRingReady()) {
+    netif_set_down(added);
+    netif_remove(added);
+    free(nif);
+    netif_ = nullptr;
+    return false;
+  }
+
   gCanInject = true;
   started_ = true;
   if (log_ != nullptr) {
@@ -266,23 +286,47 @@ void C5Netif::end() {
 // ring is full is deliberate: TCP retransmits, and holding the tcpip thread
 // while SDIO catches up is how the stack runs out of pbufs.
 namespace {
-constexpr size_t kTxSlots = 6;
+// 2026-12-11: 6 slots of internal RAM could not absorb a TLS handshake. With the
+// C5 as the only uplink the counters read tx_frames 131 / tx_ring_full 73, i.e.
+// more than a third of the frames were dropped and retransmitted. The ring is
+// staging memory, not fast memory - PSRAM holds 24 slots for 36 KB and the only
+// cost is a memcpy in the tcpip thread.
+constexpr size_t kTxSlots = 24;
 constexpr size_t kTxFrameMax = 1536;
 struct TxFrame {
   uint16_t len;
   uint16_t packet_id;
   uint8_t data[kTxFrameMax];
 };
-TxFrame gTxRing[kTxSlots];
+TxFrame* gTxRing = nullptr;
 volatile uint8_t gTxHead = 0;  // written by the tcpip thread
 volatile uint8_t gTxTail = 0;  // written by the main loop
 uint32_t gTxQueued = 0;
 uint32_t gTxRingDropped = 0;
 uint32_t gTxSendFail = 0;
+
+// Staging memory, not fast memory: 24 slots cost 36 KB and nobody wants that out
+// of the internal heap the TLS handshake needs.
+bool txRingReady() {
+  if (gTxRing != nullptr) return true;
+  const size_t bytes = kTxSlots * sizeof(TxFrame);
+  gTxRing = static_cast<TxFrame*>(
+      heap_caps_calloc(kTxSlots, sizeof(TxFrame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  const char* where = "psram";
+  if (gTxRing == nullptr) {
+    gTxRing = static_cast<TxFrame*>(
+        heap_caps_calloc(kTxSlots, sizeof(TxFrame), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    where = "internal";
+  }
+  if (gTxRing == nullptr) return false;
+  Serial.printf("[c5net] tx ring %u slots, %u B from %s\n", (unsigned)kTxSlots,
+                (unsigned)bytes, where);
+  return true;
+}
 }  // namespace
 
 bool C5Netif::output(const uint8_t* frame, size_t len) {
-  if (frame == nullptr || len == 0 || len > kTxFrameMax) {
+  if (gTxRing == nullptr || frame == nullptr || len == 0 || len > kTxFrameMax) {
     ++gTxDropped;
     return false;
   }
@@ -304,55 +348,64 @@ bool C5Netif::output(const uint8_t* frame, size_t len) {
 
 void C5Netif::drainTx() {
   if (!started_) return;
-  // One frame per poll: each PROTO_MSG_DATA fragment is a 5 ms SDIO transaction
-  // at worst, and this loop also serves HTTP.
-  const uint8_t tail = gTxTail;
-  if (tail == gTxHead) return;
-  const TxFrame& slot = gTxRing[tail];
+  // A 1,500 B frame is three or four PROTO_MSG_DATA fragments, and each one is a
+  // 5 ms CMD53 write at worst. Draining exactly one frame per poll therefore
+  // cannot keep up with the tcpip thread: on 2026-12-11 the counters read
+  // tx_frames 56 / tx_ring_full 38 / tx_send_fail 0 - every single drop was the
+  // 6-slot ring filling up, and a ring-full drop costs a TCP retransmit. Spend a
+  // short budget here instead, then hand the loop back so HTTP still runs.
+  constexpr uint32_t kDrainBudgetMs = 18;
+  const uint32_t start = static_cast<uint32_t>(millis());
+  for (;;) {
+    const uint8_t tail = gTxTail;
+    if (tail == gTxHead) return;
+    const TxFrame& slot = gTxRing[tail];
 
-  struct Ctx {
-    C5Netif* self;
-    uint16_t packet_id;
-    uint32_t sent;
-    uint32_t dropped;
-  } ctx = {this, slot.packet_id, 0, 0};
+    struct Ctx {
+      C5Netif* self;
+      uint16_t packet_id;
+      uint32_t sent;
+      uint32_t dropped;
+    } ctx = {this, slot.packet_id, 0, 0};
 
-  const size_t frags = proto_data_fragment(
-      ctx.packet_id, slot.data, slot.len,
-      [](void* raw, const proto_data_hdr_t* hdr, const uint8_t* bytes, size_t n) -> bool {
-        auto* c = static_cast<Ctx*>(raw);
-        uint8_t* payload = gFragPayload;
-        const size_t total = PROTO_DATA_HDR_LEN + n;
-        if (total > sizeof(gFragPayload)) return false;
-        memcpy(payload, hdr, PROTO_DATA_HDR_LEN);
-        if (n > 0) memcpy(payload + PROTO_DATA_HDR_LEN, bytes, n);
-        if (!c->self->sendFragmentPayload(payload, total)) {
-          ++c->dropped;
-          return false;
-        }
-        ++c->sent;
-        return true;
-      },
-      &ctx);
+    const size_t frags = proto_data_fragment(
+        ctx.packet_id, slot.data, slot.len,
+        [](void* raw, const proto_data_hdr_t* hdr, const uint8_t* bytes, size_t n) -> bool {
+          auto* c = static_cast<Ctx*>(raw);
+          uint8_t* payload = gFragPayload;
+          const size_t total = PROTO_DATA_HDR_LEN + n;
+          if (total > sizeof(gFragPayload)) return false;
+          memcpy(payload, hdr, PROTO_DATA_HDR_LEN);
+          if (n > 0) memcpy(payload + PROTO_DATA_HDR_LEN, bytes, n);
+          if (!c->self->sendFragmentPayload(payload, total)) {
+            ++c->dropped;
+            return false;
+          }
+          ++c->sent;
+          return true;
+        },
+        &ctx);
 
-  if (frags == 0 || ctx.dropped > 0) {
-    ++gTxDropped;
-    ++gTxSendFail;
-    // One line a second: the counters in /api/status say "lots of drops" but not
-    // why, and this is the only place that knows the fragment count.
-    const uint32_t now = static_cast<uint32_t>(millis());
-    static uint32_t s_last_ms = 0;
-    if (now - s_last_ms >= 1000) {
-      s_last_ms = now;
-      Serial.printf("[c5net] tx fail len=%u frags=%u sent=%lu dropped=%lu link=%d\n",
-                    (unsigned)slot.len, (unsigned)frags, (unsigned long)ctx.sent,
-                    (unsigned long)ctx.dropped, link_ != nullptr && link_->ready() ? 1 : 0);
+    if (frags == 0 || ctx.dropped > 0) {
+      ++gTxDropped;
+      ++gTxSendFail;
+      // One line a second: the counters in /api/status say "lots of drops" but
+      // not why, and this is the only place that knows the fragment count.
+      const uint32_t now = static_cast<uint32_t>(millis());
+      static uint32_t s_last_ms = 0;
+      if (now - s_last_ms >= 1000) {
+        s_last_ms = now;
+        Serial.printf("[c5net] tx fail len=%u frags=%u sent=%lu dropped=%lu link=%d\n",
+                      (unsigned)slot.len, (unsigned)frags, (unsigned long)ctx.sent,
+                      (unsigned long)ctx.dropped, link_ != nullptr && link_->ready() ? 1 : 0);
+      }
+    } else {
+      ++gTxFrames;
+      gTxBytes += (uint32_t)slot.len;
     }
-  } else {
-    ++gTxFrames;
-    gTxBytes += (uint32_t)slot.len;
+    gTxTail = (uint8_t)((tail + 1) % kTxSlots);
+    if (static_cast<uint32_t>(millis()) - start >= kDrainBudgetMs) return;
   }
-  gTxTail = (uint8_t)((tail + 1) % kTxSlots);
 }
 
 // Downlink entry point, called from C5Link::poll through the IpSink hook. The
@@ -550,6 +603,21 @@ bool C5Netif::uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const {
   if (mask != nullptr) *mask = up_mask_;
   if (gw != nullptr) *gw = up_gw_;
   return true;
+}
+
+bool C5Netif::localAddr(uint32_t* addr) const {
+  if (netif_ == nullptr) return false;
+  const struct netif* const nif = static_cast<const struct netif*>(netif_);
+  const uint32_t v = ip4_addr_get_u32(netif_ip4_addr(nif));
+  if (v == 0) return false;
+  if (addr != nullptr) *addr = v;
+  return true;
+}
+
+bool C5Netif::isDefaultRoute() const {
+  if (netif_ == nullptr) return false;
+  const struct netif* const nif = static_cast<const struct netif*>(netif_);
+  return netif_default == nif;
 }
 
 void C5Netif::inputTask(void* arg) {

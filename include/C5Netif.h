@@ -83,6 +83,13 @@ class C5Netif {
   // network byte order. This is what makes the interface routable: a connection
   // bound to this address is the only one lwIP can be sure leaves through the C5.
   void setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw);
+  // This netif's own IPv4 address (10.7.0.2), network byte order. A socket that
+  // has to leave through the C5 must name it before connect(): with an
+  // unspecified source lwIP's ip4_route_src() hook finds nothing and
+  // tcp_connect() bails out with ERR_RTE without sending a frame.
+  bool localAddr(uint32_t* addr) const;
+  // True while lwIP would send an off-subnet packet out this netif.
+  bool isDefaultRoute() const;
   bool uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const;
 
  private:

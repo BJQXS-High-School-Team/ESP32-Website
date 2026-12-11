@@ -622,19 +622,23 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 后果，写清楚免得下次有人找"为什么 `sta.ip` 是空的"：
 
 - `/api/status` 的 `sta.state` 是 **`ap-only`**，`sta.ip` 空着；`/api/wifi` 的扫描照样能用。
-- **板子只能从自己的热点进**（`192.168.4.1` 或 `192.168.40.1`）。C5 的 NAT 是单向的，没有
-  入站端口映射，所以从家里的 5 GHz 网段**打不开**板子的面板 —— 这不是缺陷，是这条拓扑的样子。
+- **进站从 C5 的 DHCP 租约来**（今天是 `192.168.1.63`）。C5 在自己地址上 `listen :80`，
+  每来一个连接就 `tcp_connect()` 到 `10.7.0.2:80`，两个方向对拷字节（`firmware/c5/main/port_forward.c`）。
+  热点还在，但只有热点、没有入站映射的年代过去了：同一张 Wi-Fi 下的手机打开
+  `http://192.168.1.63/` 就是这块板子。
 - 时钟（SNTP）、DNS 转发的上游、OTA、云端同步、AI 出站，全部经 C5 出去；日志里能看到
   `[sta] ntp configured through the C5 uplink`。
-- 现在是**默认关**（`UPLINK_VIA_C5 0`）：C5 的入站转发通了，`http://<C5 的 DHCP 租约>/`
-  就是这块板子（C5 在自己地址上 `listen :80`，收到一个连接就 `tcp_connect()` 到 `10.7.0.2:80`），
-  而且 C5 会从 NVS 自己重连（S3 复位会连带复位它）。要回到"S3 自己带 STA"的维护形态，
-  把它置 0 再烧一版即可。
+- 现在是**默认开**（`UPLINK_VIA_C5 1`）：入站和出站都通了。出站是 C5 的 NAPT
+  （`ip_napt_enable_netif` 打在它的私网接口上，`CONFIG_LWIP_IP_FORWARD`/`IPV4_NAPT` 必须开），
+  实测 `http://1.1.1.1/` 500 ms、`http://192.168.1.1/` 218 ms、`/api/cloud/backups` 8.0 秒拿回
+  7 份备份、`/api/agent` 一轮 4.7 秒。要回到"S3 自己带 STA"的维护形态，置 0 再烧一版即可。
 - 兜底：C5 在 `UPLINK_VIA_C5_FALLBACK_MS`（45 秒）内没 ready，S3 会自己开 STA 顶上，
   免得一块 C5 掉线的板子连日志都看不到。
-- 为什么不是 1：出站还没通。置 1 之后帧确实到了 C5（`tx_frames`/`rx_frames` 都在涨），
-  但 C5 没把 `10.7.0.2` 的包 NAPT 出去，`223.5.5.5` 回 `errno 113`、域名 0.3 秒空返回、
-  `/api/cloud/backups` 报「连不上」。等那一半修好再翻回 1。
+- 用这条路的两个前提，都是踩出来的：① S3 发出的 SDIO 帧**以太网目的地址必须是单播**
+  （现在是 C5 的 `02:C5:00:00:00:02`）——写成广播会让 C5 的 `ethernet_input()` 打上
+  `PBUF_FLAG_LLBCAST`，`ip4_canforward()` 于是拒收，包进不了 NAPT，表现是"发得出去、
+  一个字节都不回来"；② 在非 tcpip 线程里调 lwIP 原始 API 之前，确认 C5 的
+  `CONFIG_LWIP_TCPIP_CORE_LOCKING=y`，否则 `LOCK_TCPIP_CORE()` 是空语句。
 
 ## 7. 配置项（`include/Config.h`）
 
@@ -644,7 +648,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `AP_IP_*` | 192.168.4.1 | 热点网段地址，DNS 应答也用它（局域网模式换成第三段 `AP_IP_LAN_C`） |
 | `AP_IP_LAN_C` | 40 | 局域网模式的第三段：`192.168.40.1`。和家用常见的 `192.168.4.x` 岔开，两个网段不会撞 |
 | `BOOT_BTN_PIN` / `BOOT_SHORT_MS` / `BOOT_LONG_MS` | 0 / 1200 / 3000 | BOOT 键（S3 与 C5 各一个，C5 的脚号在它自己的 `coproc_main.c` 里）：按一下松手切模式、按住 3 秒擦存储 |
-| `UPLINK_VIA_C5` | 0 | 上行是否只走 C5 的站点。置 1 时 S3 只开 `WIFI_AP`、自己不连网，进站地址是 C5 的 DHCP 租约（C5 的 :80 哑管道转到 `10.7.0.2:80`）；置 0 是维护形态，S3 自己拿 STA 租约 |
+| `UPLINK_VIA_C5` | 1 | 上行是否只走 C5 的站点。置 1 时 S3 只开 `WIFI_AP`、自己不连网：进站地址是 C5 的 DHCP 租约（C5 的 :80 哑管道转到 `10.7.0.2:80`），出站走 C5 的 NAPT；置 0 是维护形态，S3 自己拿 STA 租约（C5 的哑管道照样能用，所以两个地址都能进） |
 | `UPLINK_VIA_C5_FALLBACK_MS` | 45000 | C5 这么久还没 ready 就让 S3 自己开 STA 顶上（读不到网总比连不上好） |
 | `AI_AGENT_CATALOG_COMPACT` | 3 | 工具目录的精简档位。0 = 原样；1 = 去掉参数描述、简介截到 60 字节；2 = 再给长 schema 的工具留空参数表；3 = **一律留空参数表**、简介截到 32 字节。目前用 3：每步请求体从 14,453 B 压到 6,171 B，模型仍会按工具名调（参数靠工具自己的报错纠正）。想换回完整 schema 就把这里改成 0，但要先接受"写 5 KB 就断"的老问题 |
 | `AI_AGENT_WRITE_MIN_HEAP` | 8192 | 写请求体之前至少要留这么多内部堆，否则直接失败并打印原因（低于它硬写会把 lwIP 的 pbuf 用光，整块板子的网络一起沉默） |

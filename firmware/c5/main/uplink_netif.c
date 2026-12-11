@@ -187,6 +187,11 @@ esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
   // The whole frame goes in, header and all: this netif is ethernet-addressed,
   // so tcpip_input() runs ethernet_input(), which answers ARP for 10.7.0.1 and
   // hands IPv4 to ip4_input() - the place where forwarding and NAPT live.
+  //
+  // The frame's destination MAC matters: ethernet_input() tags a broadcast
+  // frame PBUF_FLAG_LLBCAST and ip4_canforward() then refuses to route it, so a
+  // broadcast header silently kills every forwarded packet (2026-12-11, the S3
+  // used to send ff:ff:ff:ff:ff:ff here).
   struct pbuf* p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL);
   if (p == NULL) {
     ESP_LOGW(TAG, "no pbuf for %u B", (unsigned)len);
@@ -208,6 +213,21 @@ esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
 // order decided whether the entry existed at all: the add ran before
 // ip_napt_init() had built the table and silently did nothing. Both setters now
 // post this same callback, and it is the only line in the log.
+// The station's netif, found by address rather than remembered: esp_netif owns
+// it and the handle changes when Wi-Fi reconnects. Matching on the lease also
+// proves the netif we are about to make default is the one that has the lease.
+static struct netif* find_sta_netif(void) {
+  struct netif* nif;
+  for (nif = netif_list; nif != NULL; nif = nif->next) {
+    if (nif == &s_netif) continue;
+    if (!netif_is_up(nif) || !netif_is_link_up(nif)) continue;
+    if (ip4_addr_isany_val(*netif_ip4_addr(nif))) continue;
+    if (s_portmap_addr != 0 && ip4_addr_get_u32(netif_ip4_addr(nif)) != s_portmap_addr) continue;
+    return nif;
+  }
+  return NULL;
+}
+
 static void apply_cb(void* arg) {
   (void)arg;
   if (!s_netif_up) return;
@@ -221,13 +241,28 @@ static void apply_cb(void* arg) {
                 ? 1
                 : 0;
   }
+  // Forwarding only happens when ip4_route() picks the station: ip4_forward()
+  // returns ERR_RTE when the route resolves back to the netif the packet
+  // arrived on, and the SYN dies there without a single line of log. The
+  // station's own DHCP client sets netif_default, but esp_netif also does it
+  // for the AP and for anything else that gets an address, so this claims it
+  // back whenever the C5 is the one holding a lease.
+  const char* dflt_before = netif_default != NULL ? netif_default->name : "-";
+  const char* dflt_after = dflt_before;
+  if (s_napt_on) {
+    struct netif* sta = find_sta_netif();
+    if (sta != NULL && netif_default != sta) {
+      netif_set_default(sta);
+      dflt_after = netif_default != NULL ? netif_default->name : "-";
+    }
+  }
   const uint8_t* a = (const uint8_t*)&s_portmap_addr;
   // This line is the only one that reliably reaches the S3: it runs when the
   // station gets a lease, i.e. after the SDIO log channel exists. Anything
   // logged while the app boots (netif_add, uplink_init) is written before
   // there is anywhere to send it, which is why the numbers belong here.
-  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d", s_napt_wanted ? 1 : 0, rc,
-           s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added);
+  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d route=%s->%s", s_napt_wanted ? 1 : 0,
+           rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added, dflt_before, dflt_after);
 }
 
 void uplink_netif_set_napt(bool on) {

@@ -167,7 +167,12 @@ static vprintf_like_t s_log_console;
 static int log_forward_vprintf(const char* fmt, va_list args) {
     va_list copy;
     va_copy(copy, args);
-    const int console_n = s_log_console ? s_log_console(fmt, copy) : 0;
+    // Keep UART alive: the console writer must see every line, or the only
+    // witness this chip has goes silent. Return value is the console's, so
+    // callers still see the UART's byte count.
+    if (s_log_console) {
+        (void)s_log_console(fmt, copy);
+    }
     va_end(copy);
 
     const int n = vsnprintf(s_log_line, sizeof(s_log_line), fmt, args);

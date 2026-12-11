@@ -1,3 +1,54 @@
+## 板子不再需要自己的 Wi-Fi：出站从 C5 的 NAPT 走通了
+
+`UPLINK_VIA_C5` 翻到 **1** 并且这次是通的。之前那一版是"入站能进、出站出不去"：帧确实
+到了 C5（`tx_frames`/`rx_frames` 都在涨），另一个方向一个字节都没回来。这一轮把它拆成了
+四个层次，前三个都是必要条件，第四个才是真凶。
+
+1. **lwIP 线程不许碰 SDIO**（`src/C5Netif.cpp`）。`C5Netif::output()` 跑在 tcpip 线程里，
+   原来它直接 `sendFragmentPayload()` → `essl_send_packet()`（同步 CMD53，控制帧 8 次 ×
+   25 ms），而 `C5Link::poll()` 在 loop 任务里用同一个 `essl_` 句柄收发 —— 两条线程一个
+   句柄，堆腐烂，panic 只能打 `|<-CORRUPTED`。现在 `output()` 只把整帧塞进一个 24 槽的
+   环（`TxFrame[24]`，60 KB，**在 PSRAM 里**，`heap_caps_malloc(MALLOC_CAP_SPIRAM)`），
+   由 `drainTx()` 在 loop 任务里一次搬一帧。
+2. **默认出口要 bind 源地址**。`ip4_route_src_hook()` 只按源地址匹配 netif，回 NULL 时
+   lwIP 走 `ip4_route(dest)`；而 S3 的 socket 默认拿到的源地址属于 AP 网段，于是 C5 那条
+   默认路由永远轮不到它，`connect()` 立刻 `ERR_RTE`（errno 113，0 ms）。`UpstreamRouter`
+   在 `egress=default` 且 `C5Netif::isDefaultRoute()` 时先 `bind(C5Netif::localAddr())`，
+   路由就落到 C5 网卡上。
+3. **C5 要抢回自己的默认路由**（`firmware/c5/main/uplink_netif.c`）。`esp_netif` 起 WiFi 时
+   会自己 `netif_set_default()`，把它指到 STA。`apply_cb` 里用 `find_sta_netif()`
+   （遍历 `netif_list`，跳过私网那个、要求 up/link_up 且地址等于租约）重新 `netif_set_default`
+   并打印 `apply … route=%s->%s`。
+4. **真凶：SDIO 帧的以太网目的地址写成了广播**。`src/C5Netif.cpp` 里 `kDst` 是
+   `FF:FF:FF:FF:FF:FF`（2026-12-08 为了让 AP 转发才这么写）。C5 的 `ethernet_input()` 看到
+   广播帧会打 `PBUF_FLAG_LLBCAST`，而 `ip4_canforward()` 的第一关就是
+   `if (p->flags & PBUF_FLAG_LLBCAST) return 0;` —— 于是每个要转发的包都在
+   `ip4_forward()` 的 `goto return_noroute` 里被丢掉，NAPT 一次都没执行，没有 ICMP、
+   没有计数器、没有日志。把目的地址改成 C5 的单播 MAC（`02:C5:00:00:00:02`）之后
+   整条路立刻通。
+
+怎么找到的：临时在 `.pio/idf55/esp-idf/components/lwip/lwip/src/core/ipv4/ip4.c` 与
+`ip4_napt.c` 里插 `printf("IP4DBG …")`（先备份、用完从 `.bak` 还原），C5 串口上看到
+
+```
+IP4DBG input dest=1.1.1.1 inp=sd accept=no
+IP4DBG forward proto=6 dest=1.1.1.1 inp=sd canfwd=0 ttl=64
+```
+
+每 3 秒一次 —— SYN 重传 7 次，20 秒后 errno 113。`canfwd=0` 连 NTP（`proto 17`）都是 0，
+所以不是 TCP 的事，是所有转发包在入口就被挡住了。
+
+实测（清理完诊断、重编 `esp32c5_coproc.bin 0xef890` 之后）：`http://223.5.5.5/` 56 ms、
+`http://1.1.1.1/` 500 ms `301`、`http://192.168.1.1/` 218 ms `200`；`/api/agent`
+一轮 4.7 秒（带 debug 的镜像要 15.1 秒）；`/api/cloud/backups` 8.0 秒拿回 7 份；
+`pages_browser_check.py --board 192.168.1.63` 桌面 24 项、`--mobile 430x900` 69 项全绿
+（`/config` 在并发那一轮报过一次失败，单独重跑 `ok 1717 chars 315 nodes`，和以前一样的偶发）。
+
+边界：`/api/c5/fetch?...&egress=default` 只吃字面 IPv4（`src/UpstreamRouter.cpp` 的
+`parseUrl` 注释写明 DNS 不在它的范围内），打域名会 502；域名解析走 lwIP 本身是好的。
+另外 C5 一重启就会打断 S3 的 SDIO，必须先复位 S3（COM8 RTS 脉冲 + 等 22 秒），
+这一步已经踩了三次。
+
 ## C5 的入站转发真的通了，出站还没通：`UPLINK_VIA_C5` 仍然是 0
 
 `tools/c5_inbound_check.py` 现在能打 `C5 INBOUND OK (6078 bytes through the

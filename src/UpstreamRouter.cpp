@@ -317,16 +317,26 @@ bool UpstreamRouter::transfer(const char* url, Egress want, uint32_t max_body, b
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
 
+  // Name the source before dialing, whichever egress this is. ESP-IDF's
+  // ip4_route_src_hook() only finds a netif when the source address is already
+  // ours: with an unspecified source it returns NULL and tcp_connect() bails out
+  // with ERR_RTE before a single frame reaches C5Netif::output() - which is
+  // exactly the "EHOSTUNREACH in 0 ms, tx_frames unchanged" this path kept
+  // measuring on the default egress while the relay egress (already bound to
+  // 10.7.0.2) worked.
+  uint32_t bind_addr = 0;
   if (actual == Egress::C5) {
-    // Name the source before dialing. ESP-IDF's ip4_route_src_hook() only finds
-    // a netif when the source address is already ours: with an unbound socket
-    // (0.0.0.0) it returns NULL and tcp_connect() bails out with ERR_RTE before
-    // a single frame reaches C5Netif::output() - which is exactly the
-    // "EHOSTUNREACH in 0 ms, tx_frames unchanged" this path kept measuring.
+    bind_addr = relay_addr;
+  } else if (netif_ != nullptr && netif_->isDefaultRoute()) {
+    netif_->localAddr(&bind_addr);
+  }
+  if (bind_addr != 0) {
+    // Port 0: the kernel picks the source port, which is what every other
+    // outbound socket on this chip does.
     struct sockaddr_in local {};
     local.sin_family = AF_INET;
     local.sin_port = 0;
-    local.sin_addr.s_addr = 0x0200070Au;  // 10.7.0.2, our end of the /30
+    local.sin_addr.s_addr = bind_addr;
     if (bind(fd, reinterpret_cast<struct sockaddr*>(&local), sizeof(local)) != 0) {
       if (why != nullptr) snprintf(why, why_cap, "绑不上上行地址（errno %d）", errno);
       return false;
@@ -335,8 +345,34 @@ bool UpstreamRouter::transfer(const char* url, Egress want, uint32_t max_body, b
 
   const int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
   if (rc != 0) {
+    const int saved = errno;
+    // 2026-12-11: with the C5 as the only uplink this returned EHOSTUNREACH in
+    // 0 ms while ip4_route() happily answered "c5". Print what lwIP actually
+    // decided, plus what a bound socket would have used.
+    const struct netif* route = ip4_route(&dst);
+    const struct netif* dflt = netif_default;
+    // ip4addr_ntoa() hands back one static buffer: two calls in a single
+    // snprintf() means the second overwrites the first, which is how the
+    // destination once read as the netif's own address.
+    char dst_str[16];
+    char route_str[16];
+    snprintf(dst_str, sizeof(dst_str), "%s", ip4addr_ntoa(&dst));
+    snprintf(route_str, sizeof(route_str), "%s",
+             route != nullptr ? ip4addr_ntoa(netif_ip4_addr(route)) : "-");
+    char line[192];
+    snprintf(line, sizeof(line),
+             "dial %s:%u errno=%d route=%s(%s) default=%s up=%d link=%d bound=%u.%u.%u.%u",
+             dst_str, (unsigned)port, saved,
+             route != nullptr ? route->name : "-", route_str,
+             dflt != nullptr ? dflt->name : "-",
+             route != nullptr ? (int)netif_is_up(route) : -1,
+             route != nullptr ? (int)netif_is_link_up(route) : -1,
+             (unsigned)((bind_addr >> 0) & 0xFF), (unsigned)((bind_addr >> 8) & 0xFF),
+             (unsigned)((bind_addr >> 16) & 0xFF), (unsigned)((bind_addr >> 24) & 0xFF));
+    Serial.printf("[fetch] %s\n", line);
+    if (log_ != nullptr) log_->add(CAP_HTTP, String("fetch"), String("route"), 0, String(line), 0);
     if (why != nullptr) {
-      snprintf(why, why_cap, actual == Egress::C5 ? "连不上协处理器的中继（errno %d）" : "连接失败（errno %d）", errno);
+      snprintf(why, why_cap, actual == Egress::C5 ? "连不上协处理器的中继（errno %d）" : "连接失败（errno %d）", saved);
     }
     return false;
   }
