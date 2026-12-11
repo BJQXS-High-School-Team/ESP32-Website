@@ -11,6 +11,7 @@
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -369,6 +370,10 @@ static uint16_t next_packet_id(void) {
 // the network->S3 direction, so it must not block: a full send queue drops the
 // fragment and the abort below tells the S3 to bin the half packet rather than
 // wait out its timeout.
+// Fragments the SDIO send queue refused, seen by emit_downlink_fragment and
+// reported by the heartbeat (a drop here is the first sign the link is full).
+static uint32_t s_down_drop;
+
 static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const uint8_t* bytes,
                                    size_t len) {
     (void)ctx;
@@ -387,7 +392,6 @@ static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const
     const esp_err_t err = link_send_msg(s_down_scratch, sizeof(s_down_scratch), PROTO_MSG_DATA, 0,
                                         out, PROTO_DATA_HDR_LEN + len, 0);
     if (err != ESP_OK) {
-        static uint32_t s_down_drop;
         if (++s_down_drop <= 5 || s_down_drop % 64 == 0) {
             ESP_LOGW("c5data", "downlink dropped: %u B, link busy (%u so far)",
                      (unsigned)len, (unsigned)s_down_drop);
@@ -623,6 +627,18 @@ void app_main(void) {
         link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
                       sizeof(ack), 20);
         expire_uplink_reasm();
+        // A wedge looks exactly like a dead chip from the outside: the board
+        // falls off the LAN, the UART goes quiet, and nothing says whether the
+        // application is still running. One line every 10 s answers that, and
+        // the heap numbers say whether it starved or merely stopped talking
+        // (2026-12-12: a 25 KB PATCH to /api/appdata can take .63 off the air).
+        static uint32_t beats;
+        if ((++beats % (10000 / HEARTBEAT_MS)) == 0) {
+            ESP_LOGI("c5stat", "alive: heap %u, largest int %u, min %u, downlink drops %u",
+                     (unsigned)esp_get_free_heap_size(),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)esp_get_minimum_free_heap_size(), (unsigned)s_down_drop);
+        }
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_MS));
     }
 }

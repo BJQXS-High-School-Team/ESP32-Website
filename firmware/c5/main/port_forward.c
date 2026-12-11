@@ -277,6 +277,8 @@ static void release_conn_cb(void* arg) {
 
 static void forward_task(void* arg) {
   const int client = (int)(intptr_t)arg;
+  // Declared up here because every early exit is a goto cleanup.
+  uint32_t heap_dial = 0;
   ++s_opened;
   // Heap, not the task stack: lwIP's callbacks read this struct from the tcpip
   // thread and it has to outlive the pump task by a moment. The stack copy was
@@ -390,6 +392,11 @@ static void forward_task(void* arg) {
   }
 
   set_timeouts(client, 200);
+  // Where the heap goes is the whole question when the board stops answering:
+  // six rejected 25 KB uploads used to cost ~14 KB and leave the coprocessor
+  // unable to allocate a pbuf at all ("no pbuf for 54 B"). One line per
+  // connection turns that into a per-request number (2026-12-12).
+  heap_dial = esp_get_free_heap_size();
   {
     uint32_t last = xTaskGetTickCount();
     bool client_open = true;
@@ -480,11 +487,16 @@ cleanup:
   struct pbuf* rest = NULL;
   while ((rest = pop_pbuf(c)) != NULL) pbuf_free(rest);
   free(up);
+  const uint32_t heap_freed = esp_get_free_heap_size();
   close_client(&c->client);
+  const uint32_t heap_client = esp_get_free_heap_size();
   // The locks and the struct go back from the tcpip thread: when
   // release_conn_cb() runs, every callback for this connection has returned, so
   // nothing can be waiting on a mutex that no longer exists.
   tcpip_callback_with_block(release_conn_cb, c, 1);
+  ESP_LOGW(TAG, "conn done: heap dial %u -> freed %u -> client %u -> release %u",
+           (unsigned)heap_dial, (unsigned)heap_freed, (unsigned)heap_client,
+           (unsigned)esp_get_free_heap_size());
   --s_clients;
   vTaskDelete(NULL);
 }
