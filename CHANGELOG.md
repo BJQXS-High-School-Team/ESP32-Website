@@ -1,3 +1,43 @@
+## C5 每次开机都用一把记错的钥匙去开门
+
+下午板子反复进入"关联成功、2.9 秒后掉线"的循环，`/api/c5/wifi` 永远是
+`connected:false`、`ip 0.0.0.0`。抓 COM7 才看清它每一轮走的是同一个剧本：
+
+```
+I (319602) wifi:state: assoc -> run (0x10)
+I (322565) wifi:teardown, set twt_inactive_time_secs:6, sp_count:0
+W (322567) net_sta: disconnected, reason 15, retry 9 in 60000 ms
+```
+
+关联干净（`rssi -49`、`S-MCS7`、`phymode 11ax`），三次握手却每次都超时，
+而且间隔是固定的 2.9 秒。**决定性对照**：手发一次
+`POST /api/c5/connect {"ssid":"CU_kA5u_5G","pass":"…"}`，十秒就拿到
+`192.168.1.63`。也就是说链路上什么都没坏 —— 坏的是 NVS 里存的那一份凭据：
+`net_sta_connect()` 在**还没成功之前**就 `sta_save()`，任何一次空密码（或截断）
+的 connect 都把好钥匙覆盖掉了，之后每次开机只能重复那把错的，`reason 15`
+（四路握手超时）就永远循环下去。
+
+修法两条，都在 `firmware/c5/main/net_sta.c`：
+
+1. **凭据只在成功之后落盘**：`sta_save()` 从 `net_sta_connect()` 挪到
+   `IP_EVENT_STA_GOT_IP` 分支（新加一个前置声明），NVS 里因此只可能存下
+   "真的拿到过租约"的那一对。顺手删掉一次补丁留下的重复
+   `s_retry_ms = STA_RETRY_BASE_MS;` 两行与错位的缩进。
+2. `apply_radio_policy()`：`esp_wifi_set_ps(WIFI_PS_NONE)` +
+   `esp_wifi_set_protocol(WIFI_IF_STA, 11A|11B|11G|11N)`，只在第一次连接前跑，
+   并打印 `radio: ps=off(...) protocol=11abgn(...)`。这台 AP 是 802.11ax、ch36，
+   抓包里 `phymode(0x7, 11ax)`；虽然是凭据的锅，11ax + 省电对这种"关联上、
+   握不上"的老毛病本来也不友好，而这个转发器再快也就几 Mbps。
+
+验收（每一步都在板子上跑过）：
+
+- 明文凭据 → 5 秒 `phase=2`、10 秒 `192.168.1.63`；
+- `POST /api/c5/probe?mode=reset&hold=400&wait=800` 之后 **不再发 connect**，
+  t+10 s 自己回到 `192.168.1.63`；
+- 反向验证：先发一次 `pass=definitely-wrong`，它会连 25 秒连不上（`connected:false`），
+  **再复位**，t+10 s 又回到 `192.168.1.63` —— 错的那把没能覆盖对的那把，这就是这次
+  改动真正买到的性质。
+
 ## 回落过一次，就一直留着这条 station
 
 C5 与 AP 的关联在这个下午反复掉，于是板子的地址在 `.63`（C5 的租约）和 `.53`

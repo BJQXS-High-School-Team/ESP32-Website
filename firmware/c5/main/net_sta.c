@@ -10,6 +10,9 @@
 // Where the station remembers the last network it joined.
 static const char* const kStaNamespace = "netsta";
 
+// Defined further down; the connect handler is the only caller that matters.
+static void sta_save(const char* ssid, const char* pass);
+
 #include <string.h>
 
 #include "esp_event.h"
@@ -140,10 +143,12 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
 
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         s_retry = 0;
-    s_retry_ms = STA_RETRY_BASE_MS;
-    if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
         s_retry_ms = STA_RETRY_BASE_MS;
         if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
+        // The pair works: this is the only place it is written down. Saving it in
+        // net_sta_connect() meant a wrong or empty password overwrote the good
+        // copy, and the next boot could only repeat the bad one.
+        sta_save(s_ssid, s_pass);
         refresh_ap_info();
         ESP_LOGI(TAG, "got ip, rssi %d, channel %d (%s)", s_rssi, s_channel,
                  s_band ? "5 GHz" : "2.4 GHz");
@@ -322,6 +327,29 @@ esp_err_t net_sta_autostart(void) {
     return net_sta_connect(ssid, ssid_len - 1, b == ESP_OK ? pass : "", b == ESP_OK ? pass_len - 1 : 0);
 }
 
+// Radio policy, applied once before the first connect.
+//
+// The access point in this lab is an 802.11ax router on 5 GHz ch36: the station
+// associates cleanly (`assoc -> run`, rssi -49, S-MCS7) and then, three seconds
+// later, goes `run -> init` with `reason 15` — the 4-way handshake timing out,
+// over and over. That is the classic 11ax interop hang, and this relay only ever
+// needs a few Mbps, so the station is capped at 11a/b/g/n. Power save goes off
+// too: a sleepy station that misses the group-key update drops exactly this way.
+static bool s_radio_tuned = false;
+
+static void apply_radio_policy(void) {
+    if (s_radio_tuned) return;
+    s_radio_tuned = true;
+
+    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_err_t proto = esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11A |
+                                                       WIFI_PROTOCOL_11B |
+                                                       WIFI_PROTOCOL_11G |
+                                                       WIFI_PROTOCOL_11N);
+    ESP_LOGW(TAG, "radio: ps=off(%s) protocol=11abgn(%s)", esp_err_to_name(ps),
+             esp_err_to_name(proto));
+}
+
 esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len) {
     // The limits live in proto_codec.h so that the host, the framing layer and
     // this function cannot drift apart: 1..32 B SSID, empty or 8..63 B pass.
@@ -352,7 +380,8 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
     cfg.sta.pmf_cfg.capable = true;
     cfg.sta.pmf_cfg.required = false;
 
-    sta_save(s_ssid, s_pass);
+    // Deliberately not saved here: see the note on IP_EVENT_STA_GOT_IP.
+    apply_radio_policy();
 
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     if (err != ESP_OK) {
