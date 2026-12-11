@@ -277,9 +277,9 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
     return;
   }
-  if (net == nullptr || !net->staConnected()) {
+  if (net == nullptr || !net->uplinkUp()) {
     sendPlain(sink, 503, "Service Unavailable",
-              F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
+              F("{\"ok\":false,\"message\":\"上游还没连上（STA 或 C5 都要有租约），请先在 /setup 配网\"}"));
     return;
   }
   if (!AiProvider::chatEnabled(provider)) {

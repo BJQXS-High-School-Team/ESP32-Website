@@ -6,6 +6,7 @@
 #include <WiFiClientSecure.h>
 
 #include "Config.h"
+#include "NetManager.h"
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "PortalPages.h"
@@ -440,8 +441,8 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     emitEvent(sink, "end", "");
     return false;
   }
-  if (WiFi.status() != WL_CONNECTED) {
-    emitEvent(sink, "err", "板子没有连上上游 WiFi，先去 /setup 配网");
+  if (!gNet.uplinkUp()) {
+    emitEvent(sink, "err", "板子现在没有上行：STA 没连、C5 也没有租约，先去 /setup 或 /config");
     emitEvent(sink, "end", "");
     return false;
   }

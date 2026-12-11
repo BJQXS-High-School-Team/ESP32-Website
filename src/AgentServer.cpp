@@ -276,9 +276,9 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     Serial.printf("[agent] released %u B of request text, heap=%u\n", freed,
                   static_cast<unsigned>(ESP.getFreeHeap()));
   }
-  if (net == nullptr || !net->staConnected()) {
+  if (net == nullptr || !net->uplinkUp()) {
     sendPlain(sink, 503, "Service Unavailable",
-              F("{\"ok\":false,\"message\":\"上游 WiFi 未连接，请先在 /setup 配网\"}"));
+              F("{\"ok\":false,\"message\":\"上游还没连上（STA 或 C5 都要有租约），请先在 /setup 配网\"}"));
     return;
   }
   const AiProvider::Info& provider = AiProvider::find(providerId);

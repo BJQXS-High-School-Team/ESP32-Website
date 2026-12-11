@@ -1,3 +1,54 @@
+## C5 的入站转发真的通了，出站还没通：`UPLINK_VIA_C5` 仍然是 0
+
+`tools/c5_inbound_check.py` 现在能打 `C5 INBOUND OK (6078 bytes through the
+coprocessor)`：从 PC 打 `http://192.168.1.63/`（C5 的 STA 租约）与直连
+`http://192.168.1.53/`（S3 自己的 STA）拿到的是同一份 6,078 B 的门户首页，
+`/api/status` 1975 B 两边一致（直连 32 ms、经 C5 231 ms，4× 的差距是
+`port_forward.c` 那个 1 KB 双缓冲泵的固有成本）。C5 的串口上能看到
+`fwd: dial 10.7.0.2:80 connected via sd` —— 用户态哑管道这条路是通的，
+包级 portmap（`UPLINK_PORTMAP_INBOUND 0`）不需要了。
+
+顺手做的三件事：
+
+1. **`NetManager::uplinkUp()`**：`/api/agent` 与 `/api/ai` 原来用
+   `staConnected()` 判"有没有上行"，`UPLINK_VIA_C5=1` 时 S3 本来就没有 STA，
+   于是永远回 `503 上游 WiFi 未连接`。新的判断是"STA 连着，或者（这个构建把上行
+   交给 C5 且 C5 有租约）"。`src/AgentLoop.cpp` 与 `src/AiClient.cpp` 里那两处
+   直接写 `WiFi.status() != WL_CONNECTED` 的也一样改了。
+2. **`/api/status` 的 `sta` 对象多了 `"uplink": "sta" | "c5" | "none"`**：
+   页面只需要知道"这一路能不能出去"，不需要自己拼两个字段。
+3. **`c5netif` 的丢弃计数分成两个**：`tx_ring_full`（主循环没来得及搬，6 槽环满）
+   与 `tx_send_fail`（搬了但 `PROTO_MSG_DATA` 没发出去）。一次首页请求就能看到
+   `tx_frames 26 / tx_dropped 37`，以前这 37 里有多少是环满、有多少是发送失败
+   谁也说不清；现在 `drainTx()` 失败时还会每秒打一行
+   `[c5net] tx fail len=… frags=… sent=… dropped=… link=…`。
+
+**出站仍然不通，所以开关留着 0。** 把 `UPLINK_VIA_C5` 翻成 1 烧进去之后，
+`192.168.1.63` 确实能打开整站，但同一块板子的 agent 立刻失败：
+
+```
+[c5net] default route -> the C5 (it has a lease)
+[c5net] resolver was empty, borrowed the C5's: 192.168.1.1
+[agent] dns api.commandcode.ai -> FAILED in 7000ms
+[agent] connect failed in 14000ms errno=11 tls='n/a'
+[agent] netif default=c5 ip=10.7.0.2 sta=0.0.0.0 gw=0.0.0.0
+```
+
+也就是"入站通了、出站没通"：S3 把报文交给 C5 的私网网卡（10.7.0.1）之后，
+C5 侧没有把这些源地址 10.7.0.2 的报文按 NAPT 改写出去，DNS 查询 7 秒没有回音、
+TCP 直接 `errno 113`。`/api/c5/fetch?url=http://223.5.5.5/&egress=default` 同样是
+`errno 113`，而 `egress=c5`（让 C5 用自己的 socket 去取）118 ms 就回 200 ——
+证明 C5 自己的出网是好的，坏的是"替 S3 转发"这一步。
+
+于是退出前把 `UPLINK_VIA_C5` 改回 0 并重烧：`192.168.1.53` 与 `192.168.1.63`
+两个地址同时可用，agent 一轮 4.8 s 收尾（`[step] 1` → `好` → `[end]`），
+`c5_inbound_check.py` 仍然 OK。
+
+另一个教训：**S3 复位会连带复位 C5**，而 `c5_flash.py` 把固件推进去的那一刻
+C5 在下载模式里、S3 那 45 秒没租约就会回落到自己的 STA（`UPLINK_VIA_C5_FALLBACK_MS`），
+所以刷完去看 `192.168.1.63` 会 ConnectionReset —— 那不是转发坏了，是地址换了。
+刷完先看 `/api/status` 的 `sta.uplink` 再决定去打哪个地址。
+
 ## /agent 有了"运行详情"：右侧抽屉，手机上是底部抽屉
 
 `UI-DESIGN.md` 5.3 要的检查器（计划 / 文件变化 / Artifact / 子 Agent 树 / 任务日志）

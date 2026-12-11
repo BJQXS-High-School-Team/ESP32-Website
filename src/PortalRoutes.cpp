@@ -261,6 +261,15 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += linked ? net->staIp() : String();
   json += F("\",\"rssi\":");
   json += String(linked ? net->staRssi() : 0);
+  // Which link carries the internet: the station, the C5's lease, or nothing.
+  // Pages show one uplink badge and do not care which of the two it is.
+  json += F(",\"uplink\":\"");
+  if (net != nullptr && net->uplinkUp()) {
+    json += linked ? F("sta") : F("c5");
+  } else {
+    json += F("none");
+  }
+  json += '"';
   json += F(",\"saved\":\"");
   json += net != nullptr ? jsonString(net->savedSsid()) : String();
   json += F("\"},\"heap\":{\"free\":");
@@ -408,6 +417,10 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
     json += String(static_cast<unsigned long>(st.tx_frames));
     json += F(",\"tx_dropped\":");
     json += String(static_cast<unsigned long>(st.tx_dropped));
+    json += F(",\"tx_ring_full\":");
+    json += String(static_cast<unsigned long>(st.tx_ring_full));
+    json += F(",\"tx_send_fail\":");
+    json += String(static_cast<unsigned long>(st.tx_send_fail));
     json += F(",\"rx_frames\":");
     json += String(static_cast<unsigned long>(st.rx_frames));
     json += F(",\"rx_dropped\":");

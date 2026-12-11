@@ -460,6 +460,19 @@ void NetManager::poll() {
 
 bool NetManager::staConnected() { return WiFi.status() == WL_CONNECTED; }
 
+bool NetManager::uplinkUp() {
+  if (staConnected()) {
+    return true;
+  }
+#if C5LINK_ENABLED && UPLINK_VIA_C5
+  proto_ipinfo_t info{};
+  if (C5Link::instance().ipInfo(&info) && info.ip != 0) {
+    return true;
+  }
+#endif
+  return false;
+}
+
 String NetManager::staSsid() { return staConnected() ? WiFi.SSID() : String(); }
 
 String NetManager::staIp() { return staConnected() ? WiFi.localIP().toString() : String(); }

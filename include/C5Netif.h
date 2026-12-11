@@ -69,6 +69,8 @@ class C5Netif {
     uint32_t tx_bytes;
     uint32_t rx_bytes;
     uint32_t tx_dropped;  // refused by the link or too large for the MTU
+    uint32_t tx_ring_full;   // the 6-slot ring was still full: the main loop never got to it
+    uint32_t tx_send_fail;    // drainTx ran, but a PROTO_MSG_DATA fragment would not go out
     uint32_t rx_dropped;  // malformed fragment, or reassembly refused it
     uint32_t reassembly_ok;
     uint32_t reassembly_timeout;

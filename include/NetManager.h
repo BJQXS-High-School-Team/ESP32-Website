@@ -24,6 +24,11 @@ class NetManager {
   void forgetSta();
 
   bool staConnected();
+  // "Is there an upstream at all?" The station is one way; when the uplink
+  // is handed to the C5 (UPLINK_VIA_C5) this chip keeps no station, so the
+  // only evidence is the coprocessor lease. Callers that gate on "can this
+  // board reach the internet" must ask this, not staConnected().
+  bool uplinkUp();
   bool hasCredentials() const { return savedSsid_.length() > 0; }
   const String& savedSsid() const { return savedSsid_; }
   String staSsid();

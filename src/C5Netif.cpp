@@ -278,6 +278,7 @@ volatile uint8_t gTxHead = 0;  // written by the tcpip thread
 volatile uint8_t gTxTail = 0;  // written by the main loop
 uint32_t gTxQueued = 0;
 uint32_t gTxRingDropped = 0;
+uint32_t gTxSendFail = 0;
 }  // namespace
 
 bool C5Netif::output(const uint8_t* frame, size_t len) {
@@ -336,6 +337,17 @@ void C5Netif::drainTx() {
 
   if (frags == 0 || ctx.dropped > 0) {
     ++gTxDropped;
+    ++gTxSendFail;
+    // One line a second: the counters in /api/status say "lots of drops" but not
+    // why, and this is the only place that knows the fragment count.
+    const uint32_t now = static_cast<uint32_t>(millis());
+    static uint32_t s_last_ms = 0;
+    if (now - s_last_ms >= 1000) {
+      s_last_ms = now;
+      Serial.printf("[c5net] tx fail len=%u frags=%u sent=%lu dropped=%lu link=%d\n",
+                    (unsigned)slot.len, (unsigned)frags, (unsigned long)ctx.sent,
+                    (unsigned long)ctx.dropped, link_ != nullptr && link_->ready() ? 1 : 0);
+    }
   } else {
     ++gTxFrames;
     gTxBytes += (uint32_t)slot.len;
@@ -597,6 +609,8 @@ void C5Netif::stats(Stats* out) const {
   out->tx_bytes = gTxBytes;
   out->rx_bytes = gRxBytes;
   out->tx_dropped = gTxDropped;
+  out->tx_ring_full = gTxRingDropped;
+  out->tx_send_fail = gTxSendFail;
   out->rx_dropped = gRxDropped;
   out->reassembly_ok = reasm_.packets_ok;
   out->reassembly_timeout = reasm_.dropped_timeout;

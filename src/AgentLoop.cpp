@@ -13,6 +13,7 @@
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "Config.h"
+#include "NetManager.h"
 #include "esp_heap_caps.h"
 
 extern "C" {
@@ -581,8 +582,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     emit(ctx, sink, "end", "");
     return false;
   }
-  if (WiFi.status() != WL_CONNECTED) {
-    emit(ctx, sink, "err", "板子没有连上上游 WiFi，先去 /setup 配网");
+  if (!gNet.uplinkUp()) {
+    emit(ctx, sink, "err", "板子现在没有上行：STA 没连、C5 也没有租约，先去 /setup 或 /config");
     emit(ctx, sink, "end", "");
     return false;
   }
