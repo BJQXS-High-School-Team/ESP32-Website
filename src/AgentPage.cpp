@@ -45,8 +45,19 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .banner{position:sticky;top:0;z-index:5;margin:0 0 10px;padding:7px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line);color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agwrap .caret{display:inline-block;width:.5em;height:1em;background:var(--acc);vertical-align:-.12em;animation:blink 1s steps(2) infinite;margin-left:2px}
 @keyframes blink{50%{opacity:0}}
-/* 矮视口（笔记本横屏、平板分屏）留不出 14vh，空态别把自己顶到屏幕外 */
-@media (max-height:640px){.agwrap .hint{margin:6px auto 0;line-height:1.7}}
+.agwrap .statusbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:5px 2px 7px;font-size:12px;color:var(--dim);border-bottom:1px solid var(--line);margin:0 0 10px}
+.agwrap .statusbar b{color:var(--text);font-variant-numeric:tabular-nums}
+.agwrap .statusbar .sep{color:var(--faint)}
+.agwrap .dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
+.agwrap .dot.run{background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+.agwrap .dot.ok{background:var(--ok)}
+.agwrap .dot.bad{background:var(--bad)}
+.agwrap .dot.wait{background:var(--warn)}
+.agwrap .tool summary{display:flex;align-items:baseline;gap:4px}
+.agwrap .tool-name{color:var(--accent);font-weight:600}
+.agwrap .tool-args{color:var(--dim);margin-left:5px}
+.agwrap .tool-badge{margin-left:auto;font-size:11px;padding:0 6px;border-radius:999px;border:1px solid color-mix(in srgb,var(--ok) 40%,var(--line));color:var(--ok);flex:none}
+.agwrap .tool-badge.bad{border-color:color-mix(in srgb,var(--bad) 45%,var(--line));color:var(--bad)}
 .agwrap footer{position:sticky;bottom:0;z-index:6;background:var(--surface);border-top:1px solid var(--line);padding:.7rem 1rem .9rem}
 .agwrap form{max-width:820px;margin:0 auto;display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end}
 .agwrap textarea{flex:1 1 100%;min-height:64px;max-height:150px;resize:vertical;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.6rem .7rem;font:inherit}
@@ -59,9 +70,23 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .chip{background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}
 .agwrap .chip:hover{color:var(--fg);border-color:var(--accent)}
 .agwrap .meta{max-width:820px;margin:.45rem auto 0;color:var(--dim);font-size:.72rem;display:flex;gap:.9rem;flex-wrap:wrap}
+/* 矮视口：sticky 输入区自己长到 180 px 就把日志区挤没了 —— 页脚先瘦身，
+   页脚里的 meta 行和状态栏重复（模型/步数），直接让位。 */
+@media (max-height:640px){
+  .agwrap{height:calc(100dvh - 150px)}
+  .agwrap .hint{margin:4px auto 0;line-height:1.6;font-size:12px}
+  .agwrap footer{padding:6px 10px 8px}
+  .agwrap textarea{min-height:40px;max-height:88px;padding:.45rem .6rem}
+  .agwrap form{gap:.4rem}
+  .agwrap button{padding:.45rem .8rem}
+  .agwrap .chips{margin-top:6px;gap:.3rem}
+  .agwrap .chip{padding:.1rem .55rem;font-size:.72rem}
+  .agwrap .meta{display:none}
+  .agwrap .statusbar{padding:2px 2px 5px;margin-bottom:6px}
 </style></head><body>@@SHELL@@<div class=agwrap>)HTML";
 
 const char kBody[] =
+    "<div class=statusbar><span id=stDot class='dot idle'></span><span id=stState>空闲</span><span class=sep>·</span><span>第 <b id=stStep>0</b> 步</span><span class=sep>·</span><span id=stModel>—</span><span class=sep>·</span><span id=stTime>0.0s</span></div>"
     "<div id=log class=aglog><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
     "<br>不限步数：它一直做，直到不再要工具、撞上内存门槛，或者你按<b>停止</b>。"
     "<br>做页面：写完的页面会<b>自动同步到服务器</b>（断电不丢），改已有的会先读回来再整篇重写。"
@@ -91,6 +116,14 @@ const char kScript[] =
     "pauseBtn=document.getElementById('pause'),stopBtn=document.getElementById('stop'),"
     "meta=document.getElementById('meta'),busy=false,ctl=null,paused=false;"
     "var pic=document.getElementById('pic'),picBtn=document.getElementById('picBtn'),hasImage=false;"
+    "var stState=document.getElementById('stState'),stDot=document.getElementById('stDot'),"
+    "stStep=document.getElementById('stStep'),stModel=document.getElementById('stModel'),"
+    "stTime=document.getElementById('stTime'),tick=0,t0=0,stepNo=0;"
+    "function setState(t,k){stState.textContent=t;stDot.className='dot '+(k||'idle')}"
+    "function timerRun(){t0=Date.now();if(tick)clearInterval(tick);"
+    "tick=setInterval(function(){stTime.textContent=((Date.now()-t0)/1000).toFixed(1)+'s'},200)}"
+    "function timerStop(){if(tick){clearInterval(tick);tick=0}"
+    "if(t0)stTime.textContent=((Date.now()-t0)/1000).toFixed(1)+'s'}"
     // turns is what the board gets as context on the next question: the user's
     // words and the agent's final answer, nothing else (tool traffic would
     // bloat every later request).
@@ -126,7 +159,8 @@ const char kScript[] =
     "d.appendChild(el('div','who',who==='me'?'你':'agent'));"
     "var b=el('div','bubble');d.appendChild(b);log.appendChild(d);"
     "return {box:d,body:b}}"
-    "function scroll(){window.scrollTo(0,document.body.scrollHeight)}"
+    // 日志区自己滚（.agwrap 是固定高的 flex 列，window 根本没有可滚的高度）
+    "function scroll(){log.scrollTop=log.scrollHeight}"
     "function setBusy(v){busy=v;btn.disabled=v;"
     "pauseBtn.disabled=!v;stopBtn.disabled=!v;btn.textContent=v?'运行中…':'发送';"
     "if(!v){pauseBtn.textContent='暂停';paused=false;ctl=null}}"
@@ -134,10 +168,22 @@ const char kScript[] =
     "d.appendChild(el('em',null,'思考'));"
     "var tail=el('span',null,'…');d.appendChild(tail);"
     "return {box:d,tail:tail}}"
-    "function toolCard(text){var d=el('details','tool');"
-    "var head=text.length>90?text.slice(0,90)+'…':text;"
-    "d.appendChild(el('summary',null,head));"
-    "var pre=el('pre',null,text);d.appendChild(pre);return d}"
+    // The board sends name(args) -> result (args <=200, result <=700 B). Splitting it
+    // here is what turns a wall of text into a card: name, arguments, verdict.
+    "function toolCard(text){var k=text.indexOf(') -> '),name=text,args='',out='';"
+    "if(k>0){var head=text.slice(0,k),p=head.indexOf('(');"
+    "if(p>0){name=head.slice(0,p);args=head.slice(p+1)}else{name=head}"
+    "out=text.slice(k+5)}else{var p2=text.indexOf('(');"
+    "if(p2>0){name=text.slice(0,p2);args=text.slice(p2+1)}}"
+    "var d=el('details','tool'),sum=el('summary');"
+    "sum.appendChild(el('span','tool-name',name));"
+    "if(args)sum.appendChild(el('span','tool-args',args.length>60?args.slice(0,60)+'…':args));"
+    "var q=out.slice(0,60),failed=q.indexOf('\"ok\":false')>=0||q.indexOf('error')>=0||"
+    "q.indexOf('ERROR')>=0||q.indexOf('failed')>=0;"
+    "sum.appendChild(el('span','tool-badge'+(failed?'':''),failed?'失败':'完成'));"
+    "if(failed)sum.lastChild.className='tool-badge bad';"
+    "d.appendChild(sum);d.appendChild(el('pre',null,out||'(无输出)'));"
+    "if(failed)d.open=true;return d}"
     "function mdInline(t,p){var re=/(\\*\\*[^*]+\\*\\*|`[^`]+`|\\[[^\\]]+\\]\\([^)]+\\))/g,last=0,m;"
     "while((m=re.exec(t))){"
     "if(m.index>last)p.appendChild(document.createTextNode(t.slice(last,m.index)));"
@@ -203,6 +249,7 @@ const char kScript[] =
     "var out=bubble('bot'),body=out.body,ans='',thinkText='',think=null,queueLine=null,"
     "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);"
     "ctl=('AbortController' in window)?new AbortController():null;"
+    "stepNo=0;stStep.textContent='0';setState('运行中','run');timerRun();"
     "setBusy(true);scroll();"
     "fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},"
     "body:JSON.stringify({prompt:prompt.trim(),history:history,image:hasImage,session:sid}),cache:'no-store',"
@@ -222,7 +269,7 @@ const char kScript[] =
     // Another device is talking to the board: this request waits in line, and
     // the line position is a normal frame so the page can show it.
     "if(ev.t==='queue'){if(!queueLine){queueLine=el('div','step','');out.box.insertBefore(queueLine,body)}"
-    "queueLine.textContent=ev.d||'排队中'}"
+    "queueLine.textContent=ev.d||'排队中';setState('排队中','wait')}"
     "else{if(queueLine){queueLine.remove();queueLine=null}"
     "if(ev.t==='text'){if(think&&think.box.parentNode){think.box.style.display='none';think=null}"
     "ans+=ev.d||'';txt.textContent='';txt.appendChild(md(ans));body.appendChild(caret)}"
@@ -234,22 +281,29 @@ const char kScript[] =
     "if(t.length>60){t='…'+t.slice(-60);var cut=t.indexOf(' ');if(cut>0&&cut<14)t='…'+t.slice(cut+1)}"
     "think.tail.textContent=t;think.tail.title=thinkText.slice(-400)}"
     "else if(ev.t==='tool'){body.insertBefore(toolCard(ev.d||''),txt)}"
-    "else if(ev.t==='step'){var s=el('div','step','第 '+ev.d+' 步');"
+    "else if(ev.t==='step'){stepNo=ev.d;stStep.textContent=String(ev.d);"
+    "var s=el('div','step','第 '+ev.d+' 步');"
     "out.box.insertBefore(s,body)}"
-    "else if(ev.t==='err'){var e=el('div','bubble err','出错了：'+ev.d);body.appendChild(e)}"
+    "else if(ev.t==='err'){setState('失败','bad');"
+    "var e=el('div','bubble err','出错了：'+ev.d);body.appendChild(e)}"
     "else if(ev.t==='end'){done()}}"
     "scroll()})}return pump()})}return pump()})"
     ".catch(function(e){"
     "if(e&&e.name==='AbortError'){if(caret.parentNode)caret.remove();"
+    "setState('已停止','idle');"
     "body.appendChild(el('div','step','已停止'));done();return}"
+    "setState('失败','bad');"
     "body.textContent='';body.appendChild(el('div','bubble err',"
     "String(e.message||e).slice(0,300)));done()});"
-    "function done(){if(caret.parentNode)caret.remove();setBusy(false);scroll();"
+    "function done(){if(caret.parentNode)caret.remove();setBusy(false);timerStop();"
+    "if(stState.textContent!=='失败'&&stState.textContent!=='已停止')setState('完成','ok');"
+    "scroll();"
     "if(ans&&ans.trim()){turns.push({role:'user',content:prompt.trim()});"
     "turns.push({role:'assistant',content:ans.slice(0,4000)});"
     "if(turns.length>16)turns.splice(0,turns.length-16)}}}"
     "pauseBtn.addEventListener('click',function(){"
     "if(!busy)return;paused=!paused;pauseBtn.textContent=paused?'继续':'暂停';"
+    "setState(paused?'已暂停':'运行中',paused?'wait':'run');"
     "fetch('/api/agent/pause'+qs(),{method:'POST',cache:'no-store',"
     "headers:{'Content-Type':'application/json'},"
     "body:JSON.stringify({on:paused})}).catch(function(){})});"
@@ -283,8 +337,9 @@ const char kScript[] =
     ".then(function(s){var p=(s.captures||{}),a=s.ai||{};"
     "meta.textContent='heap '+Math.round((s.heap&&s.heap.free||0)/1024)+' KB · 抓包 "
     "'+((p.dns||0)+(p.tls||0)+(p.http||0))+' 条 · 模型 '+(a.model||'-')"
-    "+' · key '+(a.ready?'已装':'缺失')}).catch(function(){});"
-    "el('wipe').onclick=function(){if(!confirm('清掉板子上这轮对话？所有客户端都会清空'))return;"
+    "+' · key '+(a.ready?'已装':'缺失');"
+    "stModel.textContent=(a.model||'—')}).catch(function(){});"
+    "document.getElementById('wipe').onclick=function(){if(!confirm('清掉板子上这轮对话？所有客户端都会清空'))return;"
     "fetch('/api/agent/reset'+qs(),{method:'POST'}).then(function(){log.querySelectorAll('.turn,.bubble,.say').forEach(function(n){n.remove()});"
     "turns=[];refreshState(false)}).catch(function(){})};"
     "refreshState(true);"

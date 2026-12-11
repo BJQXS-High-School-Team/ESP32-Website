@@ -421,7 +421,11 @@
 // re-sent on every step of the loop.
 #define AI_AGENT_HISTORY_TURNS 24
 #define AI_AGENT_HISTORY_BYTES (56 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
-#define AI_AGENT_MIN_FREE_HEAP 45000      // internal heap mbedTLS needs; the rest is PSRAM
+// 45 KB 这条线也是 mbedTLS 只用内部堆的年代定的。TlsMem 把记录缓冲搬到 PSRAM
+// 之后，内部堆只需要装 10 KB 任务栈、lwIP 的 pbuf 和 JSON 解析的临时量，
+// 24 KB 与对话侧的 AI_RUN_MIN_HEAP 同档；再高就会在 39 KB 这种"其实能跑"
+// 的状态下把 agent 拒掉（实测过一次 39 KB 被拒，PSRAM 还有 8 MB）。
+#define AI_AGENT_MIN_FREE_HEAP 24000
 // A run that is already streaming holds ~38 KB of heap for its handshake, and a
 // second request that only parks in the queue still costs a 12 KB task. Below
 // this much free heap the second stream is refused with a sentence instead of

@@ -370,7 +370,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   注意：agent 自己的出站流量走 NAPT，**不会**出现在抓包日志里——日志只记经过板子 AP 的请求。
 - 上下文与预算：只带 `system + user + 本次循环产生的 assistant/tool 消息`；单步等 90 s（流式里是
   「两段增量之间的空档」，不是整段超时）、写 20 s、工具结果截 16 KB，**整轮不限时**（`AI_AGENT_TOTAL_TIMEOUT_MS`
-  为 0；设成正数时，剩余不足 9 s 就不再开新步）；transcript 到 `AI_AGENT_CONTEXT_BYTES`（512 KB）就自己收尾、不再接着烧 token；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（45 KB）直接回 503。
+  为 0；设成正数时，剩余不足 9 s 就不再开新步）；transcript 到 `AI_AGENT_CONTEXT_BYTES`（512 KB）就自己收尾、不再接着烧 token；空闲堆低于 `AI_AGENT_MIN_FREE_HEAP`（24 KB）直接回 503。
 - **能随时停、能中途挂住**：`/api/agent` 现在把 socket 交给一个独立任务（`AgentServer::streamAsync`，
   12 KB 栈），门户立刻回去接下一个请求，所以运行时还能处理控制请求——`POST /api/agent/stop`
   置停止位，`POST /api/agent/pause {"on":true|false}` 置暂停位。停止位在三个地方检查：步与步
@@ -687,7 +687,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `AI_AGENT_STEP_FLOOR_MS` | 9000 | 剩余预算少于此值就不再开新步，直接收尾 |
 | `AI_AGENT_FETCH_MS` | 12000 | 单次 `fetch_url` 的连接+读取预算 |
 | `AI_AGENT_TOOL_MAX` | 16 KB | 单次工具结果回给模型的字节上限，超了截断并在末尾标注 |
-| `AI_AGENT_MIN_FREE_HEAP` | 45000 | agent 循环的内存门槛（比普通对话更高） |
+| `AI_AGENT_MIN_FREE_HEAP` | 24000 | agent 循环的内存门槛（内部堆；TLS 缓冲已在 PSRAM，所以与对话侧同档） |
 | `AI_AGENT_CONTEXT_BYTES` | 512 KB | 一轮 agent 的 transcript 上限，全在 PSRAM 里；到顶就自己收尾，不再接着烧 token |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
 | `OTA_TIMEOUT_MS` / `OTA_IDLE_MS` | 900000 / 25000 | 一次上传或一次仓库下载的总预算与「多久没新字节算断线」。经 EdgeOne 实测 1.2 MB 要 160 s（约 7.5 KB/s），旧的 120 s 总预算会把下载掐在一半 |

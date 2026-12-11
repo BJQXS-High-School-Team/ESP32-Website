@@ -302,7 +302,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     why += String(static_cast<unsigned>(ESP.getFreeHeap() / 1024));
     why += F(" KB（这轮至少要 ");
     why += String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024));
-    why += F(" KB 给 TLS 握手），PSRAM 还有 ");
+    why += F(" KB 给任务栈和 lwIP，TLS 缓冲已经在 PSRAM 里），PSRAM 还有 ");
     why += String(static_cast<unsigned>(Psram::freeBytes() / 1024));
     why += F(" KB —— 对话正文本来就在 PSRAM 里，卡住的是内部堆：关掉一个标签页或等一下再试");
     sendPlain(sink, 503, "Service Unavailable",
