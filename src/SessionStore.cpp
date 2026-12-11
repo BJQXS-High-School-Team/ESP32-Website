@@ -567,7 +567,9 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
   PsramString stored;
   const char* body = text.c_str();
   if (len > (size_t)SESS_TURN_BYTES) {
-    const String head = utf8Clip(text, (size_t)SESS_TURN_BYTES - kTurnMarkerRoom);
+    const size_t window = (size_t)SESS_TURN_BYTES - kTurnMarkerRoom;
+    const size_t keep = session_keep_len(text.c_str(), len, window);
+    const String head = utf8Clip(text, keep);
     stored.reserve(head.length() + kTurnMarkerRoom);
     stored += head;
     char marker[kTurnMarkerRoom];
@@ -577,8 +579,9 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
     stored += marker;
     body = stored.c_str();
     len = stored.length();
-    logLine("%s clipped a %u B turn to %u B", id.c_str(),
-            static_cast<unsigned>(text.length()), static_cast<unsigned>(len));
+    logLine("%s clipped a %u B turn to %u B%s", id.c_str(),
+            static_cast<unsigned>(text.length()), static_cast<unsigned>(len),
+            keep < window ? ", the ui block went with it" : "");
   }
 
   PsramString entry;

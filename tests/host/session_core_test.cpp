@@ -316,6 +316,59 @@ static void test_null_safety(void) {
   CHECK_EQ(session_descendants(&s, idAt(1), NULL, 4), 0);
 }
 
+// The window that a too-long turn is stored in. Two failures motivated it: a cut
+// inside a code point (invalid UTF-8) and a cut inside a ```ui block (the page
+// then reports valid-looking half JSON as "这段 UI 不是合法 JSON").
+static void test_keep_len(void) {
+  const char* plain = "0123456789";
+  CHECK_EQ(session_keep_len(plain, 10, 100), 10);  // short enough: untouched
+  CHECK_EQ(session_keep_len(plain, 10, 10), 10);   // exactly the budget
+  CHECK_EQ(session_keep_len(plain, 10, 6), 6);     // cut on an ASCII boundary
+  CHECK_EQ(session_keep_len(NULL, 10, 6), 0);
+  CHECK_EQ(session_keep_len(plain, 0, 6), 0);
+
+  // "中" is E4 B8 AD. A budget of 2 would land inside it, so the window gives
+  // back the one whole character it can hold.
+  const char* cn = "中中中";
+  CHECK_EQ(session_keep_len(cn, 9, 2), 0);
+  CHECK_EQ(session_keep_len(cn, 9, 4), 3);
+  CHECK_EQ(session_keep_len(cn, 9, 5), 3);
+
+  // A closed block survives: the reader gets a document it can render. The
+  // budget below lands inside the last character (尾/巴 are 3 bytes each), so the
+  // window stops at 28: one byte short of the block, no half code point, and the
+  // fence is still whole.
+  const char* closed = "答案\n```ui\n{\"a\":1}\n```\n尾巴";
+  const size_t closedLen = strlen(closed);
+  CHECK_EQ(session_keep_len(closed, closedLen, closedLen - 1), 28);
+  CHECK_EQ(session_keep_len(closed, closedLen, 30), 28);
+  CHECK_EQ(session_keep_len(closed, closedLen, 24), 24);  // before the block: untouched
+
+  // An open block goes entirely, prose and all. The fence sits at byte 7 (答案 is
+  // two 3-byte characters plus the newline).
+  const char* open = "答案\n```ui\n{\"a\":1,\"b\":[1,2,";
+  const size_t openLen = strlen(open);
+  CHECK_EQ(session_keep_len(open, openLen, openLen - 4), 7);
+  // A budget that ends inside the body still keeps the prose before it.
+  CHECK_EQ(session_keep_len(open, openLen, 20), 7);
+
+  // Only ```ui counts: a plain ``` fence is left alone.
+  const char* code = "答案\n```c\nint x;";
+  const size_t codeLen = strlen(code);
+  CHECK_EQ(session_keep_len(code, codeLen, codeLen - 2), codeLen - 2);
+
+  // The last block is the one that decides: an earlier closed block does not
+  // protect a later open one.
+  const char* two = "```ui\n{\"a\":1}\n```\n正文\n```ui\n{\"b\":2";
+  const size_t twoLen = strlen(two);
+  size_t fence = 0;
+  for (size_t i = 0; i + 5 <= twoLen; ++i) {
+    if (memcmp(two + i, "```ui", 5) == 0) fence = i;
+  }
+  CHECK(fence > 0);
+  CHECK_EQ(session_keep_len(two, twoLen, twoLen - 3), fence);
+}
+
 int main(void) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   printf("session_core\n");
@@ -327,6 +380,7 @@ int main(void) {
   test_search();
   test_remove();
   test_touch();
+  test_keep_len();
   test_null_safety();
   if (gFailures == 0) {
     printf("  PASS session_core (%d checks)\n", gChecks);

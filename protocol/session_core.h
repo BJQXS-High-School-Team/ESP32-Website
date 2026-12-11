@@ -108,6 +108,17 @@ size_t session_archived(const session_t* s);
 
 const char* session_status_name(session_status_t st);
 
+// How much of a turn to keep when it is longer than `budget` bytes.
+//
+// Two rules, both learned the hard way. The cut never lands inside a UTF-8 code
+// point (a title cut mid-character is not a shorter title, it is invalid UTF-8
+// that the page renders as a replacement glyph). And if the window ends inside a
+// ```ui block, the whole block is dropped: half a fence reopens as "这段 UI 不是
+// 合法 JSON" about a document that was fine when it was written, while a missing
+// block just means the page has no widget to draw. Returns the byte count to
+// keep, which is <= budget and <= len.
+size_t session_keep_len(const char* text, size_t len, size_t budget);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

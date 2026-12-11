@@ -296,6 +296,27 @@ size_t session_archived(const session_t* s) {
   return n;
 }
 
+size_t session_keep_len(const char* text, size_t len, size_t budget) {
+  if (text == NULL || len == 0) return 0;
+  if (len <= budget) return len;
+  size_t keep = budget;
+  // Same rule as the title clip: never hand back a half code point.
+  while (keep > 0 && ((uint8_t)text[keep] & 0xC0) == 0x80) --keep;
+  size_t fence = 0;
+  bool found = false;
+  for (size_t i = 0; i + 5 <= keep; ++i) {
+    if (memcmp(text + i, "```ui", 5) == 0) {
+      fence = i;
+      found = true;
+    }
+  }
+  if (!found) return keep;
+  for (size_t i = fence + 5; i + 3 <= keep; ++i) {
+    if (memcmp(text + i, "```", 3) == 0) return keep;
+  }
+  return fence;
+}
+
 const char* session_status_name(session_status_t st) {
   switch (st) {
     case SESS_OK:
