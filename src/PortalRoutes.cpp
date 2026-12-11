@@ -2009,9 +2009,14 @@ void resolveInner(const String& method, const String& path, const String& query,
     const String token = pickValue(body, "token", "t").length() > 0
                              ? pickValue(body, "token", "t")
                              : formValue(query, "token");
+    // `rev` 只从 query 读：PATCH 的正文本身就是一个键值对象，在正文里找 "rev"
+    // 会和"某个应用真的存了一个叫 rev 的键"撞车。GET 没有正文，PUT/DELETE 的正文
+    // 只有一个 value，统一走 query 就不会有歧义。
+    const String revText = formValue(query, "rev");
+    const bool hasRev = revText.length() > 0;
     const bool options = method.equalsIgnoreCase("OPTIONS");
     out.extraHeader = "Access-Control-Allow-Origin: *\r\n"
-                      "Access-Control-Allow-Methods: GET, PUT, POST, DELETE, OPTIONS\r\n"
+                      "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, DELETE, OPTIONS\r\n"
                       "Access-Control-Allow-Headers: Content-Type\r\n"
                       "Access-Control-Max-Age: 600\r\n";
     if (options) {
@@ -2057,6 +2062,9 @@ void resolveInner(const String& method, const String& path, const String& query,
       }
       out.body = String(F("{\"ok\":true,\"key\":")) + jsonQuote(key) + F(",\"bytes\":");
       out.body += String(static_cast<unsigned long>(value.length()));
+      // 读一个键就要能拿到版本号，否则"读到再条件写"这条协议的第一步无处落脚。
+      out.body += F(",\"rev\":");
+      out.body += String(static_cast<unsigned long>(WorkspaceStore::appDataRev(index)));
       out.body += F(",\"value\":");
       out.body += jsonQuote(String(value.c_str(), static_cast<unsigned int>(value.length())));
       out.body += '}';
@@ -2075,36 +2083,112 @@ void resolveInner(const String& method, const String& path, const String& query,
         return;
       }
       const String value = pickValue(body, "value", "v");
-      if (!WorkspaceStore::appDataSet(index, key, value.c_str(), value.length(), why, sizeof(why))) {
-        // 配额写满是应用自己的问题（它在漏存东西），不是攻击，所以单独一类。
-        AppManager::noteError(app.c_str(), APMGR_QUOTA, why, strlen(why));
-        out.code = 400;
-        out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"error\":\"write\",\"message\":")) +
-                   jsonQuote(why[0] != '\0' ? String(why) : String("写不进去")) + F("}");
+      uint32_t revOut = 0;
+      const appdata_status_t st = WorkspaceStore::appDataSetRev(
+          index, key, value.c_str(), value.length(), hasRev, revText.c_str(), revText.length(),
+          &revOut, why, sizeof(why));
+      if (st != APPDATA_OK) {
+        if (st == APPDATA_ERR_CONFLICT) {
+          // 409 不是错误日志：两个人同时改同一块数据是正常的事，页面拿到当前版本号
+          // 重读一遍就能继续。留在应用错误列表里只会把真正的问题挤掉。
+          out.code = 409;
+          out.reason = "Conflict";
+          out.body = String(F("{\"ok\":false,\"error\":\"conflict\",\"rev\":")) +
+                     String(static_cast<unsigned long>(revOut)) + F(",\"message\":") +
+                     jsonQuote(why[0] != '\0' ? String(why)
+                                                : String(appdata_status_text(st))) +
+                     F("}");
+        } else {
+          // 配额写满是应用自己的问题（它在漏存东西），不是攻击，所以单独一类。
+          if (st == APPDATA_ERR_QUOTA) {
+            AppManager::noteError(app.c_str(), APMGR_QUOTA, why, strlen(why));
+          }
+          out.code = 400;
+          out.reason = "Bad Request";
+          out.body = String(F("{\"ok\":false,\"error\":")) +
+                     jsonQuote(String(appdata_status_name(st))) + F(",\"message\":") +
+                     jsonQuote(why[0] != '\0' ? String(why) : String("写不进去")) + F("}");
+        }
         return;
       }
       out.body = String(F("{\"ok\":true,\"key\":")) + jsonQuote(key) + F(",\"bytes\":");
       out.body += String(static_cast<unsigned long>(value.length()));
+      out.body += F(",\"rev\":");
+      out.body += String(static_cast<unsigned long>(revOut));
       out.body += '}';
       return;
     }
 
     if (path == "/api/appdata" && method.equalsIgnoreCase("DELETE")) {
-      if (!WorkspaceStore::appDataRemove(index, key, why, sizeof(why))) {
+      uint32_t revOut = 0;
+      const appdata_status_t st = WorkspaceStore::appDataRemoveRev(
+          index, key, hasRev, revText.c_str(), revText.length(), &revOut, why, sizeof(why));
+      if (st == APPDATA_ERR_CONFLICT) {
+        out.code = 409;
+        out.reason = "Conflict";
+        out.body = String(F("{\"ok\":false,\"error\":\"conflict\",\"rev\":")) +
+                   String(static_cast<unsigned long>(revOut)) + F(",\"message\":") +
+                   jsonQuote(why[0] != '\0' ? String(why)
+                                              : String(appdata_status_text(st))) +
+                   F("}");
+        return;
+      }
+      if (st != APPDATA_OK) {
         out.code = 400;
         out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"error\":\"delete\",\"message\":")) +
+        out.body = String(F("{\"ok\":false,\"error\":")) +
+                   jsonQuote(String(appdata_status_name(st))) + F(",\"message\":") +
                    jsonQuote(why[0] != '\0' ? String(why) : String("删不掉")) + F("}");
         return;
       }
-      out.body = String(F("{\"ok\":true,\"removed\":")) + jsonQuote(key) + F("}");
+      out.body = String(F("{\"ok\":true,\"removed\":")) + jsonQuote(key) + F(",\"rev\":");
+      out.body += String(static_cast<unsigned long>(revOut));
+      out.body += '}';
+      return;
+    }
+
+    if (path == "/api/appdata" && method.equalsIgnoreCase("PATCH")) {
+      // 一次请求改多个键：要么全成，要么一个都不动（存储层先把整份请求算完再动 flash）。
+      // 正文就是一层的键值对象 —— 不是 {"value": ...}，也不是数组。
+      const String dels = formValue(query, "del");
+      size_t written = 0;
+      size_t removed = 0;
+      uint32_t revOut = 0;
+      const appdata_status_t st = WorkspaceStore::appDataPatch(
+          index, body.c_str(), body.length(), dels, hasRev, revText.c_str(), revText.length(),
+          &written, &removed, &revOut, why, sizeof(why));
+      if (st == APPDATA_ERR_CONFLICT) {
+        out.code = 409;
+        out.reason = "Conflict";
+        out.body = String(F("{\"ok\":false,\"error\":\"conflict\",\"rev\":")) +
+                   String(static_cast<unsigned long>(revOut)) + F(",\"message\":") +
+                   jsonQuote(why[0] != '\0' ? String(why)
+                                              : String(appdata_status_text(st))) +
+                   F("}");
+        return;
+      }
+      if (st != APPDATA_OK) {
+        if (st == APPDATA_ERR_QUOTA) {
+          AppManager::noteError(app.c_str(), APMGR_QUOTA, why, strlen(why));
+        }
+        out.code = 400;
+        out.reason = "Bad Request";
+        out.body = String(F("{\"ok\":false,\"error\":")) +
+                   jsonQuote(String(appdata_status_name(st))) + F(",\"message\":") +
+                   jsonQuote(why[0] != '\0' ? String(why) : String("改不进去")) + F("}");
+        return;
+      }
+      out.body = String(F("{\"ok\":true,\"rev\":")) +
+                 String(static_cast<unsigned long>(revOut)) + F(",\"set\":") +
+                 String(static_cast<unsigned long>(written)) + F(",\"del\":") +
+                 String(static_cast<unsigned long>(removed)) + F("}");
       return;
     }
 
     out.code = 405;
     out.reason = "Method Not Allowed";
-    out.body = F("{\"ok\":false,\"message\":\"用法：GET / PUT / DELETE /api/appdata\"}");
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET / PUT / PATCH / DELETE /api/appdata"
+                  "（PATCH 的正文是一层键值对象，?del=a,b 删键，?rev=N 做条件写）\"}");
     return;
   }
 

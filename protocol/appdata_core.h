@@ -7,7 +7,15 @@
 //
 //   GET    /api/appdata?app=<project>&key=<k>&token=<t>
 //   PUT    /api/appdata   {"app","key","value","token"}
+//   PATCH  /api/appdata   {"<key>":"<value>", …}      （多个键，一次全成或全不动）
 //   DELETE /api/appdata?app=<project>&key=<k>&token=<t>
+//
+// Every app carries a revision that goes up by one on each successful change.
+// A caller that read revision 7 may send `rev=7` with its write; if someone else
+// got there first the write is refused instead of silently overwriting the newer
+// value. Without that, two visitors of the same published page are two writers
+// and the last one to finish wins — the page shows one of them a number that was
+// never true.
 //
 // The token is per project, so app A can never address app B's keys. It reaches
 // the page by replacing the literal `__APP_TOKEN__` while `/a/<project>/…` is
@@ -57,6 +65,11 @@ typedef enum {
   APPDATA_ERR_QUOTA = 4,
   APPDATA_ERR_KEYS = 5,
   APPDATA_ERR_APP = 6,
+  // The app moved on while the caller was deciding what to write. Not the
+  // caller's fault and not the app's: the answer is "read it again".
+  APPDATA_ERR_CONFLICT = 7,
+  // A PATCH body that is not one flat object of string pairs.
+  APPDATA_ERR_JSON = 8,
 } appdata_status_t;
 
 // 1..32 bytes of [a-z0-9_.-], and the first byte must be a letter or a digit:
@@ -74,6 +87,44 @@ bool appdata_token_ok(const char* token, size_t len);
 // accounting drifts.
 appdata_status_t appdata_check_write(size_t value_len, uint32_t used_bytes,
                                      uint16_t key_count, bool replacing);
+
+// A revision is written as decimal text: 1..10 digits, no sign, no spaces.
+// Revisions start at 0 ("这个应用还没有数据"), so an empty record and revision 0
+// mean the same thing and nobody has to migrate anything.
+bool appdata_rev_ok(const char* text, size_t len);
+
+// Parses the same text into a number. Returns false for anything appdata_rev_ok
+// would refuse, plus values that do not fit in 32 bits.
+bool appdata_rev_parse(const char* text, size_t len, uint32_t* out);
+
+// "0" .. "4294967295" into `out`; returns how many bytes were written (0 if the
+// buffer is too small). No snprintf here: this runs on a board where printf is
+// 12 KB of flash and every call site already formats enough.
+size_t appdata_rev_text(uint32_t rev, char* out, size_t cap);
+
+// One member of a PATCH body. `key`/`value` point either into the body (no
+// escapes, no copy) or into the scratch buffer the caller lent to the iterator;
+// both stay valid only until the callback returns.
+//
+// Return APPDATA_OK to keep going, anything else to stop and make
+// appdata_each_pair return that status.
+typedef appdata_status_t (*appdata_pair_fn)(void* user, const char* key, size_t key_len,
+                                            const char* value, size_t value_len);
+
+// Walks a flat JSON object of string pairs: `{"a":"1","b":"two \"quotes\""}`.
+//
+// Flat on purpose: a nested value would need a JSON tree to write it back, and
+// the storage format here is one string per key. Values must be strings — a
+// number has to be quoted by the caller, which also stops `{"n":007}` from
+// quietly becoming "7". Escapes are decoded into `scratch` (which the caller
+// owns); a body without escapes costs no copies.
+//
+// `pairs` (may be NULL) receives the number of members seen. Parse errors are
+// reported through `why`, because "PATCH 失败" without a byte offset is a
+// riddle: the message names the offset.
+appdata_status_t appdata_each_pair(const char* json, size_t len, appdata_pair_fn fn, void* user,
+                                   char* scratch, size_t scratch_cap, size_t* pairs, char* why,
+                                   size_t why_cap);
 
 const char* appdata_status_name(appdata_status_t status);
 

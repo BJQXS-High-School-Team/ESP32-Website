@@ -1063,6 +1063,10 @@ namespace {
 
 constexpr const char* kTokenPrefix = "wst";
 constexpr const char* kDataPrefix = "wad";
+// `wrv<项目>`：应用的版本号，十进制文本。最初把"这个应用改过几次"存在索引里，
+// 但那等于给每一行索引加一个字段（`P|` 行的 title 是最后一个字段、可以含 `|`，
+// 追加字段会破坏老解析），而一个独立的存储项既不用迁移也不需要新的格式版本。
+constexpr const char* kRevPrefix = "wrv";
 
 void whySay(char* why, size_t cap, const char* text) {
   if (why != nullptr && cap > 0) snprintf(why, cap, "%s", text);
@@ -1086,6 +1090,37 @@ void dataNameFor(const char* project, const String& key, char* out, size_t cap) 
 
 void tokenNameFor(const char* project, char* out, size_t cap) {
   snprintf(out, cap, "%s%s", kTokenPrefix, project);
+}
+
+void revNameFor(const char* project, char* out, size_t cap) {
+  snprintf(out, cap, "%s%s", kRevPrefix, project);
+}
+
+// 调用方必须已经拿着 Lock。读失败一律当 0（"这个应用还没有数据"），因为一个读不出
+// 来的版本号最坏只是让下一次条件写失败，而把它猜成别的数字会让两个写者都以为自己是
+// 最新的。
+uint32_t readRevLocked(const char* project) {
+  char name[STORAGE_NAME_MAX];
+  revNameFor(project, name, sizeof(name));
+  char text[16];
+  size_t len = 0;
+  if (StorageService::instance().get(name, text, sizeof(text) - 1, &len) != STORAGE_OK) return 0;
+  text[len] = '\0';
+  uint32_t rev = 0;
+  if (!appdata_rev_parse(text, len, &rev)) return 0;
+  return rev;
+}
+
+uint32_t bumpRevLocked(const char* project) {
+  const uint32_t next = readRevLocked(project) + 1u;
+  char name[STORAGE_NAME_MAX];
+  revNameFor(project, name, sizeof(name));
+  char text[16];
+  const size_t n = appdata_rev_text(next == 0 ? 1u : next, text, sizeof(text));
+  if (n > 0 && StorageService::instance().put(name, text, n) != STORAGE_OK) {
+    logLine("rev for %s did not persist", project);
+  }
+  return next;
 }
 
 // 值的第一行是键名，后面才是正文：列表只能给出名字（哈希过），
@@ -1186,6 +1221,68 @@ String appToken(int index) {
   return String(fresh);
 }
 
+// 版本号对不上就别写 —— 这是 5.5 里"后写的赢"的那个补丁。**调用方必须拿着 Lock**：
+// 读到版本号和真正落盘之间要是能被插进来一次写，这个检查就白做了。
+appdata_status_t checkRevLocked(const char* project, bool hasRev, const char* revText, size_t revLen,
+                                uint32_t* revOut) {
+  const uint32_t current = readRevLocked(project);
+  if (revOut != nullptr) *revOut = current;
+  if (!hasRev) return APPDATA_OK;
+  uint32_t want = 0;
+  // 不是数字是**参数错**，不是冲突：403/409 会让调用方以为"再读一次就好"。
+  if (!appdata_rev_parse(revText, revLen, &want)) return APPDATA_ERR_VALUE;
+  return want == current ? APPDATA_OK : APPDATA_ERR_CONFLICT;
+}
+
+// 写一个键。**调用方必须拿着 Lock。**
+appdata_status_t appDataSetLocked(int index, const String& key, const char* data, size_t len,
+                                  char* why, size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return APPDATA_ERR_APP;
+  if (!appdata_key_ok(key.c_str(), key.length())) return APPDATA_ERR_KEY;
+  const char* project = state->items[index].name;
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(project, key, name, sizeof(name));
+
+  uint32_t used = 0;
+  uint16_t keys = 0;
+  usedByAppLocked(project, &used, &keys);
+
+  PsramString old;
+  String oldKey;
+  bool replacing = false;
+  if (readDataRecord(name, &oldKey, &old)) {
+    if (oldKey != key) {
+      // 哈希撞车：两个键落到同一个存储名。宁可拒绝，也不能悄悄覆盖别人的值。
+      whySay(why, why_cap, "键名和另一个键的存储名撞了，换一个键名");
+      return APPDATA_ERR_KEY;
+    }
+    replacing = true;
+    // 替换时先减掉旧值，否则一个 8 KB 的键改两次就说"满了"。
+    used = used >= old.length() ? used - static_cast<uint32_t>(old.length()) : 0;
+    keys = keys > 0 ? static_cast<uint16_t>(keys - 1) : 0;
+  }
+
+  const appdata_status_t fit = appdata_check_write(len, used, keys, replacing);
+  if (fit != APPDATA_OK) return fit;
+
+  PsramString record;
+  if (!record.reserve(len + key.length() + 8)) {
+    whySay(why, why_cap, "内存不够，先别存这么大的值");
+    return APPDATA_ERR_VALUE;
+  }
+  record.append("v1\n", 3);
+  record.append(key.c_str(), key.length());
+  record.append("\n", 1);
+  record.append(data, len);
+  if (StorageService::instance().put(name, record.data(), record.length()) != STORAGE_OK) {
+    whySay(why, why_cap, "写 flash 失败（满了？）");
+    return APPDATA_ERR_VALUE;
+  }
+  logLine("app %s key %s %u B", project, key.c_str(), static_cast<unsigned>(len));
+  return APPDATA_OK;
+}
+
 bool appDataSet(int index, const String& key, const char* data, size_t len, char* why,
                 size_t why_cap) {
   const ws_state_t* state = projectAt(index);
@@ -1202,50 +1299,45 @@ bool appDataSet(int index, const String& key, const char* data, size_t len, char
     whySay(why, why_cap, "存储忙，稍后再试");
     return false;
   }
-  const char* project = state->items[index].name;
-  char name[STORAGE_NAME_MAX];
-  dataNameFor(project, key, name, sizeof(name));
-
-  uint32_t used = 0;
-  uint16_t keys = 0;
-  usedByAppLocked(project, &used, &keys);
-
-  PsramString old;
-  String oldKey;
-  bool replacing = false;
-  if (readDataRecord(name, &oldKey, &old)) {
-    if (oldKey != key) {
-      // 哈希撞车：两个键落到同一个存储名。宁可拒绝，也不能悄悄覆盖别人的值。
-      whySay(why, why_cap, "键名和另一个键的存储名撞了，换一个键名");
-      return false;
-    }
-    replacing = true;
-    // 替换时先减掉旧值，否则一个 8 KB 的键改两次就说"满了"。
-    used = used >= old.length() ? used - static_cast<uint32_t>(old.length()) : 0;
-    keys = keys > 0 ? static_cast<uint16_t>(keys - 1) : 0;
-  }
-
-  const appdata_status_t fit = appdata_check_write(len, used, keys, replacing);
-  if (fit != APPDATA_OK) {
-    whySay(why, why_cap, appdata_status_text(fit));
+  const appdata_status_t st = appDataSetLocked(index, key, data, len, why, why_cap);
+  if (st != APPDATA_OK) {
+    if (why[0] == '\0') whySay(why, why_cap, appdata_status_text(st));
     return false;
   }
-
-  PsramString record;
-  if (!record.reserve(len + key.length() + 8)) {
-    whySay(why, why_cap, "内存不够，先别存这么大的值");
-    return false;
-  }
-  record.append("v1\n", 3);
-  record.append(key.c_str(), key.length());
-  record.append("\n", 1);
-  record.append(data, len);
-  if (StorageService::instance().put(name, record.data(), record.length()) != STORAGE_OK) {
-    whySay(why, why_cap, "写 flash 失败（满了？）");
-    return false;
-  }
-  logLine("app %s key %s %u B", project, key.c_str(), static_cast<unsigned>(len));
+  bumpRevLocked(state->items[index].name);
   return true;
+}
+
+// 带版本号的一次写：版本号对不上就一个字节都不动，回 APPDATA_ERR_CONFLICT，
+// 并且把当前版本号交给调用方（409 的正文要给客户端一个能重试的数字）。
+appdata_status_t appDataSetRev(int index, const String& key, const char* data, size_t len,
+                               bool hasRev, const char* revText, size_t revLen, uint32_t* revOut,
+                               char* why, size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return APPDATA_ERR_APP;
+  if (!appdata_key_ok(key.c_str(), key.length())) return APPDATA_ERR_KEY;
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return APPDATA_ERR_VALUE;
+  }
+  const char* project = state->items[index].name;
+  const appdata_status_t seen = checkRevLocked(project, hasRev, revText, revLen, revOut);
+  if (seen == APPDATA_ERR_CONFLICT) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_CONFLICT));
+    return seen;
+  }
+  if (seen != APPDATA_OK) {
+    whySay(why, why_cap, "rev 要是十进制数字（比如 rev=7）");
+    return seen;
+  }
+  const appdata_status_t st = appDataSetLocked(index, key, data, len, why, why_cap);
+  if (st != APPDATA_OK) {
+    if (why[0] == '\0') whySay(why, why_cap, appdata_status_text(st));
+    return st;
+  }
+  if (revOut != nullptr) *revOut = bumpRevLocked(project);
+  return APPDATA_OK;
 }
 
 bool appDataGet(int index, const String& key, PsramString* out, char* why, size_t why_cap) {
@@ -1273,6 +1365,25 @@ bool appDataGet(int index, const String& key, PsramString* out, char* why, size_
   return true;
 }
 
+// 删一个键。**调用方必须拿着 Lock。**
+appdata_status_t appDataRemoveLocked(int index, const String& key, bool* removed, char* why,
+                                     size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return APPDATA_ERR_APP;
+  if (!appdata_key_ok(key.c_str(), key.length())) return APPDATA_ERR_KEY;
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(state->items[index].name, key, name, sizeof(name));
+  const storage_status_t st = StorageService::instance().erase(name);
+  if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
+    whySay(why, why_cap, "删不掉这个键");
+    return APPDATA_ERR_VALUE;
+  }
+  // 删一个本来就不存在的键不算改动：版本号不动，否则"我一个都没删"也会让别人的
+  // 条件写失败。
+  if (removed != nullptr) *removed = st == STORAGE_OK;
+  return APPDATA_OK;
+}
+
 bool appDataRemove(int index, const String& key, char* why, size_t why_cap) {
   const ws_state_t* state = projectAt(index);
   if (state == nullptr) {
@@ -1288,14 +1399,44 @@ bool appDataRemove(int index, const String& key, char* why, size_t why_cap) {
     whySay(why, why_cap, "存储忙，稍后再试");
     return false;
   }
-  char name[STORAGE_NAME_MAX];
-  dataNameFor(state->items[index].name, key, name, sizeof(name));
-  const storage_status_t st = StorageService::instance().erase(name);
-  if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
-    whySay(why, why_cap, "删不掉这个键");
+  bool removed = false;
+  const appdata_status_t st = appDataRemoveLocked(index, key, &removed, why, why_cap);
+  if (st != APPDATA_OK) {
+    if (why[0] == '\0') whySay(why, why_cap, appdata_status_text(st));
     return false;
   }
+  if (removed) bumpRevLocked(state->items[index].name);
   return true;
+}
+
+appdata_status_t appDataRemoveRev(int index, const String& key, bool hasRev, const char* revText,
+                                  size_t revLen, uint32_t* revOut, char* why, size_t why_cap) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return APPDATA_ERR_APP;
+  if (!appdata_key_ok(key.c_str(), key.length())) return APPDATA_ERR_KEY;
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return APPDATA_ERR_VALUE;
+  }
+  const char* project = state->items[index].name;
+  const appdata_status_t seen = checkRevLocked(project, hasRev, revText, revLen, revOut);
+  if (seen == APPDATA_ERR_CONFLICT) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_CONFLICT));
+    return seen;
+  }
+  if (seen != APPDATA_OK) {
+    whySay(why, why_cap, "rev 要是十进制数字（比如 rev=7）");
+    return seen;
+  }
+  bool removed = false;
+  const appdata_status_t st = appDataRemoveLocked(index, key, &removed, why, why_cap);
+  if (st != APPDATA_OK) {
+    if (why[0] == '\0') whySay(why, why_cap, appdata_status_text(st));
+    return st;
+  }
+  if (revOut != nullptr) *revOut = removed ? bumpRevLocked(project) : readRevLocked(project);
+  return APPDATA_OK;
 }
 
 String appDataJson(int index) {
@@ -1337,8 +1478,267 @@ String appDataJson(int index) {
   out += String(static_cast<unsigned long>(APPDATA_APP_BYTES));
   out += F(",\"keys_max\":");
   out += String(static_cast<unsigned long>(APPDATA_KEYS_MAX));
+  out += F(",\"rev\":");
+  out += String(static_cast<unsigned long>(appDataRev(index)));
   out += '}';
   return out;
+}
+
+uint32_t appDataRev(int index) {
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) return 0;
+  Lock lock;
+  if (!lock.held) return 0;
+  return readRevLocked(state->items[index].name);
+}
+
+namespace {
+
+// 一个 PATCH 最多改 24 个键（和总键数同一个上限），留 4 个位置给"删掉的键"这种
+// 不需要额外空间的项，也让一个 30 项的请求体在解析阶段就被拒绝，而不是写到一半。
+constexpr size_t kPatchEntries = APPDATA_KEYS_MAX + 4;
+
+struct PatchEntry {
+  // 键最多 32 字节，用 String 就够了；值可能到 8 KB，必须留在 PSRAM 里。
+  String key;
+  PsramString value;
+};
+
+struct PatchCtx {
+  PatchEntry entries[kPatchEntries];
+  size_t count;
+};
+
+// PATCH 请求体的一个成员。**只检查不写**：调用方等整份请求体都过了才动 flash。
+appdata_status_t patchCollect(void* user, const char* key, size_t key_len, const char* value,
+                              size_t value_len) {
+  PatchCtx* ctx = static_cast<PatchCtx*>(user);
+  if (!appdata_key_ok(key, key_len)) return APPDATA_ERR_KEY;
+  if (value_len > APPDATA_VALUE_MAX) return APPDATA_ERR_VALUE;
+  // 同一个键在一个请求体里出现两次：最后一次说了算（HTTP 头也是这个规矩），
+  // 但不能因此多算一次配额。
+  for (size_t i = 0; i < ctx->count; ++i) {
+    if (ctx->entries[i].key.length() == key_len &&
+        memcmp(ctx->entries[i].key.c_str(), key, key_len) == 0) {
+      ctx->entries[i].value.assign(value, value_len);
+      return ctx->entries[i].value.length() == value_len ? APPDATA_OK : APPDATA_ERR_VALUE;
+    }
+  }
+  if (ctx->count >= kPatchEntries) return APPDATA_ERR_KEYS;
+  PatchEntry& slot = ctx->entries[ctx->count];
+  // Arduino 的 String 没有 assign(ptr, len)，而且这里的 key 不一定以 NUL 结尾
+  // （它是请求体里的一段），所以一个字节一个字节地接。
+  slot.key.reserve(key_len);
+  for (size_t i = 0; i < key_len; ++i) slot.key += key[i];
+  slot.value.assign(value, value_len);
+  if (slot.key.length() != key_len || slot.value.length() != value_len) return APPDATA_ERR_VALUE;
+  ++ctx->count;
+  return APPDATA_OK;
+}
+
+// `dels` 是逗号分隔的键名。空的项（"a,,b" 或者结尾的逗号）跳过；坏名字直接报错，
+// 因为"我没删掉它"比"我悄悄忽略了你的意思"好。
+size_t parseDelList(const String& dels, PatchEntry* out, size_t cap, bool* bad) {
+  *bad = false;
+  size_t n = 0;
+  size_t i = 0;
+  while (i <= dels.length()) {
+    const int comma = dels.indexOf(',', i);
+    const size_t end = comma < 0 ? dels.length() : static_cast<size_t>(comma);
+    const size_t len = end - i;
+    if (len > 0) {
+      if (!appdata_key_ok(dels.c_str() + i, len)) {
+        *bad = true;
+        return n;
+      }
+      if (n >= cap) {
+        *bad = true;
+        return n;
+      }
+      out[n].key = String(dels.c_str() + i, static_cast<unsigned int>(len));
+      ++n;
+    }
+    if (comma < 0) break;
+    i = static_cast<size_t>(comma) + 1;
+  }
+  return n;
+}
+
+// 这个键现在占了多少字节。返回 -1 = 还没有这个键，-2 = 存储名撞了别人的键
+// （哈希碰撞）。撞了必须拒绝：拿别人的旧长度去算配额，会让配额变成一个假数。
+long dataBytesForKeyLocked(const char* project, const char* key, size_t key_len) {
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(project, String(key, static_cast<unsigned int>(key_len)), name, sizeof(name));
+  String stored;
+  PsramString value;
+  if (!readDataRecord(name, &stored, &value)) return -1;
+  if (stored.length() != key_len || memcmp(stored.c_str(), key, key_len) != 0) return -2;
+  return static_cast<long>(value.length());
+}
+
+bool writeRecordLocked(const char* project, const char* key, size_t key_len, const char* value,
+                       size_t value_len) {
+  char name[STORAGE_NAME_MAX];
+  dataNameFor(project, String(key, static_cast<unsigned int>(key_len)), name, sizeof(name));
+  PsramString record;
+  if (!record.reserve(value_len + key_len + 8)) return false;
+  record.append("v1\n", 3);
+  record.append(key, key_len);
+  record.append("\n", 1);
+  record.append(value, value_len);
+  return StorageService::instance().put(name, record.data(), record.length()) == STORAGE_OK;
+}
+
+// 8 KB 的转义暂存区放栈上会撑爆 HTTP 任务的栈，所以借一块堆内存，出函数自动还。
+struct ScratchBuf {
+  char* p;
+  explicit ScratchBuf(size_t n) : p(static_cast<char*>(malloc(n))) {}
+  ~ScratchBuf() {
+    if (p != nullptr) free(p);
+  }
+  bool ok() const { return p != nullptr; }
+};
+
+}  // namespace
+
+appdata_status_t appDataPatch(int index, const char* body, size_t len, const String& dels,
+                              bool hasRev, const char* revText, size_t revLen, size_t* written,
+                              size_t* removed, uint32_t* revOut, char* why, size_t why_cap) {
+  if (written != nullptr) *written = 0;
+  if (removed != nullptr) *removed = 0;
+  if (revOut != nullptr) *revOut = 0;
+  const ws_state_t* state = projectAt(index);
+  if (state == nullptr) {
+    whySay(why, why_cap, appdata_status_text(APPDATA_ERR_APP));
+    return APPDATA_ERR_APP;
+  }
+  Lock lock(pdMS_TO_TICKS(4000));
+  if (!lock.held) {
+    whySay(why, why_cap, "存储忙，稍后再试");
+    return APPDATA_ERR_VALUE;
+  }
+  const char* project = state->items[index].name;
+  const uint32_t current = readRevLocked(project);
+  if (revOut != nullptr) *revOut = current;
+  if (hasRev) {
+    uint32_t want = 0;
+    if (!appdata_rev_parse(revText, revLen, &want)) {
+      whySay(why, why_cap, "rev 要是十进制数字（比如 rev=7）");
+      return APPDATA_ERR_VALUE;
+    }
+    if (want != current) {
+      whySay(why, why_cap, appdata_status_text(APPDATA_ERR_CONFLICT));
+      return APPDATA_ERR_CONFLICT;
+    }
+  }
+
+  ScratchBuf scratch(APPDATA_VALUE_MAX);
+  if (!scratch.ok()) {
+    whySay(why, why_cap, "内存不够，先别一次改这么多键");
+    return APPDATA_ERR_VALUE;
+  }
+  PatchCtx ctx;
+  ctx.count = 0;
+  size_t pairs = 0;
+  char parse_why[APPDATA_STATUS_MAX];
+  parse_why[0] = '\0';
+  const appdata_status_t walked =
+      appdata_each_pair(body, len, patchCollect, &ctx, scratch.p, APPDATA_VALUE_MAX, &pairs,
+                        parse_why, sizeof(parse_why));
+  if (walked != APPDATA_OK) {
+    whySay(why, why_cap, parse_why[0] != '\0' ? parse_why : appdata_status_text(walked));
+    return walked;
+  }
+
+  PatchEntry dels_[kPatchEntries];
+  bool bad_del = false;
+  const size_t del_count = parseDelList(dels, dels_, kPatchEntries, &bad_del);
+  if (bad_del) {
+    whySay(why, why_cap, "dels 里有一个不像键名的东西（只收逗号分隔的键名）");
+    return APPDATA_ERR_KEY;
+  }
+  if (ctx.count == 0 && del_count == 0) {
+    // 空请求不算改动：版本号不动，否则别人的条件写会被一次"什么都没做"打回。
+    return APPDATA_OK;
+  }
+
+  uint32_t used = 0;
+  uint16_t keys = 0;
+  usedByAppLocked(project, &used, &keys);
+  int64_t used_adj = static_cast<int64_t>(used);
+  int64_t keys_adj = static_cast<int64_t>(keys);
+
+  // 先算删除：它们腾出来的空间可以被同一份请求体里的写入用掉。
+  for (size_t i = 0; i < del_count; ++i) {
+    const long old = dataBytesForKeyLocked(project, dels_[i].key.c_str(), dels_[i].key.length());
+    if (old == -2) {
+      whySay(why, why_cap, "键名和另一个键的存储名撞了，换一个键名");
+      return APPDATA_ERR_KEY;
+    }
+    if (old >= 0) {
+      used_adj -= old;
+      keys_adj -= 1;
+    }
+  }
+  // 再算写入。写入超过旧的量就按"替换后还要多占这么多"检查配额。
+  for (size_t i = 0; i < ctx.count; ++i) {
+    const long old = dataBytesForKeyLocked(project, ctx.entries[i].key.c_str(),
+                                           ctx.entries[i].key.length());
+    if (old == -2) {
+      whySay(why, why_cap, "键名和另一个键的存储名撞了，换一个键名");
+      return APPDATA_ERR_KEY;
+    }
+    const bool replacing = old >= 0;
+    const int64_t room_used = old >= 0 ? used_adj - old : used_adj;
+    const int64_t room_keys = old >= 0 ? keys_adj - 1 : keys_adj;
+    const appdata_status_t fit = appdata_check_write(
+        ctx.entries[i].value.length(),
+        room_used < 0 ? 0 : static_cast<uint32_t>(room_used),
+        room_keys < 0 ? 0 : static_cast<uint16_t>(room_keys), replacing);
+    if (fit != APPDATA_OK) {
+      whySay(why, why_cap, appdata_status_text(fit));
+      return fit;
+    }
+    used_adj += ctx.entries[i].value.length();
+    keys_adj = room_keys + 1;
+  }
+
+  // 到这里所有检查都过了，才动 flash。
+  size_t erased = 0;
+  for (size_t i = 0; i < del_count; ++i) {
+    char name[STORAGE_NAME_MAX];
+    dataNameFor(project, dels_[i].key, name, sizeof(name));
+    const storage_status_t st = StorageService::instance().erase(name);
+    if (st == STORAGE_OK) {
+      ++erased;
+    } else if (st != STORAGE_ERR_NOT_FOUND) {
+      if (removed != nullptr) *removed = erased;
+      if (revOut != nullptr) *revOut = erased > 0 ? bumpRevLocked(project) : current;
+      whySay(why, why_cap, "删不掉其中一个键");
+      return APPDATA_ERR_VALUE;
+    }
+  }
+  size_t wrote = 0;
+  for (size_t i = 0; i < ctx.count; ++i) {
+    if (!writeRecordLocked(project, ctx.entries[i].key.c_str(), ctx.entries[i].key.length(),
+                           ctx.entries[i].value.c_str(), ctx.entries[i].value.length())) {
+      if (written != nullptr) *written = wrote;
+      if (removed != nullptr) *removed = erased;
+      // 已经删的、已经写的都得算数，所以版本号照样 +1：这个应用确实变了。
+      if (revOut != nullptr) *revOut = bumpRevLocked(project);
+      whySay(why, why_cap, "写 flash 失败（已经写进去前面那些键了，剩下的没写）");
+      return APPDATA_ERR_VALUE;
+    }
+    ++wrote;
+  }
+
+  const uint32_t next = bumpRevLocked(project);
+  if (revOut != nullptr) *revOut = next;
+  if (written != nullptr) *written = wrote;
+  if (removed != nullptr) *removed = erased;
+  logLine("app %s patch: %u set, %u del (rev %lu)", project, static_cast<unsigned>(wrote),
+          static_cast<unsigned>(erased), static_cast<unsigned long>(next));
+  return APPDATA_OK;
 }
 
 bool appDataStats(int index, uint16_t* keys, uint32_t* bytes) {

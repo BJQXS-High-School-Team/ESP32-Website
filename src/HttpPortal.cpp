@@ -914,7 +914,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // A value is capped at 8 KB and arrives as JSON, so the default 512 would
     // truncate every save into a parse failure — and a parse failure looked
     // exactly like "store an empty string".
-    bodyCap = APPDATA_VALUE_MAX + 1024;
+    // 一条 PATCH 一次改多个键，正文是"好几个值"，所以它要的是两份最大值的预算；
+    // 再多也没意义 —— 整个应用一共才 32 KB。
+    bodyCap = strcasecmp(method, "PATCH") == 0 ? APPDATA_VALUE_MAX * 2 + 4096
+                                               : APPDATA_VALUE_MAX + 1024;
   } else if (path == "/api/kb") {
     // 一篇文档远大于一次聊天：默认的 512 字节会把正文直接截断，
     // 而截断后的 JSON 解析失败和"正文是空的"在页面上长得一模一样。
@@ -949,13 +952,15 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     bodyCap = AI_CHAT_BODY_MAX;
   }
 
-  if (agentCall) {
+  {
     // Refuse *before* reading: truncating a transcript to the cap and handing the
     // fragment to the agent produces a parse failure that looks like the model
-    // being confused, which is exactly the wrong story.
+    // being confused, which is exactly the wrong story. The same is true of a
+    // PATCH with three 8 KB values in it: the cut arrives as "这个字符串没有收尾的
+    // 引号", which blames the page's JSON instead of the size of its request.
     const String declared = headerValue(request, "Content-Length");
     const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
-    if (want > AI_AGENT_BODY_MAX) {
+    if (agentCall && want > AI_AGENT_BODY_MAX) {
       String why;
       why.reserve(220);
       why += F("{\"ok\":false,\"bytes\":");
@@ -965,6 +970,23 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
       why += F(",\"message\":\"请求太大了：/agent 不再接收整段历史（上限 ");
       why += String(static_cast<unsigned>(AI_AGENT_BODY_MAX / 1024));
       why += F(" KB）。点「新建会话」重开一个，或者只留最近几条\"}");
+      sendResponse(client, 413, "Payload Too Large", "application/json", why);
+      drainBody(client, want, 800);
+      client.stop();
+      return true;
+    }
+    if (!agentCall && want > bodyCap) {
+      String why;
+      why.reserve(200);
+      why += F("{\"ok\":false,\"bytes\":");
+      why += String(static_cast<unsigned>(want));
+      why += F(",\"limit\":");
+      why += String(static_cast<unsigned>(bodyCap));
+      why += F(",\"message\":\"请求太大了：这个地址最多收 ");
+      why += String(static_cast<unsigned>(bodyCap));
+      why += F(" 字节（这一条 ");
+      why += String(static_cast<unsigned>(want));
+      why += F(" 字节）。分几次发，或者把值改小\"}");
       sendResponse(client, 413, "Payload Too Large", "application/json", why);
       drainBody(client, want, 800);
       client.stop();

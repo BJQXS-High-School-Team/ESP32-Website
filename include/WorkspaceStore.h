@@ -5,6 +5,7 @@
 #include "CaptureLog.h"
 #include "PsramString.h"
 #include "workspace_core.h"
+#include "appdata_core.h"
 
 // 工作区的落盘层：把 protocol/workspace_core 那份纯逻辑接到 storage_core 上。
 //
@@ -78,7 +79,31 @@ bool appDataSet(int index, const String& key, const char* data, size_t len,
                 char* why, size_t why_cap);
 bool appDataGet(int index, const String& key, PsramString* out, char* why, size_t why_cap);
 bool appDataRemove(int index, const String& key, char* why, size_t why_cap);
+// 带版本号的写/删（5.5）：`hasRev` 为真时先比版本号，对不上回
+// APPDATA_ERR_CONFLICT 并把当前版本号放进 `revOut`；成功时 `revOut` 是新版本号。
+// 和 appDataPatch 一样，版本比较与落盘在同一把锁里，所以不存在"检查完又被插一刀"。
+appdata_status_t appDataSetRev(int index, const String& key, const char* data, size_t len,
+                               bool hasRev, const char* revText, size_t revLen, uint32_t* revOut,
+                               char* why, size_t why_cap);
+appdata_status_t appDataRemoveRev(int index, const String& key, bool hasRev, const char* revText,
+                                  size_t revLen, uint32_t* revOut, char* why, size_t why_cap);
 String appDataJson(int index);
+
+// 每个应用带一个版本号，每次改动成功就 +1。读的人拿着版本号来写，别人先写了就
+// 拒绝（409），而不是让后到的那一下静悄悄盖掉新的值——两个访客同时开着一个已发布
+// 的页面时，"后写的赢"就是其中一个人看到自己从没写过的数字。
+uint32_t appDataRev(int index);
+
+// 一次改多个键：**先算完再写**，任何一条不合法（键名、8 KB、配额、数量）就一个
+// 都不动。`dels` 是逗号分隔的键名（可以为空），删除先执行，所以同一个键既写又删
+// 时留下的是写入的值。`hasRev` 为真时先比版本号，不一致直接返回 false 并把
+// APPDATA_ERR_CONFLICT 的说明写进 `why`，此时 `revOut` 是当前的版本号。
+// 写入过程中 flash 失败会中止并如实报告已经写进去几个（`written`/`removed`）。
+// 返回 APPDATA_OK、APPDATA_ERR_CONFLICT（版本号对不上）或者别的 appdata_status_t。
+appdata_status_t appDataPatch(int index, const char* body, size_t len, const String& dels,
+                              bool hasRev, const char* revText, size_t revLen, size_t* written,
+                              size_t* removed, uint32_t* revOut, char* why, size_t why_cap);
+
 // 只算数量：应用管理页要显示"几个键、占多少"，不需要把每个值读进内存再丢掉。
 bool appDataStats(int index, uint16_t* keys, uint32_t* bytes);
 

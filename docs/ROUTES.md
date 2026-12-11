@@ -85,7 +85,7 @@
 | `/api/workspace/snapshot` | POST | 存一个版本，返回版本 id |
 | `/api/workspace/publish` | POST | 发布某个版本为线上（`?draft=1` 取草稿时用） |
 | `/api/workspace/restore` | POST | 把工作区回滚到某个版本：只改索引，正文是按哈希存的、没动过；线上页不动，要它跟着变得再 publish 一次 |
-| `/api/appdata` | GET/PUT/POST/DELETE | 每应用键值数据：8 KB/键、32 KB/应用、24 键；带应用令牌。CORS `*` |
+| `/api/appdata` | GET/PUT/POST/PATCH/DELETE | 每应用键值数据：8 KB/键、32 KB/应用、24 键；带应用令牌。CORS `*`。`?rev=N` 是条件写（版本对不上回 409 并带上当前 `rev`）；`PATCH` 一次改多个键，正文是一层键值对象、`?del=a,b` 删键，整份请求验完才动 flash；正文上限 PATCH 20 KB、其余 9 KB，超了先回 413 |
 
 ### 知识库、同步、备份、云
 

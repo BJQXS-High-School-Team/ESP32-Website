@@ -14,9 +14,11 @@ Every request reuses ONE connection. The board has 16 lwIP sockets and parks a
 closed one in TIME_WAIT for about a minute, so a script that opens thirty
 connections fails with ConnectionResetError and looks like a device fault.
 """
-import http.client, json, re, subprocess, sys, tempfile, time
+import http.client, json, os, re, subprocess, sys, tempfile, time
 
-IP = sys.argv[1] if len(sys.argv) > 1 else '192.168.1.53'
+# 板子的门在这轮换过地址：优先 ESP32_HOST，其次第一个参数，最后才是默认值。
+_DEFAULT = os.environ.get('ESP32_HOST', '192.168.1.63')
+IP = (sys.argv[1] if len(sys.argv) > 1 else _DEFAULT).replace('http://', '').replace('/', '')
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 
 # The page reads its own counter, adds one, and writes it back. `before` is what
@@ -164,3 +166,35 @@ print('browser:', (got.group(1) if got else ('no #n in %d bytes' % len(dom))).st
 time.sleep(1)
 st, body, _ = call('GET', '/api/appdata?app=counter&key=hits&token=' + token, cookie='')
 print('after browser ->', st, body[:80])
+
+# 7. 版本号与 PATCH（5.5）：数据会丢的那一类缺陷
+def ok(label, cond, extra=''):
+    print('%s%-32s %s' % ('OK  ' if cond else 'FAIL', label, extra))
+    return cond
+
+
+bad = []
+rev0 = json.loads(call('GET', '/api/appdata?app=counter&key=hits&token=' + token, cookie='')[1]).get('rev')
+st, body, _ = call('PUT', '/api/appdata?app=counter&key=hits&rev=' + str(rev0) + '&token=' + token,
+                   {'key': 'hits', 'value': '8'}, cookie='')
+bad.append(not ok('conditional put (right rev)', st == 200, body[:80]))
+st, body, _ = call('PUT', '/api/appdata?app=counter&key=hits&rev=1&token=' + token,
+                   {'key': 'hits', 'value': '9'}, cookie='')
+bad.append(not ok('conditional put (stale rev)', st == 409, body[:80]))
+doc = json.loads(call('GET', '/api/appdata?app=counter&key=hits&token=' + token, cookie='')[1])
+bad.append(not ok('stale write did not land', doc.get('value') == '8', doc.get('value')))
+st, body, _ = call('PATCH', '/api/appdata?app=counter&token=' + token,
+                   {'p1': 'a', 'p2': 'b'}, cookie='')
+bad.append(not ok('patch two keys', st == 200 and '"set":2' in body, body[:80]))
+st, body, _ = call('PATCH', '/api/appdata?app=counter&del=p1,p2&token=' + token, {}, cookie='')
+bad.append(not ok('patch deletes', st == 200 and '"del":2' in body, body[:80]))
+st, body, _ = call('PATCH', '/api/appdata?app=counter&token=' + token, {'ok1': '1', 'Bad': '2'},
+                   cookie='')
+listing = call('GET', '/api/appdata?app=counter&token=' + token, cookie='')[1]
+bad.append(not ok('patch is all-or-nothing', st == 400 and '"ok1"' not in listing, body[:80]))
+st, body, _ = call('PATCH', '/api/appdata?app=counter&token=' + token, {'big': 'z' * 25000},
+                   cookie='')
+bad.append(not ok('oversize patch says 413', st == 413 and '"limit"' in body, body[:80]))
+st, body, _ = call('PATCH', '/api/appdata?app=counter&token=' + token, '{"a":', cookie='')
+bad.append(not ok('broken patch says json', st == 400 and '"json"' in body, body[:80]))
+print('APP DATA REV', 'OK' if not any(bad) else 'FAILED (%d)' % sum(bad))
