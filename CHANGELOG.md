@@ -1,3 +1,44 @@
+## 一个 45 KB 的请求能让协处理器聋掉二十秒：Wi-Fi 接收任务替 SDIO 排队
+
+7.13 说"上行请求体一大，整块板子的网络停摆"，一直当成 S3 的写阻塞在查。真正停摆的
+是**协处理器**：往 `/api/agent` 发 45 KB（超过 8 KB 上限，门户回 401 就关掉），
+期间 `ping 192.168.1.63` 连续失败、`/api/healthz` 超时，客户端的 `send()` 卡
+19–31 秒才拿到 RST；恢复的那一刻正好是客户端放弃的那一刻。COM7 上留下的只有一串
+
+```
+W (212476) c5net: no pbuf for 81 B
+W (212477) c5net: no pbuf for 75 B
+```
+
+pbuf 池被抽空 —— 驱动收进来的帧没人接走，因为**转发器被挂住了**。
+
+挂在哪里：`firmware/c5/main/coproc_main.c` 的 `emit_downlink_fragment()` 跑在
+Wi-Fi 接收任务上，它对每个分片调用 `link_send_msg(..., 20)` ——
+`sdio_slave_send_queue()` 在队列满时会等满 20 ms。1500 字节的帧拆成三个分片，
+45 KB 是三十帧、九十个分片：最坏情况这条接收任务连续离开两秒以上，中间还夹着
+abort 消息同样的等待。任务不在，驱动就不收帧，ICMP 和 HTTP 一起没了 —— 跟内存、
+跟 NAPT、跟路由都无关。
+
+改法只有一处，而且方向是"宁可丢一个分片，也不要停一秒"：
+
+```c
+const esp_err_t err = link_send_msg(..., PROTO_MSG_DATA, 0, out, len, 0);  // wait 20 -> 0
+```
+
+丢一个分片 ⇒ S3 那边重组失败丢掉一个包 ⇒ TCP 重传。控制帧（ACK / 状态 / 日志）
+保留原来的等待，丢一个 ACK 比 20 ms 贵。
+
+两侧都验了：
+
+| 场景 | 修之前 | 修之后 |
+| --- | --- | --- |
+| 45 KB 匿名 POST | 19–31 s 才 RST，期间 ping/healthz 全无 | 0.3 s RST，ping 与 healthz 全程正常 |
+| 正常一轮对话 | — | `好` / `[end]` / 5.6 s |
+| 链路计数（一轮之后） | — | `downlink_dropped 0`、`rx_dropped 0`、`reassembly_ok 91` |
+
+`/api/status` 的 `c5link` 里本来就有 `downlink_dropped`（S3 收到中止帧时的计数），
+这一轮它在正常流量下是 0；C5 自己每丢 64 个分片打一行 `c5data: downlink dropped: N B, link busy (M so far)`。
+
 ## 下线之后 /a/ 还在服务：一个空串有两种意思
 
 `app_unpublish` 的工具描述写着"`/a/<project>/` 会开始回 404，直到再次发布"，

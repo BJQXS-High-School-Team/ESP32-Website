@@ -379,8 +379,20 @@ static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const
     if (PROTO_DATA_HDR_LEN + len > PROTO_DATA_SCRATCH_SIZE) return false;
     memcpy(out, hdr, PROTO_DATA_HDR_LEN);
     if (len > 0) memcpy(out + PROTO_DATA_HDR_LEN, bytes, len);
+    // No wait: this runs on the Wi-Fi receive task, and a full SDIO queue used to
+    // park that task for 20 ms per fragment. A 45 KB upload is ~90 fragments, so
+    // the radio went deaf for seconds and even ICMP to the coprocessor stopped
+    // answering (2026-12-11). Dropping the fragment makes the host abandon one
+    // packet and TCP retransmits it.
     const esp_err_t err = link_send_msg(s_down_scratch, sizeof(s_down_scratch), PROTO_MSG_DATA, 0,
-                                        out, PROTO_DATA_HDR_LEN + len, 20);
+                                        out, PROTO_DATA_HDR_LEN + len, 0);
+    if (err != ESP_OK) {
+        static uint32_t s_down_drop;
+        if (++s_down_drop <= 5 || s_down_drop % 64 == 0) {
+            ESP_LOGW("c5data", "downlink dropped: %u B, link busy (%u so far)",
+                     (unsigned)len, (unsigned)s_down_drop);
+        }
+    }
     return err == ESP_OK;
 }
 
