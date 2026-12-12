@@ -273,6 +273,14 @@ void test_null_and_empty() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const size_t lens[] = {4096,4096,4096,300,120};
+  size_t slots[5] = {};
+  checkEq(context_history(lens,5,6000,slots),5,"a long answer keeps prior questions");
+  checkTrue(slots[0]>=slots[1] && slots[1]>=1200,"recent turns preferred");
+  checkEq(slots[0]+slots[1]+slots[2]+slots[3]+slots[4]+40,6000,"fits budget");
+  checkEq(context_history(lens,5,0,slots),0,"no room");
+  checkEq(context_history(lens,5,20000,slots),5,"all fit");
+  checkEq(slots[0],4096,"no unnecessary clipping");
   test_total();
   test_fits();
   test_tool_clip_first();

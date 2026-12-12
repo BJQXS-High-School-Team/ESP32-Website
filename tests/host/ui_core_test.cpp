@@ -86,12 +86,12 @@ void test_limits_default() {
 }
 
 void test_components() {
-  checkEq(UI_COMPONENT_COUNT, 27, "twenty-seven components");
+  checkEq(UI_COMPONENT_COUNT, 32, "component count");
   checkStr(ui_component_name(UI_CARD), "card", "first name");
   checkStr(ui_component_name(UI_DATEPICKER), "datepicker", "last datepicker");
   checkStr(ui_component_name(UI_CHART), "chart", "chart name");
   checkStr(ui_component_name(UI_MATH), "math", "math name");
-  checkStr(ui_component_name(static_cast<ui_component_t>(UI_COMPONENT_COUNT - 1)), "math", "last name");
+  checkStr(ui_component_name(static_cast<ui_component_t>(UI_COMPONENT_COUNT - 1)), "divider", "last name");
   checkStr(ui_component_name(UI_COMPONENT_COUNT), "?", "name out of range");
   checkStr(ui_component_name((ui_component_t)-3), "?", "negative name");
   checkEq(ui_component_kind(UI_CARD), UI_KIND_CONTAINER, "card is a container");
@@ -166,7 +166,18 @@ void test_root_keys() {
   checkReject("{\"v\":1}", UI_ERR_ROOT, "missing root");
   checkReject("{\"root\":{\"t\":\"card\"}}", UI_ERR_ROOT, "missing version");
   checkReject("{\"v\":1,\"root\":\"card\"}", UI_ERR_SYNTAX, "root is a string");
-  checkReject("{\"v\":1,\"root\":{\"t\":\"card\"},\"extra\":1}", UI_ERR_ROOT, "unknown top key");
+  // An extra top-level key is reported, not fatal: the renderer only reads v/title/
+  // root, and refusing the whole document for a stray "version" cost the model a
+  // retry and the user the panel. Same philosophy as unknown props.
+  {
+    ui_report_t rep;
+    const char* doc = "{\"v\":1,\"root\":{\"t\":\"card\"},\"version\":1}";
+    checkEq(ui_validate(doc, std::strlen(doc), nullptr, &rep, nullptr, 0), UI_OK,
+            "unknown top key tolerated");
+    checkEq(rep.unknown_root, 1, "unknown top key counted");
+    checkEq(rep.unknown_root_len, 7, "unknown top key named");
+    checkEq(std::memcmp(doc + rep.unknown_root_off, "version", 7), 0, "unknown top key offset");
+  }
   checkReject("{\"v\":1,\"root\":{\"t\":\"card\"},\"Title\":5}", UI_ERR_SYNTAX, "title not string");
 }
 
@@ -580,10 +591,16 @@ void test_null_safety() {
 }
 
 void test_unknown_props() {
+  checkAccept(R"({"v":1,"root":{"type":"column","c":[{"t":"stepper","p":{"bind":"n","value":2}},{"t":"gauge","p":{"value":{"bind":"n"}}},{"t":"switch"},{"t":"callout"},{"t":"divider"}]}})", "compact components");
+  check(render(R"({"v":1,"root":{"t":"card","c":[{"type":"callout","p":{"text":"hello"}}]}})").find("hello") != std::string::npos, "compact markdown");
+
   // 每个文档都要有 v 与 root，否则先被 UI_ERR_ROOT 挡下来，数不到 prop。
   auto doc = [](const std::string& body) { return std::string("{\"v\":1,\"root\":") + body + "}"; };
 
   ui_report_t rep;
+  const char* computed = R"JSON({"v":1,"root":{"t":"column","c":[{"t":"metric","p":{"calc":"state.a^2"}},{"t":"chart","p":{"fn":"sin(x);cos(x)","xmin":-3,"xmax":3,"labels":"a,b"}},{"t":"chart","p":{"type":"scatter","series":"1:2,3:4"}}]}})JSON";
+  checkEq(val(computed, nullptr, 0, &rep), UI_OK, "computed dashboard");
+  checkEq(rep.unknown_props, 0, "computed props known");
   const std::string metric = doc("{\"t\":\"metric\",\"props\":{\"label\":\"内存\",\"value\":\"68 KB\"}}");
   checkEq(val(metric.c_str(), nullptr, 0, &rep), UI_OK, "metric with documented props");
   checkEq(rep.unknown_props, 0, "nothing unknown");

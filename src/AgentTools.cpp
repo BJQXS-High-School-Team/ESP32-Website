@@ -135,14 +135,14 @@ const ToolSpec kTools[] = {
      R"({"type":"object","properties":{"url":{"type":"string","description":"absolute http:// or https:// URL"},"max_chars":{"type":"integer","description":"100-24000, default 6000"}},"required":["url"],"additionalProperties":false})"},
     {"skill_load",
      "Load the full instructions of one named skill. The system prompt lists the skills "
-     "that apply to this question; call this when you need more than the one-line summary.",
+     "enabled for this session; call this when you need more than the one-line summary.",
      R"({"type":"object","properties":{"id":{"type":"string","description":"a skill id from the prompt index, e.g. web-development"}},"required":["id"],"additionalProperties":false})"},
     // The document travels as a nested object, not as an escaped string: the
     // validator walks the same bytes the client will receive, so there is no
     // unescape step that could change what was validated.
     {"ui_render",
      "Validate a declarative UI document before you show it. Schema v1: {v:1, title:..., root:{t:..., props:{}, children:[], when:...}}. "
-     "A node may carry when, a condition on the client's state (state.<name> or state.<name>.<field>, compared with == != < > <= >= to a string, number, true or false, joined by && or || at most seven times); the node is hidden when the condition is false. "
+     "Aliases: type=t, p=props, c=children. Use p.bind with a lowercase state name and value as default for switch, slider or stepper; gauge reads the same bind. Also callout and divider. A node may carry when, a condition on the client's state (state.<name> or state.<name>.<field>, compared with == != < > <= >= to a string, number, true or false, joined by && or || at most seven times); the node is hidden when the condition is false. "
      "On success, put the SAME document in your answer inside a fenced ui code block and the client renders it. "
      "On failure the result carries a Chinese reason plus an equivalent Markdown: answer with that Markdown instead of retrying the same document.",
      R"({"type":"object","properties":{"document":{"type":"object","description":"schema v1 document: {v:1, title, root}"}},"required":["document"],"additionalProperties":false})"},
@@ -1227,6 +1227,9 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
   rep.unknown_props = 0;
   rep.unknown_off = 0;
   rep.unknown_len = 0;
+  rep.unknown_root = 0;
+  rep.unknown_root_off = 0;
+  rep.unknown_root_len = 0;
   char why[UI_WHY_MAX];
   why[0] = '\0';
   const ui_error_t err = ui_validate(args + off, span, nullptr, &rep, why, sizeof(why));
@@ -1251,6 +1254,15 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
                "渲染时会忽略；可用的键见 docs/UI-SCHEMA.md 的组件表\"",
                static_cast<int>(rep.unknown_len < 32 ? rep.unknown_len : 32),
                args + off + rep.unknown_off);
+      out += more;
+    }
+    if (rep.unknown_root > 0 && rep.unknown_root_len > 0) {
+      // 顶层多出来的键同样只报告：文档照样能渲染，但把它念出来，模型下一轮才会删。
+      char more[224];
+      snprintf(more, sizeof(more),
+               ",\"unknown_root\":\"%.*s\",\"unknown_root_hint\":\"顶层多余的键被忽略了："
+               "顶层只该有 v / title / root，删掉它再放进 ui 代码块\"",
+               static_cast<int>(rep.unknown_root_len), args + off + rep.unknown_root_off);
       out += more;
     }
     out += F(",\"hint\":\"把这段 JSON 原样放进回答的 ui 代码块，客户端会渲染它\"}");

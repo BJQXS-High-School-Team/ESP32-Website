@@ -1,3 +1,55 @@
+## 未发布 — 正式 PCB 的模组映射与 Agent 续跑
+
+- 设备配置、聊天室和网页仓库的站内导航保留当前地址，登录后返回之前打开的页面。C5 扫描等待完成回执，并单独提示扫描超时。
+- 正式 PCB 的 S3 保持 AP 模式。C5 暂无上行租约时，S3 热点继续提供本地页面。设备配置页通过 C5 扫描和连接上游，并显示实际频段、IP 和状态请求超时。
+- 新增 `esp32-s3-pcb` 和 `esp32-s3-pcb-doit` 构建环境。PCB 版在 USB 串口记录实际 SDIO 引脚、时钟、位宽、状态和收发计数。DOIT 模组通过 S3 的 GPIO Matrix 补偿 SDIO 焊盘差异。
+- 板载 Agent 增加重启后的主动续跑。检查点保留已完成步骤的上下文与工具结果。工具批次开始后若遇到断电，页面会提示核对执行结果。
+- Agent 请求提前失败时会释放账号的运行名额。任务创建失败时由调用方统一回收客户端对象。
+- `/setup` 的 C5 扫描把"链路断开期间的一次失败轮询"和"POST 被页面超时打断"都当作还在扫描，不再直接报扫描超时；只有 C5 明确回 `failed` 或整段窗口用完才提示重新扫描。
+- `/agent` 页新增「会话」列表（读 `/api/sessions`），刷新或重启后能打开旧对话接着聊；每轮请求只带 `session` 和这一句话，不再回显历史，第二轮起不再因为 8 KB 正文上限变成 network error。
+- 流式连接断开时不再把 socket 错误画成回答：页面提示"连接断了，正在重连"，等板子跑完后把这一轮的正文补回来。
+- 登录态不再"隔一小会就要重新登录"：账号的登录会话按行落在 `authsess` 里，重启后仍然有效；同时在线从 1 个提到 12 个，满了淘汰最久没动静的那个。
+- 除 `www.iflytek.com` 外，DNS 一律转发上游；没有上行时由本地热点照旧回答「立即配网」等域名。HTTPS/TLS 与中继本来就是直连，不经过板内代答。
+- `/agent` 的会话列表从检视抽屉的第四个页签挪成独立侧抽屉，和 `/ai` 一致：搜索、打开、分支、改名、归档、删除；新会话在第一句发出时创建。
+- `/cloud` 与 `/ota` 改用站内同一套外壳与组件：`/ota` 的小标题挪回卡片里、重复的 class 属性去掉、按钮和表格走全局样式。
+- 「智能界面」做成技能 `intelligent-ui`（先 `ui_render` 校验，再把同一份 JSON 放进回答的 ```ui 围栏）；`/ai` 的系统提示词也放开了这套界面。
+- 智能界面"校验通过却一直显示不出来"的三处提示词/代码不一致一起修掉：`ui_core` 不再因为顶层多出一个 `version`/`schema` 这类键就拒掉整份文档（改成和 props 里不认识的键一样只报告，`ui_render` 回包点名）；页面渲染器接受 `{"document":{…}}` 外壳（模型常把工具参数那一层原样抄进围栏）；```ui 围栏的 info string 容忍前导空格、尾随空格与 CRLF（原来只认紧贴换行的 `ui`，写成 "``` ui" 或 Windows 换行就静默降级成代码块）。
+- `/setup` 的本机热点多了两个开关：**关闭热点**（之后只从上行地址进：C5 站号转 tcp/80 到 SDIO 这一头，或 S3 自己的 STA IP。关之前先真连一次那个入口，连不通就不关；上行一断热点自己开回来，免得板子没入口）和 **隐藏热点**（信标里不带 SSID，手机用「添加隐藏网络」手输名字，运行中改完下一个信标就生效，不重启 AP 也不踢已经在线的客户端）。两个开关落 NVS 的 `apoff`/`aphid`。
+- `/ai` 与 `/agent` 的正文上限从 24 KB / 8 KB 一起提到 48 KB。原来 8 KB 的 Agent 上限会把带历史的提问直接 413 掉，页面只看到 network error。
+- 两个对话页都支持一次选多张图片（最多 4 张）：图片按槽位存在板子上，`img1..img4` 编号不变，缩略图上的 × 只删那一张。`/api/image` 增加 `DELETE`，删除全部或不带 id 删一张。
+- 设备配置页扫描网络时优先问 C5（5 GHz 只有它能扫），只有板子明确回 409/502 才退回 S3 自己的 2.4 GHz 射频。
+- 成品 PCB 的 SDIO 接线实际是 DOIT ESPC5-12E-H4 的排法：S3 侧 `CLK 12 / CMD 11 / D0 13 / D1 14 / D2 9 / D3 10`。按 `GOAL.md` 的旧表（11/12/10/9/13/14）接，每一档时钟都停在 `sdmmc_init_ocr 0x107`，而 C5 侧 `sdio_link: slave up` 照常打印。改对这六个脚后 1-bit 与 4-bit @ 20 MHz 一次通过（`[c5] SDIO ready 20000 kHz 4-bit tx=39 rx=78 tx_drop=0 rx_drop=0 errors=0`）。`esp32-s3-pcb` 现在默认就是这组脚，`esp32-s3-pcb-1bit` 保留 1-bit 当退路，`esp32-s3-pcb-doit` 收成别名；`GOAL.md`、`ARCHITECTURE.md`、`docs/SDIO-PROTOCOL.md` 与 `include/C5Link.h` 的接线说明同步改成实测值。
+
+## 第二轮之后的 network error，是 413 被当成了"回答"
+
+`/agent` 页每轮把 `turns` 整段回显回板子（最多 16 条 × 4000 字），而
+`AiServer::stream()` 的正文上限是 `kAiAgentBodyMax = 8192` 字节；`api()` 收到 413 之后
+把整个正文交给 `json()`，失败后 `.catch` 里把聊天区清空 —— 下一次发送于是抛
+`HTTP 413`，而 `send()` 的 catch 只画 `e.message`，用户看到的就是一条"network
+error"。sessionStorage 里的 sid 还在、后台 checkpoint 还在，所以现象是"只能聊一轮"。
+
+现在板子是这轮对话的家：页面每轮只发 `{prompt, image, session}`，正文由板端
+`SessionStore` 拼接；第一轮 `ensureSid()` 先 `POST /api/sessions` 建会话，板端把编号
+用 `sess` 帧回给页面并写进 `sessionStorage`，刷新、换标签页或重启后 `openSess()` 从
+`/api/sessions/turns` 把旧对话画回来，「会话」页签读 `/api/sessions` 列出全部会话。
+流断掉也不再当回答：`TypeError` / `network` / `超时` 走 `heal()`，每 1.2 s 查一次
+`/api/agent/state`，等 `running` 变 false 再补渲染这一轮的正文。
+
+## C5 扫描超时：页面把"链路断开期间的一次失败"当成了结论
+
+C5 的 `handle_scan` 在扫描结束后只有一个 `send_ack(seq, PROTO_OK, count)`，而且在
+S3 的 16 帧收窗满的时候那一次 send 会被直接丢掉（`coproc_main.c` 里没有人看
+`link_send_msg` 的返回值），于是 `scan_state_` 停在 `kScanRunning`，20 s 后
+`scanState()` 报 `timeout`。扫描本身 5-8 s 就完了 —— 等的是回执，不是扫描。
+
+页面侧更直接：`scanNetworks()` 原来 POST 成功后第一次 `GET /api/c5/scan` 失败就
+`throw`，而扫描期间上行链路本来就是断的（C5 在切信道），失败是常态。现在 POST 被
+7 s 的 AbortController 打断也算"命令已发出"，GET 失败后每 900 ms 重试，只有 C5 明确
+回 `failed`、或者 21 s 窗口用完才报错，并且说的是"上行链路会断开几秒"而不是"超时"。
+
+板端也放宽了一点：`C5Link::handleEvent` 里 `detail != 0` 的回执直接当完成（0 个 AP
+的扫描没有第二个回执），不再要求先看见 `detail == 0` 的那一次。
+
 ## 那条断言一直在过，因为页面上从来没有那个 id
 
 `tools/pages_browser_check.py` 给 `/backup` 写的第一条检查是：
@@ -34,6 +86,51 @@ const c = document.getElementById('clCount'); !c || !c.textContent.includes('读
 "no cloud backups shown" —— `/` 那一页第一个就红。现象是"除了备份页，别的页全
 挂"，而不是"备份页挂了"，这个方向反过来找就很快。
 
+## 缓存表满了以后，谁也别想再进内存
+
+知识库检索在这块板子上要 450–590 ms（14 个 4 KB 正文块）。第一反应是 BM25 太慢，探针说不是：
+
+```
+kb search: 14 chunk(s), read 302 ms, count 19 ms, terms 3
+```
+
+**读块 302 ms，数词 19 ms。** 再往里问一句"那 302 ms 为什么不走 PSRAM 镜像"，答案是这一行：
+
+```
+cache miss 301: kbc0loadprobe0103 (4095 B) slots_free 0 bytes 12653
+```
+
+`StorageService` 的 RAM 镜像有 192 个格子，板子上有一百八十个小设置文件（`page.`、`sess.`、
+`kbi`、`wsk…`），开机预热就把格子占光了。`cacheReserve()` 里当时的注释是：
+
+> A new file: take the first free cell, and if there is none, stop caching rather than evicting
+> -- the store is small and this never happened yet.
+
+"this never happened yet" 已经不成立。格子满了以后，所有新文件（正好包括知识库那些 4 KB 的正文块）
+一律不进内存，每次检索都回 LittleFS 把 4 KB 读一遍，一次 open 约 20 ms。顺带还有第二个洞：
+`cacheWarm()` 用 2048 字节的栈外缓冲读文件，**比它大的文件开机时压根没被镜像过**——预热报告
+"210 file(s), 44,710 B" 听着很好，其实大文件一个都不在里面。
+
+修法（`src/StorageService.cpp` / `include/StorageService.h`）：
+
+- 每个格子记 `used_at`，命中即刷新；`cacheOldest()` 找最久没被看过的那个，格子满了就淘汰它
+  再用它的位置（每 64 次淘汰打一行 `cache: evicted …`，免得日志被刷爆）；
+- 512 KB 的字节预算也按同样的顺序淘汰，而不是"装不下就算了"；
+- 格子 192 → 256（PSRAM 里 14 KB 的一张表）；
+- 预热缓冲 2048 → 8192，4 KB 的正文块也能在开机时进镜像。
+
+同一台板子、同一份语料、同一个查询：
+
+```
+14 块:  改前 450–590 ms（读 302 ms）  →  改后 20–23 ms（读 1–2 ms，数词 15–19 ms）
+82 块:  154–175 ms（读 1–2 ms）      →  线性外推 96 块约 181 ms（wall 331 ms）
+```
+
+改前按 45 ms/块外推 96 块是 **3.8 秒**，改后是 **0.18 秒**。倒排表先不做：瓶颈已经回到
+"数词"本身，等文档规模再涨才值得。
+
+这一改对所有大读者都有效——备份导出、同步、恢复都不再取决于"表里还有没有空位"。
+`ROADMAP` 7.13、6.1 两处一起更新（6.1 里那句"96 块 200–630 ms"是旧账，已换成实测）。
 ## 上行断了以后，没有"回到上一次那张网"的路
 
 巡检里 `features` 那一步是**故意**把 C5 的关联弄断的：换个同长度但错误的密码发下去，等 C5 自己

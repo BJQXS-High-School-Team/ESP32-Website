@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "NetBinding.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
 #include "TlsHello.h"
@@ -52,6 +53,9 @@ void TlsSniffer::begin(CaptureLog* log, HttpPortal* http, TlsPortal* portal) {
   http_ = http;
   portal_ = portal;
 
+  // A browser that types https://192.168.4.1 hits the 443 listener; it needs the
+  // same AP-netif pin as the HTTP portal (include/NetBinding.h).
+  netPinDefaultToAp();
   tlsServer_.begin();
   tlsServer_.setNoDelay(true);
 #if CAPTURE_DOT_SNIFF

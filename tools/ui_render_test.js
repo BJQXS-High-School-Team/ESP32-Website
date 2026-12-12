@@ -143,7 +143,7 @@ function check(cond, what) {
 }
 function host() { return makeNode('div'); }
 function doc(root, extra) {
-  return Object.assign({ v: 1, title: 't', root }, extra || {});
+  return Object.assign({ v: 1, root }, extra || {});
 }
 function render(d) { const h = host(); const why = UIRender.render(d, h); return { why, h }; }
 function textOf(n) { return n.textContent; }
@@ -212,6 +212,13 @@ check(/schema/.test(render({ root: { t: 'text', props: { text: 'x' } } }).why ||
   'a document without v:1 is refused');
 check(/root/.test(render(doc(null)).why || ''), 'a missing root is refused');
 check(/JSON/.test(UIRender.fromText('{oops', host()) || ''), 'bad JSON is reported');
+// The tool's argument is {"document":{...}}; a model that copies that wrapper into
+// the ui fence must still get a panel, not "缺少 root".
+{
+  const wrapped = UIRender.fromText('{"document":{"v":1,"root":{"t":"text","props":{"text":"包了一层"}}}}',
+    host());
+  check(wrapped === null, 'a document wrapper is unwrapped, not refused');
+}
 
 // ---- degradation and safety -------------------------------------------
 const unk = render(doc({ t: 'carousel', props: { x: 'a' } })).h;

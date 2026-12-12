@@ -45,6 +45,7 @@ bool setPassword(const String& name, const String& pass, char* why, size_t why_c
 
 auth_role_t role(int user);
 String nameOf(int user);
+bool copyAccountSalt(int user, char (&out)[AUTH_SALT_HEX + 1]);
 String userNameAt(int index);
 int count();
 int indexOf(const String& name);

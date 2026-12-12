@@ -58,12 +58,38 @@ class NetManager {
   bool saveAp(const String& ssid, const String& pass);
   void resetAp();
 
+  // 热点可以关，也可以藏。关掉之后唯一的入口是上行那条链路：S3 自己的 STA
+  // 地址，或者 C5 站号（它把 tcp/80 转给 SDIO 另一头的 S3，见
+  // firmware/c5/main/port_forward.c）。藏起来只是信标里不带 SSID，手机要
+  // 「添加隐藏网络」手输名字。两者都落 NVS，重启仍然生效。
+  //
+  // 关热点只在"上行确实在"的时候才算数：上行没起来就把入口关掉，板子会
+  // 变成一块砖（要拆机按 BOOT 才能救），所以 poll() 会看着上行，断了就把
+  // 热点开回来，回来了再关掉。
+  bool apOn() const { return apOn_; }
+  bool apHidden() const { return apHiddenWanted_; }
+  bool apOffWanted() const { return apOffWanted_; }
+  // false = 上行还没就绪，拒绝关（调用方回 409 把话说明白）。
+  bool setApOff(bool off);
+  bool setApHidden(bool hidden);
+  // 现在该让人从哪个地址进：有 C5 租约就是 C5 的站号，否则是本机 STA。
+  // 空串 = 两个都没有（热点关掉时页面要拿它显示"暂时不可达"）。
+  String accessAddress();
+
  private:
   void startSta();
   void loadPrefs();
   void storePrefs(const String& ssid, const String& pass);
   void startAp();
   void loadApPrefs();
+  // "Is there an address that can still reach this board?" Stricter than
+  // uplinkUp(): the C5 has to be connected with a lease, not merely linked.
+  bool uplinkReadyStrict();
+  // True only when the entry the page would tell the user to open really works:
+  // the C5's address has to answer tcp/80 through its forwarder. Turning the AP
+  // off is gated on this, because after that the AP is the only way back in.
+  bool uplinkHttpReachable();
+  void applyApPower(bool on);
 
   String savedSsid_;
   String savedPass_;
@@ -79,6 +105,11 @@ class NetManager {
   // comes and goes and a moving address breaks every check mid-run.
   bool fellBack_ = false;
   uint32_t apOnlySince_ = 0;
+  // The stored wish and the state it is in right now are separate on purpose:
+  // the wish survives an uplink outage, the state follows the uplink.
+  bool apOffWanted_ = false;
+  bool apHiddenWanted_ = false;
+  bool apOn_ = false;
 };
 
 extern NetManager gNet;

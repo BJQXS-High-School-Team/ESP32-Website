@@ -237,6 +237,15 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     return;
   }
   // The page sends JSON (compact for Chinese); curl-style form posts also work.
+  String workspaceContext;
+  if (body.startsWith("{")) {
+    String owner;
+    const int who = UserService::currentUser();
+    if (who >= 0 && AiClient::jsonString(body, "\"workspaceOwner\"", owner) &&
+        owner == UserService::nameOf(who)) {
+      AiClient::jsonString(body, "\"workspaceContext\"", workspaceContext);
+    }
+  }
   String prompt;
   String model;
   String providerId;
@@ -354,6 +363,8 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // that only learns its own name at the end cannot be reopened after a reload.
   if (sessionId.length() > 0) sendEvent(chunks, "sess", sessionId);
 
+  SessionStore::appendReference(history, workspaceContext);
+  workspaceContext = String();
   if (!AI_CHAT_TOOLS) tools = false;  // 编译期关掉 /ai 的联网抓取（页面上那个勾还在，只是不生效）
   if (tools) {
     // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，

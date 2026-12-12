@@ -131,6 +131,8 @@ bool c5link_on_packet(c5link_t* link, const uint8_t* data, size_t len, uint32_t 
 // Fire-and-forget commands that carry no payload: CMD_SCAN, CMD_DISCONNECT,
 // CMD_STATE, CMD_IPINFO, CMD_STATS.
 bool c5link_send_cmd(c5link_t* link, uint8_t msg_type, uint32_t now_ms);
+// Assigns the sequence before transmission so the receiver can correlate ACKs.
+bool c5link_send_cmd_with_seq(c5link_t* link, uint8_t msg_type, uint32_t now_ms, uint16_t* seq);
 
 // CMD_CONNECT: the credentials travel as a proto_connect_req_t.
 bool c5link_send_connect(c5link_t* link, const char* ssid, size_t ssid_len, const char* pass,

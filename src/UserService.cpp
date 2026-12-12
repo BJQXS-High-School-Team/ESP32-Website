@@ -111,6 +111,97 @@ void saveLocked() {
   }
 }
 
+// ---------------------------------------------------------------- sessions
+// A login hands out a 12 h token, but the table it points at lived only in RAM:
+// after a panic, an OTA reboot or a press of the BOOT button every browser came
+// back holding a cookie the board had forgotten, i.e. "请先登录" every few
+// minutes on a board that also resets. The blob below stores what is LEFT of
+// each session's life, never its absolute deadline, because millis() restarts
+// at zero after a reset.
+constexpr const char* kSessionsName = "authsess";
+constexpr size_t kSessionBlobMax = 640;
+constexpr size_t kSessionLineMax = 96;
+
+void saveSessionsLocked() {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  const uint32_t now = nowMs();
+  String out;
+  out.reserve(512);
+  out += F("v1\n");
+  for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
+    const auth_session_t& s = gAuth.sessions[i];
+    if (!s.used) continue;
+    const int32_t left = static_cast<int32_t>(s.expires_ms - now);
+    if (left <= 0) continue;
+    out += String(static_cast<unsigned>(s.user));
+    out += '|';
+    out += s.token;
+    out += '|';
+    out += String(static_cast<unsigned long>(left));
+    out += '\n';
+  }
+  if (out.length() <= 4) {
+    store.erase(kSessionsName);
+    return;
+  }
+  if (store.put(kSessionsName, out.c_str(), out.length()) != STORAGE_OK) {
+    logLine("could not persist sessions (%u bytes)", static_cast<unsigned>(out.length()));
+  }
+}
+
+void loadSessionsLocked() {
+  StorageService& store = StorageService::instance();
+  if (!store.mounted()) return;
+  uint8_t buf[kSessionBlobMax];
+  size_t len = 0;
+  if (store.get(kSessionsName, buf, sizeof(buf) - 1, &len) != STORAGE_OK || len == 0) return;
+  buf[len] = '\0';
+  if (strncmp(reinterpret_cast<const char*>(buf), "v1\n", 3) != 0) return;
+  const uint32_t now = nowMs();
+  const char* p = reinterpret_cast<const char*>(buf) + 3;
+  int restored = 0;
+  while (*p != '\0') {
+    const char* eol = strchr(p, '\n');
+    const size_t lineLen = eol != nullptr ? static_cast<size_t>(eol - p) : strlen(p);
+    if (lineLen > 0 && lineLen < kSessionLineMax) {
+      char line[kSessionLineMax];
+      memcpy(line, p, lineLen);
+      line[lineLen] = '\0';
+      char* bar1 = strchr(line, '|');
+      char* bar2 = bar1 != nullptr ? strchr(bar1 + 1, '|') : nullptr;
+      if (bar1 != nullptr && bar2 != nullptr) {
+        *bar1 = '\0';
+        *bar2 = '\0';
+        const int user = atoi(line);
+        const char* token = bar1 + 1;
+        const int32_t left = static_cast<int32_t>(strtol(bar2 + 1, nullptr, 10));
+        if (user >= 0 && user < AUTH_MAX_USERS && gAuth.users[user].used &&
+            strlen(token) == AUTH_TOKEN_HEX && left > 0) {
+          const int32_t capped =
+              left < static_cast<int32_t>(AUTH_TOKEN_TTL_MS) ? left : static_cast<int32_t>(AUTH_TOKEN_TTL_MS);
+          for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
+            auth_session_t* s = &gAuth.sessions[i];
+            if (s->used) continue;
+            memset(s, 0, sizeof(*s));
+            s->used = 1;
+            s->user = static_cast<uint8_t>(user);
+            memcpy(s->token, token, AUTH_TOKEN_HEX + 1);
+            s->issued_ms = now;
+            s->last_seen_ms = now;
+            s->expires_ms = now + static_cast<uint32_t>(capped);
+            ++restored;
+            break;
+          }
+        }
+      }
+    }
+    if (eol == nullptr) break;
+    p = eol + 1;
+  }
+  if (restored > 0) logLine("restored %d session(s) across the reboot", restored);
+}
+
 // Splits `line` on '|' into at most `max` fields. Returns the field count.
 int split(const char* line, char* buf, size_t cap, char** out, int max) {
   // memcpy rather than strncpy: the compiler warns about truncation, and here
@@ -244,6 +335,7 @@ bool begin(CaptureLog* log) {
   auth_init(&gAuth);
   Lock lock(portMAX_DELAY);
   loadLocked();
+  loadSessionsLocked();
   logLine("user table loaded: %d account(s)", count());
   return true;
 }
@@ -315,13 +407,20 @@ bool login(const String& name, const String& pass, String* token, char* why, siz
     }
   }
   if (token != nullptr) *token = String(issued);
+  // The token itself is what the browser keeps; the table it points at must not
+  // die with the next reset, so it is mirrored to flash right here (and only
+  // here plus logout/sweep — a write per request would wear the flash out).
+  saveSessionsLocked();
   logLine("'%s' signed in", name.c_str());
   return true;
 }
 
 void logout(const String& token) {
   Lock lock(portMAX_DELAY);
-  if (auth_logout(&gAuth, token.c_str(), nowMs()) == AUTH_OK) saveLocked();
+  if (auth_logout(&gAuth, token.c_str(), nowMs()) == AUTH_OK) {
+    saveLocked();
+    saveSessionsLocked();
+  }
 }
 
 int check(const String& token, char* why, size_t why_cap) {
@@ -382,6 +481,7 @@ bool removeUser(const String& name, char* why, size_t why_cap) {
     return false;
   }
   saveLocked();
+  saveSessionsLocked();   // the removed account's sessions died with it
   return true;
 }
 
@@ -399,6 +499,7 @@ bool setPassword(const String& name, const String& pass, char* why, size_t why_c
     return false;
   }
   saveLocked();
+  saveSessionsLocked();   // changing the password signs that account out everywhere
   return true;
 }
 
@@ -427,6 +528,13 @@ bool setBudget(const String& name, uint32_t tokens, uint32_t milli, char* why, s
 auth_role_t role(int user) {
   Lock lock(portMAX_DELAY);
   return auth_role_of(&gAuth, user);
+}
+
+bool copyAccountSalt(int user, char (&out)[AUTH_SALT_HEX + 1]) {
+  Lock lock(portMAX_DELAY);
+  if (user < 0 || user >= AUTH_MAX_USERS || !gAuth.users[user].used) return false;
+  memcpy(out, gAuth.users[user].salt, sizeof(out));
+  return true;
 }
 
 String nameOf(int user) {
@@ -532,7 +640,10 @@ String auditJson() {
 void tick() {
   Lock lock(pdMS_TO_TICKS(50));
   if (!lock.held) return;
-  if (auth_sweep(&gAuth, nowMs()) > 0) logLine("swept expired sessions");
+  if (auth_sweep(&gAuth, nowMs()) > 0) {
+    logLine("swept expired sessions");
+    saveSessionsLocked();
+  }
 }
 
 const auth_t* core() { return &gAuth; }

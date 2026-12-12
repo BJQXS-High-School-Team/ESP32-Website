@@ -18,6 +18,7 @@
 // WHAT A DOCUMENT LOOKS LIKE (schema v1)
 //   {"v":1,"title":"…","root":{…}}
 // A node is {"t":"text","id":"a1","props":{…},"children":[…]}:
+//   Aliases: type for t, p for props, c for children. Use one spelling per field.
 //   t         one of the names in ui_component_name(), required
 //   id        optional, [a-z][a-z0-9_-]{0,23}, unique within the document
 //   props     optional object, ≤ UI_PROPS_MAX keys, values are string (≤
@@ -96,6 +97,7 @@ typedef enum {
   UI_DATEPICKER,
   UI_CHART,
   UI_MATH,
+  UI_SWITCH, UI_STEPPER, UI_GAUGE, UI_CALLOUT, UI_DIVIDER,
   UI_COMPONENT_COUNT
 } ui_component_t;
 
@@ -141,6 +143,12 @@ typedef struct {
   // 想把它原样念出来的人自己切，不必在这里再复制一份字符。
   uint16_t unknown_off;
   uint8_t unknown_len;
+  // 顶层的多余键（version/schema/type 之类）：与 unknown_props 同一套哲学——只报告，
+  // 不拒绝。渲染器本来就只读 v/title/root，为一个多余的键把整份界面作废，换来的
+  // 只是模型重试一轮。
+  uint16_t unknown_root;
+  uint16_t unknown_root_off;
+  uint8_t unknown_root_len;
 } ui_report_t;
 
 // Per-call limits. Pass ui_limits_default() unless a caller has a reason.

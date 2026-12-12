@@ -94,20 +94,26 @@ https://github.com/BJQXS-High-School-Team/ESP32-Website
 
 ### SDIO 引脚映射
 
-以下为当前提供的接线设计，开发前须再次与最终 PCB 原理图及实际模组规格核对。
+**下表是 2026-12-12 在成品 PCB 上实测出来的接线，不再是"设计稿"。** 原稿按 WT0132C5 的
+焊盘排列写（S3 侧 11/12/10/9/13/14），实板走的是 DOIT ESPC5-12E-H4 排列：按原稿烧录时
+`sdmmc_init_ocr` 在 400 kHz 到 20 MHz 六档全是 `ESP_ERR_TIMEOUT`，从机早就 `slave up` 了却
+连 CMD5 都不应答；换成下表后 1-bit 与 4-bit @ 20 MHz 一次通过（`[c5] SDIO ready 20000 kHz
+4-bit tx=39 rx=78 tx_drop=0 rx_drop=0 errors=0`）。
 
-| 信号  | ESP32-S3 | ESP32-C5 |
-| ----- | -------- | -------- |
-| CLK   | GPIO11   | GPIO9    |
-| CMD   | GPIO12   | GPIO10   |
-| D0    | GPIO10   | GPIO8    |
-| D1    | GPIO9    | GPIO7    |
-| D2    | GPIO13   | GPIO14   |
-| D3    | GPIO14   | GPIO13   |
-| RESET | GPIO42   | EN       |
-| GND   | GND      | GND      |
+| 信号  | ESP32-S3 | ESP32-C5（硅片固定） |
+| ----- | -------- | -------------------- |
+| CLK   | GPIO12   | GPIO9                |
+| CMD   | GPIO11   | GPIO10               |
+| D0    | GPIO13   | GPIO8                |
+| D1    | GPIO14   | GPIO7                |
+| D2    | GPIO9    | GPIO14               |
+| D3    | GPIO10   | GPIO13               |
+| RESET | GPIO42   | EN                   |
+| GND   | GND      | GND                  |
 
-工作电平为 3.3V，使用 4-bit SDIO。
+工作电平为 3.3V，使用 4-bit SDIO（`src/C5Link.cpp` 的阶梯从 20 MHz 4-bit 起步，四位数
+据线在实板上已验证）。C5 控制台是芯片自带的 UART0（GPIO 12/11，115200），**与 S3 侧
+的 SDIO 引脚号无关**——两边是两颗芯片各自的编号，别把 `GPIO12` 当成同一根线。
 
 C5 EN 为低电平有效的硬件复位控制端。
 

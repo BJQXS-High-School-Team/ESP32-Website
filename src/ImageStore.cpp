@@ -3,13 +3,19 @@
 #include <esp_heap_caps.h>
 
 #include "Config.h"
+#include "PsramJson.h"
 
 namespace ImageStore {
 namespace {
 
-uint8_t* gData = nullptr;
-size_t gLen = 0;
-const char* gMime = "image/jpeg";
+struct Slot {
+  uint8_t* data = nullptr;
+  size_t len = 0;
+  const char* mime = nullptr;
+};
+
+Slot gSlots[IMAGE_MAX_COUNT];
+String gIds[IMAGE_MAX_COUNT];
 
 uint8_t* allocBytes(size_t bytes) {
   uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -17,18 +23,92 @@ uint8_t* allocBytes(size_t bytes) {
   return p;
 }
 
+void release(Slot& slot) {
+  if (slot.data != nullptr) {
+    free(slot.data);
+    slot.data = nullptr;
+  }
+  slot.len = 0;
+  slot.mime = nullptr;
+}
+
+// "img3" / "3" / " 3 " -> 2. Returns IMAGE_MAX_COUNT when the text is not one of
+// ours, which is out of range for every caller and so needs no second test.
+size_t slotOf(const String& id) {
+  String digits = id;
+  digits.trim();
+  if (digits.startsWith("img")) digits = digits.substring(3);
+  if (digits.isEmpty()) return IMAGE_MAX_COUNT;
+  for (size_t i = 0; i < digits.length(); ++i) {
+    if (digits[i] < '0' || digits[i] > '9') return IMAGE_MAX_COUNT;
+  }
+  const long n = digits.toInt();
+  if (n < 1 || n > static_cast<long>(IMAGE_MAX_COUNT)) return IMAGE_MAX_COUNT;
+  return static_cast<size_t>(n - 1);
+}
+
+size_t base64Len(size_t bytes) { return ((bytes + 2) / 3) * 4; }
+
+// One "data:<mime>;base64,<...>" into `out`. Shared by the single-image path and
+// the multimodal array so there is only one encoder to get right.
+bool appendOne(PsramString& out, const Slot& slot) {
+  static const char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  if (slot.data == nullptr || slot.len == 0 || slot.mime == nullptr) return false;
+  if (!out.reserve(out.length() + 5 + strlen(slot.mime) + 8 + base64Len(slot.len) + 1)) return false;
+  out += F("data:");
+  out += slot.mime;
+  out += F(";base64,");
+  char quad[4];
+  size_t i = 0;
+  while (i + 2 < slot.len) {
+    const uint32_t v = (static_cast<uint32_t>(slot.data[i]) << 16) |
+                       (static_cast<uint32_t>(slot.data[i + 1]) << 8) | slot.data[i + 2];
+    quad[0] = kAlphabet[(v >> 18) & 63];
+    quad[1] = kAlphabet[(v >> 12) & 63];
+    quad[2] = kAlphabet[(v >> 6) & 63];
+    quad[3] = kAlphabet[v & 63];
+    out.append(quad, 4);
+    i += 3;
+  }
+  const size_t rest = slot.len - i;
+  if (rest == 1) {
+    const uint32_t v = static_cast<uint32_t>(slot.data[i]) << 16;
+    quad[0] = kAlphabet[(v >> 18) & 63];
+    quad[1] = kAlphabet[(v >> 12) & 63];
+    quad[2] = '=';
+    quad[3] = '=';
+    out.append(quad, 4);
+  } else if (rest == 2) {
+    const uint32_t v = (static_cast<uint32_t>(slot.data[i]) << 16) | (static_cast<uint32_t>(slot.data[i + 1]) << 8);
+    quad[0] = kAlphabet[(v >> 18) & 63];
+    quad[1] = kAlphabet[(v >> 12) & 63];
+    quad[2] = kAlphabet[(v >> 6) & 63];
+    quad[3] = '=';
+    out.append(quad, 4);
+  }
+  return true;
+}
+
 }  // namespace
 
 void begin() { clear(); }
 
 void clear() {
-  if (gData != nullptr) {
-    free(gData);
-    gData = nullptr;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    release(gSlots[i]);
+    gIds[i] = "";
   }
-  gLen = 0;
-  gMime = "image/jpeg";
 }
+
+size_t count() {
+  size_t n = 0;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    if (gSlots[i].len > 0) ++n;
+  }
+  return n;
+}
+
+bool present() { return count() > 0; }
 
 bool put(const uint8_t* data, size_t len, const char* mime, String& id, String& err) {
   if (len == 0) {
@@ -36,7 +116,7 @@ bool put(const uint8_t* data, size_t len, const char* mime, String& id, String& 
     return false;
   }
   if (len > IMAGE_MAX_BYTES) {
-    err = String(F("图片太大了（上限 ")) + String(IMAGE_MAX_BYTES / 1024) + F(" KB）");
+    err = String(F("单张图太大了（上限 ")) + String(IMAGE_MAX_BYTES / 1024) + F(" KB）");
     return false;
   }
   // Header sniffing, not the Content-Type header: the page may post a Blob with
@@ -48,63 +128,88 @@ bool put(const uint8_t* data, size_t len, const char* mime, String& id, String& 
     err = "只认 JPEG 或 PNG";
     return false;
   }
+  size_t slot = IMAGE_MAX_COUNT;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    if (gSlots[i].len == 0) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot == IMAGE_MAX_COUNT) {
+    err = String(F("一次最多 ")) + String(IMAGE_MAX_COUNT) + F(" 张图，先删一张");
+    return false;
+  }
   uint8_t* copy = allocBytes(len);
   if (copy == nullptr) {
     err = "内存不够放这张图";
     return false;
   }
   memcpy(copy, data, len);
-  clear();
-  gData = copy;
-  gLen = len;
-  gMime = jpeg ? "image/jpeg" : "image/png";
-  (void)mime;  // the sniffed type wins
-  id = F("img1");
-  Serial.printf("[image] stored %u B %s\n", static_cast<unsigned>(len), gMime);
+  gSlots[slot].data = copy;
+  gSlots[slot].len = len;
+  // The sniffed type wins over the header: a canvas Blob often arrives untyped.
+  gSlots[slot].mime = jpeg ? "image/jpeg" : "image/png";
+  (void)mime;
+  gIds[slot] = String(F("img")) + String(static_cast<unsigned>(slot + 1));
+  id = gIds[slot];
+  Serial.printf("[image] stored %u B %s as %s (%u/%u slots)\n", static_cast<unsigned>(len),
+                gSlots[slot].mime, id.c_str(), static_cast<unsigned>(count()),
+                static_cast<unsigned>(IMAGE_MAX_COUNT));
   return true;
 }
 
-bool present() { return gData != nullptr && gLen > 0; }
-const uint8_t* data() { return gData; }
-size_t length() { return gLen; }
-const char* mime() { return gMime; }
+bool drop(const String& id) {
+  const size_t slot = slotOf(id);
+  if (slot >= IMAGE_MAX_COUNT || gSlots[slot].len == 0) return false;
+  release(gSlots[slot]);
+  gIds[slot] = "";
+  Serial.printf("[image] dropped %s (%u left)\n", id.c_str(), static_cast<unsigned>(count()));
+  return true;
+}
+
+const char* mimeOf(const String& id) {
+  const size_t slot = slotOf(id);
+  if (slot >= IMAGE_MAX_COUNT || gSlots[slot].mime == nullptr) return "image/jpeg";
+  return gSlots[slot].mime;
+}
+
+const uint8_t* dataAt(size_t i) { return i < IMAGE_MAX_COUNT ? gSlots[i].data : nullptr; }size_t lengthAt(size_t i) { return i < IMAGE_MAX_COUNT ? gSlots[i].len : 0; }
+const char* mimeAt(size_t i) {
+  if (i >= IMAGE_MAX_COUNT || gSlots[i].mime == nullptr) return "image/jpeg";
+  return gSlots[i].mime;
+}
+
+size_t bytes() {
+  size_t total = 0;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) total += gSlots[i].len;
+  return total;
+}
 
 bool appendDataUrl(PsramString& out) {
-  if (!present()) return false;
-  static const char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const size_t need = 5 + strlen(gMime) + 8 + ((gLen + 2) / 3) * 4 + 1;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    if (gSlots[i].len > 0) return appendOne(out, gSlots[i]);
+  }
+  return false;
+}
+
+bool appendParts(PsramString& out, const char* text, size_t textLen) {
+  // Reserve the text plus every image up front: a provider that gets half a JSON
+  // array answers with a 400 that reads like our bug.
+  size_t need = 72 + textLen + 32;
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    if (gSlots[i].len > 0) need += 96 + base64Len(gSlots[i].len);
+  }
   if (!out.reserve(out.length() + need)) return false;
-  out += F("data:");
-  out += gMime;
-  out += F(";base64,");
-  char quad[4];
-  size_t i = 0;
-  while (i + 2 < gLen) {
-    const uint32_t v = (static_cast<uint32_t>(gData[i]) << 16) |
-                       (static_cast<uint32_t>(gData[i + 1]) << 8) | gData[i + 2];
-    quad[0] = kAlphabet[(v >> 18) & 63];
-    quad[1] = kAlphabet[(v >> 12) & 63];
-    quad[2] = kAlphabet[(v >> 6) & 63];
-    quad[3] = kAlphabet[v & 63];
-    out.append(quad, 4);
-    i += 3;
+  out += F("[{\"type\":\"text\",\"text\":\"");
+  PsramJson::escapeAppend(out, text, textLen);
+  out += F("\"}");
+  for (size_t i = 0; i < IMAGE_MAX_COUNT; ++i) {
+    if (gSlots[i].len == 0) continue;
+    out += F(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+    if (!appendOne(out, gSlots[i])) return false;
+    out += F("\"}}");
   }
-  const size_t rest = gLen - i;
-  if (rest == 1) {
-    const uint32_t v = static_cast<uint32_t>(gData[i]) << 16;
-    quad[0] = kAlphabet[(v >> 18) & 63];
-    quad[1] = kAlphabet[(v >> 12) & 63];
-    quad[2] = '=';
-    quad[3] = '=';
-    out.append(quad, 4);
-  } else if (rest == 2) {
-    const uint32_t v = (static_cast<uint32_t>(gData[i]) << 16) | (static_cast<uint32_t>(gData[i + 1]) << 8);
-    quad[0] = kAlphabet[(v >> 18) & 63];
-    quad[1] = kAlphabet[(v >> 12) & 63];
-    quad[2] = kAlphabet[(v >> 6) & 63];
-    quad[3] = '=';
-    out.append(quad, 4);
-  }
+  out += ']';
   return true;
 }
 

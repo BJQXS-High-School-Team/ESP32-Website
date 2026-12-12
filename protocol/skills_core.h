@@ -5,13 +5,8 @@
 // reachable. They are compiled in (GOAL.md §12: static plugins, runtime
 // config), so there is no loader and no filesystem format to get wrong.
 //
-// WHY THE INDEX AND THE BODY ARE SEPARATE
-// Every skill body is a few hundred bytes; six of them plus the tool catalog is
-// more prompt than a 4 KB-budget board should spend on a question that needs
-// one. So the system prompt gets ONE line per skill that actually matched the
-// question, and the model fetches a full body with skill_load when it decides
-// it needs one. The consequence is deliberate: a wrong match costs ~70 bytes,
-// not 600, and a disabled skill costs nothing.
+// The system prompt lists every enabled skill. The keyword planner marks
+// recommendations, and skill_load retrieves individual bodies on demand.
 //
 // Everything here is pure: no Arduino, no logging, no allocation, no clock. The
 // caller owns the catalog and the strings; this file only decides which entries
@@ -96,7 +91,12 @@ int skills_score(const skill_def_t* defs, size_t count, uint8_t index,
 void skills_plan(const skill_def_t* defs, size_t count, const skill_state_t* state,
                  const char* question, size_t qlen, skill_plan_t* out);
 
-// Writes the index block the system prompt carries. Returns the length written
+// All enabled entries, including those without a keyword hit. Never truncate an entry.
+#define SKILLS_INDEX_MAX 1024
+size_t skills_index(const skill_def_t* defs, size_t count, const skill_state_t* state,
+                    const skill_plan_t* plan, char* out, size_t cap);
+
+// Writes just the matched entries. Returns the length written
 // (0 when nothing matched, which the caller should treat as "add nothing at
 // all", not as an empty heading). Always NUL-terminates when cap > 0.
 size_t skills_block(const skill_def_t* defs, size_t count, const skill_plan_t* plan,

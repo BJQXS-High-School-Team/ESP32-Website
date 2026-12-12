@@ -35,20 +35,20 @@
 
 V2.0 的板子是**两颗 SoC**：S3 做全部业务（DNS 劫持、门户、AI、Web），C5 只当 Wi-Fi 协处理器（扫描 / 连上游 / 第二套射频，把 IPv4 包经 SDIO 塞给 S3）。S3 的 2.8" 屏和触摸已经在 V2.0 移除，那些引脚现在归 SDIO 用。
 
-**S3 ↔ C5：SDIO 4-bit**（引脚是芯片固定的，不能在 `Config.h` 里改；依据 `GOAL.md` §3、IDF `components/soc/esp32c5/include/soc/sdio_slave_pins.h`）
+开发板用 `esp32-s3-n16r8`。PCB 按实际焊接的 C5 模组选构建环境，`esp32-s3-pcb` 对应 WT0132C5，`esp32-s3-pcb-doit` 对应在相同 PCB 焊盘上安装的 DOIT ESPC5-12E-H4。两个 PCB 环境都从原生 USB 输出串口，优先尝试 20 MHz、4-bit，失败后继续降档。设备配置中的「C5 上游 Wi-Fi」由 C5 扫描和配网，S3 射频始终用于本地热点。
 
-| 信号 | C5 侧（SDIO slave，固定） | S3 侧（SDMMC host，默认） | 说明 |
+| 信号 | C5 固定 GPIO | S3 GPIO（WT0132C5） | S3 GPIO（DOIT ESPC5-12E-H4） |
 | --- | --- | --- | --- |
-| CLK | GPIO9 | GPIO11 | 时钟，先跑 20 MHz 再往 40 MHz 试 |
-| CMD | GPIO10 | GPIO12 | 命令线 |
-| D0 | GPIO8 | GPIO10 | 数据 0 |
-| D1 | GPIO7 | GPIO9 | 数据 1 |
-| D2 | GPIO14 | GPIO13 | 数据 2 |
-| D3 | GPIO13 | GPIO14 | 数据 3 |
-| GND | GND | GND | 必须共地，飞线尽量短 |
-| EN / RST | EN | GPIO42 | S3 拉低即可硬件复位 C5（C5 死机时的最后手段） |
+| CLK | 9 | 11 | 12 |
+| CMD | 10 | 12 | 11 |
+| DAT0 | 8 | 10 | 13 |
+| DAT1 | 7 | 9 | 14 |
+| DAT2 | 14 | 13 | 9 |
+| DAT3 | 13 | 14 | 10 |
+| GND | GND | GND | GND |
+| RESET | EN | 42 | 42 |
 
-- C5 的 SDIO 引脚是**芯片内部固定**的（`sdio_slave_pins.h`），改不了；S3 侧可以换，改 `Config.h` 的 `PIN_SDIO_*` 即可，但四根数据线必须是同一组 IO_MUX 直连引脚。
+- S3 引脚覆盖定义在 `platformio.ini`，默认接线定义在 `include/C5Link.h`。两种模组的 EN 和 UART 焊盘相同，SDIO 的物理焊盘排列见[排查记录](docs/SDIO-DATAPATH-DEBUG.md)。
 - 上电顺序无所谓：S3 先起，`C5Link` 会一直探测；C5 起来后主动发 `HELLO`。
 - 线协议（magic `0xE5D1`、8 字节头、CRC-16/CCITT、1024 字节负载上限）见 `protocol/proto_codec.h`，PC 端单测在 `tests/host/`。
 - C5 的 Wi-Fi 天线要离 S3 的天线远一点（≥3 cm），两颗 2.4 GHz 射频同板时这是最容易踩的坑。

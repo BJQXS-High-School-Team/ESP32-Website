@@ -19,7 +19,7 @@
 | --- | --- | --- | --- | --- |
 | （bootloader） | — | `0x0` | 15 104 B（n16r8）/ 22 224 B（napt） | 二级 bootloader，不写在 csv 里，由 esptool 直接落到 `0x0`（`.pio/build/esp32-s3-napt/flasher_args.json`） |
 | （分区表） | — | `0x8000` | 3 072 B | 上面这张表本身的二进制，同样不在 csv 里 |
-| `nvs` | data / nvs | `0x9000` | `0x4000`（16 KiB） | 掉电保留的键值，只有两个在用：WiFi 凭据 `netcfg`（`ssid`/`pass`/`apssid`/`appass`/`apchan`，`src/NetManager.cpp:25-30`）与 AI 通道 `aikey`（`key`/`keyds`/`base_ds`/`base_cc`，`src/AiProvider.cpp:34-42`）。另有一个 `touchcal` 命名空间是 TFT 时代留下的——Phase 1 移除 TFT 后没有任何代码再写它，只有 `POST /api/wipe?nvs=1` 顺手清（`src/PortalRoutes.cpp:3249-3300`） |
+| `nvs` | data / nvs | `0x9000` | `0x4000`（16 KiB） | 掉电保留的键值，只有两个在用：WiFi 凭据 `netcfg`（`ssid`/`pass`/`apssid`/`appass`/`apchan`/`apoff`/`aphid`，`src/NetManager.cpp:29-36`（后两个是热点的「关闭」「隐藏」开关））与 AI 通道 `aikey`（`key`/`keyds`/`base_ds`/`base_cc`，`src/AiProvider.cpp:34-42`）。另有一个 `touchcal` 命名空间是 TFT 时代留下的——Phase 1 移除 TFT 后没有任何代码再写它，只有 `POST /api/wipe?nvs=1` 顺手清（`src/PortalRoutes.cpp:3249-3300`） |
 | `phy_init` | data / phy | `0xd000` | `0x1000`（4 KiB） | 射频校准数据，丢了要重校（`partitions_ota.csv:12-16`） |
 | `otadata` | data / ota | `0xe000` | `0x2000`（8 KiB） | bootloader 的选槽记录；`Update.end()` 改的就是它 |
 | `app0` | app / ota_0 | `0x20000` | `0x400000`（4 MiB） | A 槽：完整 app 镜像 |
@@ -197,7 +197,7 @@ python tools\c5_flash.py --check      # 只做复位那一半，不烧
 
 - **这台板子**：当前槽 / 固件版本 / 槽大小 / 下一个槽 / 编译于，全来自 `GET /api/ota`（`{"running","version","slot_bytes","next_slot","next_bytes","free_heap","build"}`，`src/Ota.cpp:102-122`）。
 - **传一个固件**：选文件 → 「上传并重启」→ 「已传 N%（X / Y）」。用 XHR 不用 `fetch`，因为 `fetch` 报不了上传进度，而一个 1.2 MB 的 POST 走热点需要进度条（`src/OtaPage.cpp:104-105`）。成功显示「写好了，板子正在重启…」，6 s 后跳回 `/`；非 200 显示「失败：」+ 前 200 字节（板子回的 JSON 里就是上面那些错误串）；连接断了显示「连接断了，再试一次」。
-- **从仓库拉**：先显示仓库状态，`仓库：<host> · 已配 key` 或「仓库没配 key（`include/Secrets.h` 里的 `SECRET_BOARD_KEY`），只能手动传固件」；点了先 `confirm`，跑起来显示「板子正在下载并校验…」，成功「已安装 `<version>`，正在重启…」并 20 s 后刷新，失败「没装上：`<message>`」（`src/OtaPage.cpp:120-131`）。
+- **从仓库拉**：先显示仓库状态，`仓库：<host> · 已配 key` 或「仓库没配 key（`include/Secrets.h` 里的 `SECRET_BOARD_KEY`），只能手动传固件」；点了先 `confirm`，跑起来显示「板子正在下载并校验…」，成功「已安装 `<version>`，正在重启…」并 20 s 后刷新，失败「没装上：`<message>`」（`src/OtaPage.cpp:95-102`）。
 
 ## 6. 带数据升级
 

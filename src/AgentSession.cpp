@@ -23,6 +23,10 @@ struct Slot {
   String id;
   PsramString messages;
   PsramString answer;
+  // The answer of the last finished turn. The stream that carried it is gone by
+  // the time the run returns, so this copy is what the board's session store
+  // archives — without it the stored thread would keep the questions only.
+  PsramString lastAnswer;
   String prompt;
   uint32_t started = 0;
   int step = 0;
@@ -49,6 +53,7 @@ Slot* findSlot(const String& id) {
 void prepare(Slot& slot) {
   if (slot.messages.capacity() < kTranscriptCap) slot.messages.reserve(kTranscriptCap);
   if (slot.answer.capacity() < kAnswerCap) slot.answer.reserve(kAnswerCap);
+  if (slot.lastAnswer.capacity() < 1024) slot.lastAnswer.reserve(4096);
 }
 
 Slot& slotFor(const String& id) {
@@ -99,6 +104,7 @@ void appendMessage(Slot& slot, const char* role, const char* text, size_t len) {
 void resetSlot(Slot& slot) {
   slot.messages.clear();
   slot.answer.clear();
+  slot.lastAnswer.clear();
   slot.prompt = "";
   slot.step = 0;
   slot.running = false;
@@ -160,6 +166,7 @@ void endRun(const String& id, bool ok) {
   slot->ok = ok;
   if (slot->answer.length() > 0) {
     appendMessage(*slot, "assistant", slot->answer.c_str(), slot->answer.length());
+    slot->lastAnswer.assign(String(slot->answer.c_str(), slot->answer.length()));
   }
   slot->answer.clear();
   // The streamed answer arrives over /api/agent's own SSE, but a SECOND browser
@@ -219,6 +226,12 @@ String stateJson(const String& id) {
 size_t messageCount(const String& id) {
   Slot* slot = findSlot(id);
   return slot == nullptr ? 0 : slot->messages.length();
+}
+
+String lastAnswer(const String& id) {
+  Slot* slot = findSlot(id);
+  if (slot == nullptr || slot->lastAnswer.empty()) return String();
+  return String(slot->lastAnswer.c_str(), slot->lastAnswer.length());
 }
 
 void clear(const String& id) {

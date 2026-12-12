@@ -198,14 +198,13 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   };
   html += F("<div class=\"sites\">");
   for (size_t i = 0; i < sizeof(kSites) / sizeof(kSites[0]); ++i) {
-    html += F("<a href=\"" SITE_ORIGIN);
+    html += F("<a href=\"");
     html += kSites[i].path;
     html += F("\"><b>");
     html += kSites[i].title;
     html += F("</b><span>");
     html += kSites[i].note;
     html += F("</span><em>");
-    html += SITE_HOST;
     html += kSites[i].path;
     html += F("</em></a>");
   }
@@ -259,8 +258,8 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
     html += F("</tbody></table>");
   }
 
-  html += F("<p style=\"margin-top:18px\"><a href=\"" SITE_ORIGIN "/ca.crt\">下载 CA 证书</a> · ");
-  html += F("<a href=\"" SITE_ORIGIN "/api/log\">JSON</a> · <a href=\"" SITE_ORIGIN "/api/clear\">清空</a></p>");
+  html += F("<p style=\"margin-top:18px\"><a href=\"/ca.crt\">下载 CA 证书</a> · ");
+  html += F("<a href=\"/api/log\">JSON</a> · <a href=\"/api/clear\">清空</a></p>");
   html += F("</body></html>");
   return html;
 }

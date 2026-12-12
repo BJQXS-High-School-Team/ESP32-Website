@@ -14,30 +14,18 @@ const char kHead[] =
     "<link rel=icon href='/favicon.svg'>"
     "@@UIHEAD@@"
     "<style>"
-    /* 颜色全部来自 /ui.css；这里只留这页自己的布局与进度条。选择器一律挂在
-       .otawrap 下面，不然会把壳（按钮、header）一起改掉。 */
-    ":root{--card:var(--surface);--line2:var(--line);--txt:var(--text);"
-    "--acc:var(--accent);--ok:var(--ok);--warn:var(--warn);--err:var(--bad)}"
-    ".otawrap{max-width:760px;margin:0 auto;padding:4px 0 60px}"
-    ".otawrap h1{font-size:20px;margin:0 0 6px}"
-    ".otawrap h2{font-size:15px;margin:26px 0 10px;color:var(--text)}"
-    ".otawrap .note{color:var(--dim);font-size:13px}"
-    ".otawrap .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}"
-    ".otawrap table{width:100%;border-collapse:collapse;font-size:13px}"
-    ".otawrap td{padding:6px 0;border-bottom:1px solid var(--line)}"
-    ".otawrap tr:last-child td{border-bottom:none}"
-    ".otawrap td:first-child{color:var(--dim);width:38%}"
+    /* 颜色全部来自 /ui.css。这一页原来自己实现了卡片、表格和按钮（.otawrap .card /
+       table / button），于是它是全站唯一一个按钮圆角、卡片留白和表头都不一样的地方。
+       现在只剩"这页确实没有别处能表达"的几条：进度条、上传控件的隐藏、消息颜色，
+       以及信息表第一列的标签色（2026-12-12）。 */
+    ".otawrap{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:var(--s-4)}"
     ".otawrap code{font-family:var(--mono);font-size:12.5px;color:var(--accent)}"
     ".otawrap input[type=file]{display:none}"
-    ".otawrap button,.otawrap .btn{background:var(--acc);color:var(--accent-ink);border:0;border-radius:9px;"
-    "padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;display:inline-block;text-decoration:none}"
-    ".otawrap button.ghost,.otawrap .btn.ghost{background:var(--surface-2);color:var(--text);border:1px solid var(--line2)}"
-    ".otawrap button:disabled{opacity:.5;cursor:default}"
-    ".otawrap .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}"
     ".otawrap .bar{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:12px 0 6px}"
     ".otawrap .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}"
-    ".otawrap .msg{font-size:13px;min-height:20px}"
-    ".otawrap .msg.ok{color:var(--ok)}.otawrap .msg.err{color:var(--err)}.otawrap .msg.warn{color:var(--warn)}"
+    ".otawrap .msg{font-size:13px;min-height:20px;color:var(--dim)}"
+    ".otawrap .msg.ok{color:var(--ok)}.otawrap .msg.err{color:var(--bad)}.otawrap .msg.warn{color:var(--warn)}"
+    ".otawrap #info td:first-child{width:38%;color:var(--dim)}"
     "</style></head><body>@@SHELL@@<div class=otawrap>";
 
 }  // namespace
@@ -48,36 +36,38 @@ String html() {
   String out;
   out.reserve(sizeof(kHead) + 4200);
   out += kHead;
-  out += "<p class=note>两种方式：从这台电脑直接传一个 <code>.bin</code>，"
+  out += "<section class=card><h2>怎么更新</h2>"
+           "<p class=hint>两种方式：从这台电脑直接传一个 <code>.bin</code>，"
            "或者让板子自己去仓库拉（服务器上的 <code>/api/fw/latest</code>）。"
-           "写的是空闲那个槽，写坏了大不了再传一次。</p>";
+           "写的是空闲那个槽，写坏了大不了再传一次。</p></section>";
 
-  out += "<h2>这台板子</h2><div class=card><table id=info>"
+  out += "<section class=card><h2>这台板子</h2><table class=table id=info>"
            "<tr><td>当前槽</td><td id=run>…</td></tr>"
            "<tr><td>固件版本</td><td id=ver>…</td></tr>"
            "<tr><td>槽大小</td><td id=slot>…</td></tr>"
            "<tr><td>下一个槽</td><td id=next>…</td></tr>"
            "<tr><td>编译于</td><td id=built>…</td></tr>"
-           "</table></div>";
+           "</table></section>";
 
-  out += "<h2>传一个固件</h2><div class=card>"
+  out += "<section class=card><h2>传一个固件</h2>"
            "<div class=row><label class=btn for=file>选 .bin<input id=file type=file accept='.bin'"
-           "></label><button id=go disabled>上传并重启</button>"
-           "<span class=note id=pick>还没选文件</span></div>"
-           "<div class=bar><i id=bar></i></div><div class=msg id=up></div></div>";
+           "></label><button class=btn id=go disabled>上传并重启</button>"
+           "<span class=hint id=pick>还没选文件</span></div>"
+           "<div class=bar><i id=bar></i></div><div class=msg id=up></div></section>";
 
-  out += "<h2>从仓库拉</h2><div class=card>"
-           "<div class=note id=cloud>…</div>"
-           "<div class=row style='margin-top:10px'><button id=pull class=ghost>检查并安装</button>"
-           "<button id=ask class=ghost>让 Agent 决定</button></div>"
-           "<div class=msg id=pm></div></div>";
+  out += "<section class=card><h2>从仓库拉</h2>"
+           "<p class=hint id=cloud>…</p>"
+           "<div class=row style='margin-top:var(--s-3)'><button class='btn ghost' id=pull>检查并安装</button>"
+           "<button class='btn ghost' id=ask>让 Agent 决定</button></div>"
+           "<div class=msg id=pm></div></section>";
 
-  out += "<h2>注意</h2><div class=card class=note>"
-           "<div class=note>· 上传期间别关页面：浏览器把整个文件直接灌进板子，断了就得重来。<br>"
-           "· 固件必须和这块板子的分区表配套（<code>partitions_ota.csv</code>，两个 4 MB 槽）；"
-           "早期只有一个 6 MB 工厂槽的固件传上来会写不进去。<br>"
-           "· 拉固件走的是板子自己的上行，所以要能上外网；拉之前会比对服务器给的 sha256。</div>"
-           "</div>";
+  out += "<section class=card><h2>注意</h2><div class=hint>"
+           "<ul style='margin:0;padding-left:1.1em'>"
+           "<li>上传期间别关页面：浏览器把整个文件直接灌进板子，断了就得重来。</li>"
+           "<li>固件必须和这块板子的分区表配套（<code>partitions_ota.csv</code>，两个 4 MB 槽）；"
+           "早期只有一个 6 MB 工厂槽的固件传上来会写不进去。</li>"
+           "<li>拉固件走的是板子自己的上行，所以要能上外网；拉之前会比对服务器给的 sha256。</li>"
+           "</ul></div></section>";
 
   out += "<script>(function(){"
            "var $=function(id){return document.getElementById(id)};"

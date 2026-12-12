@@ -81,6 +81,8 @@ String listJson(int user, const String& query);
 String turnsJson(int user, const String& id);
 // History for the model, shaped exactly like the page's own payload so the two
 // paths cannot disagree about what a turn looks like.
+// A user-level reference for this request only. Never save it as a transcript turn.
+void appendReference(String& history, const String& reference);
 String historyJson(int user, const String& id, size_t maxTurns);
 
 size_t count(int user);

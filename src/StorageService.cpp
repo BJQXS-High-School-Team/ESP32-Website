@@ -416,10 +416,42 @@ StorageService::CacheSlot* StorageService::cacheFind(const char* name) {
   if (cache_ == nullptr || name == nullptr) return nullptr;
   for (size_t i = 0; i < kCacheSlots; ++i) {
     if (cache_[i].name[0] != '\0' && std::strcmp(cache_[i].name, name) == 0) {
+      cache_[i].used_at = millis();
       return &cache_[i];
     }
   }
   return nullptr;
+}
+
+// Free one entry's body (the cell itself stays, empty, ready to be reused).
+void StorageService::cacheDropSlot(CacheSlot* slot) {
+  if (slot == nullptr) return;
+  if (slot->data != nullptr) {
+    cache_bytes_ -= slot->cap;
+    heap_caps_free(slot->data);
+  }
+  slot->data = nullptr;
+  slot->cap = 0;
+  slot->len = 0;
+  slot->used_at = 0;
+  slot->name[0] = '\0';
+}
+
+// The least recently used entry, skipping `skip` so reserving a cell never
+// chooses the cell it is about to fill. millis() wraps every 49 days, so the
+// comparison is signed.
+StorageService::CacheSlot* StorageService::cacheOldest(StorageService::CacheSlot* skip) {
+  CacheSlot* victim = nullptr;
+  if (cache_ == nullptr) return nullptr;
+  for (size_t i = 0; i < kCacheSlots; ++i) {
+    CacheSlot* s = &cache_[i];
+    if (s == skip || s->name[0] == '\0') continue;
+    if (victim == nullptr ||
+        static_cast<int32_t>(s->used_at - victim->used_at) < 0) {
+      victim = s;
+    }
+  }
+  return victim;
 }
 
 StorageService::CacheSlot* StorageService::cacheReserve(const char* name, size_t len) {
@@ -435,19 +467,39 @@ StorageService::CacheSlot* StorageService::cacheReserve(const char* name, size_t
   }
   CacheSlot* slot = cacheFind(name);
   if (slot == nullptr) {
-    // A new file: take the first free cell, and if there is none, stop caching
-    // rather than evicting -- the store is small and this never happened yet.
+    // A new file: take the first free cell. When there is none, take the one
+    // nobody has looked at for the longest -- before this, a full table meant
+    // "this file is never cached", and the knowledge-base chunks were the ones
+    // that paid for it.
     for (size_t i = 0; i < kCacheSlots; ++i) {
       if (cache_[i].name[0] == '\0') {
         slot = &cache_[i];
         break;
       }
     }
-    if (slot == nullptr) return nullptr;
+    if (slot == nullptr) {
+      slot = cacheOldest(nullptr);
+      if (slot == nullptr) return nullptr;
+      // One line every so often: an eviction is normal once the table is warm,
+      // but a steady stream of them would mean the table is too small.
+      static uint32_t evicted = 0;
+      if ((++evicted & 0x3F) == 1) {
+        logLine("cache: evicted %s after %u drop(s)", slot->name,
+                static_cast<unsigned>(evicted));
+      }
+      cacheDropSlot(slot);
+    }
   } else if (slot->cap >= len) {
+    slot->used_at = millis();
     return slot;
   }
-  if (cache_bytes_ + len > kCacheTotalMax) return nullptr;
+  // The byte budget is a second wall: evict until this one fits.
+  const size_t extra = len > (slot->cap) ? len - slot->cap : 0;
+  while (cache_bytes_ + extra > kCacheTotalMax) {
+    CacheSlot* victim = cacheOldest(slot);
+    if (victim == nullptr) return nullptr;
+    cacheDropSlot(victim);
+  }
   uint8_t* fresh = static_cast<uint8_t*>(
       heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (fresh == nullptr) fresh = static_cast<uint8_t*>(malloc(len));
@@ -459,6 +511,7 @@ StorageService::CacheSlot* StorageService::cacheReserve(const char* name, size_t
   slot->data = fresh;
   slot->cap = static_cast<uint16_t>(len);
   slot->len = 0;
+  slot->used_at = millis();
   std::snprintf(slot->name, sizeof(slot->name), "%s", name);
   cache_bytes_ += len;
   return slot;
@@ -472,16 +525,7 @@ void StorageService::cacheStore(const char* name, const void* data, size_t len) 
 }
 
 void StorageService::cacheDrop(const char* name) {
-  CacheSlot* slot = cacheFind(name);
-  if (slot == nullptr) return;
-  if (slot->data != nullptr) {
-    cache_bytes_ -= slot->cap;
-    heap_caps_free(slot->data);
-  }
-  slot->data = nullptr;
-  slot->cap = 0;
-  slot->len = 0;
-  slot->name[0] = '\0';
+  cacheDropSlot(cacheFind(name));
 }
 
 // Read every setting file once, so the first export after a boot does not pay
@@ -494,8 +538,8 @@ void StorageService::cacheWarm() {
       heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (listing == nullptr) listing = static_cast<char*>(malloc(8192));
   uint8_t* buf = static_cast<uint8_t*>(
-      heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (buf == nullptr) buf = static_cast<uint8_t*>(malloc(2048));
+      heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (buf == nullptr) buf = static_cast<uint8_t*>(malloc(8192));
   if (listing == nullptr || buf == nullptr) {
     free(listing);
     free(buf);
@@ -519,7 +563,7 @@ void StorageService::cacheWarm() {
     pos += n + 1;
     if (name[0] == '\0') continue;
     size_t got = 0;
-    if (get(name, buf, 2048, &got) == STORAGE_OK) ++warmed;
+    if (get(name, buf, 8192, &got) == STORAGE_OK) ++warmed;
     vTaskDelay(pdMS_TO_TICKS(2));
   }
   free(listing);

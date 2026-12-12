@@ -142,7 +142,7 @@
 
 ### 4.1 宽度与三张时钟表
 
-C5 的 SDIO 焊盘是硅片固定的：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13，`firmware/c5/main/sdio_link.c:33-38` 用编译期断言钉住。S3 侧走 GPIO matrix，CLK 11 / CMD 12 / D0 10 / D1 9 / D2 13 / D3 14（`include/C5Link.h:36-53`）。宽度由主机决定（`slot.width`），从机跟随；**当前实物稳定在 1-bit**（`ARCHITECTURE.md:237` 写 4-bit / 40 MHz 是旧值，代码里三张表都不是这样）。
+C5 的 SDIO 焊盘是硅片固定的：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13，`firmware/c5/main/sdio_link.c:33-38` 用编译期断言钉住。S3 侧走 GPIO matrix，**成品 PCB 实测是 CLK 12 / CMD 11 / D0 13 / D1 14 / D2 9 / D3 10**（`GOAL.md` §3 的表、`platformio.ini` 的 `esp32-s3-pcb`／`esp32-s3-pcb-1bit` 环境都按这个写）；`include/C5Link.h:36-53` 里的 11/12/10/9/13/14 是早期 WT0132C5 接线表的默认值，按它接线的后果是六档时钟全 `ESP_ERR_TIMEOUT`、CMD5 永不应答。宽度由主机决定（`slot.width`），从机跟随；**4-bit @ 20 MHz 已在实板验过**（`[c5] SDIO ready 20000 kHz 4-bit tx=39 rx=78 tx_drop=0 rx_drop=0 errors=0`，2026-12-12），1-bit 同样通。
 
 | 表 | 内容 | 用途 | 位置 |
 |---|---|---|---|
@@ -156,7 +156,7 @@ C5 的 SDIO 焊盘是硅片固定的：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3
 
 爬梯结束后**不会**停在最快那级：它回到 `kSdioLadder` 里找完全相同的 (kHz, width) 重新建一次，找不到就退到"同宽度且不高于实测"的第一项并打 `climb: %d kHz is not in the boot ladder, staying at %d kHz`（`src/C5Link.cpp:678-693`）。
 
-实测落点：`[c5] sdio link up: 20000 kHz 1-bit`（`docs/SDIO-DATAPATH-DEBUG.md:392-402`）。
+实测落点：`[c5] sdio link up: 20000 kHz 4-bit`（成品 PCB，2026-12-12；1-bit 同样通，见 `docs/SDIO-DATAPATH-DEBUG.md` 开头的更正说明）。
 
 ### 4.2 function 1 必须由主机自己打开
 

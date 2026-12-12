@@ -105,7 +105,10 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
   white-space:nowrap}
 .toggle input{accent-color:var(--cyan);margin:0}
 .btn.pic{position:relative;white-space:nowrap}
-#thumb{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+.pics{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.pics .p{position:relative;line-height:0}
+.pics img{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+.pics .x{position:absolute;top:-5px;right:-5px;width:14px;height:14px;border:0;border-radius:50%;background:var(--bad);color:#fff;font:9px/14px var(--sans);padding:0;cursor:pointer}
 header select{max-width:132px}
 .ap footer{position:sticky;bottom:0;z-index:5;background:var(--surface);border:1px solid var(--line);
   border-radius:12px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
@@ -174,10 +177,11 @@ html[data-embedded] .ap #aiMain{flex:1}
     <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
       <input type="checkbox" id="tools" checked> 联网抓取
     </label>
-    <label class="btn pic" id="picBtn" title="发一张图片给模型看，板子会先把它缩到 768 像素再传">图片
-      <input type="file" id="pic" accept="image/*" hidden>
+    <label class="btn pic" id="picBtn" title="发图片给模型看，一次最多 4 张，板子会先缩到 768 像素再传">图片
+      <input type="file" id="pic" accept="image/*" multiple hidden>
     </label>
-    <img id="thumb" alt="" hidden>
+    <div class="pics" id="pics"></div>
+    <button class="btn" id="deskOpen" type="button">工作区</button>
     <button class="btn" id="new" title="开一个新对话">新对话</button>
     <button class="btn" id="sessionsBtn" title="这台板子上存着的对话">会话</button>
   </div>
@@ -235,7 +239,11 @@ html[data-embedded] .ap #aiMain{flex:1}
   var drawer=document.getElementById('drawer'), sessList=document.getElementById('sessList'),
       sessQ=document.getElementById('sessQ'), sessNote=document.getElementById('sessNote');
   var picInput=document.getElementById('pic'), picBtn=document.getElementById('picBtn'),
-      thumb=document.getElementById('thumb'), hasImage=false;
+      picsBox=document.getElementById('pics');
+  // Uploaded pictures, in the order the board gave them ids: {id:'img1',url:'blob:...'}.
+  // The id is the slot's for life, so a × on the first thumbnail cannot shift the
+  // second one's name out from under the board.
+  var pics=[];
 
   // Downscale in the browser before uploading: a 12 MP phone shot is 4 MB and the
   // board would spend a minute pushing it upstream. 768 px / q0.72 lands around
@@ -256,19 +264,58 @@ html[data-embedded] .ap #aiMain{flex:1}
       img.src=url;
     });
   }
+  function renderPics(){
+    picsBox.innerHTML='';
+    pics.forEach(function(p){
+      var wrap=document.createElement('span'); wrap.className='p';
+      var im=document.createElement('img'); im.src=p.url; im.alt=p.id;
+      var x=document.createElement('button'); x.type='button'; x.className='x'; x.textContent='×';
+      x.title='去掉这张';
+      x.onclick=function(){ dropPic(p.id) };
+      wrap.appendChild(im); wrap.appendChild(x); picsBox.appendChild(wrap);
+    });
+    picBtn.textContent=pics.length?('图片 '+pics.length):'图片';
+  }
+  function forgetPic(id){
+    for(var i=0;i<pics.length;i++){
+      if(pics[i].id===id){ URL.revokeObjectURL(pics[i].url); pics.splice(i,1); break }
+    }
+    renderPics();
+  }
+  // The board is the one that has to forget it: dropping only the blob here would
+  // leave a picture the next question still sends.
+  function dropPic(id){
+    fetch('/api/image?id='+encodeURIComponent(id),{method:'DELETE',cache:'no-store'})
+      .catch(function(){}).then(function(){ forgetPic(id) });
+  }
+  function clearPics(){
+    fetch('/api/image',{method:'DELETE',cache:'no-store'}).catch(function(){});
+    pics.forEach(function(p){ URL.revokeObjectURL(p.url) });
+    pics=[]; renderPics();
+  }
   if(picInput){
     picInput.addEventListener('change',function(){
-      var f=picInput.files&&picInput.files[0]; if(!f) return;
+      var files=Array.prototype.slice.call(picInput.files||[]);
+      picInput.value='';
+      if(!files.length) return;
       picBtn.textContent='上传中…';
-      shrink(f).then(function(blob){
-        return fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},
-          body:blob,cache:'no-store'}).then(function(r){return r.json()});
-      }).then(function(j){
-        if(!j.ok) throw new Error(j.message||'上传失败');
-        hasImage=true; thumb.hidden=false; thumb.src=URL.createObjectURL(picInput.files[0]);
-        picBtn.textContent='图片 '+Math.round(j.bytes/1024)+'K';
-      }).catch(function(e){ hasImage=false; alert(String(e.message||e)); picBtn.textContent='图片' })
-      .then(function(){ picInput.value='' });
+      // One at a time: the portal has a single socket and four parallel POSTs
+      // would just take turns, with a harder-to-read failure when one loses.
+      files.reduce(function(chain,f){
+        return chain.then(function(){
+          return shrink(f).then(function(blob){
+            return fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},
+                                       body:blob,cache:'no-store'})
+              .then(function(r){ return r.json() })
+              .then(function(j){
+                if(!j.ok) throw new Error(j.message||'上传失败');
+                pics.push({id:j.id,url:URL.createObjectURL(f)});
+                renderPics();
+              });
+          });
+        });
+      },Promise.resolve()).catch(function(e){ alert(String(e.message||e)) })
+        .then(function(){ renderPics() });
     });
   }
 
@@ -301,85 +348,9 @@ html[data-embedded] .ap #aiMain{flex:1}
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
   function atBottom(){return main.scrollHeight-window.scrollY-window.innerHeight<120;}
 
-  // ---- very small markdown renderer (fences, inline code, **bold**, lists) ----
-  function render(text){
-    var frag=document.createDocumentFragment();
-    var parts=text.split(/```/);
-    parts.forEach(function(part,i){
-      if(i%2===1){
-        // A ```ui block is a declarative document, not code: hand it to the
-        // shared runtime. A half-arrived block (mid-stream) or a stale one
-        // fails, and the runtime says why, so the reader still gets the JSON.
-        var fence=/^([A-Za-z0-9_-]*)\n/.exec(part);
-        var lang=fence?fence[1]:'';
-        var body=fence?part.slice(fence[0].length):part;
-        if(lang==='ui'&&window.UIRender){
-          var box=el('div','ui-doc');
-          var why=mountUi(box,body);
-          if(!why){frag.appendChild(box);return;}
-          var pre2=el('pre'), code2=el('code',null,body);
-          pre2.appendChild(code2); frag.appendChild(pre2);
-          var note=el('div',null,'UI 没能渲染：'+why);
-          note.style.cssText='font-size:12px;color:#d29922;margin:2px 0 8px';
-          frag.appendChild(note); return;
-        }
-        var pre=el('pre'), code=el('code',null,body);
-        pre.appendChild(code); frag.appendChild(pre); return;
-      }
-      part.split(/\n{2,}/).forEach(function(block){
-        if(!block.trim()) return;
-        var lines=block.split('\n');
-        var isList=lines.every(function(l){return /^\s*([-*+]|\d+\.)\s+/.test(l);});
-        if(isList){
-          var ordered=/^\s*\d+\./.test(lines[0]);
-          var list=el(ordered?'ol':'ul');
-          lines.forEach(function(l){
-            var li=el('li'); inline(l.replace(/^\s*([-*+]|\d+\.)\s+/,''),li); list.appendChild(li);
-          });
-          frag.appendChild(list); return;
-        }
-        // A heading is its own block, like /agent's md(): both pages answer in
-        // markdown, and a line starting with # showing up as a paragraph with the
-        // hashes still in it is the sort of difference a reader notices first.
-        // A block can hold several lines, and a heading line does not need a blank
-        // line after it: `## 一\n### 二` is one block with two headings. Consuming
-        // the whole block made the second heading part of the first one's text.
-        var h=/^(#{1,4})\s+/.exec(block);
-        if(h){
-          lines.forEach(function(l){
-            var hh=/^(#{1,4})\s+/.exec(l);
-            if(hh){
-              var hd=el('div','h'+hh[1].length);
-              inline(l.slice(hh[0].length),hd); frag.appendChild(hd); return;
-            }
-            var pl=el('p'); inline(l,pl); frag.appendChild(pl);
-          });
-          return;
-        }
-        var p=el('p'); inline(lines.join('\n'),p); frag.appendChild(p);
-      });
-    });
-    return frag;
-  }
-  // The renderer is reachable from outside for one reason: the /ai vs /agent
-  // markdown parity check (tools/ui_browser_check.py) has to call both directly.
-  // Going through a real model turn to get one answer out would make the check
-  // depend on the network.
-  window.AiMarkdown=function(box,text){ box.appendChild(render(text)); return box; };
-  function inline(text,parent){
-    var re=/(\*\*[^*]+\*\*|`[^`]+`)/g, last=0, m;
-    while((m=re.exec(text))){
-      if(m.index>last) parent.appendChild(document.createTextNode(text.slice(last,m.index)));
-      var tok=m[0];
-      if(tok.charAt(0)==='*'){
-        parent.appendChild(el('strong',null,tok.slice(2,-2)));
-      }else{
-        parent.appendChild(el('code',null,tok.slice(1,-1)));
-      }
-      last=re.lastIndex;
-    }
-    if(last<text.length) parent.appendChild(document.createTextNode(text.slice(last)));
-  }
+  var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sessionId;},sendText);
+  function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,mountUi,streaming,desk):document.createTextNode(text);}
+  window.AiMarkdown=function(box,text){box.appendChild(render(text));return box;};
 
   // ---- conversation ----
   function addTurn(role,text){
@@ -431,8 +402,15 @@ html[data-embedded] .ap #aiMain{flex:1}
     addTurn('user',text);
 
     var out=addTurn('bot','');
+    var answer=el('div'), frame=0;
     var caret=el('span','caret');
-    out.appendChild(caret);
+    out.appendChild(answer);out.appendChild(caret);
+    function paintAnswer(streaming){
+      frame=0;
+      var follow=atBottom();
+      answer.replaceChildren(render(buffer,streaming));
+      if(follow)window.scrollTo(0,document.body.scrollHeight);
+    }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
 
     ctrl=new AbortController();
@@ -442,7 +420,7 @@ html[data-embedded] .ap #aiMain{flex:1}
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sessionId||sid,
-                           provider:providerSel.value,tools:toolsChk.checked,image:hasImage}),
+                           provider:providerSel.value,tools:toolsChk.checked,image:pics.length>0,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){
@@ -478,12 +456,12 @@ html[data-embedded] .ap #aiMain{flex:1}
               }else if(evt.t==='sess'){
                 // The board names the thread. Kept so a reload reopens it and so
                 // the drawer can mark which one is open.
-                sessionId=evt.d||'';
+                sessionId=evt.d||''; if(desk)desk.switched(true);
                 try{ sessionStorage.setItem('ai-session',sessionId); }catch(e){}
               }else if(evt.t==='text'){
                 if(queueLine){ queueLine.remove(); queueLine=null; }
                 buffer+=evt.d||'';
-                out.textContent=''; out.appendChild(render(buffer)); out.appendChild(caret);
+                if(!frame)frame=requestAnimationFrame(function(){paintAnswer(true);});
               }else if(evt.t==='queue'){
                 // Another device is using the board: this turn waits in line.
                 if(!queueLine){ queueLine=el('div','tool'); out.insertBefore(queueLine,caret); }
@@ -516,12 +494,17 @@ html[data-embedded] .ap #aiMain{flex:1}
     });
 
     function finish(aborted){
+      if(frame||answer.querySelector('.md-pending')){cancelAnimationFrame(frame);paintAnswer(false);}
       if(caret.parentNode) caret.parentNode.removeChild(caret);
       if(thinkBox&&!think.trim()) thinkBox.remove();
       if(thinkBox&&think.trim()) thinkBox.open=false;
       if(buffer.trim()) turns.push({role:'bot',text:buffer.trim()});
       else if(!aborted&&!out.textContent.trim()) out.textContent='（没有内容返回）';
       setBusy(false); ctrl=null;
+      // A finished turn has already had its pictures read by the board; keeping
+      // them would attach them to the next question too. Aborted turns keep them,
+      // because the request may never have gone out.
+      if(!aborted&&pics.length) clearPics();
     }
   }
 
@@ -605,7 +588,7 @@ html[data-embedded] .ap #aiMain{flex:1}
     act('删除',function(){
       sessApi('DELETE','/api/sessions?id='+encodeURIComponent(s.id)+'&sweep=1')
         .then(function(next){
-          if(s.id===sessionId){ sessionId=''; try{ sessionStorage.removeItem('ai-session'); }catch(e){} }
+          if(s.id===sessionId){ sessionId=''; if(desk)desk.switched(); try{ sessionStorage.removeItem('ai-session'); }catch(e){} }
           say('删掉了 '+next.removed+' 个会话');
           loadSessions();
         }).catch(function(e){ say(e.message); });
@@ -629,7 +612,7 @@ html[data-embedded] .ap #aiMain{flex:1}
   function openSess(id){
     sessApi('GET','/api/sessions/turns?id='+encodeURIComponent(id)).then(function(d){
       if(busy&&ctrl) ctrl.abort();
-      sessionId=id;
+      sessionId=id; if(desk)desk.switched();
       try{ sessionStorage.setItem('ai-session',id); }catch(e){}
       turns=[]; main.innerHTML=''; main.appendChild(hero);
       (d.turns||[]).forEach(function(t){
@@ -646,7 +629,7 @@ html[data-embedded] .ap #aiMain{flex:1}
     }).catch(function(e){
       // A stored id that the board no longer has (another account, wiped flash):
       // forget it instead of retrying against a thread that is not there.
-      sessionId='';
+      sessionId=''; if(desk)desk.switched();
       try{ sessionStorage.removeItem('ai-session'); }catch(e2){}
       say(e.message);
     });
@@ -675,7 +658,7 @@ html[data-embedded] .ap #aiMain{flex:1}
     main.appendChild(hero);
     // Forgetting the id is what makes the next send a NEW thread: the board
     // creates one and names it in the `sess` frame.
-    sessionId='';
+    sessionId=''; if(desk)desk.switched();
     try{ sessionStorage.removeItem('ai-session'); }catch(e){}
     field.value=''; field.style.height='46px'; field.focus();
   });

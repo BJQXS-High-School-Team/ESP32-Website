@@ -30,6 +30,11 @@ void endRun(const String& id, bool ok);
 // (JSON array of {role,content}).
 String stateJson(const String& id = String());
 
+// The answer of the last finished turn in that slot. The board's session store
+// archives it; an empty string means the run produced no visible answer (stopped,
+// or it only used tools), and nothing should be stored for it.
+String lastAnswer(const String& id = String());
+
 size_t messageCount(const String& id = String());
 void clear(const String& id = String());  // empty id clears every slot
 int runningCount();

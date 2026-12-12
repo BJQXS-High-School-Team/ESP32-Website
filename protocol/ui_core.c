@@ -30,6 +30,8 @@ static const comp_row_t kComps[UI_COMPONENT_COUNT] = {
     {"segmented", UI_KIND_INPUT},    {"form", UI_KIND_CONTAINER},
     {"datepicker", UI_KIND_INPUT},  {"chart", UI_KIND_DATA},
     {"math", UI_KIND_TEXT},
+    {"switch", UI_KIND_INPUT}, {"stepper", UI_KIND_INPUT}, {"gauge", UI_KIND_DATA},
+    {"callout", UI_KIND_TEXT}, {"divider", UI_KIND_TEXT},
 };
 
 static char lower_skip(char c) {
@@ -583,10 +585,10 @@ static const char* const kPropsText[] = {"text", NULL};
 static const char* const kPropsCode[] = {"code", "text", "lang", NULL};
 static const char* const kPropsMath[] = {"expr", "text", "value", NULL};
 static const char* const kPropsTable[] = {"columns", "rows", NULL};
-static const char* const kPropsMetric[] = {"label", "value", "unit", "delta", NULL};
-static const char* const kPropsProgress[] = {"label", "value", "max", "text", NULL};
+static const char* const kPropsMetric[] = {"calc", "label", "value", "unit", "delta", NULL};
+static const char* const kPropsProgress[] = {"calc", "label", "value", "max", "text", NULL};
 static const char* const kPropsBadge[] = {"text", "label", "tone", "kind", NULL};
-static const char* const kPropsChart[] = {"type", "series", "window", "height",
+static const char* const kPropsChart[] = {"fn", "xmin", "xmax", "labels", "type", "series", "window", "height",
                                           "width", "min", "max", "label", NULL};
 static const char* const kPropsInput[] = {"label", "placeholder", "value", NULL};
 static const char* const kPropsTextarea[] = {"label", "placeholder", "value", "rows", NULL};
@@ -594,12 +596,13 @@ static const char* const kPropsSelect[] = {"label", "options", "items", "value",
 static const char* const kPropsCheckbox[] = {"label", "text", "value", NULL};
 static const char* const kPropsRadio[] = {"label", "options", "items", "value", NULL};
 static const char* const kPropsSegmented[] = {"options", "items", "value", NULL};
+static const char* const kPropsGauge[] = {"calc", "label", "value", "unit", "min", "max", NULL};
 static const char* const kPropsSlider[] = {"label", "min", "max", "step", "value", "unit", NULL};
 static const char* const kPropsDate[] = {"label", "value", NULL};
 static const char* const kPropsButton[] = {"text", "label", "value", "action", NULL};
 
 // timeline 不读自己的 props，它读子节点的 time —— 所以 time 对任何组件都算已知。
-static const char* const kPropsShared[] = {"time", NULL};
+static const char* const kPropsShared[] = {"time", "bind", NULL};
 
 static const prop_set_t kPropSets[] = {
     {"card", kPropsCard},         {"column", kPropsNone},        {"row", kPropsNone},
@@ -610,6 +613,8 @@ static const prop_set_t kPropSets[] = {
     {"progress", kPropsProgress}, {"badge", kPropsBadge},        {"chart", kPropsChart},
     {"input", kPropsInput},       {"textarea", kPropsTextarea},  {"select", kPropsSelect},
     {"checkbox", kPropsCheckbox}, {"radiogroup", kPropsRadio},   {"segmented", kPropsSegmented},
+    {"switch", kPropsCheckbox}, {"stepper", kPropsSlider}, {"gauge", kPropsGauge},
+    {"callout", kPropsBadge}, {"divider", kPropsText},
     {"slider", kPropsSlider},     {"datepicker", kPropsDate},    {"button", kPropsButton},
 };
 
@@ -654,6 +659,13 @@ static bool validate_prop_value(cur_t* c, vctx_t* v, const char* key, size_t key
   skip_ws(c);
   if (c->i >= c->len) return fail(v, UI_ERR_SYNTAX, "props 值缺失", NULL, 0);
   const char ch = c->s[c->i];
+  if (name_eq(key, key_len, "bind")) {
+    size_t off = 0, n = 0;
+    if (!read_string(c, &off, &n) || !prop_name_ok(c->s + off, n))
+      return fail(v, UI_ERR_PROP, "bind 需要小写状态名", NULL, 0);
+    ++v->strings;
+    return true;
+  }
   // A value that starts with a delimiter was never written: that is a comma or
   // brace in the wrong place, not a property of an unsupported type, and saying
   // so is the difference between "fix your JSON" and "your value type is wrong".
@@ -791,7 +803,7 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
   if (!eat(c, '{')) return fail(v, UI_ERR_SYNTAX, "组件不是对象", NULL, 0);
   if (depth >= 0 && depth <= UI_MAX_DEPTH + 1) v->p_n[depth] = 0;
 
-  bool has_t = false;
+  bool has_t = false, has_props = false, has_children = false;
   int type_ix = -1;
   skip_ws(c);
   if (eat(c, '}')) return fail(v, UI_ERR_COMPONENT, "组件缺少 t", NULL, 0);
@@ -805,7 +817,7 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
     skip_ws(c);
     if (!eat(c, ':')) return fail(v, UI_ERR_SYNTAX, "键后缺少冒号", NULL, 0);
 
-    if (name_eq(key, n, "t")) {
+    if ((name_eq(key, n, "t") || name_eq(key, n, "type"))) {
       size_t voff = 0;
       size_t vlen = 0;
       if (!read_field_string(c, v, &voff, &vlen, UI_ERR_COMPONENT, "t 不是字符串")) return false;
@@ -838,9 +850,13 @@ static bool validate_node(cur_t* c, vctx_t* v, int depth) {
         v->id_len[v->id_count] = (uint8_t)vlen;
         ++v->id_count;
       }
-    } else if (name_eq(key, n, "props")) {
+    } else if ((name_eq(key, n, "props") || name_eq(key, n, "p"))) {
+      if (has_props) return fail(v, UI_ERR_NODE_KEY, "props 重复", NULL, 0);
+      has_props = true;
       if (!validate_props(c, v, depth)) return false;
-    } else if (name_eq(key, n, "children")) {
+    } else if ((name_eq(key, n, "children") || name_eq(key, n, "c"))) {
+      if (has_children) return fail(v, UI_ERR_NODE_KEY, "children 重复", NULL, 0);
+      has_children = true;
       if (!validate_children(c, v, depth)) return false;
     } else if (name_eq(key, n, "when")) {
       size_t voff = 0;
@@ -893,6 +909,9 @@ ui_error_t ui_validate(const char* json, size_t len, const ui_limits_t* limits, 
     report->unknown_props = 0;
     report->unknown_off = 0;
     report->unknown_len = 0;
+    report->unknown_root = 0;
+    report->unknown_root_off = 0;
+    report->unknown_root_len = 0;
   }
   if (json == NULL) return UI_ERR_SYNTAX;
 
@@ -982,8 +1001,19 @@ ui_error_t ui_validate(const char* json, size_t len, const ui_limits_t* limits, 
       if (!validate_node(&c, &v, 1)) break;
       have_root = true;
     } else {
-      fail(&v, UI_ERR_ROOT, "顶层只认 v / title / root，多出了：", key, n > 24 ? 24 : n);
-      break;
+      // 顶层多余的键。以前这里是硬拒绝（"顶层只认 v / title / root"），代价是
+      // 模型加一个 version 或 schema 就让整份界面作废——它拿到的只有一个中文
+      // 报错，然后改用 Markdown，用户什么界面都看不到。渲染器本来就只读
+      // v/title/root，所以改成和 props 里不认识的键一样：只报告，不拒绝。
+      if (v.rep->unknown_root == 0) {
+        v.rep->unknown_root_off = (uint16_t)off;
+        v.rep->unknown_root_len = (uint8_t)(n > 24 ? 24 : n);
+      }
+      ++v.rep->unknown_root;
+      if (!skip_value(&c, 0)) {
+        fail(&v, UI_ERR_SYNTAX, "顶层多余键的值不完整", NULL, 0);
+        break;
+      }
     }
     skip_ws(&c);
     if (eat(&c, ',')) continue;
@@ -1460,7 +1490,7 @@ static void render_node(cur_t* c, out_t* o, int depth) {
       if (!eat(&t, ':')) break;
       skip_ws(&t);
       const char* key = t.s + koff;
-      if (name_eq(key, klen, "t") && at(&t, '"')) {
+      if ((name_eq(key, klen, "t") || name_eq(key, klen, "type")) && at(&t, '"')) {
         size_t voff = 0;
         size_t vlen = 0;
         if (read_string(&t, &voff, &vlen)) {
@@ -1468,11 +1498,11 @@ static void render_node(cur_t* c, out_t* o, int depth) {
           tname_len = vlen;
           comp = ui_component_lookup(t.s + voff, vlen);
         }
-      } else if (name_eq(key, klen, "props") && at(&t, '{')) {
+      } else if ((name_eq(key, klen, "props") || name_eq(key, klen, "p")) && at(&t, '{')) {
         props_at = t.i;
         have_props = true;
         if (!skip_value(&t, 0)) break;
-      } else if (name_eq(key, klen, "children") && at(&t, '[')) {
+      } else if ((name_eq(key, klen, "children") || name_eq(key, klen, "c")) && at(&t, '[')) {
         children_at = t.i;
         have_children = true;
         if (!skip_value(&t, 0)) break;
@@ -1495,6 +1525,8 @@ static void render_node(cur_t* c, out_t* o, int depth) {
       case UI_TITLE:
         render_text_like(c, o, have_props, props_at, "\n## ", "\n\n");
         break;
+      case UI_CALLOUT:
+      case UI_DIVIDER:
       case UI_TEXT:
         render_text_like(c, o, have_props, props_at, "", "\n\n");
         break;
@@ -1510,6 +1542,9 @@ static void render_node(cur_t* c, out_t* o, int depth) {
       case UI_CHART:
         render_chart_summary(c, o, have_props, props_at);
         break;
+      case UI_SWITCH:
+      case UI_GAUGE:
+      case UI_STEPPER:
       case UI_METRIC:
       case UI_PROGRESS:
       case UI_BADGE:

@@ -275,7 +275,19 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += String(static_cast<unsigned>(net != nullptr ? net->apChannel() : AP_CHANNEL));
   json += F(",\"clients\":");
   json += String(static_cast<unsigned>(WiFi.softAPgetStationNum()));
-  json += F("},\"sta\":{\"state\":\"");
+  // 关掉或藏起来的两个开关：页面拿它们画复选框，巡检拿它们核对生效。
+  json += F(",\"on\":");
+  json += (net != nullptr && net->apOn()) ? F("true") : F("false");
+  json += F(",\"hidden\":");
+  json += (net != nullptr && net->apHidden()) ? F("true") : F("false");
+  // "off" is the wish, "on" what the radio is actually doing: they differ
+  // exactly while the uplink is too poor to be trusted as the only door.
+  json += F(",\"off\":");
+  json += (net != nullptr && net->apOffWanted()) ? F("true") : F("false");
+  json += F("},\"access\":\"");
+  // 热点关着的时候该从哪进：C5 的站号（它把 tcp/80 转给 S3）或本机 STA。
+  json += (net != nullptr) ? net->accessAddress() : String();
+  json += F("\",\"sta\":{\"state\":\"");
   json += net != nullptr ? net->staStateText() : "idle";
   json += F("\",\"connected\":");
   const bool linked = net != nullptr && net->staConnected();
@@ -391,6 +403,27 @@ String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const St
   json += String(static_cast<unsigned>(c5.peerVersion()));
   json += F(",\"version_ok\":");
   json += c5.versionOk() ? F("true") : F("false");
+  proto_sta_state_t c5Sta{};
+  proto_ipinfo_t c5Ip{};
+  const bool c5StaSeen = c5.ready() && c5.staState(&c5Sta);
+  const bool c5Connected = c5StaSeen && c5Sta.state == PROTO_STA_PHASE_CONNECTED &&
+                           c5.ipInfo(&c5Ip) && c5Ip.ip != 0;
+  json += F(",\"wifi\":{\"phase\":");
+  json += String(c5StaSeen ? static_cast<int>(c5Sta.state) : -1);
+  json += F(",\"connected\":");
+  json += c5Connected ? F("true") : F("false");
+  json += F(",\"ssid\":\"");
+  if (c5StaSeen) {
+    c5Sta.ssid[sizeof(c5Sta.ssid) - 1] = '\0';
+    json += jsonString(String(c5Sta.ssid));
+  }
+  json += F("\",\"ip\":\"");
+  if (c5Connected) json += IPAddress(c5Ip.ip).toString();
+  json += F("\",\"rssi\":");
+  json += String(c5StaSeen ? static_cast<int>(c5Sta.rssi) : 0);
+  json += F(",\"band\":\"");
+  if (c5Connected) json += c5Sta.band == 1 ? F("5") : F("2.4");
+  json += F("\"}");
   json += F(",\"tx_frames\":");
   json += String(static_cast<unsigned long>(local.tx_frames));
   json += F(",\"rx_frames\":");
@@ -1038,6 +1071,16 @@ void resolveInner(const String& method, const String& path, const String& query,
   }
   // The declarative-UI renderer. Handed out from flash as raw bytes: it is the
   // same script for /ai and /agent, and a second copy would be a second dialect.
+  if (path == "/temml-0.14.1.js") {
+    static const char gzipJs[] =
+#include "../vendor/temml/temml.inc"
+    ;
+    out.contentType = "application/javascript; charset=utf-8";
+    out.raw = gzipJs;
+    out.rawLen = sizeof(gzipJs) - 1;
+    out.extraHeader = F("Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable\r\n");
+    return;
+  }
   if (path == "/ui.js") {
     out.contentType = "application/javascript; charset=utf-8";
     out.raw = UiRuntime::script();
@@ -1089,7 +1132,7 @@ void resolveInner(const String& method, const String& path, const String& query,
       out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
                           "<body style='font:16px/1.6 system-ui;padding:2rem'>"
                           "<h1>没有这一页</h1><p>/p/")) + path.substring(3) +
-                  F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"" SITE_ORIGIN "/p\">/p</a> 列表。</p>");
+                  F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"/p\">/p</a> 列表。</p>");
     }
     return;
   }
@@ -1131,7 +1174,7 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.code = 302;
     out.reason = "Found";
     out.contentType = "text/plain; charset=utf-8";
-    out.extraHeader = String(F("Location: " SITE_ORIGIN "/p/")) + name + F("\r\nCache-Control: no-store\r\n");
+    out.extraHeader = String(F("Location: /p/")) + name + F("\r\nCache-Control: no-store\r\n");
     out.body = String(F("已经载入 ")) + name;
     return;
   }
@@ -1156,7 +1199,7 @@ void resolveInner(const String& method, const String& path, const String& query,
         out.code = 302;
         out.reason = "Found";
         out.contentType = "text/plain";
-        out.extraHeader = "Location: " SITE_ORIGIN "/cloud\r\n";
+        out.extraHeader = "Location: /cloud\r\n";
         out.body = "";
         return;
       }
@@ -1204,7 +1247,7 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.code = 302;
     out.reason = "Found";
     out.contentType = "text/plain; charset=utf-8";
-    out.extraHeader = String(F("Location: " SITE_ORIGIN "/p/")) + pageName + F("\r\nCache-Control: no-store\r\n");
+    out.extraHeader = String(F("Location: /p/")) + pageName + F("\r\nCache-Control: no-store\r\n");
     out.body = String(F("已提交 ")) + pageName;
     return;
   }
@@ -1237,7 +1280,7 @@ void resolveInner(const String& method, const String& path, const String& query,
                         "所以 include/Config.h 里 <code>WEB_PROXY_ENABLED</code> 是 0："
                         "板子不再替浏览器抓外站，<code>/web</code> 和 <code>/&lt;scheme&gt;://…</code> 都停用。</p>"
                         "<p style='color:#8fa3c0'>要开回来把它改成 1 再编译一次，导航和 /setup 的卡片会一起回来。</p>"
-                        "<p><a style='color:#4d8dff' href=\"" SITE_ORIGIN "/\">回首页</a></p>"));
+                        "<p><a style='color:#4d8dff' href=\"/\">回首页</a></p>"));
     return;
 #endif
   }
@@ -1273,7 +1316,7 @@ void resolveInner(const String& method, const String& path, const String& query,
     page += F("</code> 不在固件里。板载只有这些：</p><ul>");
     for (size_t i = 0; i < BuiltinGames::count(); ++i) {
       const BuiltinGame& item = BuiltinGames::at(i);
-      page += F("<li><a style='color:#63e6ff' href=\"" SITE_ORIGIN "/play/");
+      page += F("<li><a style='color:#63e6ff' href=\"/play/");
       page += item.name;
       page += F("\">");
       page += item.name;
@@ -1281,7 +1324,7 @@ void resolveInner(const String& method, const String& path, const String& query,
       page += String(static_cast<unsigned>(item.length / 1024));
       page += F(" KB</li>");
     }
-    page += F("</ul><p><a style='color:#63e6ff' href=\"" SITE_ORIGIN "/play\">回街机厅</a></p></body></html>");
+    page += F("</ul><p><a style='color:#63e6ff' href=\"/play\">回街机厅</a></p></body></html>");
     out.body = page;
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
@@ -1449,7 +1492,7 @@ void resolveInner(const String& method, const String& path, const String& query,
       out.reason = "Found";
       out.contentType = "text/plain";
       out.body = "";
-      out.extraHeader = String(F("Location: ")) + SITE_ORIGIN + F("/web\r\n");
+      out.extraHeader = F("Location: /web\r\n");
       return;
     }
     out.code = 302;
@@ -2855,7 +2898,9 @@ if (path == "/api/c5/probe") {
     if (path == "/api/c5/scan" && !post) {
       proto_scan_entry_t list[C5Link::kScanMax];
       const int n = link.scanEntries(list, C5Link::kScanMax);
-      String json = F("{\"ok\":true,\"count\":");
+      String json = F("{\"ok\":true,\"state\":\"");
+      json += link.scanState();
+      json += F("\",\"count\":");
       json += String(n);
       json += F(",\"at_ms\":");
       json += String(link.scanAtMs());
@@ -3473,6 +3518,12 @@ if (path == "/api/audit") {
       setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
       return;
     }
+    if (C5_UPLINK_ONLY && net != nullptr && net->apOnly()) {
+      out.code = 409;
+      out.reason = "Conflict";
+      setJson(out, F("{\"ok\":false,\"message\":\"当前固件由 C5 连接上游，请使用设备配置页的 C5 上游 Wi-Fi\"}"));
+      return;
+    }
     const String ssid = formValue(body, "ssid");
     const String pass = formValue(body, "pass");
     if (net == nullptr || !net->saveSta(ssid, pass)) {
@@ -3513,6 +3564,41 @@ if (path == "/api/audit") {
     if (formValue(body, "reset") == "1") {
       net->resetAp();
       Serial.printf("[cfg] ap reset to factory name \"%s\"\n", net->apSsid().c_str());
+      setJson(out, F("{\"ok\":true}"));
+      return;
+    }
+    // 热点开关：off=1 关热点（之后只能走上行地址进来），hidden=1 让信标里
+    // 不带 SSID（手机要用「添加隐藏网络」手输名字）。和改名共用这个端点，
+    // 页面一次只发其中一个字段。
+    const String apOff = formValue(body, "off");
+    const String apHiddenField = formValue(body, "hidden");
+    if (apOff.length() > 0 || apHiddenField.length() > 0) {
+      if (apOff.length() > 0) {
+        const bool want = apOff == "1" || apOff == "true" || apOff == "on";
+        if (!net->setApOff(want)) {
+          out.code = 409;
+          out.reason = "Conflict";
+          const String entry = net->accessAddress();
+          String msg = F("{\"ok\":false,\"message\":\"关不了热点：");
+          msg += entry.length() > 0 ? (String("上行入口 http://") + entry + F("/ 刚试了连不通（"))
+                                    : String(F("上行还没有地址（"));
+          msg += F("C5 没连上或转发没在听）。先确认这个地址能打开本页，再关热点。\"}");
+          setJson(out, msg);
+          return;
+        }
+        Serial.printf("[cfg] ap %s\n", want ? "off" : "on");
+      }
+      if (apHiddenField.length() > 0) {
+        const bool want = apHiddenField == "1" || apHiddenField == "true" ||
+                          apHiddenField == "on";
+        if (!net->setApHidden(want)) {
+          out.code = 502;
+          out.reason = "Bad Gateway";
+          setJson(out, F("{\"ok\":false,\"message\":\"射频没有接受隐藏设置\"}"));
+          return;
+        }
+        Serial.printf("[cfg] ap ssid %s\n", want ? "hidden" : "visible");
+      }
       setJson(out, F("{\"ok\":true}"));
       return;
     }
@@ -3604,7 +3690,7 @@ if (path == "/api/audit") {
     const size_t pages = PageStore::clear();
     const size_t chat = gChat.count();
     gChat.clear();
-    const size_t imageBytes = ImageStore::length();
+    const size_t imageBytes = ImageStore::bytes();
     ImageStore::clear();
     AgentSession::clear(formValue(query, "s"));
     if (log != nullptr) log->clear();

@@ -32,6 +32,8 @@ constexpr const char* kKeyPass = "pass";
 constexpr const char* kKeyApSsid = "apssid";
 constexpr const char* kKeyApPass = "appass";
 constexpr const char* kKeyApChan = "apchan";
+constexpr const char* kKeyApOff = "apoff";
+constexpr const char* kKeyApHid = "aphid";
 
 // A failed association is retried a few times before the board settles on
 // "no uplink" - otherwise a mistyped password keeps the radio busy forever.
@@ -158,6 +160,8 @@ void NetManager::loadApPrefs() {
     ssid = prefs.getString(kKeyApSsid, "");
     pass = prefs.getString(kKeyApPass, "");
     chan = static_cast<uint8_t>(prefs.getUChar(kKeyApChan, AP_CHANNEL));
+    apOffWanted_ = prefs.getUChar(kKeyApOff, 0) != 0;
+    apHiddenWanted_ = prefs.getUChar(kKeyApHid, 0) != 0;
     prefs.end();
   }
   ssid.trim();
@@ -201,8 +205,14 @@ void NetManager::startAp() {
   // already owns 192.168.4.0/24. Same AP, same password, different subnet.
   const IPAddress ip(AP_IP_A, AP_IP_B, app_mode_ap_octet(AppMode::mode()), AP_IP_D);
   WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
-  if (!WiFi.softAP(apSsid_.c_str(), apPass_.length() > 0 ? apPass_.c_str() : nullptr, apChannel_,
-                   0, AP_MAX_STA)) {
+  // The fourth argument is the "hidden SSID" bit. A hidden AP still beacons, it
+  // just does not put the name in the frame: the phone has to be told the name
+  // through 添加隐藏网络 (and the password, which is unchanged).
+  const bool started = WiFi.softAP(apSsid_.c_str(),
+                                  apPass_.length() > 0 ? apPass_.c_str() : nullptr, apChannel_,
+                                  apHiddenWanted_ ? 1 : 0, AP_MAX_STA);
+  apOn_ = started;
+  if (!started) {
     Serial.println("[ap] softAP failed - check the password length");
   }
   // The Arduino core hardcodes WPA2-PSK for the access point (WiFiAP.cpp:160),
@@ -214,20 +224,22 @@ void NetManager::startAp() {
     if (esp_wifi_get_config(WIFI_IF_AP, &apCfg) == ESP_OK) {
       apCfg.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
       apCfg.ap.pairwise_cipher = WIFI_CIPHER_TYPE_TKIP_CCMP;
+      apCfg.ap.ssid_hidden = apHiddenWanted_ ? 1 : 0;
       if (esp_wifi_set_config(WIFI_IF_AP, &apCfg) != ESP_OK) {
         Serial.println("[ap] mixed WPA/WPA2 refused by the radio, staying WPA2");
       } else {
         wifi_config_t check = {};
         esp_wifi_get_config(WIFI_IF_AP, &check);
-        Serial.printf("[ap] authmode=%d cipher=%d (3=WPA2, 4=WPA/WPA2 mixed)\n",
+        Serial.printf("[ap] authmode=%d cipher=%d hidden=%d (3=WPA2, 4=WPA/WPA2 mixed)\n",
                       static_cast<int>(check.ap.authmode),
-                      static_cast<int>(check.ap.pairwise_cipher));
+                      static_cast<int>(check.ap.pairwise_cipher),
+                      static_cast<int>(check.ap.ssid_hidden));
       }
     }
   }
-  Serial.printf("[ap] ssid=%s pass=%s ip=%s ch=%u (auth WPA/WPA2 mixed, TKIP+CCMP)\n",
+  Serial.printf("[ap] ssid=%s pass=%s ip=%s ch=%u hidden=%d (auth WPA/WPA2 mixed, TKIP+CCMP)\n",
                 apSsid_.c_str(), apPass_.c_str(), WiFi.softAPIP().toString().c_str(),
-                static_cast<unsigned>(apChannel_));
+                static_cast<unsigned>(apChannel_), apHiddenWanted_ ? 1 : 0);
 }
 
 bool NetManager::saveAp(const String& ssid, const String& pass) {
@@ -249,9 +261,11 @@ bool NetManager::saveAp(const String& ssid, const String& pass) {
       prefs.end();
     }
   }
-  WiFi.softAPdisconnect(true);
-  vTaskDelay(pdMS_TO_TICKS(120));
-  startAp();
+  if (apOn_) {
+    WiFi.softAPdisconnect(true);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    startAp();
+  }
   return true;
 }
 
@@ -266,9 +280,120 @@ void NetManager::resetAp() {
     }
   }
   loadApPrefs();
+  if (apOn_) {
+    WiFi.softAPdisconnect(true);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    startAp();
+  }
+}
+
+// "Is there an address that can still reach this board?" The station counts
+// only when it actually holds a lease, the C5 only when it says CONNECTED and
+// has an IP - ready() alone is not enough, the coprocessor keeps the SDIO link
+// up for a while after the router kicks it off.
+bool NetManager::uplinkReadyStrict() {
+#if C5LINK_ENABLED
+  proto_sta_state_t sta{};
+  proto_ipinfo_t info{};
+  if (C5Link::instance().ready() && C5Link::instance().staState(&sta) &&
+      sta.state == PROTO_STA_PHASE_CONNECTED && C5Link::instance().ipInfo(&info) &&
+      info.ip != 0) {
+    return true;
+  }
+#endif
+  return staConnected();
+}
+
+String NetManager::accessAddress() {
+#if C5LINK_ENABLED
+  // The C5's own lease, not 10.7.0.2: the coprocessor answers tcp/80 there and
+  // pumps it across SDIO (firmware/c5/main/port_forward.c), which is the only
+  // address a phone on the home network can actually dial.
+  proto_ipinfo_t info{};
+  if (C5Link::instance().ready() && C5Link::instance().ipInfo(&info) && info.ip != 0) {
+    return IPAddress(info.ip).toString();
+  }
+#endif
+  return staIp();
+}
+
+void NetManager::applyApPower(bool on) {
+  if (on) {
+    startAp();
+    return;
+  }
+  // In AP-only mode this drops the whole radio; in AP_STA the station survives,
+  // which is exactly what we want: the uplink keeps working without the AP.
   WiFi.softAPdisconnect(true);
-  vTaskDelay(pdMS_TO_TICKS(120));
-  startAp();
+  apOn_ = false;
+  Serial.println("[ap] off - the uplink address is the way in now");
+}
+
+bool NetManager::uplinkHttpReachable() {
+  if (!uplinkReadyStrict()) return false;
+  if (staConnected()) {
+    // Its own station: the address is this board's, nothing in between.
+    return true;
+  }
+#if C5LINK_ENABLED
+  // 上行是 C5 的时候，唯一的入口是"C5 站号 :80 → port_forward → SDIO → 这里"。
+  // 在关热点之前先真的连一次：这条回来的路从来没被端到端验证过，而关掉热点
+  // 之后如果它不通，板子就只剩拆机擦 NVS 一条路。连接本身就能说明转发器
+  // 在听：它接受之后才去拨 10.7.0.2（见 firmware/c5/main/port_forward.c）。
+  const String host = accessAddress();
+  IPAddress addr;
+  if (host.isEmpty() || !addr.fromString(host)) return false;
+  WiFiClient probe;
+  const bool ok = probe.connect(addr, 80, 2500);
+  probe.stop();
+  Serial.printf("[ap] uplink entry %s:80 %s\n", host.c_str(), ok ? "answers" : "does NOT answer");
+  return ok;
+#else
+  return false;
+#endif
+}
+
+bool NetManager::setApOff(bool off) {
+  if (off && !uplinkReadyStrict()) return false;
+  if (off && !uplinkHttpReachable()) return false;
+  apOffWanted_ = off;
+  {
+    Preferences prefs;
+    if (prefs.begin(kNamespace, false)) {
+      prefs.putUChar(kKeyApOff, off ? 1 : 0);
+      prefs.end();
+    }
+  }
+  applyApPower(!off);
+  return true;
+}
+
+bool NetManager::setApHidden(bool hidden) {
+  apHiddenWanted_ = hidden;
+  {
+    Preferences prefs;
+    if (prefs.begin(kNamespace, false)) {
+      prefs.putUChar(kKeyApHid, hidden ? 1 : 0);
+      prefs.end();
+    }
+  }
+  if (!apOn_) {
+    // Applied next time the AP comes up.
+    return true;
+  }
+  // Beacons are built from this config on every interval, so the change shows up
+  // within one beacon (~100 ms) without restarting the AP - a restart would drop
+  // every client that is already on.
+  wifi_config_t cfg = {};
+  if (esp_wifi_get_config(WIFI_IF_AP, &cfg) != ESP_OK) return false;
+  cfg.ap.ssid_hidden = hidden ? 1 : 0;
+  if (esp_wifi_set_config(WIFI_IF_AP, &cfg) != ESP_OK) return false;
+  wifi_config_t check = {};
+  if (esp_wifi_get_config(WIFI_IF_AP, &check) == ESP_OK && check.ap.ssid_hidden != cfg.ap.ssid_hidden) {
+    return false;
+  }
+  Serial.printf("[ap] ssid_hidden=%d\n", hidden ? 1 : 0);
+  return true;
 }
 
 void NetManager::begin() {
@@ -293,7 +418,15 @@ void NetManager::begin() {
   }
 
   loadApPrefs();
-  startAp();
+  if (apOffWanted_ && uplinkReadyStrict()) {
+    // The setting wins, but only because there is somewhere else to go.
+    Serial.println("[ap] off by setting - reach the board on the uplink address");
+  } else {
+    if (apOffWanted_) {
+      Serial.println("[ap] setting says off, but the uplink is not up yet: keeping the AP");
+    }
+    startAp();
+  }
 
   if (apOnly_) return;  // 不开 STA，也就不去扫、不去连
 
@@ -354,6 +487,7 @@ void NetManager::startSta() {
 }
 
 bool NetManager::saveSta(const String& ssid, const String& pass) {
+  if (C5_UPLINK_ONLY && apOnly_) return false;
   String name = ssid;
   name.trim();
   if (name.length() == 0 || name.length() > 32) return false;
@@ -384,6 +518,18 @@ void NetManager::forgetSta() {
 }
 
 void NetManager::poll() {
+  // 热点开关跟着上行走：想关、上行在，就关；想关、上行没了，就先开回来 ——
+  // 关着一块没有入口的板子，只能拆机按 BOOT 才能救。上行回来之后这里再把
+  // 热点收掉，所以"关"这个愿望本身一直保留着。
+  if (apOffWanted_) {
+    const bool ready = uplinkReadyStrict();
+    if (ready && apOn_) {
+      applyApPower(false);
+    } else if (!ready && !apOn_) {
+      Serial.println("[ap] uplink went away - bringing the AP back so the board stays reachable");
+      applyApPower(true);
+    }
+  }
 #if C5LINK_ENABLED
   if (apOnly_) {
     // 判据是"C5 的 station 真的连上了、而且有租约"，不是"SDIO 握手完了"：
@@ -404,7 +550,7 @@ void NetManager::poll() {
       }
       return;
     }
-    if (millis() - apOnlySince_ > UPLINK_VIA_C5_FALLBACK_MS) {
+    if (!C5_UPLINK_ONLY && millis() - apOnlySince_ > UPLINK_VIA_C5_FALLBACK_MS) {
       // Sticky on purpose: 一旦回落过一次，就一直留着这条 station。C5 的关联会
       // 反复掉，如果它一拿到租约就把我们的 station 收掉，板子的地址会在
       // `.63` 与 `.53` 之间来回跳 —— 巡检正好在跳的那一刻去打，就会看到
@@ -512,6 +658,7 @@ const char* NetManager::staStateText() const {
 }
 
 String NetManager::scanJson() {
+  if (C5_UPLINK_ONLY && apOnly_) return F("[]");
   struct Entry {
     String ssid;
     int32_t rssi;

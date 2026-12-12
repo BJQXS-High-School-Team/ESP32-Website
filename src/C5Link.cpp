@@ -134,6 +134,9 @@ static void appendErrName(String& out, int code) {
     }
 }
 static const Rung kSdioLadder[] = {
+#if defined(C5_SDIO_PCB) && C5_SDIO_PCB
+    {20000, 4}, {10000, 4}, {4000, 4}, {1000, 4},
+#endif
     // 1-bit only, and that is a measurement rather than caution. probe?mode=climb4
     // (2026-12-08) separates the two directions on the same bus:
     //   - CMD53 reads work at every clock and both widths (0x60 PKT_LEN always answers);
@@ -154,16 +157,27 @@ constexpr size_t kSdioLadderCount = sizeof(kSdioLadder) / sizeof(kSdioLadder[0])
 // 32 reads in a row that time out: at a 20 ms poll and one 120 ms driver timeout
 // each, that is about four seconds of a link that is up and saying nothing.
 constexpr uint16_t kRecvFailLimit = 32;
+constexpr uint32_t kScanDeadlineMs = 20000;
 // Time the C5 needs from reset release to its first SDIO transaction. Its
 // bootloader runs before app_main, so this is boot time, not link time.
 constexpr uint32_t kResetHoldMs = 20;
 // 2200 ms, not 1200: at 1200 the very first rung came back ESP_ERR_INVALID_RESPONSE
 // (the C5 was still in its bootloader), the link only came up on the second rung,
 // and that made the first failure look like a wiring fault instead of a timing one.
-constexpr uint32_t kBootWaitMs = 2200;
+//
+// 5000 ms on the finished PCB (2026-12-12): the C5's console shows its 5 GHz join at
+// +5.4 s after a reset, and its SDIO slave does not answer CMD5 until the app has
+// reached sdio_link_init(). At 2200 ms every rung of the boot ladder ran before the
+// slave existed, which read as "0x107 on all nine rungs" instead of "too early".
+constexpr uint32_t kBootWaitMs = 5000;
 // Three ticks is enough to catch a C5 that was slow to boot; more than that is
 // just poking a bus that is not connected.
 constexpr uint8_t kLadderTries = 3;
+// The window after boot in which a failed ladder is retried densely instead of
+// parking the probe for ten minutes. The C5 arms its SDIO slave a few seconds after
+// its reset pulse, and the ladder starts 2.2 s after one (see the failure path in
+// begin()), so a board powered up in one go always needs at least a second look.
+constexpr uint32_t kBootWindowMs = 120000;
 
 // 2026-12-08：这里原来硬写 `false`，注释说"每一级都超时，超时会饿死 IDLE0 让看门狗
 // 重启板子"。那句话在旧板上是真的，但病根后来分别是发送等待 100 ms（已改 5 ms）和
@@ -212,6 +226,7 @@ void c5linkBridgeState(void*, c5link_state_t from, c5link_state_t to) {
     char payload[64];
     snprintf(payload, sizeof(payload), "{\"from\":\"%s\",\"to\":\"%s\"}",
              c5link_state_name(from), c5link_state_name(to));
+    Serial.printf("[c5] SDIO state %s -> %s\n", c5link_state_name(from), c5link_state_name(to));
     EventBus::publish(EVENT_TOPIC_LINK, payload, strlen(payload));
 }
 void c5linkBridgeEvent(void* ctx, const c5link_event_t* ev) {
@@ -252,7 +267,14 @@ void C5Link::begin(CaptureLog* log) {
         digitalWrite(PIN_C5_RESET, LOW);
     }
 
-    last_result_ = tryStart();
+    int firstRung = 0;
+    if (fallback_to_1bit_) {
+        while (kSdioLadder[firstRung].width == 4) ++firstRung;
+    }
+    Serial.printf("[c5] SDIO CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d RESET=%d\n",
+                  PIN_SDIO_CLK, PIN_SDIO_CMD, PIN_SDIO_D0, PIN_SDIO_D1,
+                  PIN_SDIO_D2, PIN_SDIO_D3, PIN_C5_RESET);
+    last_result_ = tryStart(firstRung);
     if (last_result_ == kOk) {
         started_ = true;
         // A link that worked once is not an absent part. retry_ms_ exists for the
@@ -281,16 +303,32 @@ void C5Link::begin(CaptureLog* log) {
         // No C5 (or no wiring): the retry timer lets a board that was powered up
         // without the coprocessor recover once the part is fitted, without needing a
         // reflash. The interval doubles because a bus that timed out once will time
-        // out again a second later, and after kLadderTries the timer stops: an absent
-        // coprocessor is a wiring question, and a person who has just changed the
-        // wiring runs /api/c5/probe anyway.
+        // out again a second later.
+        //
+        // The first two minutes are special. Every ladder starts by pulsing the C5's
+        // reset, and the C5 needs about five seconds after that before its SDIO slave
+        // answers (measured 2026-12-12 on the finished PCB: the C5 console shows its
+        // join at +5.4 s, and the S3's ladder finished at +2.6 s). Parking the timer
+        // for ten minutes after three failures therefore parked a healthy board for
+        // ten minutes: the C5 came up, and the S3 was still "idle". Inside the boot
+        // window the backoff is capped at 8 s and the attempt count is not limited,
+        // so a slow C5 is caught on its own boot.
         ++ladder_fails_;
-        next_retry_ms_ = nowMs() + retry_ms_;
+        const bool boot_window = nowMs() < kBootWindowMs;
+        uint32_t backoff = retry_ms_;
+        // Inside the window: no sooner than 8 s (a ladder that just reset the C5
+        // only gives it kBootWaitMs + one pass to arm, and resetting it again at
+        // +1 s is how a healthy C5 never gets to answer) and no later than 8 s.
+        if (boot_window) {
+            if (backoff < 8000) backoff = 8000;
+            if (backoff > 8000) backoff = 8000;
+        }
+        next_retry_ms_ = nowMs() + backoff;
         if (retry_ms_ < 600000) {
             retry_ms_ *= 2;
             if (retry_ms_ > 600000) retry_ms_ = 600000;
         }
-        if (ladder_fails_ >= kLadderTries) {
+        if (ladder_fails_ >= kLadderTries && !boot_window) {
             // Slow down, do not stop. A bench that has just been rewired looks
             // exactly like a board whose coprocessor was absent at boot, and the
             // coprocessor can also come back on its own (a browned-out C5 reboots
@@ -301,6 +339,9 @@ void C5Link::begin(CaptureLog* log) {
             ladder_fails_ = 0;
             logLine("sdio: %u ladders failed, now one attempt every 10 min",
                     static_cast<unsigned>(kLadderTries));
+        } else if (ladder_fails_ >= kLadderTries) {
+            // Boot window: keep cycling instead of parking.
+            ladder_fails_ = 0;
         }
         // Log the first failure and any change of result code, not every retry:
         // an unwired bench retries forever, and 6 s of "tool result" noise buries
@@ -437,7 +478,7 @@ bool C5Link::openFunction1(void* card_ptr) {
 
     logLine("sdio fn1: CCCR 0x02=0x%02x 0x03=0x%02x block=%u", fn_enable, fn_ready,
             static_cast<unsigned>(bs_l | (static_cast<unsigned>(bs_h) << 8)));
-    Serial.printf("[c5] fn1 CCCR 0x02=0x%02x 0x03=0x%02x block=%u\\n", fn_enable, fn_ready,
+    Serial.printf("[c5] fn1 CCCR 0x02=0x%02x 0x03=0x%02x block=%u\n", fn_enable, fn_ready,
                   static_cast<unsigned>(bs_l | (static_cast<unsigned>(bs_h) << 8)));
     return true;
 }
@@ -462,9 +503,17 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         pinMode(PIN_C5_RESET, OUTPUT);
         digitalWrite(PIN_C5_RESET, LOW);
         delay(kResetHoldMs);
+#if defined(C5_SDIO_PCB) && C5_SDIO_PCB
+        // Sample while the slave is in reset so a high level with weak host
+        // pull-down can be attributed to a board pull-up, not slave software.
+        senseBus("down");
+#endif
         digitalWrite(PIN_C5_RESET, HIGH);
+        delay(kBootWaitMs);
     }
-    bool released = false;
+    // senseBus uses pinMode(), which takes SDMMC pins back to input GPIO.
+    // Sample before init_slot hands the clock and command lines to SDMMC.
+    senseBus("up");
     int best_rung = -1;
     rung_count_ = 0;
     const bool four_bit = climb && climb_style_ == 1;
@@ -516,28 +565,13 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         if (err != ESP_OK) {
             logLine("sdmmc_host_init_slot @%d kHz: %s", khz, esp_err_to_name(err));
             host.deinit();
-        host_inited_ = false;
             host_inited_ = false;
             return kHostInitFailed;
-        }
-
-        if (!released) {
-            released = true;
-            // The line was already released at the top of this function; the wait
-            // is what belongs here, because the C5 needs its boot time counted from
-            // the moment it was let go, not from when the host finished setting up.
-            if (PIN_C5_RESET >= 0) {
-                delay(kBootWaitMs);
-            }
-            // One sense per ladder, with pull-ups: the pull-down reading belongs to
-            // the probe, where it can be compared with the C5 held in reset.
-            senseBus("up");
         }
 
         sdmmc_card_t* card = static_cast<sdmmc_card_t*>(calloc(1, sizeof(sdmmc_card_t)));
         if (card == nullptr) {
             host.deinit();
-        host_inited_ = false;
             host_inited_ = false;
             return kCardInitFailed;
         }
@@ -550,7 +584,6 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
                           esp_err_to_name(err));
             free(card);
             host.deinit();
-        host_inited_ = false;
             host_inited_ = false;
             if (rung_count_ < 8) {
                 rung_khz_[rung_count_] = khz;
@@ -573,7 +606,6 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
             logLine("essl_sdio_init_dev @%d kHz: %s", khz, esp_err_to_name(err));
             free(card);
             host.deinit();
-        host_inited_ = false;
             host_inited_ = false;
             return kEsslInitFailed;
         }
@@ -590,10 +622,10 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
             essl_sdio_deinit_dev(handle);
             free(card);
             host.deinit();
-        host_inited_ = false;
             host_inited_ = false;
             essl_ = nullptr;
             card_ = nullptr;
+            if (width == 4) continue;
             return kEsslInitFailed;
         }
 
@@ -605,7 +637,7 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         esp_err_t probe_err = essl_get_rx_data_size(handle, &pkt_len, 0);
         logLine("sdio fn1: first CMD53 -> %s, pkt_len=%u", esp_err_to_name(probe_err),
                 static_cast<unsigned>(pkt_len));
-        Serial.printf("[c5] fn1 first CMD53 -> %s, pkt_len=%u\\n", esp_err_to_name(probe_err),
+        Serial.printf("[c5] fn1 first CMD53 -> %s, pkt_len=%u\n", esp_err_to_name(probe_err),
                       static_cast<unsigned>(pkt_len));
 
         // 读通了不代表写能通：4-bit 上读一直是 ESP_OK，写一直是 CRC/超时。这里用
@@ -649,6 +681,17 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
         }
 
         if (!climb) {
+            if (width == 4 && (probe_err != ESP_OK || ring_err != ESP_OK ||
+                               rd_token != ESP_OK || rd_len != ESP_OK)) {
+                logLine("sdio %d kHz 4-bit rejected by Function 1 probe", khz);
+                essl_sdio_deinit_dev(handle);
+                free(card);
+                host.deinit();
+                host_inited_ = false;
+                essl_ = nullptr;
+                card_ = nullptr;
+                continue;
+            }
             logLine("sdio link up: %d kHz, %d-bit", khz, width);
             Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
             return kOk;
@@ -1382,6 +1425,7 @@ void C5Link::poll() {
                 Serial.printf("[c5] up but %u reads failed - link dropped\n",
                               (unsigned)recv_fails_);
                 started_ = false;
+                if (sdio_width_ == 4) fallback_to_1bit_ = true;
                 sdio_khz_ = 0;
                 sdio_width_ = 0;
                 recv_fails_ = 0;
@@ -1394,6 +1438,20 @@ void C5Link::poll() {
     }
 
     c5link_tick(&core_, now);
+
+#if defined(C5_SDIO_PCB) && C5_SDIO_PCB
+    static uint32_t reportAt = 0;
+    if (now - reportAt >= 10000) {
+        reportAt = now;
+        proto_link_stats_t stats{};
+        localStats(&stats);
+        Serial.printf("[c5] SDIO %s %d kHz %d-bit tx=%lu rx=%lu tx_drop=%lu rx_drop=%lu errors=%lu\n",
+                      stateName(), sdio_khz_, sdio_width_,
+                      static_cast<unsigned long>(stats.tx_frames), static_cast<unsigned long>(stats.rx_frames),
+                      static_cast<unsigned long>(stats.tx_dropped), static_cast<unsigned long>(stats.rx_dropped),
+                      static_cast<unsigned long>(stats.link_errors));
+    }
+#endif
 }
 
 int C5Link::rawSend(const uint8_t* frame, size_t len) {
@@ -1439,6 +1497,16 @@ void C5Link::rawReset() {
     ++resets_;
     if (PIN_C5_RESET < 0) {
         logLine("link reset #%u (no reset pin configured)", static_cast<unsigned>(resets_));
+        return;
+    }
+    if (sdio_width_ == 4) {
+        // The core asks for reset after its protocol-level probe times out.
+        // Reopen the host in 1-bit even when CMD53 itself still returns OK.
+        fallback_to_1bit_ = true;
+        started_ = false;
+        sdio_khz_ = 0;
+        sdio_width_ = 0;
+        logLine("4-bit protocol timeout: falling back to 1-bit");
         return;
     }
     // Pull the line low long enough for the C5's reset supervisor to see it,
@@ -1518,6 +1586,22 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
                 scan_at_ms_ = nowMs();
             }
             break;
+        case C5LINK_EV_ACK:
+            if (scan_state_ == kScanRunning && ev->seq == scan_seq_ &&
+                ev->payload_len >= sizeof(proto_ack_t)) {
+                proto_ack_t ack{};
+                memcpy(&ack, ev->payload, sizeof(ack));
+                // The C5 acknowledges acceptance, then acknowledges again
+                // after streaming the results. The final count can be zero.
+                if (ack.status != PROTO_OK) scan_state_ = kScanFailed;
+                else if (scan_ack_seen_ || ack.detail != 0) {
+                    scan_state_ = kScanDone;
+                    Serial.printf("[c5] scan completed: peer reported %u, received %d\n",
+                                  static_cast<unsigned>(ack.detail), scan_count_);
+                }
+                else scan_ack_seen_ = true;
+            }
+            break;
         case C5LINK_EV_DATA:
             if (ip_sink_ != nullptr && ev->payload_len > 0) {
                 if (!ip_sink_(ev->payload, ev->payload_len)) {
@@ -1533,10 +1617,28 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
 // --- commands --------------------------------------------------------------
 
 bool C5Link::scan() {
+    if (scan_state_ == kScanRunning && nowMs() - scan_started_ms_ < kScanDeadlineMs) return true;
     // 新一次扫描从空清单开始：留着上一次的结果，界面会把它当这次的答案。
     clearScan();
     scan_at_ms_ = 0;
-    return started_ && c5link_send_cmd(&core_, PROTO_MSG_CMD_SCAN, nowMs());
+    scan_started_ms_ = nowMs();
+    scan_ack_seen_ = false;
+    scan_seq_ = 0;
+    scan_state_ = kScanRunning;
+    if (started_ && c5link_send_cmd_with_seq(&core_, PROTO_MSG_CMD_SCAN, scan_started_ms_, &scan_seq_)) {
+        return true;
+    }
+    scan_state_ = kScanFailed;
+    return false;
+}
+
+const char* C5Link::scanState() const {
+    switch (scan_state_) {
+        case kScanRunning: return nowMs() - scan_started_ms_ >= kScanDeadlineMs ? "timeout" : "running";
+        case kScanDone: return "done";
+        case kScanFailed: return "failed";
+        default: return "idle";
+    }
 }
 
 int C5Link::scanEntries(proto_scan_entry_t* out, int max) const {

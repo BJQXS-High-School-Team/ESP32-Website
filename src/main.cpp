@@ -136,6 +136,9 @@ void taskNet(void*) {
   bool naptUp = false;
 #endif
   uint32_t lastNetPoll = 0;
+#if C5_UPLINK_ONLY
+  uint32_t lastRadioReport = 0;
+#endif
   for (;;) {
     const uint32_t now = millis();
 #if C5LINK_ENABLED
@@ -151,6 +154,18 @@ void taskNet(void*) {
     if (now - lastNetPoll >= 250) {
       lastNetPoll = now;
       gNet.poll();
+#if C5_UPLINK_ONLY
+      if (now - lastRadioReport >= 10000) {
+        lastRadioReport = now;
+        http_stats_t stats{};
+        gHttp.stats(&stats);
+        Serial.printf("[radio] S3 mode=%s AP clients=%u C5 uplink=%s HTTP requests=%lu p95=%lu ms\n",
+                      WiFi.getMode() == WIFI_AP ? "AP" : WiFi.getMode() == WIFI_AP_STA ? "AP+STA" : "other",
+                      static_cast<unsigned>(WiFi.softAPgetStationNum()), gNet.uplinkUp() ? "up" : "down",
+                      static_cast<unsigned long>(stats.requests),
+                      static_cast<unsigned long>(http_stats_percentile(&stats, 95)));
+      }
+#endif
 #if CAPTURE_NAPT
       // Enabling NAPT early is fine, but the uplink may only come up later (the
       // user picks a network on /setup) — re-arm it once the STA is really up.

@@ -34,7 +34,11 @@ extern "C" {
 // 而登录只发生一次，人感觉不到。N 是在板上量过之后定的（见 docs/SECURITY-AUDIT.md）。
 #define AUTH_HASH_ROUNDS 4096
 #define AUTH_TOKEN_HEX 32     // 16 random bytes, hex
-#define AUTH_MAX_SESSIONS 6
+// 一个账号同时可以有几条会话。以前是 6 且登录会顶掉自己账号的旧会话，结果是
+// "换个浏览器标签 / 换块手机再登一次，前一个立刻掉线"——板子同时有 AP 地址和
+// www.iflytek.com 两个来源时，这看起来就像"每隔一小会儿就要重新登录"。
+// 12 条 x ~48 B 的 RAM 换掉这个坑；满了以后按最后使用时间淘汰最旧的一条。
+#define AUTH_MAX_SESSIONS 12
 #define AUTH_AUDIT_EVENTS 24
 #define AUTH_AUDIT_TEXT 48
 

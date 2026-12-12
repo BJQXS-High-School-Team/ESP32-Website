@@ -5,6 +5,8 @@
 #include "AiClient.h"
 #include "AiProvider.h"
 
+namespace HarnessStore { struct Resume; }
+
 // In-board agent loop: the provider decides which tool to call, the board runs
 // it and feeds the result back. With AI_AGENT_MAX_STEPS left at 0 the loop keeps
 // going until the model stops asking for tools - the only stop conditions are
@@ -29,7 +31,8 @@ namespace AgentLoop {
 // loop installs the user role's tool mask.
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
-         bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN);
+         bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN,
+         HarnessStore::Resume* resume = nullptr);
 
 // 3.4 待确认操作: a run that reaches a tool which changes stored bytes (delete a
 // project or a published page, wipe the log, take a site offline, flash the

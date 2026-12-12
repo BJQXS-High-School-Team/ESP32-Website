@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "PortalPages.h"
 #include "UiKit.h"
+#include "SkillService.h"
 
 namespace AgentPage {
 namespace {
@@ -78,6 +79,7 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap label.pick{background:var(--surface-2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.5rem .8rem;font:inherit;cursor:pointer;white-space:nowrap}
 .agwrap .chips{max-width:820px;margin:.5rem auto 0;display:flex;gap:.4rem;flex-wrap:wrap}
 .agwrap .chip{background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}
+.agwrap #skillPick{max-width:140px;padding:3px 8px;border-radius:10px;border:1px solid var(--line);color:var(--fg);background:var(--surface-2);font:inherit;font-size:13px}
 .agwrap .chip:hover{color:var(--fg);border-color:var(--accent)}
 .agwrap .meta{max-width:820px;margin:.45rem auto 0;color:var(--dim);font-size:.72rem;display:flex;gap:.9rem;flex-wrap:wrap}
 /* 高度别低于 24 px：手机上的触点检查就是按这个线卡的（20 px 会被判成误触） */
@@ -106,6 +108,10 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .insp .irow.sub b{color:var(--dim);font-weight:400}
 .agwrap .insp .irow.file b{color:var(--accent);font-weight:600;flex:none}
 .agwrap .insp .irow.wrap .x{white-space:normal;word-break:break-all}
+.agwrap .insp .irow[role=button]{cursor:pointer}
+.agwrap .insp .irow[role=button]:hover b{color:var(--accent)}
+.agwrap .insp .irow button{background:none;border:0;color:var(--faint);font:inherit;font-size:13px;line-height:16px;padding:0 2px;cursor:pointer;flex:none}
+.agwrap .insp .irow button:hover{color:var(--bad)}
 @media (min-width:1000px){
   body.insp-open #main{padding-right:330px;transition:padding-right .16s ease}
 }
@@ -126,23 +132,54 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
   .agwrap .chip{padding:.1rem .55rem;font-size:.72rem}
   .agwrap .meta{display:none}
   .agwrap .statusbar{padding:2px 2px 5px;margin-bottom:6px}
+  /* 底部抽屉在矮视口里也要给会话抽屉留出位置，否则两个抽屉会叠在一起 */
+  .agwrap .drawer{width:min(320px,92vw)}
+}
+/* 会话抽屉（和 /ai 同一个交互）：左边滑出，列表来自板子的 SessionStore，
+   本地不留副本，两个标签页看到的是同一份数据。 */
+.agwrap .drawer{position:fixed;inset:0 auto 0 0;z-index:45;display:flex;flex-direction:column;
+  background:var(--surface);border-right:1px solid var(--line);box-shadow:8px 0 24px rgba(0,0,0,.14);
+  transform:translateX(-102%);transition:transform .16s ease;width:340px;max-width:88vw}
+.agwrap .drawer.open{transform:none}
+.agwrap .drawer>header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--text)}
+.agwrap .drawer>header input{flex:1 1 auto;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 8px;color:var(--fg);font:inherit;font-size:12px}
+.agwrap .drawer>header button{margin-left:auto;background:none;border:0;color:var(--dim);font:inherit;font-size:16px;line-height:24px;width:28px;height:28px;cursor:pointer;padding:0}
+.agwrap .drawer .ilist{flex:1 1 auto;min-height:0;overflow:auto;padding:6px 8px 12px;display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--dim)}
+.agwrap .drawer .srow{display:block;padding:7px 8px;border:1px solid transparent;border-radius:8px;cursor:pointer}
+.agwrap .drawer .srow:hover{background:var(--surface-2);border-color:var(--line)}
+.agwrap .drawer .srow.on{border-color:var(--accent);background:var(--surface-2)}
+.agwrap .drawer .srow .t{color:var(--text);font-weight:600;font-size:12.5px;line-height:1.45;word-break:break-word}
+.agwrap .drawer .srow .m{display:flex;gap:7px;flex-wrap:wrap;color:var(--faint);font-size:11px;margin-top:2px}
+.agwrap .drawer .srow .badge{border:1px solid var(--line);border-radius:999px;padding:0 5px;color:var(--dim)}
+.agwrap .drawer .srow .acts{display:flex;gap:2px;flex-wrap:wrap;margin-top:3px}
+.agwrap .drawer .srow .acts button{background:none;border:0;color:var(--dim);font:inherit;font-size:11px;line-height:20px;min-height:20px;padding:0 4px;cursor:pointer}
+.agwrap .drawer .srow .acts button:hover{color:var(--accent)}
+.agwrap .drawer .srow.new{border:1px dashed var(--line);color:var(--dim)}
+.agwrap .drawer .srow.new:hover{color:var(--accent);border-color:var(--accent)}
+.agwrap .drawer .iempty{color:var(--faint);padding:10px 8px;font-size:11.5px;line-height:1.5}
+.agwrap .drawer-foot{padding:8px 12px;border-top:1px solid var(--line);color:var(--faint);font-size:11px;line-height:1.5}
+@media (max-height:640px){
+  .agwrap .drawer>header{padding:5px 10px}
+  .agwrap .drawer .srow{padding:5px 7px}
+}
 </style></head><body>@@SHELL@@<div class=agwrap>)HTML";
 
 const char kBody[] =
     "<div class=statusbar><span id=stDot class='dot idle'></span><span id=stState>空闲</span><span class=sep>·</span><span>第 <b id=stStep>0</b> 步</span><span class=sep>·</span><span id=stModel>—</span><span class=sep>·</span><span id=stTime>0.0s</span>"
+    "<button type=button id=sessionsBtn class=inspBtn title='这台板子上存着的对话'>会话</button>"
     "<button type=button id=inspBtn class=inspBtn aria-expanded=false>详情</button></div>"
     "<div id=log class=aglog><div class=hint id=hint><h2>交给 Agent 一项任务</h2>"
     "<p>运行中可查看工具调用和文件变化。需要你确认的操作会在这里提示。</p>"
     "</div></div><footer><form id=f>"
     "<textarea id=q rows=1 placeholder='让板子做点事，例如：做个状态页发布到 /p/status'></textarea>"
-    "<label id=picBtn class=pick title='发一张图给模型看，浏览器会先缩到 768 像素'>图片"
-    "<input id=pic type=file accept='image/*' hidden></label>"
+    "<label id=picBtn class=pick title='发图片给模型看，一次最多 4 张，浏览器会先缩到 768 像素'>图片"
+    "<input id=pic type=file accept='image/*' multiple hidden></label>"
     "<button id=send type=submit>发送</button>"
     "<button id=pause class='ghost' type=button disabled title='在下一步之前挂住；上游正在生成的那一段会先收完'>暂停</button>"
     "<button id=stop class='ghost danger' type=button disabled title='立刻停：断开这一轮的流，板子这一步结束就收工'>停止</button>"
     "<button id=wipe class='ghost' type=button title='清掉板子上存的那轮对话，所有客户端一起清'>清空</button>"
     "</form>"
-    "<div class=chips>"
+    "<div class=chips><button class=ghost type=button id=deskOpen>工作区</button><select id=skillPick aria-label=选择技能><option value=''>选择技能</option>@@SKILLS@@</select>"
     "<span class=chip>板上现在什么状态？</span>"
     "<span class=chip>列出本机已发布的应用</span>"
     "<span class=chip>做个深色状态页发布到 /p/status</span>"
@@ -155,18 +192,23 @@ const char kBody[] =
 "<button type=button class=itab role=tab id=tabFile aria-selected=false>文件<span class=n id=fileCount></span></button></div>"
 "<div class=ilist id=inspList role=tabpanel><div class=iempty>还没有事件。发一句话，这里会按步骤列出工具调用、耗时和错误。</div></div>"
 "<div class=ilist id=planList role=tabpanel hidden><div class=iempty>按步骤列出它用了哪些工具；参数的前半截就写在这里。</div></div>"
-"<div class=ilist id=fileList role=tabpanel hidden><div class=iempty>这一轮改过的项目和文件会列在这里；失败的标红。</div></div></aside>";
+"<div class=ilist id=fileList role=tabpanel hidden><div class=iempty>这一轮改过的项目和文件会列在这里；失败的标红。</div></div></aside>"
+"<aside id=drawer class=drawer aria-hidden=true><header>会话"
+"<input id=sessQ placeholder='搜标题' autocomplete=off>"
+"<button type=button id=sessX title='关闭'>×</button></header>"
+"<div class=ilist id=sessList role=list></div>"
+"<div class=drawer-foot id=sessNote>对话存在板子上，换手机、换浏览器、断电重启都还在。</div></aside>";
 
 const char kScript[] =
     // The declarative-UI runtime is shared with /ai; if it fails to load, the
-    // page still works because every caller checks window.UIRender first.
+    // page still displays plain text through the md() fallback.
     "<script src=\"/ui.js\"></script>"
     "<script>(function(){"
     "var log=document.getElementById('log'),f=document.getElementById('f'),"
     "q=document.getElementById('q'),btn=document.getElementById('send'),"
     "pauseBtn=document.getElementById('pause'),stopBtn=document.getElementById('stop'),"
     "meta=document.getElementById('meta'),busy=false,ctl=null,paused=false;"
-    "var pic=document.getElementById('pic'),picBtn=document.getElementById('picBtn'),hasImage=false;"
+    "var pic=document.getElementById('pic'),picBtn=document.getElementById('picBtn'),pics=[];"
     "var stState=document.getElementById('stState'),stDot=document.getElementById('stDot'),"
     "stStep=document.getElementById('stStep'),stModel=document.getElementById('stModel'),"
     "stTime=document.getElementById('stTime'),tick=0,t0=0,stepNo=0;"
@@ -184,6 +226,15 @@ const char kScript[] =
     "fileCount=document.getElementById('fileCount'),"
     "tabs=[document.getElementById('tabRun'),document.getElementById('tabPlan'),document.getElementById('tabFile')],"
     "lists=[inspList,planList,fileList],inspTab=0;"
+    // 会话是抽屉，不是检查器里的第四个标签：收起的侧栏让人找不到"我的对话"，
+    // 而会话是入口而不是诊断信息（2026-12-12）。
+    "var drawer=document.getElementById('drawer'),sessionsBtn=document.getElementById('sessionsBtn'),"
+    "sessX=document.getElementById('sessX'),sessQ=document.getElementById('sessQ'),"
+    "sessList=document.getElementById('sessList'),sessNote=document.getElementById('sessNote');"
+    "function sessToggle(open){var v=(open===undefined)?!drawer.classList.contains('open'):open;"
+    "drawer.classList.toggle('open',v);drawer.setAttribute('aria-hidden',v?'false':'true');"
+    "sessionsBtn.setAttribute('aria-expanded',v?'true':'false');"
+    "if(v)loadSessions()}"
     "function inspToggle(open){var v=(open===undefined)?!insp.classList.contains('open'):open;"
     "insp.classList.toggle('open',v);insp.setAttribute('aria-hidden',v?'false':'true');"
     "document.body.classList.toggle('insp-open',v);"
@@ -222,41 +273,170 @@ const char kScript[] =
     "fileCount.textContent=n?String(n):''}"
     "function inspTabTo(idx){inspTab=idx;for(var i=0;i<tabs.length;i++){"
     "tabs[i].setAttribute('aria-selected',i===idx?'true':'false');lists[i].hidden=(i!==idx)}}"
-    "for(var ti=0;ti<tabs.length;ti++)(function(i){tabs[i].addEventListener('click',function(){inspTabTo(i)})})(ti);"
+    "for(var ti=0;ti<tabs.length;ti++)(function(i){tabs[i].addEventListener('click',function(){"
+    "inspTabTo(i)})})(ti);"
+    "sessionsBtn.addEventListener('click',function(){sessToggle()});"
+    "sessX.addEventListener('click',function(){sessToggle(false)});"
+    "sessQ.addEventListener('input',function(){loadSessions()});"
     "inspBtn.addEventListener('click',function(){inspToggle()});"
     "inspX.addEventListener('click',function(){inspToggle(false)});"
-    "document.addEventListener('keydown',function(e){if(e.key==='Escape')inspToggle(false)});"
-    // turns is what the board gets as context on the next question: the user's
-    // words and the agent's final answer, nothing else (tool traffic would
-    // bloat every later request).
-    "var turns=[];"
+    "document.addEventListener('keydown',function(e){if(e.key==='Escape'){inspToggle(false);sessToggle(false)}});"
+    // 板子才是这轮对话的家：它把每一轮存进 SessionStore，下一条请求不再把整段
+    // 历史回传（8 KB 的正文上限 + 32 KB 的回声就是第二轮变成 network error 的原因）。
     "var banner=el('div','banner');banner.style.display='none';"
     "log.appendChild(banner);"
+    // shown counts what renderTurns has already put on screen, so a re-sync after
+    // a dropped stream appends only the turns that are missing.
+    "var shown=0;"
     "function renderTurns(msgs){var hint=document.getElementById('hint');"
     "if(hint)hint.remove();"
-    "msgs.forEach(function(m){var bb=bubble(m.role==='user'?'me':'bot');"
+    "for(var i=shown;i<msgs.length;i++){var m=msgs[i];"
+    "var bb=bubble(m.role==='user'?'me':'bot');"
     "if(m.role==='user'){bb.body.textContent=m.content||''}"
-    "else{bb.body.appendChild(md(m.content||''))}"
-    "turns.push({role:m.role,content:(m.content||'').slice(0,4000)})});"
-    "if(turns.length>16)turns.splice(0,turns.length-16)}"
-    "var sid=(function(){try{var v=sessionStorage.getItem('agent-sid');"
-    "if(!v){v='s'+Math.random().toString(36).slice(2,10);sessionStorage.setItem('agent-sid',v)}"
-    "return v}catch(e){return 'main'}})();"
+    "else{bb.body.appendChild(md(m.content||''))}shown=i+1}"
+    "scroll()}"
+    // The id the board knows this thread by. Empty means "main", which is what a
+    // first visit gets; the board mints a stored session on the first send (see
+    // ensureSid) and names it in the `sess` frame.
+    "var sid='';"
+    "try{sid=sessionStorage.getItem('agent-sid')||''}catch(e){}"
+    "var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sid;},send);"
+    "function ensureSid(){if(sid)return Promise.resolve(sid);"
+    "return fetch('/api/sessions',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "body:'{\"title\":\"\"}',cache:'no-store'}).then(function(r){return r.json()})"
+    ".then(function(d){if(d&&d.ok&&d.id){sid=d.id;if(desk)desk.switched(true);"
+    "try{sessionStorage.setItem('agent-sid',sid)}catch(e){}}return sid})"
+    ".catch(function(){return sid})}"
     "function qs(extra){return '?s='+encodeURIComponent(sid)+(extra||'')}"
     "var rendered=false;"
     "function refreshState(first){"
     "fetch('/api/agent/state'+qs(),{cache:'no-store'}).then(function(r){return r.json()})"
     ".then(function(st){"
+    "if(st.session&&!sid){sid=st.session;if(desk)desk.switched();"
+    "try{sessionStorage.setItem('agent-sid',sid)}catch(e){}}"
     "if(first&&!rendered){rendered=true;"
-    "if(st.messages&&st.messages.length)renderTurns(st.messages)}"
+    "if(st.messages&&st.messages.length)renderTurns(st.messages);"
+    // A reload after a reboot: the RAM slot is empty but the stored thread is not,
+    // and an empty page next to a non-empty list of sessions looks like data loss.
+    "else if(sid)openSess(sid,1)}"
     "if(st.running){banner.style.display='';"
     "var p=(st.prompt||'').replace(/\\s+/g,' ');"
     "if(p.length>70)p=p.slice(0,70)+'…';"
     "var l=(st.live||'').replace(/\\s+/g,' ');"
     "banner.textContent='板子正在跑：'+p+' · 第 '+st.step+' 步'+(l?' · '+l.slice(-50):'')}"
+    "else if(!busy&&st.checkpoint&&st.checkpoint.state==='interrupted'&&st.checkpoint.session===sid){"
+    "var cp=st.checkpoint;banner.style.display='';"
+    "banner.textContent='上次运行在第 '+cp.step+' 步中断'+(cp.tool?' · '+cp.tool:'');"
+    "if(cp.resumable){var resume=el('button','', '续跑');resume.type='button';"
+    "resume.onclick=function(){send(cp.prompt||'恢复任务',true)};banner.append(' ',resume)}"
+    "else{banner.append('。若有工具正在执行，请先检查结果。')}}"
     "else{banner.style.display='none'}"
     "if(st.ask){if(!askBox){askBox=askCard(String(st.ask));log.appendChild(askBox);scroll()}}"
     "else if(askBox&&!busy){askBox=null}}).catch(function(){})}"
+    // A dropped stream used to leave the page with a socket error and no way back.
+    // The run keeps going on the board, so wait it out and then re-read the turn
+    // it produced instead of asking the user to resend and pay for the tokens twice.
+    "function heal(){var tries=0;"
+    "function again(){"
+    "if(tries++>24){setState('已断开','bad');return}"
+    "setTimeout(function(){"
+    "fetch('/api/agent/state'+qs(),{cache:'no-store'}).then(function(r){return r.json()})"
+    ".then(function(st){"
+    "if(st.session&&st.session!==sid){sid=st.session;if(desk)desk.switched();"
+    "try{sessionStorage.setItem('agent-sid',sid)}catch(e){}"
+    "inspSub.textContent=sid}"
+    "if(!st.running){"
+    "log.querySelectorAll('.turn,.step,.tick,.askcard').forEach(function(n){n.remove()});"
+    "shown=0;renderTurns(st.messages||[]);"
+    "setState(st.ok?'完成':'已断开',st.ok?'ok':'bad');"
+    "refreshState(false);return}"
+    "again()}).catch(function(){again()})},1200)}again()}"
+    // ---- 会话 (SessionStore) ----
+    // The list, the turns and the actions all read from the board: the page keeps
+    // no copy, so two tabs cannot disagree about what a thread says.
+    "function sessReq(method,url,payload){var o={method:method,cache:'no-store',credentials:'same-origin'};"
+    "if(payload!==undefined){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(payload)}"
+    "return fetch(url,o).then(function(r){return r.text().then(function(t){"
+    "var d=null;try{d=JSON.parse(t)}catch(e){}"
+    "if(!r.ok||!d||d.ok===false)throw new Error((d&&d.message)||('HTTP '+r.status));"
+    "return d})})}"
+    "function sessSay(t){sessNote.textContent=String(t).slice(0,160)}"
+    // The list is only fetched when it is shown; switching threads just moves the
+    // highlight, so opening ten conversations costs one list read, not eleven.
+    "function sessMark(){var rows=sessList.querySelectorAll('.srow');"
+    "for(var i=0;i<rows.length;i++){var t=rows[i].getAttribute('data-id');"
+    "rows[i].classList.toggle('on',!!t&&t===sid)}}"
+    "function sessAct(label,fn,confirmText){var b=el('button',null,label);b.type='button';"
+    "b.addEventListener('click',function(e){e.stopPropagation();"
+    "if(confirmText&&!window.confirm(confirmText))return;fn()});return b}"
+    // One row = one stored thread. The actions mirror /ai exactly (打开/分支/改名/
+    // 归档/删除) because they are the same SessionStore routes.
+    "function sessRow(s){var row=el('div','srow'+(s.id===sid?' on':''));"
+    "row.setAttribute('role','button');row.title=s.title||'';row.setAttribute('data-id',s.id);"
+    "row.appendChild(el('div','t',(s.title||'(无标题)').slice(0,60)));"
+    "var meta=el('div','m');"
+    "if(s.updated)meta.appendChild(el('span',null,new Date(s.updated*1000).toLocaleString()));"
+    "meta.appendChild(el('span',null,String(s.turns||0)+' 轮'));"
+    "if(s.branch)meta.appendChild(el('span','badge','分支'));"
+    "if(s.archive)meta.appendChild(el('span','badge','归档'));"
+    "row.appendChild(meta);"
+    "var acts=el('div','acts');"
+    "acts.appendChild(sessAct('打开',function(){openSess(s.id)}));"
+    "acts.appendChild(sessAct('分支',function(){"
+    "var at=window.prompt('从第几轮分支（总共 '+s.turns+' 轮，留空=全部）',String(s.turns));"
+    "if(at===null)return;"
+    "sessReq('PUT','/api/sessions?action=branch&id='+encodeURIComponent(s.id)+"
+    "'&at='+encodeURIComponent(at.trim()||s.turns)).then(function(d){"
+    "sessSay('已开分支');loadSessions();openSess(d.id)}).catch(function(e){sessSay(e.message)})}));"
+    "acts.appendChild(sessAct('改名',function(){"
+    "var name=window.prompt('新标题',s.title||'');if(name===null)return;"
+    "sessReq('PUT','/api/sessions?action=rename&id='+encodeURIComponent(s.id),{title:name})"
+    ".then(function(){sessSay('标题已改');loadSessions()}).catch(function(e){sessSay(e.message)})}));"
+    "acts.appendChild(sessAct(s.archive?'取消归档':'归档',function(){"
+    "sessReq('PUT','/api/sessions?action='+(s.archive?'unarchive':'archive')+"
+    "'&id='+encodeURIComponent(s.id)).then(function(){loadSessions()})"
+    ".catch(function(e){sessSay(e.message)})}));"
+    "acts.appendChild(sessAct('删除',function(){"
+    "sessReq('DELETE','/api/sessions?id='+encodeURIComponent(s.id)+'&sweep=1').then(function(d){"
+    "if(s.id===sid){sid='';if(desk)desk.switched();try{sessionStorage.removeItem('agent-sid')}catch(e2){}"
+    "clearLog();refreshState(false);return}loadSessions()}).catch(function(e){sessSay(e.message)})},"
+    "'删除「'+((s.title||'无标题').slice(0,18))+'」？它的分支也会一起删掉'));"
+    "row.appendChild(acts);"
+    "row.addEventListener('click',function(){openSess(s.id)});"
+    "return row}"
+    "function loadSessions(){var q=sessQ.value.trim();"
+    "sessReq('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):'')).then(function(d){"
+    "sessList.innerHTML='';"
+    "var add=el('div','srow new');add.setAttribute('role','button');"
+    "add.appendChild(el('div','t','＋ 新建会话'));"
+    "add.appendChild(el('div','m','下一句话开一条新对话'));"
+    "add.addEventListener('click',function(){newSess()});"
+    "sessList.appendChild(add);"
+    "(d.sessions||[]).forEach(function(s){sessList.appendChild(sessRow(s))});"
+    "if(!d.count)sessList.appendChild(el('div','iempty',"
+    "d.persistent?'还没有存下来的对话。发一句话就会建一条。':'这一版没有文件系统，会话只在本次开机内有效。'));"
+    "sessSay((d.count||0)+' 条对话 · '+(d.persistent?'存在板子上，重启也在':'只在本次开机内有效'))"
+    "}).catch(function(e){sessSay('读不到会话列表：'+String(e.message||e))})}"
+    "function clearLog(){"
+    "log.querySelectorAll('.turn,.step,.tick,.askcard,.hint').forEach(function(n){n.remove()});"
+    "shown=0}"
+    "function newSess(){sid='';if(desk)desk.switched();try{sessionStorage.removeItem('agent-sid')}catch(e){}"
+    "clearLog();inspSub.textContent='';sessMark();"
+    "var h=el('div','hint');h.id='hint';h.appendChild(el('h2',null,'新会话'));"
+    "h.appendChild(el('p',null,'下一句话会在这台板子上开一条新的对话。'));"
+    "log.appendChild(h);setState('空闲','idle');refreshState(false)}"
+    "function openSess(id,quiet){"
+    "sessReq('GET','/api/sessions/turns?id='+encodeURIComponent(id)).then(function(d){"
+    "if(!quiet&&busy&&ctl){try{ctl.abort()}catch(e){}}"
+    "sid=id;if(desk)desk.switched();try{sessionStorage.setItem('agent-sid',id)}catch(e){}"
+    "clearLog();"
+    "renderTurns((d.turns||[]).map(function(t){return {role:t.role,content:t.text}}));"
+    "if(!(d.turns||[]).length){var h=el('div','hint');"
+    "h.appendChild(el('h2',null,'这条会话还是空的'));"
+    "h.appendChild(el('p',null,'发一句话就接着它聊。'));log.appendChild(h)}"
+    "inspSub.textContent=id;sessMark();"
+    "if(!quiet)setState('空闲','idle');refreshState(false)"
+    "}).catch(function(e){sessSay('打不开这条会话：'+String(e.message||e))})}"
 
     "function el(t,c,x){var n=document.createElement(t);if(c)n.className=c;"
     "if(x!=null)n.textContent=x;return n}"
@@ -308,46 +488,7 @@ const char kScript[] =
     "if(failed)sum.lastChild.className='tool-badge bad';"
     "d.appendChild(sum);d.appendChild(el('pre',null,out||'(无输出)'));"
     "if(failed)d.open=true;return d}"
-    "function mdInline(t,p){var re=/(\\*\\*[^*]+\\*\\*|`[^`]+`|\\[[^\\]]+\\]\\([^)]+\\))/g,last=0,m;"
-    "while((m=re.exec(t))){"
-    "if(m.index>last)p.appendChild(document.createTextNode(t.slice(last,m.index)));"
-    "var k=m[0];"
-    "if(k.slice(0,2)==='**'){p.appendChild(el('strong',null,k.slice(2,-2)))}"
-    "else if(k.charAt(0)==='`'){p.appendChild(el('code',null,k.slice(1,-1)))}"
-    "else{var mid=k.indexOf('](');var a=el('a');a.textContent=k.slice(1,mid);"
-    "a.href=k.slice(mid+2,-1);a.target='_blank';a.rel='noreferrer';p.appendChild(a)}"
-    "last=re.lastIndex}"
-    "if(last<t.length)p.appendChild(document.createTextNode(t.slice(last)))}"
-    "function md(text){var frag=document.createDocumentFragment();"
-    "var parts=text.split(/```/);"
-    "parts.forEach(function(part,i){"
-    "if(i%2===1){var fence=/^([A-Za-z0-9_-]*)\\n/.exec(part);"
-    "var lang=fence?fence[1]:'';var body=fence?part.slice(fence[0].length):part;"
-    "if(lang==='ui'&&window.UIRender){var ubox=el('div','ui-doc');"
-    "var uwhy=mountUi(ubox,body);"
-    "if(!uwhy){frag.appendChild(ubox);return;}"
-    "var upre=el('pre');upre.appendChild(el('code',null,body));frag.appendChild(upre);"
-    "var unote=el('div',null,'UI 没能渲染：'+uwhy);"
-    "unote.style.cssText='font-size:12px;color:#d29922;margin:2px 0 8px';"
-    "frag.appendChild(unote);return}"
-    "var pre=el('pre');"
-    "pre.appendChild(el('code',null,body));"
-    "frag.appendChild(pre);return}"
-    "part.split(/\\n{2,}/).forEach(function(block){"
-    "if(!block.trim())return;var lines=block.split('\\n');"
-    "var isList=lines.every(function(l){return /^\\s*([-*+]|\\d+\\.)\\s+/.test(l)});"
-    "if(isList){var ordered=/^\\s*\\d+\\./.test(lines[0]);"
-    "var list=el(ordered?'ol':'ul');"
-    "lines.forEach(function(l){var li=el('li');"
-    "mdInline(l.replace(/^\\s*([-*+]|\\d+\\.)\\s+/,''),li);list.appendChild(li)});"
-    "frag.appendChild(list);return}"
-    "var h=/^(#{1,4})\\s+/.exec(block);"
-    "if(h){lines.forEach(function(l){var hh=/^(#{1,4})\\s+/.exec(l);"
-    "if(hh){var hd=el('div','h'+hh[1].length);mdInline(l.slice(hh[0].length),hd);"
-    "frag.appendChild(hd);return}"
-    "var pl=el('p');mdInline(l,pl);frag.appendChild(pl)});return}"
-    "var p=el('p');mdInline(lines.join('\\n'),p);frag.appendChild(p)});"
-    "});return frag}"
+    "function md(text,streaming){return window.UIPage?window.UIPage.markdown(text,mountUi,streaming,desk):document.createTextNode(text)}"
     // Same seam as /ai: the markdown parity check calls md() directly instead of
     // spending a model turn to get one answer.
     "window.AgentMarkdown=function(box,text){box.appendChild(md(text));return box};"
@@ -357,23 +498,25 @@ const char kScript[] =
     // The plumbing is /ui.js (`UIPage.mount`), shared with /ai.
     "function mountUi(box,body){"
     "return window.UIPage.mount(box,body,{session:sid||'',send:send})}"
-    "function send(prompt){"
+    "function send(prompt,resumeRun){"
     "if(busy||!prompt.trim())return;"
+    "setBusy(true);"
+    "ensureSid().then(function(){"
+    "if(!prompt.trim()){setBusy(false);return}"
     "var hint=document.getElementById('hint');if(hint)hint.remove();"
     "var me=bubble('me');me.body.textContent=prompt.trim();"
-    // Earlier turns are handed back so "那它呢 / 继续" has something to point at;
-    // the board splices the tail of this list in front of the new question.
-    "var history=turns.slice(-8);"
+    // No transcript is echoed: the board keeps the thread in SessionStore and
+    // splices it in itself, which is also what keeps this body under the 8 KB cap.
     "var out=bubble('bot'),body=out.body,ans='',thinkText='',think=null,queueLine=null,"
-    "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);"
+    "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);var frame=0;function paintAnswer(streaming){frame=0;txt.replaceChildren(md(ans,streaming));scroll()}"
     "ctl=('AbortController' in window)?new AbortController():null;"
     "stepNo=0;stStep.textContent='0';setState('运行中','run');timerRun();"
     "inspRows=0;inspList.textContent='等待第一个事件…';inspSub.textContent=sid||'';"
     "resetList(planList,'等待第一个事件…');resetList(fileList,'这一轮还没动过文件。');"
     "fileCount.textContent='';inspTabTo(0);"
-    "setBusy(true);scroll();"
+    "scroll();"
     "fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},"
-    "body:JSON.stringify({prompt:prompt.trim(),history:history,image:hasImage,session:sid}),cache:'no-store',"
+    "body:JSON.stringify(resumeRun?{resume:true,session:sid}:{prompt:prompt.trim(),image:pics.length>0,session:sid,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),cache:'no-store',"
     "signal:ctl?ctl.signal:undefined})"
     ".then(function(r){if(!r.ok||!r.body){return r.text().then(function(t){"
     "throw new Error('HTTP '+r.status+' '+t.slice(0,140))})}"
@@ -393,7 +536,7 @@ const char kScript[] =
     "queueLine.textContent=ev.d||'排队中';setState('排队中','wait');note('wait','排队',ev.d||'')}"
     "else{if(queueLine){queueLine.remove();queueLine=null}"
     "if(ev.t==='text'){if(think&&think.box.parentNode){think.box.style.display='none';think=null}"
-    "ans+=ev.d||'';txt.textContent='';txt.appendChild(md(ans));body.appendChild(caret)}"
+    "ans+=ev.d||'';if(!frame)frame=requestAnimationFrame(function(){paintAnswer(true)})}"
     "else if(ev.t==='think'){if(!think){think=thinkCard();body.insertBefore(think.box,txt)}"
     // Keep only the tail: the ticker shows the last words, and the runaway
     // reasoning never piles up in the DOM (a reasoner step used to add 30+ cards).
@@ -414,6 +557,11 @@ const char kScript[] =
     "addRow(planList,'step','第 '+ev.d+' 步','');"
     "var s=el('div','step','第 '+ev.d+' 步');"
     "out.box.insertBefore(s,body)}"
+    // The board names the thread it stored this turn in. Adopting it means a
+    // reload (or a second tab) lands on the same conversation instead of "main".
+    "else if(ev.t==='sess'){if(ev.d&&ev.d!==sid){sid=ev.d;if(desk)desk.switched(true);"
+    "try{sessionStorage.setItem('agent-sid',sid)}catch(e){}"
+    "inspSub.textContent=sid}}"
     "else if(ev.t==='err'){setState('失败','bad');note('bad','错误',ev.d||'');"
     "var e=el('div','bubble err','出错了：'+ev.d);body.appendChild(e)}"
     "else if(ev.t==='end'){done()}}"
@@ -422,15 +570,24 @@ const char kScript[] =
     "if(e&&e.name==='AbortError'){if(caret.parentNode)caret.remove();"
     "setState('已停止','idle');"
     "body.appendChild(el('div','step','已停止'));done();return}"
+    "var msg=String(e.message||e);"
+    // A stream that breaks is not an answer. It used to paint the socket error as
+    // if it were the result (that is the "network error" the user saw); the board
+    // keeps running, so say that and go fetch what it actually said.
+    "if(e instanceof TypeError||/network|Network|fetch|Failed|Timeout|超时/.test(msg)){"
+    "setState('重连中','wait');body.textContent='';"
+    "body.appendChild(el('div','bubble err',"
+    "'和板子的连接断了（'+msg.slice(0,60)+'）。任务可能还在板子上跑，正在重连…'));"
+    "done();heal();return}"
     "setState('失败','bad');"
-    "body.textContent='';body.appendChild(el('div','bubble err',"
-    "String(e.message||e).slice(0,300)));done()});"
-    "function done(){if(caret.parentNode)caret.remove();setBusy(false);timerStop();"
-    "if(stState.textContent!=='失败'&&stState.textContent!=='已停止')setState('完成','ok');"
-    "scroll();"
-    "if(ans&&ans.trim()){turns.push({role:'user',content:prompt.trim()});"
-    "turns.push({role:'assistant',content:ans.slice(0,4000)});"
-    "if(turns.length>16)turns.splice(0,turns.length-16)}}}"
+    "body.textContent='';body.appendChild(el('div','bubble err',msg.slice(0,300)));done()});"
+    "function done(){if(frame||txt.querySelector('.md-pending')){cancelAnimationFrame(frame);paintAnswer(false)}if(caret.parentNode)caret.remove();setBusy(false);timerStop();"
+    "if(stState.textContent!=='失败'&&stState.textContent!=='已停止'){setState('完成','ok');"
+    // The board has read the pictures by now; leaving them would attach them to
+    // the next question as well.
+    "if(pics.length){fetch('/api/image',{method:'DELETE',cache:'no-store'}).catch(function(){});"
+    "pics=[];picBtn.textContent='图片'}}"
+    "scroll();if(resumeRun)refreshState(false)}})}"
     "pauseBtn.addEventListener('click',function(){"
     "if(!busy)return;paused=!paused;pauseBtn.textContent=paused?'继续':'暂停';"
     "setState(paused?'已暂停':'运行中',paused?'wait':'run');"
@@ -441,26 +598,35 @@ const char kScript[] =
     "if(!busy)return;if(ctl){try{ctl.abort()}catch(e){}}"
     "fetch('/api/agent/stop'+qs(),{method:'POST',cache:'no-store'}).catch(function(){})});"
         "pic.addEventListener('change',function(){"
-    "var file=pic.files&&pic.files[0];if(!file)return;picBtn.textContent='读图…';"
+    "var files=Array.prototype.slice.call(pic.files||[]);pic.value='';"
+    "if(!files.length)return;picBtn.textContent='上传中…';"
+    // One at a time: the portal has a single socket, and the nth picture's id is
+    // what the × (or a later wipe) needs to be able to name.
+    "files.reduce(function(chain,file){return chain.then(function(){"
+    "return new Promise(function(resolve,reject){"
     "var img=new Image(),url=URL.createObjectURL(file);"
     "img.onload=function(){var max=768,w=img.naturalWidth,h=img.naturalHeight,"
     "s=Math.min(1,max/Math.max(w,h)),cv=document.createElement('canvas');"
     "cv.width=Math.max(1,Math.round(w*s));cv.height=Math.max(1,Math.round(h*s));"
     "cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);URL.revokeObjectURL(url);"
-    "cv.toBlob(function(b){if(!b){picBtn.textContent='图片';return}"
-    "picBtn.textContent='上传中…';"
+    "cv.toBlob(function(b){if(!b){reject(new Error('canvas 出不了图'));return}"
     "fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},"
     "body:b,cache:'no-store'}).then(function(r){return r.json()}).then(function(j){"
     "if(!j.ok)throw new Error(j.message||'上传失败');"
-    "hasImage=true;picBtn.textContent='图片 '+Math.round(j.bytes/1024)+'K'})"
-    ".catch(function(e){hasImage=false;picBtn.textContent='图片';alert(String(e.message||e))})"
-    ".then(function(){pic.value=''})},'image/jpeg',0.72)};"
-    "img.onerror=function(){URL.revokeObjectURL(url);picBtn.textContent='图片'};"
-    "img.src=url});"
+    "pics.push(j.id);picBtn.textContent='图片 '+pics.length;resolve()}).catch(reject)},"
+    "'image/jpeg',0.72)};"
+    "img.onerror=function(){URL.revokeObjectURL(url);reject(new Error('读不出这张图'))};"
+    "img.src=url})})},Promise.resolve())"
+    ".catch(function(e){alert(String(e.message||e))})"
+    ".then(function(){if(!pics.length)picBtn.textContent='图片'})});"
 "f.addEventListener('submit',function(e){e.preventDefault();"
     "var t=q.value;q.value='';send(t)});"
+    "var skillPick=document.getElementById('skillPick');"
+    "skillPick.hidden=skillPick.options.length<2;"
+    "skillPick.onchange=function(){if(!this.value)return;"
+    "q.value='请加载技能 '+this.value+'。'+q.value;this.selectedIndex=0;q.focus()};"
     "q.addEventListener('keydown',function(e){"
-    "if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();f.requestSubmit()}});"
+    "if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();f.requestSubmit()}});"
     "Array.prototype.forEach.call(document.querySelectorAll('.chip'),function(c){"
     "c.addEventListener('click',function(){q.value=c.textContent;q.focus()})});"
     "fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json()})"
@@ -470,8 +636,7 @@ const char kScript[] =
     "+' · key '+(a.ready?'已装':'缺失');"
     "stModel.textContent=(a.model||'—')}).catch(function(){});"
     "document.getElementById('wipe').onclick=function(){if(!confirm('清掉板子上这轮对话？所有客户端都会清空'))return;"
-    "fetch('/api/agent/reset'+qs(),{method:'POST'}).then(function(){log.querySelectorAll('.turn,.bubble,.say').forEach(function(n){n.remove()});"
-    "turns=[];refreshState(false)}).catch(function(){})};"
+    "fetch('/api/agent/reset'+qs(),{method:'POST'}).then(function(){clearLog();refreshState(false)}).catch(function(){})};"
     "refreshState(true);"
     // The run's progress arrives on its own SSE stream (/api/agent), so the timer
     // here was only ever watching for another client's turns and for the run
@@ -491,6 +656,18 @@ String html(const String& apIp, const String& apSsid) {
   out += kHead;
   out += kBody;
   out += kScript;
+  String options;
+  for (size_t i = 0; i < SkillService::count(); ++i) {
+    const char* id;
+    const char* name;
+    if (!SkillService::enabledEntry(i, id, name)) continue;
+    options += F("<option value='");
+    options += PortalPages::escape(String(id));
+    options += F("'>");
+    options += PortalPages::escape(String(name));
+    options += F("</option>");
+  }
+  out.replace("@@SKILLS@@", options);
   out.replace("@@UIHEAD@@", UiKit::head());
   out.replace("@@SHELL@@", UiKit::shell("/agent", "板内 Agent",
                                         "ESP32-S3 · 工具调用循环", ""));

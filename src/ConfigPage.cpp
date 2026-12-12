@@ -95,22 +95,22 @@ const char kTemplate[] = R"HTML(<!doctype html>
 
 <h2>子站点</h2>
 <div class="sites">
-  <a href="@@SITE@@/"><b>捕获面板</b><span>请求列表，3 秒自动刷新</span><em>www.iflytek.com/</em></a>
-  <a href="@@SITE@@/chat"><b>聊天室</b><span>同一热点下互发消息，只存在板子 RAM</span><em>www.iflytek.com/chat</em></a>
-  <a href="@@SITE@@/ai"><b>AI 对话</b><span>板载 TLS 转发 Command Code 的 SSE 流</span><em>www.iflytek.com/ai</em></a>
-  <a href="@@SITE@@/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>www.iflytek.com/agent</em></a>
-  <a href="@@SITE@@/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>www.iflytek.com/p</em></a>
-<a href="@@SITE@@/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>www.iflytek.com/cloud</em></a>
-  <a href="@@SITE@@/ota"><b>固件更新</b><span>传一个 .bin，或者让板子自己去仓库拉</span><em>www.iflytek.com/ota</em></a>
-  <a href="@@SITE@@/play"><b>街机厅</b><span>几个小游戏直接烧在固件里，断网也能玩</span><em>www.iflytek.com/play</em></a>
+  <a href="/"><b>捕获面板</b><span>请求列表，3 秒自动刷新</span><em>/</em></a>
+  <a href="/chat"><b>聊天室</b><span>同一热点下互发消息，只存在板子 RAM</span><em>/chat</em></a>
+  <a href="/ai"><b>AI 对话</b><span>板载 TLS 转发 Command Code 的 SSE 流</span><em>/ai</em></a>
+  <a href="/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>/agent</em></a>
+  <a href="/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>/p</em></a>
+<a href="/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>/cloud</em></a>
+  <a href="/ota"><b>固件更新</b><span>传一个 .bin，或者让板子自己去仓库拉</span><em>/ota</em></a>
+  <a href="/play"><b>街机厅</b><span>几个小游戏直接烧在固件里，断网也能玩</span><em>/play</em></a>
   @@WEB_CARD@@
-  <a href="@@SITE@@/setup"><b>配置</b><span>就是当前这一页</span><em>www.iflytek.com/setup</em></a>
-  <a href="@@SITE@@/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>www.iflytek.com/ca.crt</em></a>
-  <a href="@@SITE@@/api/status"><b>status.json</b><span>设备状态原始数据</span><em>www.iflytek.com/api/status</em></a>
-  <a href="@@SITE@@/api/log"><b>log.json</b><span>捕获记录原始数据</span><em>www.iflytek.com/api/log</em></a>
+  <a href="/setup"><b>配置</b><span>就是当前这一页</span><em>/setup</em></a>
+  <a href="/ca.crt"><b>根证书</b><span>下载板载 CA，装好可看 HTTPS 明文</span><em>/ca.crt</em></a>
+  <a href="/api/status"><b>status.json</b><span>设备状态原始数据</span><em>/api/status</em></a>
+  <a href="/api/log"><b>log.json</b><span>捕获记录原始数据</span><em>/api/log</em></a>
 </div>
 
-<h2>连接 WiFi</h2>
+<h2>@@WIFI_TITLE@@</h2>
 <div class="card">
   <div class="row">
     <div class="f1">
@@ -131,8 +131,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
       <input type="checkbox" id="show" style="width:24px;height:24px;padding:0"> 显示密码
     </label>
   </div>
-  <div class="hint">凭据存在板载 NVS（命名空间 <span class="mono">netcfg</span>），重启后自动重连；
-  热点 <b>@@SSID@@</b> 始终开启，配置过程中不会掉线。</div>
+  <div class="hint">@@WIFI_HINT@@</div>
 </div>
 
 <h2>本机热点</h2>
@@ -154,6 +153,18 @@ const char kTemplate[] = R"HTML(<!doctype html>
   <div class="hint">出厂名带本机 MAC 后四位（<span class="mono">@@APNAME@@</span>），信道也在 1/6/11 之间按 MAC 错开——
   这样两块板子放在同一间屋子里不会抢同一个 SSID 和同一条信道。改名/改密码会短暂断一下热点，
   客户端需要重新加入；重启后仍然是这里保存的名字。</div>
+  <div class="row" style="margin-top:16px">
+    <div class="f1">
+      <label><input type="checkbox" id="apOff"> 关闭热点</label>
+      <div class="hint">关掉之后从这里进：<span class="mono" id="apAccess">—</span>。
+      上行一断，热点会自动开回来，免得板子没入口。</div>
+    </div>
+    <div class="f1">
+      <label><input type="checkbox" id="apHidden"> 隐藏热点</label>
+      <div class="hint">信标里不带名字。手机选「添加隐藏网络」，名称填
+      <span class="mono">@@SSID@@</span>，密码照旧。</div>
+    </div>
+  </div>
 </div>
 
 <h2>AI 助手</h2>
@@ -219,7 +230,9 @@ const char kTemplate[] = R"HTML(<!doctype html>
 (function () {
   var origin = location.origin;
   var $ = function (id) { return document.getElementById(id); };
+  var c5Uplink = '@@C5_UPLINK@@' === '1';
   var busy = false;
+  var statusRequest = null;
 
   function toast(msg, isError) {
     var el = $('toast');
@@ -232,28 +245,40 @@ const char kTemplate[] = R"HTML(<!doctype html>
   function api(path, opts) {
     var init = opts || {};
     init.cache = 'no-store';
-    return fetch(origin + path, init).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
+    var ctl = window.AbortController ? new AbortController() : null;
+    if (ctl) init.signal = ctl.signal;
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error('设备响应超时'));
+        if (ctl) ctl.abort();
+      }, 7000);
+      fetch(origin + path, init).then(function (r) {
+        return r.text().then(function (text) {
+          var data = null;
+          try { data = JSON.parse(text); } catch (e) {}
+          if (!r.ok) {
+            var error = new Error((data && data.message) || ('HTTP ' + r.status));
+            error.status = r.status;
+            throw error;
+          }
+          if (data === null) throw new Error('设备返回了无效的响应');
+          return data;
+        });
+      }).then(function (data) {
+        clearTimeout(timer);
+        resolve(data);
+      }, function (err) {
+        clearTimeout(timer);
+        reject(err);
+      });
     });
   }
 
-  // api() turns a non-2xx into "HTTP 400" and throws the device's own message
-  // away. For the base URL the message IS the answer ("端口 1-65535"), so this
-  // variant parses the body first and only then decides whether it failed.
   function postJson(path, payload) {
-    return fetch(origin + path, {
+    return api(path, {
       method: 'POST',
-      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    }).then(function (r) {
-      return r.text().then(function (text) {
-        var data = null;
-        try { data = JSON.parse(text); } catch (e) { data = null; }
-        if (!r.ok) throw new Error((data && data.message) || ('HTTP ' + r.status));
-        return data || {};
-      });
     });
   }
 
@@ -325,13 +350,31 @@ const char kTemplate[] = R"HTML(<!doctype html>
 
   function render(status) {
     var sta = status.sta || {}, ap = status.ap || {}, cap = status.captures || {};
+    if (c5Uplink) {
+      var wifi = (status.c5link || {}).wifi || {};
+      sta = {
+        connected: wifi.connected,
+        state: wifi.phase === 1 || wifi.phase === 2 ? 'connecting' : wifi.phase === 3 ? 'failed' : 'idle',
+        saved: wifi.ssid, ssid: wifi.ssid, ip: wifi.ip, rssi: wifi.rssi, band: wifi.band
+      };
+    }
     var connected = !!sta.connected;
     setPill(connected, connected ? '已联网' : (sta.state === 'connecting' ? '连接中' : '仅热点'));
     $('kSta').textContent = connected ? (sta.ssid || '已连接') : (sta.state === 'failed' ? '连接失败' : '未连接');
-    $('kStaSub').textContent = connected ? (sta.ip + ' · ' + sta.rssi + ' dBm')
+    $('kStaSub').textContent = connected ? (sta.ip + (sta.band ? ' · ' + sta.band + ' GHz' : '') + ' · ' + sta.rssi + ' dBm')
       : (sta.saved ? ('已保存 ' + sta.saved) : '未配置');
     $('kAp').textContent = ap.ssid || '@@SSID@@';
-    $('kApSub').textContent = (ap.ip || '@@IP@@') + (ap.channel ? ' · ch' + ap.channel : '') + ' · ' + (ap.clients || 0) + ' 台';
+    $('kApSub').textContent = (ap.ip || '@@IP@@') + (ap.channel ? ' · ch' + ap.channel : '') + ' · ' + (ap.clients || 0) + ' 台' +
+      (ap.on === false ? ' · 已关闭' : (ap.hidden ? ' · 隐藏' : ''));
+    // 两个开关的位置由板子回报决定：ap.off 是"想要的"，ap.on 是"现在的"。
+    // 上行挡着关不掉时两者会不一致，勾选框跟着愿望走，提示里说明现状。
+    var offBox = $('apOff');
+    var hidBox = $('apHidden');
+    if (offBox) offBox.checked = !!ap.off;
+    if (hidBox) hidBox.checked = !!ap.hidden;
+    if ($('apAccess')) {
+      $('apAccess').textContent = (status.access ? ('http://' + status.access + '/') : '上行还没有地址');
+    }
     $('kUp').textContent = fmtUptime(status.uptime || 0);
     $('kUpSub').textContent = status.firmware || 'IFLYTEK TRACE';
     $('tClients').textContent = (ap.clients || 0) + ' 台';
@@ -378,8 +421,51 @@ const char kTemplate[] = R"HTML(<!doctype html>
   }
 
   function refresh() {
-    return api('/api/status').then(render).catch(function () {
-      setPill(false, '离线');
+    if (statusRequest) return statusRequest;
+    statusRequest = api('/api/status').then(render).catch(function (error) {
+      setPill(false, error.status === 401 ? '登录已失效，请重新登录' : '状态读取失败 · ' + error.message);
+    }).then(function () {
+      statusRequest = null;
+    });
+    return statusRequest;
+  }
+
+  // 5 GHz 只有 C5 扫得到（S3 那块射频是 2.4 GHz-only），所以只要 C5 的链路在，
+  // 上网列表就该问 C5，不管 S3 自己有没有开 STA。只有板子明确说没有上行（409）
+  // 或命令根本没发出去（502）时，才退回 S3 的射频。
+  //
+  // A C5 scan takes the only uplink off-channel for 5-8 s: every request made
+  // while it runs can time out or fail outright even though the command arrived
+  // and the scan is going. Giving up on the first failed poll is what reported
+  // "扫描超时" for scans that had already finished (found on the bench, where
+  // 192.168.1.64 *is* the C5's station address).
+  function scanNetworks() {
+    var deadline = Date.now() + 21000;
+    var blackout = '扫描时上行链路会断开几秒';
+    function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+    function collect() {
+      return api('/api/c5/scan').then(function (result) {
+        if (result.state === 'done') return result.items || [];
+        if (result.state === 'failed') throw new Error('C5 拒绝了扫描请求');
+        if (result.state === 'timeout') throw new Error(blackout + '，这次没等到结果，再扫一次');
+        if (Date.now() >= deadline) throw new Error('扫描还没结束，上行链路可能正在恢复，几秒后再点一次');
+        return wait(650).then(collect);
+      }, function (error) {
+        if (Date.now() >= deadline) throw new Error(blackout + '（' + error.message + '），恢复后再扫一次');
+        // The command is already in the board's queue; the question here is only
+        // whether the scan finished, so keep asking instead of failing the scan.
+        return wait(900).then(collect);
+      });
+    }
+    return api('/api/c5/scan', { method: 'POST' }).then(function () {
+      return collect();
+    }, function (error) {
+      // 409/502 are the board answering "no uplink" / "send failed" — real
+      // refusals, and the only answers that justify asking the S3 instead. A
+      // timeout or a dropped connection is the radio going away and says nothing
+      // about whether the scan started, so keep waiting for it.
+      if (error.status === 409 || error.status === 502) return api('/api/scan');
+      return collect();
     });
   }
 
@@ -387,7 +473,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
     var btn = this;
     btn.disabled = true;
     btn.textContent = '扫描中…';
-    api('/api/scan').then(function (list) {
+    scanNetworks().then(function (list) {
       var box = $('chips');
       box.innerHTML = '';
       if (!list.length) {
@@ -400,7 +486,8 @@ const char kTemplate[] = R"HTML(<!doctype html>
         chip.type = 'button';
         chip.innerHTML = '<span></span><s></s>';
         chip.firstChild.textContent = net.ssid;
-        chip.lastChild.textContent = net.rssi + ' dBm' + (net.secure ? ' · 加密' : ' · 开放');
+        chip.lastChild.textContent = (net.band ? net.band + ' GHz · ' : '') + net.rssi + ' dBm' +
+          ((c5Uplink ? net.auth !== 0 : net.secure) ? ' · 加密' : ' · 开放');
         chip.addEventListener('click', function () {
           $('ssid').value = net.ssid;
           $('pass').focus();
@@ -424,9 +511,11 @@ const char kTemplate[] = R"HTML(<!doctype html>
     var body = new URLSearchParams();
     body.set('ssid', ssid);
     body.set('pass', pass);
-    api('/api/wifi', { method: 'POST', body: body }).then(function (res) {
+    var connect = c5Uplink ? postJson('/api/c5/connect', { ssid: ssid, pass: pass })
+      : api('/api/wifi', { method: 'POST', body: body });
+    connect.then(function (res) {
       if (!res.ok) { toast(res.message || '保存失败', true); busy = false; return; }
-      toast('已保存，正在连接 ' + ssid + ' …');
+      toast('正在连接 ' + ssid + ' …');
       var tries = 0;
       var timer = setInterval(function () {
         refresh().then(function () {
@@ -508,7 +597,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
 
 
   $('forget').addEventListener('click', function () {
-    api('/api/wifi/forget', { method: 'POST' }).then(function () {
+    api(c5Uplink ? '/api/c5/disconnect' : '/api/wifi/forget', { method: 'POST' }).then(function () {
       busy = false;
       $('pass').value = '';
       toast('已清除保存的网络');
@@ -548,6 +637,31 @@ const char kTemplate[] = R"HTML(<!doctype html>
       toast('操作失败：' + e.message, true);
     });
   });
+
+  // 两个开关都走同一个端点，POST 完立刻 refresh()：勾选状态以板子回报的
+  // ap.on / ap.off / ap.hidden 为准 —— 关热点被上行挡住时，服务端会回 409，
+  // 这里把复选框拨回去并说明原因，而不是假装关掉了。
+  function apSwitch(id, key) {
+    var box = $(id);
+    if (!box) return;
+    box.addEventListener('change', function () {
+      var want = box.checked;
+      box.disabled = true;
+      var body = new URLSearchParams();
+      body.set(key, want ? '1' : '0');
+      api('/api/ap', { method: 'POST', body: body }).then(function (res) {
+        if (!res.ok) { box.checked = !want; toast(res.message || '设置没生效', true); return; }
+        toast(key === 'off' ? (want ? '热点已关，用上行地址进来' : '热点已开')
+                            : (want ? '热点已隐藏' : '热点已可见'));
+        refresh();
+      }).catch(function (e) {
+        box.checked = !want;
+        toast('设置失败：' + e.message, true);
+      }).finally(function () { box.disabled = false; });
+    });
+  }
+  apSwitch('apOff', 'off');
+  apSwitch('apHidden', 'hidden');
 
   refresh();
   // This page shows live counters from four different subsystems (link, storage,
@@ -599,7 +713,11 @@ String html(const String& apIp, const String& apSsid, const String& apFactoryNam
   page.replace("@@SSID@@", apSsid);
   page.replace("@@APNAME@@", apFactoryName);
   page.replace("@@IP@@", apIp);
-  page.replace("@@SITE@@", SITE_ORIGIN);
+  page.replace("@@C5_UPLINK@@", C5_UPLINK_ONLY ? "1" : "0");
+  page.replace("@@WIFI_TITLE@@", C5_UPLINK_ONLY ? "C5 上游 Wi-Fi" : "连接 WiFi");
+  page.replace("@@WIFI_HINT@@", C5_UPLINK_ONLY
+      ? "C5 扫描并连接上游网络。连接成功后，重启会自动重连。"
+      : "连接信息保存在设备上，重启后自动重连。");
 #if C5LINK_ENABLED
   // The C5 link, as one KPI strip in the same shape as 当前状态 plus two rows in
   // 设备. Everything here is rendered by a single block in render(), which is the
@@ -627,9 +745,9 @@ String html(const String& apIp, const String& apSsid, const String& apFactoryNam
   page.replace("@@C5_ROWS@@", "");
 #endif
 #if WEB_PROXY_ENABLED
-  String webCard = F("<a href=\"" SITE_ORIGIN "/web\"><b>网页代理</b>"
+  String webCard = F("<a href=\"/web\"><b>网页代理</b>"
                      "<span>地址栏形状像 ghproxy，图片走 PSRAM 缓存</span>"
-                     "<em>www.iflytek.com/web</em></a>");
+                     "<em>/web</em></a>");
   page.replace("@@WEB_CARD@@", webCard);
 #else
   page.replace("@@WEB_CARD@@", "");

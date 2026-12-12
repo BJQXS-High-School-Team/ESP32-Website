@@ -57,6 +57,10 @@ def calls(rel):
         path = m.group(1).rstrip("\\")
         if "://" in path:
             continue
+        # `/api/` on its own is a *prefix test* in a page (`pathname.indexOf('/api/')`),
+        # not a call: same exemption the firmware side already has.
+        if path in NOT_A_ROUTE:
+            continue
         before = text[max(0, m.start() - 160):m.start()]
         hint = list(METHOD_HINT.finditer(before))
         method = "GET"

@@ -16,7 +16,7 @@
 
 - `AI_MAX_TOKENS` 为 0 时**不发** `max_tokens`（`include/Config.h:247`），写死会让推理吃满预算、正文为空。
 - `tools` 是全表 `AgentTools::catalog()`；`/ai` 的联网抓取走 `catalogFetchOnly()`，只含 `web_search` 与 `fetch_url` 两项（`src/AgentTools.cpp:1131-1156`）。
-- system 消息 = `AI_AGENT_SYSTEM_PROMPT`（`include/Config.h:369-375`）＋技能索引（命中时才有，`src/AgentLoop.cpp:541-552`）。
+- system 消息 = `AI_AGENT_SYSTEM_PROMPT`（`include/Config.h:369-375`）＋全部已启用技能的目录。星号标出最多三项关键词推荐，正文由模型按需调用 `skill_load` 读取。`/agent` 的技能下拉框可将技能名插入当前输入。
 - 历史只回填最后 `AI_AGENT_HISTORY_TURNS(24)` 条、总量不超 `AI_AGENT_HISTORY_BYTES(56 KB)`（`src/AgentLoop.cpp:557-571`）。
 
 模型回的是流式 `tool_calls`，解析在 `streamOnce()`：按 `index` 落到 `ToolCall calls[4]`（`src/AgentLoop.cpp:602`、`:383-409`），`arguments` 是**字符串**，跨 delta 用 `call.args += value` 拼接（`:404-406`）。所以**一步最多 4 个工具调用**，多出来的被 `maxCalls` 丢掉。
@@ -109,7 +109,7 @@
 
 ### `skill_load`
 - 参数：`id` 必填。返回：`SkillService::bodyJson(id, 2400)` 的结果——`{"ok":true,"id","name","tools","body"}`（正文超 2400 字节从尾部截），或 `{"ok":false,"message":"没有这个技能"|"这个技能被停用了"|"技能正文缺失"}`（`src/SkillService.cpp:242-272`）。`id` 空回 `{"error":"pass the skill id from the prompt index"}`（`src/AgentTools.cpp:1633-1644`）。
-- 副作用：无（技能正文编译在固件里，改正文只能重烧）。门：普通用户可用。
+- 副作用：无（管理员可在 /skills 编辑正文，覆盖内容保存在 LittleFS）。门：普通用户可用。
 
 ### `ui_render`
 - 参数：`document`——**嵌套 object，不是转义字符串**（`src/AgentTools.cpp:85-90`），用 `valueSpan()` 从原始参数里切出来，validator 走的就是客户端将收到的那些字节（`:1003-1044`）。
@@ -202,7 +202,7 @@ if (gAllowMask != 0xFFFFFFFFu) {
 - **页面上的样子**：工具调用走 `{"t":"tool"}` 帧，内容是 `name(args 前 200 字节) -> result 前 700 字节` 的预览串（`src/AgentLoop.cpp:769-779`）；`/agent` 把它渲染成一条 `<details>` 卡片，summary 是前 90 字符（`src/AgentPage.cpp:161-164`、`:260`）。预览不是完整结果。
 - **回合状态**：`AgentSession` 存在 PSRAM（4 槽），`/api/agent/state` 吐 `{"session","running","paused","ok","step","uptime_ms","prompt","live","messages"}`，再被 `HarnessStore::attachCheckpoint()` 拼上 `"checkpoint"` 字段（`src/AgentSession.cpp:171-213`、`src/HarnessStore.cpp:211-221`）。空槽返回的 JSON 里**没有** `session` 键。
 - **检查点**：每账号一条 `chk<0..3>`，**每一步开始前**写，字段含会话 id、步号、问题原文、正在跑的工具名（`src/HarnessStore.cpp:142-158`）；开机把还处于 `running`/`paused` 的记录改判 `interrupted`（`protocol/harness_core.c:100-105`），并在抓包环里留一行。序列化格式 `v1|<总长>|<account>|<state>|<step>|<turns>|<started>|<saved>|<session>|<tool>|<prompt>`，带声明长度，所以半截写入会被抓出来（`:138-184`、`:250-325`）。
-- **能不能续跑**：**不能**。检查点只回答「上次死在哪一步、哪个工具」，没有任何代码从它恢复 `messages`；一次中断就是丢这一轮。`AgentSession` 里留下的是这一轮已经流出去的正文（`kAnswerCap = 24 KB`，超出的增量被直接丢弃），不是可继续的对话；会话槽总共 4 个（`AI_SESSION_SLOTS`），转录 32 KB、状态响应只回末 12 KB（`src/AgentSession.cpp:14-20`）。
+- **主动续跑**。设备重启后，同一账号和会话可在 `/agent` 选择继续。每账号单独保存一条最多 48 KiB 的 LittleFS 记录，包含原提示词、模型、已完成的步数、请求上下文和工具结果。固件在调用工具前写入开始标记，收齐整批结果后再提交可续跑记录。若重启发生在两者之间，页面提示中断的位置，由用户核对相应操作是否已执行。图片请求和超过容量的请求只有步骤诊断。会话的实时显示仍使用 PSRAM。
 - **轨迹**：`AiClient::captureAppend` 会收 `{"t":"text"}` 增量，所以 agent 的正文也会进板载会话转录；`{"t":"tool"}` 帧不进转录。
 
 ## 诚实的缺口

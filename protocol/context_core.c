@@ -52,6 +52,26 @@ size_t context_marker(size_t dropped_bytes, char* out, size_t cap) {
   return (written >= (int)cap) ? cap - 1 : (size_t)written;
 }
 
+size_t context_history(const size_t* lengths, size_t count, size_t budget, size_t* slots) {
+  if (!lengths || !slots) return 0;
+  size_t n = 0;
+  // Reserve compact excerpts first. Each slot includes any omission marker.
+  for (; n < count; ++n) {
+    const size_t floor = n < 2 ? 1200 : n < 6 ? 320 : 180;
+    const size_t take = lengths[n] < floor ? lengths[n] : floor;
+    if (take + 8 > budget) break;
+    slots[n] = take;
+    budget -= take + 8;
+  }
+  for (size_t i = 0; i < n && budget; ++i) {
+    const size_t extra = lengths[i] - slots[i];
+    const size_t add = extra < budget ? extra : budget;
+    slots[i] += add;
+    budget -= add;
+  }
+  return n;
+}
+
 size_t context_clip(const char* body, size_t len, size_t keep, char* out, size_t cap) {
   if (out == NULL || cap == 0) return 0;
   if (body == NULL || len == 0) {

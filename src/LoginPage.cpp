@@ -109,6 +109,17 @@ body[data-mode="setup"] .m-login{display:none}
   var idle = setup ? '创建并进入' : '登录',
       wait = setup ? '创建中…' : '登录中…';
 
+  function afterLogin() {
+    var next = new URLSearchParams(location.search).get('next') || '';
+    if (next.charAt(0) !== '/' || next.charAt(1) === '/') return '/';
+    try {
+      var url = new URL(next, location.origin);
+      if (url.origin === location.origin && url.pathname !== '/login' &&
+          url.pathname.indexOf('/api/') !== 0) return url.href;
+    } catch (e) {}
+    return '/';
+  }
+
   function say(text, bad) {
     msg.textContent = text || '';
     msg.className = bad ? 'msg bad' : 'msg';
@@ -147,7 +158,7 @@ body[data-mode="setup"] .m-login{display:none}
         return {ok: false, message: '设备回了 HTTP ' + r.status + '，没说原因'};
       });
     }).then(function (res) {
-      if (res && res.ok) { location.href = '/'; return; }
+      if (res && res.ok) { location.href = afterLogin(); return; }
       busy(false);
       say((res && res.message) || '没有成功，再试一次', true);
     }).catch(function () {

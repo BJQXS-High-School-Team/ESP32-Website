@@ -220,9 +220,51 @@ static void test_login_and_check() {
            "login again");
   checkInt(auth_check(&a, tok2, 5000 + ttl + 1, &user, why, sizeof(why)),
            AUTH_ERR_TOKEN_EXPIRED, "idle token expires");
-  // A second login replaced the first session, so the old token is dead.
-  checkInt(auth_check(&a, tok, 5000, &user, why, sizeof(why)), AUTH_ERR_TOKEN,
-           "second login replaces the first session");
+  // A second login no longer signs the first one out: the same account may be
+  // open in a phone and a laptop at once (2026-12-12 — "每隔一小会儿就要重新
+  // 登录" was any second client killing the first session).
+  checkInt(auth_check(&a, tok, 5000, &user, why, sizeof(why)), AUTH_OK,
+           "second login keeps the first session");
+}
+
+static void test_session_table_evicts_oldest() {
+  auth_t a;
+  auth_init(&a);
+  addUser(&a, "admin", AUTH_ROLE_ADMIN, "pw", 0);
+
+  std::string first;
+  std::string prev;
+  for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
+    uint8_t raw[16];
+    raw16(raw, (uint8_t)(0x40 + i));
+    char issued[AUTH_TOKEN_HEX + 1];
+    checkInt(auth_login(&a, "admin", "pw", raw, sizeof(raw), 100 + i, issued), AUTH_OK,
+             "login fills the table");
+    // The session from the previous round must still be alive. (Do not touch
+    // `first` here: auth_check slides last_seen_ms, and the next assertion is
+    // exactly about "the session nobody used" being the evicted one.)
+    if (!prev.empty()) {
+      int who = -1;
+      checkInt(auth_check(&a, prev.c_str(), 100 + i, &who, nullptr, 0), AUTH_OK,
+               "earlier session survives a later login");
+    }
+    if (i == 0) first = std::string(issued);
+    prev = std::string(issued);
+  }
+
+  // One more login than the table holds: the oldest session is evicted, not
+  // refused, and the newest one works.
+  uint8_t raw[16];
+  raw16(raw, 0x60);
+  char last[AUTH_TOKEN_HEX + 1];
+  checkInt(auth_login(&a, "admin", "pw", raw, sizeof(raw), 200, last), AUTH_OK,
+           "full table still logs in");
+  int who = -1;
+  char why[96];
+  checkInt(auth_check(&a, first.c_str(), 200, &who, why, sizeof(why)), AUTH_ERR_TOKEN,
+           "oldest session evicted when the table is full");
+  checkInt(auth_check(&a, last, 200, &who, why, sizeof(why)), AUTH_OK,
+           "newest session works after eviction");
 }
 
 static void test_logout_and_sweep() {
@@ -481,6 +523,7 @@ int main() {
   test_token_from_bytes();
   test_users();
   test_login_and_check();
+  test_session_table_evicts_oldest();
   test_logout_and_sweep();
   test_lockout();
   test_password_change_invalidates_sessions();

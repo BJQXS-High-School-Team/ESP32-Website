@@ -579,7 +579,7 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
-         const String& sessionId, int asUser) {
+         const String& sessionId, int asUser, HarnessStore::Resume* resume) {
   // One control block per run, on this run's own stack: stopping or pausing a
   // session must not touch the other client's stream.
   RunCtx ctx;
@@ -628,7 +628,6 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   const char* systemPrompt = fetchOnly ? AI_CHAT_SYSTEM_PROMPT : AI_AGENT_SYSTEM_PROMPT;
   const uint32_t started = millis();
 
-  registerRun(&ctx);
   // Everyone on the hotspot sees the same run, and a reload of /agent comes back
   // to the same transcript, because the board keeps it (see AgentSession).
   ctx.share = !fetchOnly && ctx.id.length() > 0;
@@ -637,87 +636,118 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // installed on the dispatcher for the whole run - so a tool call cannot pick a
   // different identity than the request that started it.
   const int runUser = (asUser == INT32_MIN) ? UserService::currentUser() : asUser;
+  const bool checkpointRun = ctx.share && runUser >= 0;
+  HarnessStore::Resume checkpoint;
+  const bool journalRun = checkpointRun && !useImage && sessionId.length() < HARNESS_ID_LEN &&
+                          HarnessStore::persistent() &&
+                          UserService::copyAccountSalt(runUser, checkpoint.ownerSalt);
+  if (resume != nullptr && (!journalRun ||
+      memcmp(checkpoint.ownerSalt, resume->ownerSalt, sizeof(checkpoint.ownerSalt)) != 0)) {
+    emit(ctx, sink, "err", "账号已变更，请重新登录后继续");
+    emit(ctx, sink, "end", "");
+    return false;
+  }
+  if (checkpointRun && resume == nullptr && !HarnessStore::clearResume(runUser)) {
+    emit(ctx, sink, "err", "无法清除上次运行的续跑记录，本次运行尚未开始");
+    emit(ctx, sink, "end", "");
+    return false;
+  }
+  registerRun(&ctx);
   if (runUser >= 0) {
     const auth_role_t role = UserService::role(runUser);
     AgentTools::setAllowMask(harness_default_mask(static_cast<int>(role)));
   } else {
     AgentTools::setAllowMask(harness_default_mask(HARNESS_ROLE_USER));
   }
-  HarnessStore::noteStart(runUser, ctx.id, prompt);
+  if (checkpointRun) HarnessStore::noteStart(runUser, ctx.id, prompt);
   if (ctx.share) AgentSession::startRun(ctx.id, prompt);
 
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
-  PsramString messages;
+  PsramString freshMessages;
+  PsramString& messages = resume == nullptr ? freshMessages : resume->messages;
   // Scratch for clipping an oversized tool result. Reserved on first use: most
   // runs never come close to the budget and must not pay for the buffer.
   PsramString clipBuf;
   if (!messages.reserve(8192)) {
     emit(ctx, sink, "err", "PSRAM 分配失败，没法开始这一轮");
     emit(ctx, sink, "end", "");
-    HarnessStore::noteEnd(runUser, false);
+    if (checkpointRun) HarnessStore::noteEnd(runUser, false);
+    unregisterRun(&ctx);
     return false;
   }
-  messages += F("{\"role\":\"system\",\"content\":\"");
-  PsramJson::escapeAppend(messages, systemPrompt, strlen(systemPrompt));
-  // Skills that match THIS question ride in the same system message as an index:
-  // one line each, and the model fetches a full body with skill_load if it wants
-  // one. Adding nothing (rather than an empty heading) when nothing matches keeps
-  // the prompt byte-identical to the pre-skills build for unrelated questions.
-  const String skillBlock = fetchOnly ? String() : SkillService::promptBlock(prompt);
-  if (skillBlock.length() > 0) {
-    messages += F("\\n\\n");
-    PsramJson::escapeAppend(messages, skillBlock.c_str(), skillBlock.length());
-  }
-  messages += F("\"}");
-  // Earlier turns the page handed back, verbatim and already in role/content
-  // shape: the model answers "那它呢" with the previous page in view instead of
-  // starting from zero. Bounded by AI_AGENT_HISTORY_BYTES so a long chat cannot
-  // push the payload past what the provider will accept.
-  size_t historyTurns = 0;
-  if (historyJson.length() > 2) {
-    PsramJson::Span items[AI_AGENT_HISTORY_TURNS];
-    const size_t found = PsramJson::objectSpans(historyJson.c_str(), historyJson.length(), items,
-                                                AI_AGENT_HISTORY_TURNS);
-    const size_t first = found > AI_AGENT_HISTORY_TURNS ? found - AI_AGENT_HISTORY_TURNS : 0;
-    size_t spent = 0;
-    for (size_t i = first; i < found; ++i) {
-      if (spent + items[i].length > AI_AGENT_HISTORY_BYTES) break;
-      messages += ',';
-      messages.append(historyJson.c_str() + items[i].start, items[i].length);
-      spent += items[i].length;
-      ++historyTurns;
+  if (resume == nullptr) {
+    messages += F("{\"role\":\"system\",\"content\":\"");
+    PsramJson::escapeAppend(messages, systemPrompt, strlen(systemPrompt));
+    // Advertise all enabled skills. Only the recommendations depend on this turn.
+    const String skillBlock = fetchOnly ? String() : SkillService::promptBlock(prompt);
+    if (skillBlock.length() > 0) {
+      messages += F("\\n\\n");
+      PsramJson::escapeAppend(messages, skillBlock.c_str(), skillBlock.length());
     }
-  }
-  // With a picture the user turn becomes the OpenAI multimodal shape: a text
-  // part plus an image_url part carrying a data: URL. Everything below treats
-  // messages as opaque JSON, so nothing else has to change.
-  if (useImage && ImageStore::present()) {
-    messages += F(",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"");
-    PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
-    messages += F("\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
-    if (!ImageStore::appendDataUrl(messages)) {
-      emit(ctx, sink, "err", "图片太大，base64 塞不进内存");
-      emit(ctx, sink, "end", "");
-      HarnessStore::noteEnd(runUser, false);
-      return false;
-    }
-    messages += F("\"}}]}");
-    Serial.printf("[agent] image %u B attached (%u B base64)\n",
-                  static_cast<unsigned>(ImageStore::length()),
-                  static_cast<unsigned>(messages.length()));
-  } else {
-    messages += F(",{\"role\":\"user\",\"content\":\"");
-    PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
     messages += F("\"}");
-  }
-  if (historyTurns > 0) {
-    Serial.printf("[agent] context: %u earlier turns (%u B)\n", static_cast<unsigned>(historyTurns),
-                  static_cast<unsigned>(messages.length()));
+    // Earlier turns the page handed back, verbatim and already in role/content
+    // shape: the model answers "那它呢" with the previous page in view instead of
+    // starting from zero. Bounded by AI_AGENT_HISTORY_BYTES so a long chat cannot
+    // push the payload past what the provider will accept.
+    size_t historyTurns = 0;
+    if (historyJson.length() > 2) {
+      PsramJson::Span items[AI_AGENT_HISTORY_TURNS];
+      const size_t found = PsramJson::objectSpans(historyJson.c_str(), historyJson.length(), items,
+                                                  AI_AGENT_HISTORY_TURNS);
+      const size_t first = found > AI_AGENT_HISTORY_TURNS ? found - AI_AGENT_HISTORY_TURNS : 0;
+      size_t spent = 0;
+      for (size_t i = first; i < found; ++i) {
+        if (spent + items[i].length > AI_AGENT_HISTORY_BYTES) break;
+        messages += ',';
+        messages.append(historyJson.c_str() + items[i].start, items[i].length);
+        spent += items[i].length;
+        ++historyTurns;
+      }
+    }
+    // With pictures the user turn becomes the OpenAI multimodal shape: a text
+    // part plus one image_url part per stored picture. Everything below treats
+    // messages as opaque JSON, so nothing else has to change.
+    if (useImage && ImageStore::present()) {
+      PsramString turn;
+      if (!ImageStore::appendParts(turn, prompt.c_str(), prompt.length())) {
+        emit(ctx, sink, "err", "图片太大，base64 塞不进内存");
+        emit(ctx, sink, "end", "");
+        if (checkpointRun) HarnessStore::noteEnd(runUser, false);
+        unregisterRun(&ctx);
+        return false;
+      }
+      messages += F(",{\"role\":\"user\",\"content\":");
+      messages += turn.c_str();
+      messages += '}';
+      Serial.printf("[agent] %u image(s) %u B attached (%u B base64)\n",
+                    static_cast<unsigned>(ImageStore::count()),
+                    static_cast<unsigned>(ImageStore::bytes()),
+                    static_cast<unsigned>(messages.length()));
+    } else {
+      messages += F(",{\"role\":\"user\",\"content\":\"");
+      PsramJson::escapeAppend(messages, prompt.c_str(), prompt.length());
+      messages += F("\"}");
+    }
+    if (historyTurns > 0) {
+      Serial.printf("[agent] context: %u earlier turns (%u B)\n", static_cast<unsigned>(historyTurns),
+                    static_cast<unsigned>(messages.length()));
+    }
+
+  } else {
+    emit(ctx, sink, "step", "从已完成的第 " + String(resume->completedStep) + " 步之后继续");
   }
 
-  uint32_t lastSig = 0;
-  bool haveSig = false;
+  uint32_t lastSig = resume == nullptr ? 0 : resume->lastToolSignature;
+  bool haveSig = resume != nullptr && resume->hasToolSignature;
+  if (journalRun) {
+    checkpoint.prompt = prompt;
+    checkpoint.model = useModel;
+    checkpoint.provider = provider.id;
+    if (resume == nullptr && !HarnessStore::saveResume(runUser, checkpoint, messages)) {
+      Serial.println("[agent] initial resume snapshot unavailable");
+    }
+  }
   // One extra slot keeps a provider that omits `index` from writing past the end.
   ToolCall calls[4];
   // What this run produced, in the unit the quota is counted in: characters.
@@ -727,11 +757,12 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // 预算低的时候只说一次，别每一步都念一遍。
   bool budgetWarned = false;
 
-  for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
+  const int firstStep = resume == nullptr ? 1 : static_cast<int>(resume->completedStep) + 1;
+  for (int step = firstStep; maxSteps <= 0 || step <= maxSteps; ++step) {
     if (ctx.share) AgentSession::noteStep(ctx.id, step);
     // Written before the step runs, not after: a checkpoint that only records
     // steps that finished cannot answer "where did it die".
-    HarnessStore::noteStep(runUser, step, nullptr);
+    if (checkpointRun) HarnessStore::noteStep(runUser, step, nullptr);
     if (ctx.stop || ctx.clientGone || !sink.alive()) {
       Serial.println("[agent] stopped by the browser");
       break;
@@ -893,6 +924,12 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       break;  // plain answer, we are done
     }
 
+    // An interruption before the next committed snapshot leaves no runnable
+    // checkpoint for this batch. An in-flight write is never replayed blindly.
+    if (journalRun && !HarnessStore::markToolBatchStarted(runUser)) {
+      emit(ctx, sink, "err", "无法更新续跑记录，本批工具尚未执行");
+      break;
+    }
     for (size_t i = 0; i < callCount; ++i) {
       // A stopped run also stops calling tools: each fetch_url can take 12 s and
       // there is no point in spending them after the user pressed 停止.
@@ -961,7 +998,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         lastSig = sig;
         haveSig = true;
         const uint32_t toolStarted = millis();
-        HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
+        if (checkpointRun) HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
         AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
                         calls[i].args.length(), result);
         Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums (confirmed)\n",
@@ -982,7 +1019,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         const uint32_t toolStarted = millis();
         // The checkpoint names the tool BEFORE it runs, so a reboot during a
         // fetch_url says which fetch, not just which step.
-        HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
+        if (checkpointRun) HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
         AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
                         calls[i].args.length(), result);
         Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums\n", calls[i].name.c_str(),
@@ -1048,6 +1085,15 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 
     if (ctx.stop || ctx.clientGone) break;
 
+    if (journalRun && (maxSteps <= 0 || step < maxSteps)) {
+      checkpoint.completedStep = static_cast<uint32_t>(step);
+      checkpoint.lastToolSignature = lastSig;
+      checkpoint.hasToolSignature = haveSig;
+      if (!HarnessStore::saveResume(runUser, checkpoint, messages)) {
+        Serial.println("[agent] resume snapshot unavailable after tool batch");
+      }
+    }
+
     if (maxSteps > 0 && step == maxSteps) {
       messages += F(",{\"role\":\"user\",\"content\":\"\u6b65\u9aa4\u5df2\u7528\u5b8c"
                     "\uff0c\u8bf7\u76f4\u63a5\u6839\u636e\u4e0a\u9762\u7684\u5de5\u5177"
@@ -1086,7 +1132,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // run free. Same unit as /ai (output characters), floored at one token.
   if (chargedChars > 0) UserService::chargeRun(chargedChars);
   if (ctx.share) AgentSession::endRun(ctx.id, true);
-  HarnessStore::noteEnd(runUser, true);
+  if (checkpointRun) {
+    HarnessStore::noteEnd(runUser, true);
+    if (journalRun) HarnessStore::clearResume(runUser);
+  }
   unregisterRun(&ctx);
   emit(ctx, sink, "end", "");
   return true;

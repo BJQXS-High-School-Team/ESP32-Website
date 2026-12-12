@@ -217,6 +217,30 @@ void skills_plan(const skill_def_t* defs, size_t count, const skill_state_t* sta
   out->bytes = out->count == 0 ? 0 : (uint16_t)spent;
 }
 
+size_t skills_index(const skill_def_t* defs, size_t count, const skill_state_t* state,
+                    const skill_plan_t* plan, char* out, size_t cap) {
+  static const char heading[] = "\n可用技能（* 推荐，按需 skill_load 加载正文）\n";
+  if (!out || !cap) return 0;
+  out[0] = 0;
+  if (!defs || !state || !plan || cap < sizeof(heading)) return 0;
+  size_t used = 0;
+  for (size_t i = 0; i < count && i < SKILLS_MAX; ++i) {
+    if (!skills_is_enabled(state, (uint8_t)i)) continue;
+    if (!used) {
+      used = sizeof(heading) - 1;
+      memcpy(out, heading, used);
+    }
+    size_t n = write_line(&defs[i], out + used, cap - used - 1);
+    if (!n) { out[0] = 0; return 0; }
+    for (size_t j = 0; j < plan->count && j < SKILLS_PICK_MAX; ++j) {
+      if (plan->picked[j] == i) out[used] = '*';
+    }
+    used += n;
+  }
+  out[used] = 0;
+  return used;
+}
+
 size_t skills_block(const skill_def_t* defs, size_t count, const skill_plan_t* plan,
                     char* out, size_t cap) {
   if (out == NULL || cap == 0) return 0;

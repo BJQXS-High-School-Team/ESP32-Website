@@ -31,6 +31,11 @@ const char* const kChartWords[] = {"图表", "可视化", "画图", "chart", "pl
 const char* const kPublishWords[] = {"发布", "托管", "看板", "dashboard", "挂在板上", "内网", nullptr};
 const char* const kDeviceWords[] = {"设备", "状态", "抓包", "日志", "连不上", "rssi", "内存", "重启", nullptr};
 const char* const kResearchWords[] = {"查一下", "搜一下", "最新", "官网", "引用", "来源", nullptr};
+// 界面类的问题和"画个图"重叠（都想要看得见的东西），但落点不同：图是给人读的，
+// 界面是给人用的。所以这里的词是"能点、能调"的那些（开关、滑块、面板），
+// 不是"图表、曲线"。
+const char* const kUiWords[] = {"界面", "看板", "仪表盘", "面板", "控制面板", "卡片",
+                                "开关", "滑块", "交互", "设置页", "dashboard", "ui", nullptr};
 
 // Tool bits, named so the catalog below reads as a sentence.
 constexpr uint16_t T_DEVICE = 1u << HARNESS_TOOL_DEVICE_STATUS;
@@ -40,6 +45,7 @@ constexpr uint16_t T_WRITE = 1u << HARNESS_TOOL_PAGE_WRITE;
 constexpr uint16_t T_PAGE_LIST = 1u << HARNESS_TOOL_PAGE_LIST;
 constexpr uint16_t T_FETCH = 1u << HARNESS_TOOL_FETCH_URL;
 constexpr uint16_t T_SEARCH = 1u << HARNESS_TOOL_WEB_SEARCH;
+constexpr uint16_t T_UI = 1u << HARNESS_TOOL_UI_RENDER;
 
 const skill_def_t kCatalog[] = {
     // id, name, summary (what the model sees), keywords, tools, priority
@@ -53,6 +59,9 @@ const skill_def_t kCatalog[] = {
     {"scientific-visualization", "科研图表", "用 SVG 画坐标轴齐全的图", kChartWords, T_WRITE, 1},
     {"web-research", "联网核实", "先 web_search，再 fetch_url 原文", kResearchWords,
      T_SEARCH | T_FETCH, 1},
+    // Keep catalog order stable: the persisted enable mask and body keys use indices.
+    {"intelligent-ui", "智能界面", "用 ui_render 校验声明式界面，答案里用 ```ui 围栏画出来",
+     kUiWords, T_UI, 2},
 };
 
 constexpr size_t kCatalogSize = sizeof(kCatalog) / sizeof(kCatalog[0]);
@@ -119,6 +128,29 @@ const char kBodyResearch[] =
     "- 给出结论时附上来源 URL；找不到可靠来源就说没找到，不要用常识填空。\n"
     "- 同一条事实最好两个来源，冲突时把冲突讲出来。";
 
+// 智能界面的正文。它要说清两件事，这两件事工具目录里都没写全：
+// 什么时候值得用（"给人用"而不是"给人读"），以及工具只负责校验、不负责显示
+// ——文档必须回到回答里那个 ```ui 围栏，页面才会渲染。
+const char kBodyUi[] =
+    "把答案做成一个能看能点的界面，而不是一段文字：\n"
+    "- 什么时候用：用户要看板、仪表盘、控制面板、参数对比，或者带开关和滑块的设置项，"
+    "也就是\"一眼看完、顺手改一下\"的东西。纯解释、纯观点的问题不要用。\n"
+    "- 流程：先调 ui_render，document 传 {v:1,title,root:{t,props,children}}；校验通过后，"
+    "把同一份 JSON 原样放进回答的 ```ui 围栏里，页面会渲染成界面。工具只校验，不显示。\n"
+    "- 顶层只认 v / title / root 三个键：加 version、schema、type 之类的键会被忽略（会被回包里"
+    "点名），围栏里也只放裸文档，不要套 {\"document\":…} 那层参数外壳。\n"
+    "- 常用 t：card/row/column/grid 装东西；text/title/markdown 写字；table/metric/progress/"
+    "badge 放数据；button/input/select/checkbox/segmented/slider 收输入；chart 画曲线；"
+    "form 收一组。switch 开关，stepper 步进，gauge 环形仪表，callout 提示，divider 分隔，math 公式。\n"
+    "- 可用 p 代替 props、c 代替 children。联动示例：{\"v\":1,\"root\":{\"t\":\"card\",\"c\":["
+    "{\"t\":\"stepper\",\"p\":{\"bind\":\"n\",\"value\":3,\"max\":10}},"
+    "{\"t\":\"gauge\",\"p\":{\"bind\":\"n\",\"max\":10}}]}}。when 可用 state.n > 5。\n"
+    "- 本地计算：metric/gauge/progress 的 calc 可用 state.a、数字、+-*/^、括号、sin/cos/sqrt/log 等。数值输入给 bind 和初值。\n"
+    "- chart 的 fn 如 sin(x);cos(x)，xmin/xmax 定范围。type=pie 的 series 用 3,5；multi 用 1,2;3,4；scatter 用 1:2,3:4。labels 用逗号分隔的名字。\n"
+    "- 拿不准就简化：三个 metric 加一张 table 已经能回答大多数问题。上限 128 个节点、"
+    "6 层深，别堆满。\n"
+    "- 校验失败时会回一段等价 Markdown，照着那个作答，不要把同一个文档原样重发。";
+
 const char* bodyFor(uint8_t index) {
   switch (index) {
     case 0: return kBodyPublish;
@@ -128,6 +160,7 @@ const char* bodyFor(uint8_t index) {
     case 4: return kBodyDoc;
     case 5: return kBodyChart;
     case 6: return kBodyResearch;
+    case 7: return kBodyUi;
     default: return nullptr;
   }
 }
@@ -292,13 +325,16 @@ String promptBlock(const String& question) {
   if (!gReady || question.length() == 0) return String();
   skill_plan_t plan;
   skills_plan(kCatalog, kCatalogSize, &gState, question.c_str(), question.length(), &plan);
-  if (plan.count == 0) return String();
-  char buf[SKILLS_BLOCK_MAX + 1];
-  const size_t wrote = skills_block(kCatalog, kCatalogSize, &plan, buf, sizeof(buf));
-  if (wrote == 0) return String();
-  logLine("matched %u (overflow %u, disabled %u)", (unsigned)plan.count,
-          (unsigned)plan.overflow, (unsigned)plan.skipped_disabled);
-  return String(buf);
+  char index[SKILLS_INDEX_MAX + 1];
+  skills_index(kCatalog, kCatalogSize, &gState, &plan, index, sizeof(index));
+  return String(index);
+}
+
+bool enabledEntry(size_t i, const char*& id, const char*& name) {
+  if (!gReady || i >= kCatalogSize || !skills_is_enabled(&gState, i)) return false;
+  id = kCatalog[i].id;
+  name = kCatalog[i].name;
+  return true;
 }
 
 String bodyJson(const String& id, size_t maxBytes) {

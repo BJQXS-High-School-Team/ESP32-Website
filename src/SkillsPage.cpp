@@ -40,7 +40,7 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
 </head><body>
 @@SHELL@@
 <div class="wrap">
-<p class="sub">技能是提示词，不是脚本：板上没有解释器，所以「改技能」改的是注进系统提示的那几段话。开与关、正文都能在下面改——正文存进 LittleFS，下一条消息就按新的走，不用重新烧写；点「恢复内置」就回到固件里那一份。预览框显示的是「这个问题会让哪几条进入系统提示」——判别只看关键词，同一分高者优先。</p>
+<p class="sub">技能是提示词，不是脚本：板上没有解释器，所以「改技能」改的是注进系统提示的那几段话。开与关、正文都能在下面改——正文存进 LittleFS，下一条消息就按新的走，不用重新烧写；点「恢复内置」就回到固件里那一份。每次请求都附带已启用技能的简短目录。预览中的星号表示关键词推荐，正文按需加载。</p>
 
 <div class="card">
   <h2>目录</h2>
@@ -191,8 +191,8 @@ pre{margin:12px 0 0;padding:12px;background:#080e1a;border:1px solid var(--line)
     btn.disabled = true;
     return api('GET', '/api/skills?q=' + encodeURIComponent(text)).then(function(d){
       out.hidden = false;
-      out.textContent = d.matched ? d.block : '这条问题没有匹配到任何技能，系统提示不会被改动。';
-      say(d.matched ? '会注入上面这些条目' : '没有匹配', true);
+      out.textContent = d.matched ? d.block : '当前没有启用的技能。';
+      say(d.matched ? '星号标出本轮推荐，其余技能仍可按需加载' : '没有启用的技能', true);
     }).catch(function(e){ say(e.message, false); }).then(function(){ btn.disabled = false; });
   }
 

@@ -6,6 +6,7 @@
 
 #include "Config.h"
 #include "AppMode.h"
+#include "NetBinding.h"
 
 namespace {
 
@@ -16,36 +17,27 @@ void write16(uint8_t* p, uint16_t value) {
   p[1] = static_cast<uint8_t>(value & 0xFF);
 }
 
-// 两种模式决定两件独立的事：
-//   naptMode()    还有没有"照实转发"的能力（不转发就只能通配应答）
-//   hijackHosts() 还劫不劫持 www.iflytek.com 这一族名字
+// 模式只决定一件事：还劫不劫持 www.iflytek.com 这一族名字。
+// 能不能转发不再由模式决定 —— 板子永远把其它域名交给上游解析器。
 //
-// 劫持模式：编译期 CAPTURE_NAPT 决定要不要转发；要转发时也只放过一个名字。
-// 局域网模式：一律转发、一个名字都不劫持 —— 板子只是同一网段里的另一台机器，
-// 没有理由抢答任何域名。这种情况下必须能转发，否则客户端解析不了任何东西，
-// 所以 LAN 模式不理会 CAPTURE_NAPT。
-bool naptMode() {
-#if CAPTURE_NAPT
-  return true;
-#else
-  return AppMode::lan();
-#endif
-}
-
+// 以前非 NAPT 编译时这里是"通配应答"：每个域名都回 AP 地址，于是连上这块
+// 板子的手机打开任何站点都落在门户上，看起来像"所有网络请求都被板子吃了"。
+// 现在的规则是用户要的规则：除了 www.iflytek.com 一律按实解析。
 bool hijackHosts() { return !AppMode::lan(); }
 
 }  // namespace
 
 void DnsServer::begin(CaptureLog* log) {
   log_ = log;
+  // Same netif-pin as the HTTP portal: an AP client's first packet is a DNS
+  // query to 192.168.4.1:53, so this socket must be created on the AP netif.
+  netPinDefaultToAp();
   udp_.begin(DNS_PORT);
-  if (naptMode() && hijackHosts()) {
-    Serial.printf("[dns] %s: hijack www.iflytek.com only, forward the rest upstream on udp/%u\n",
-                  AppMode::name(), DNS_PORT);
-  } else if (naptMode()) {
-    Serial.printf("[dns] %s: no hijacking, every query goes upstream\n", AppMode::name());
+  if (hijackHosts()) {
+    Serial.printf("[dns] %s: only www.iflytek.com -> %s, everything else upstream on udp/%u\n",
+                  AppMode::name(), WiFi.softAPIP().toString().c_str(), DNS_PORT);
   } else {
-    Serial.printf("[dns] %s: wildcard responder on udp/%u\n", AppMode::name(), DNS_PORT);
+    Serial.printf("[dns] %s: no hijacking, every query goes upstream\n", AppMode::name());
   }
 }
 
@@ -76,10 +68,10 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
   const size_t questionEnd = offset + 4;
   if (questionEnd > length) return;
 
-  // NAPT mode: clients really browse, so only the iflytek names may land on the
-  // board. Everything else is answered by the upstream resolver, verbatim.
-  // In LAN mode even those go upstream: nothing is hijacked in that mode.
-  if (naptMode() && !(hijackHosts() && isHijackHost(qname))) {
+  // Only the iflytek name is ours to answer; every other name is a real world
+  // name and goes to the upstream resolver verbatim (see the top of this file).
+  const bool oursToAnswer = hijackHosts() && isHijackHost(qname);
+  if (!oursToAnswer) {
     size_t outLength = 0;
     if (forward(packet, length, outLength)) {
       udp_.beginPacket(peer, peerPort);
@@ -92,25 +84,30 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
                     static_cast<unsigned>(outLength));
       return;
     }
-    // Upstream is silent: answer SERVFAIL instead of a wrong address.
-    memcpy(response_, packet, 12);
-    response_[2] = 0x81;  // QR=1, RD=1
-    response_[3] = 0x82;  // RA=1, RCODE=2 SERVFAIL
-    write16(response_ + 4, 1);
-    write16(response_ + 6, 0);
-    write16(response_ + 8, 0);
-    write16(response_ + 10, 0);
-    size_t failOut = 12;
-    const size_t failQuestion = questionEnd - 12;
-    if (failOut + failQuestion <= sizeof(response_)) {
-      memcpy(response_ + failOut, packet + 12, failQuestion);
-      failOut += failQuestion;
-      udp_.beginPacket(peer, peerPort);
-      udp_.write(response_, failOut);
-      udp_.endPacket();
+    // Upstream stayed silent. In hijack mode fall back to the wildcard answer so
+    // the captive portal still opens when the uplink is down; in LAN mode answering
+    // with our address would be a lie, so report SERVFAIL.
+    if (!hijackHosts()) {
+      memcpy(response_, packet, 12);
+      response_[2] = 0x81;  // QR=1, RD=1
+      response_[3] = 0x82;  // RA=1, RCODE=2 SERVFAIL
+      write16(response_ + 4, 1);
+      write16(response_ + 6, 0);
+      write16(response_ + 8, 0);
+      write16(response_ + 10, 0);
+      size_t failOut = 12;
+      const size_t failQuestion = questionEnd - 12;
+      if (failOut + failQuestion <= sizeof(response_)) {
+        memcpy(response_ + failOut, packet + 12, failQuestion);
+        failOut += failQuestion;
+        udp_.beginPacket(peer, peerPort);
+        udp_.write(response_, failOut);
+        udp_.endPacket();
+      }
+      Serial.printf("[dns] %s type=%u upstream silent -> SERVFAIL\n", qname, qtype);
+      return;
     }
-    Serial.printf("[dns] %s type=%u upstream silent -> SERVFAIL\n", qname, qtype);
-    return;
+    Serial.printf("[dns] %s type=%u upstream silent -> wildcard (uplink down?)\n", qname, qtype);
   }
 
   // ---- build the reply ----------------------------------------------------

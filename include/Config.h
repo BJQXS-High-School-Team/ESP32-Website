@@ -71,6 +71,10 @@
 // C5 只做"从 LAN 进来"的哑管道。等 C5 的 NAPT 验过再翻成 1。
 #define UPLINK_VIA_C5 1
 
+#ifndef C5_UPLINK_ONLY
+#define C5_UPLINK_ONLY 0
+#endif
+
 // 工具目录要不要把每个参数的描述也发给模型。36 个工具带描述是 13.5 KB，而这块板子在
 // TLS 握手之后内部堆只剩 10 KB 左右：2026-12-10 的串口里，14,453 B 的请求体写到
 // 5,120 B 就把 lwIP 的 pbuf 用光了，连接被判死、整个 portal 跟着沉默。置 1 只发
@@ -293,10 +297,16 @@
 // exactly why a 6000-token cap used to leave the final answer empty whenever the
 // model spent the budget on reasoning.
 #define AI_MAX_TOKENS 0
+#define AI_INTERACTIVE_HINTS \
+  "用户要求规划时用 ```plan 围栏逐行列出最多12步，格式 - [ ] 任务，完成项写 - [x]。" \
+  "交互计算用 ui 面板：input/slider 的 p.bind=\"a\"，metric 的 p.calc=\"state.a*2\"；" \
+  "chart 的 p.fn=\"sin(x);state.a*x\"，可设 xmin/xmax；p.type=pie/multi/scatter 时 series 分别如 2,3 或 1,2;2,4 或 1:2,3:5。"
 #define AI_SYSTEM_PROMPT                                                       \
+  AI_INTERACTIVE_HINTS \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
   "浏览器里（板子本身没有屏幕）。请用简体中文回答，简洁、具体，除非用户另有要求，"       \
-  "不要超过 200 字。"
+  "不要超过 200 字。公式用 $...$ 或 $$...$$。需要交互时输出带 ui 标记的代码围栏，内容是 JSON " \
+  "{v:1,title,root:{t,p,c}}，t 是组件名，p 是属性，c 是子节点。支持 card/column/stepper/switch/gauge，p.bind 同名联动。"
 
 #define AI_READ_TIMEOUT_MS 12000   // per read from the provider (idle gap)
 #define AI_TOTAL_TIMEOUT_MS 75000  // hard cap for the whole upstream call
@@ -341,13 +351,22 @@
 // gets longer than this.
 #define AI_CHAT_CONTEXT_BYTES (64 * 1024)
 #define AI_CHAT_HISTORY_TURNS 40     // turns the page may send back with one question
-#define AI_CHAT_BODY_MAX (24 * 1024)  // request body we accept for one /api/ai turn (the
-                                      // transcript still has to fit beside an mbedTLS session)
+#define AI_CHAT_BODY_MAX (48 * 1024)  // request body we accept for one /api/ai turn: the
+                                      // transcript is PSRAM-backed, so a 40-turn echo plus
+                                      // the prompt fits without squeezing the TLS heap
 #define AI_CHAT_SYSTEM_PROMPT                                                  \
+  AI_INTERACTIVE_HINTS \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3 上，答案会显示在浏览器的聊天页里。"    \
   "用户问的东西你拿不准、或者需要最新的网页内容时，调用 fetch_url 去抓一页（一个"        \
   "问题最多抓三次，每次 max_chars 用 6000 就够），拿到结果再回答。抓不到就说抓不到，"     \
-  "不要编造链接和数字。回答用简体中文，先给结论，控制在 200 字内。"
+  "不要编造链接和数字。"                                                           \
+  "要展示能点、能调的东西（看板、仪表盘、参数对比、带开关的设置面板）时，可以在回答里用"  \
+  "```ui 围栏放一份声明式界面 JSON（{v:1,title,root:{t,props,children}}），聊天页会直接"  \
+  "渲染成界面。顶层只认 v / title / root 三个键（多一个 version 之类会被忽略，别加）；"  \
+  "围栏里放裸文档，不要套 {\"document\":{...}} 那层工具参数外壳。不确定时用 Markdown。"  \
+  "纯解释、纯观点的问题不要用，用 Markdown 就行。"                                    \
+  "公式用 $...$ 或 $$...$$。UI 可简写 p=props、c=children，支持 switch、stepper、gauge、callout、divider。" \
+  "控件 p.bind 是小写状态名，value 是初值，gauge 同名绑定联动。回答用简体中文，先给结论。"
 
 // ---------------------------- in-board agent loop ---------------------------
 // The model decides, the board acts: every round trip carries the tool catalog
@@ -376,9 +395,10 @@
 // whole transcript back (14 KB in the report that found this), and a body that
 // big wedged the portal outright: no /api/agent, no /api/healthz, until reset.
 // The agent keeps its own turns in PSRAM and can reload a session, so the client
-// does not need to echo anything - 8 KB is room for a prompt plus the last few
-// messages, and anything bigger gets a 413 that says what to do.
-#define AI_AGENT_BODY_MAX (8 * 1024)
+// does not need to echo anything - 48 KB is room for a prompt, the last few
+// messages, and a page that still sends its transcript the old way, and anything
+// bigger gets a 413 that says what to do.
+#define AI_AGENT_BODY_MAX (48 * 1024)
 // Markdown fallback for a refused UI document (ui_render). Bounded by what a
 // tool result can carry, not by what the document could contain: a fallback that
 // silently outweighs the document it replaces is not a fallback, it is a second
@@ -441,12 +461,13 @@
 // task died with a smashed return address.
 #define AI_STREAM_MIN_FREE_HEAP 90000
 #define AI_AGENT_SYSTEM_PROMPT                                                  \
+  AI_INTERACTIVE_HINTS \
   "你是 IFLYTEK TRACE 的板载 agent，跑在 ESP32-S3 上，可以调用工具：读状态、读抓包、" \
   "往板载事件日志里留一行 note、搜索和抓取网页、创建或修改网页（/p/<名字>，每次写入都会" \
   "自动同步到服务器，断电不丢）。先用工具看真实数据，再回答。"                          \
   "用户让你做页面时：要改已有页面先用 page_read 读回来再整篇重写，新建直接用 page_write；" \
   "写完把 /p/<名字> 告诉用户。写操作只有在用户明确要求时才做；同一个工具不要用相同参数"     \
-  "重复调用。用简体中文，结论控制在 120 字内。"
+  "重复调用。公式用 $...$ 或 $$...$$。需要交互面板且目录中有 intelligent-ui 时加载该技能。用简体中文，先给结论。"
 
 // --- relay host -------------------------------------------------------------
 // Pages are mirrored on esp32.zuoqirun.top (EdgeOne + Cloudflare DNS, the box at
@@ -472,10 +493,14 @@
 #define PAGE_POOL_BYTES (512 * 1024)
 
 // ---------------------------------- images ----------------------------------
-// One picture per AI turn: the page draws it into a canvas and posts a JPEG, so
-// what we store is already small. 320 KB is a comfortable ceiling for a 768px
-// JPEG; the PSRAM buffer itself is allocated to fit the upload.
+// Up to IMAGE_MAX_COUNT pictures per AI turn: the page draws each one into a
+// canvas and posts a JPEG, so what we store is already small. 320 KB is a
+// comfortable ceiling for a 768px JPEG; the PSRAM buffers are allocated to fit
+// the upload. Four of those is at most 1.25 MB of an 8 MB part, and the real
+// ceiling is the provider's patience (four base64 images are ~700 KB of JSON),
+// not our memory.
 #define IMAGE_MAX_BYTES (320 * 1024)
+#define IMAGE_MAX_COUNT 4
 #define IMAGE_TIMEOUT_MS 15000
 
 // ---------------------------------- ota -------------------------------------

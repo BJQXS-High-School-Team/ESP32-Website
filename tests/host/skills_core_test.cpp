@@ -51,6 +51,25 @@ const skill_def_t kDefs[] = {
 
 constexpr size_t kCount = sizeof(kDefs) / sizeof(kDefs[0]);
 
+void test_index() {
+  skill_state_t st;
+  skills_state_init(&st);
+  skill_plan_t plan = {};
+  char buf[SKILLS_INDEX_MAX + 1];
+  skills_index(kDefs,kCount,&st,&plan,buf,sizeof(buf));
+  check(std::strstr(buf,"- quiet ") != nullptr, "no match still advertises skills");
+  skills_set_enabled(&st,1,false);
+  skills_plan(kDefs,kCount,&st,"html",4,&plan);
+  skills_index(kDefs,kCount,&st,&plan,buf,sizeof(buf));
+  check(std::strstr(buf,"* web-development ") != nullptr, "recommended marked");
+  check(std::strstr(buf,"study-assistant") == nullptr, "disabled omitted");
+  check(std::strstr(buf,"- quiet ") != nullptr, "unmatched retained");
+  skills_index(kDefs,kCount,&st,&plan,buf,80);
+  check(!buf[0], "no partial catalog");
+  skills_state_from_mask(&st,0);
+  check(!skills_index(kDefs,kCount,&st,&plan,buf,sizeof(buf)), "no empty heading");
+}
+
 void test_state() {
   skill_state_t st;
   skills_state_init(&st);
@@ -264,6 +283,7 @@ void test_null_safety() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  test_index();
   test_state();
   test_find();
   test_score();

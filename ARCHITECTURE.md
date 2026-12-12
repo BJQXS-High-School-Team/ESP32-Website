@@ -191,7 +191,7 @@ data: {"t":"text","v":"…","run":"r-42"}
 | 文件 | 职责 | 依赖 | 规模 |
 |---|---|---|---|
 | `protocol/c5link_core.{h,c}` | 全部策略：探测、带版本校验的握手、心跳与 RTT、降级判定、指数退避、复位触发、计数器 | **无 Arduino、无 ESP-IDF**，只用 `stdint.h`/`string.h` 与 `proto_codec` | 152 + 343 行 |
-| `src/C5Link.cpp` | 只做传输：SDMMC host（实测稳定档是 1-bit 20 MHz，40 MHz 能枚举但数据面没验）、ESSL 包边界、GPIO42 复位脉冲、把事件转给上层 | Arduino + IDF `sdmmc`/`gpio` + `vendor/essl` | 360 行 |
+| `src/C5Link.cpp` | 只做传输：SDMMC host（成品 PCB 实测档 **4-bit 20 MHz**，20 分钟量级的长跑还没做；1-bit 同样通）、ESSL 包边界、GPIO42 复位脉冲、把事件转给上层 | Arduino + IDF `sdmmc`/`gpio` + `vendor/essl` | 360 行 |
 
 接口是函数指针表 `c5link_ops_t`（`send` / `reset` / `on_state` / `on_event` + `ctx`），所以 PC 测试可以在不链接任何固件的情况下伪造整块 C5。`include/C5Link.h` 里两者都藏在一个 `void*` 后面，只问"上行通不通"的翻译单元不会被迫拖进 SDMMC 头文件。
 
@@ -223,21 +223,23 @@ data: {"t":"text","v":"…","run":"r-42"}
 
 **引脚。** C5 的 SDIO slave 焊盘是硅片固定的（`components/soc/esp32c5/include/soc/sdio_slave_pins.h`：CLK 9 / CMD 10 / D0 8 / D1 7 / D2 14 / D3 13），S3 侧只能迁就，这是链路里唯一不可协商的部分：
 
-**S3 侧的数字来自 `GOAL.md` §3 的接线表，不是 IOMUX 默认值。** 早先这里写的是 slot 1 的 IOMUX 默认脚（14/15/2/4/12/13），与实板接线不一致——表现是 400 kHz/1-bit 起每一级时钟都停在识别阶段（`sdmmc_init_ocr` 返回 0x107）。S3 允许把 SDMMC 走 GPIO matrix（`soc/esp32s3/include/soc/sdmmc_pins.h` 原话是 "configurable through GPIO matrix ... kept for compatibility only"），所以"哪六个脚"由接线决定，固件照抄 GOAL 的表。
+**S3 侧的数字是 2026-12-12 在成品 PCB 上量出来的，不是 IOMUX 默认值，也不是设计稿。** 早先这里写的是 slot 1 的 IOMUX 默认脚（14/15/2/4/12/13），后来按 WT0132C5 排列写成 11/12/10/9/13/14——两种都与这块板子的走线不一致，表现都是 400 kHz 起每一级时钟都停在识别阶段（`sdmmc_init_ocr` 返回 0x107），而从机串口上 `sdio_link: slave up` 明明已经打印。实板走的是 DOIT ESPC5-12E-H4 的焊盘排列；换成下表后 1-bit 与 4-bit 各一次就通过。S3 允许把 SDMMC 走 GPIO matrix（`soc/esp32s3/include/soc/sdmmc_pins.h` 原话是 "configurable through GPIO matrix ... kept for compatibility only"），所以"哪六个脚"由接线决定。
 
 | 信号 | S3 | 宏 | 说明 |
 |---|---|---|---|
-| CLK | GPIO11 | `PIN_SDIO_CLK` | |
-| CMD | GPIO12 | `PIN_SDIO_CMD` | |
-| D0 | GPIO10 | `PIN_SDIO_D0` | |
-| D1 | GPIO9 | `PIN_SDIO_D1` | |
-| D2 | GPIO13 | `PIN_SDIO_D2` | |
-| D3 | GPIO14 | `PIN_SDIO_D3` | |
+| CLK | GPIO12 | `PIN_SDIO_CLK` | |
+| CMD | GPIO11 | `PIN_SDIO_CMD` | |
+| D0 | GPIO13 | `PIN_SDIO_D0` | |
+| D1 | GPIO14 | `PIN_SDIO_D1` | |
+| D2 | GPIO9 | `PIN_SDIO_D2` | |
+| D3 | GPIO10 | `PIN_SDIO_D3` | |
 | C5 EN (RESET) | GPIO42 | `PIN_C5_RESET` | 高有效；负值表示未接复位线 |
+
+`include/C5Link.h` 的默认值仍是旧表（11/12/10/9/13/14），因为 PC 侧测试不关心真实接线；成品板一律由 `platformio.ini` 里 `esp32-s3-pcb`／`esp32-s3-pcb-1bit` 的 `-D PIN_SDIO_*` 覆盖。
 
 这七个脚正是 V2.0 去掉 TFT 与其触摸控制器后腾出来的，这也是 1.1 必须先做的原因（GOAL §3）。复位时序：拉低 20 ms（`kResetHoldMs`，够 C5 的复位监控看到）→ 释放 → 等 2200 ms（`kBootWaitMs`，bootloader 跑完；1200 ms 时第一级必失败，看着像接线故障）→ 再开始 SDIO 事务。上电时 S3 先把 C5 按在复位里，等 SDMMC host 建好才释放，否则 C5 会往一条没人采样的总线上自我介绍。GPIO42 未接（`PIN_C5_RESET < 0`）时状态机照常工作，只是死掉的协处理器只能靠断电恢复——这一点在代码里是显式分支，不是遗漏。
 
-**传输侧的三个常数。** 时钟不是常量而是阶梯：开机表 `kSdioLadder` 从 20 MHz 往下降，实测落在 **1-bit 20 MHz**；爬梯表 `kSdioClimb` 用 4-bit 从 1 MHz 往上摸，40 MHz 每次都能枚举但数据面没验过（4-bit 的写失败判定为余量问题，等 PCB 换真实上拉再测）。`kSendWaitMs` 是 **5 ms** 有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包；早期 100 ms 会把 HTTP 一起拖慢）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
+**传输侧的三个常数。** 时钟不是常量而是阶梯：开机表 `kSdioLadder` 从 20 MHz 往下降，`C5_SDIO_PCB` 打开后第一级就是 4-bit，实测落在 **4-bit 20 MHz**（2026-12-12，`[c5] SDIO ready 20000 kHz 4-bit tx=39 rx=78 tx_drop=0 rx_drop=0 errors=0`）；1-bit 同样通。40 MHz 能枚举，数据面没验过。`kSendWaitMs` 是 **5 ms** 有界等待（`essl_send_packet()` 自己会把超过 slave 接收缓冲的内容拆包；早期 100 ms 会把 HTTP 一起拖慢）。`kRecvWaitMs` 为 0——接收只轮询不阻塞，任何阻塞都会让心跳的收发时序失真。
 
 **接收顺序不是随意的。** `poll()` 先把 C5 排队的包全部取空（最多 16 轮），再调一次 `c5link_tick()`。反过来的话，一个躺在队列里没读的心跳应答会白白把一条健康的链路推进 `DEGRADED`。
 

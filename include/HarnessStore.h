@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
+#include "PsramString.h"
+#include "auth_core.h"
 
 class CaptureLog;
 
@@ -32,6 +34,24 @@ bool persistent();
 void noteStart(int user, const String& session, const String& prompt);
 void noteStep(int user, int step, const char* lastTool);
 void noteEnd(int user, bool ok);
+
+struct Resume {
+  String prompt;
+  String provider;
+  String model;
+  uint32_t completedStep = 0;
+  uint32_t lastToolSignature = 0;
+  bool hasToolSignature = false;
+  char ownerSalt[AUTH_SALT_HEX + 1] = {};
+  PsramString messages;
+};
+
+// A snapshot is consumed only by the same account and session. Its runnable
+// record is replaced before tool dispatch and written again after the batch.
+bool clearResume(int user);
+bool markToolBatchStarted(int user);
+bool saveResume(int user, const Resume& state, const PsramString& messages);
+bool loadResume(int user, const String& session, Resume& state);
 
 // The checkpoint for one account as a JSON object, or {} when there is none.
 String jsonFor(int user);

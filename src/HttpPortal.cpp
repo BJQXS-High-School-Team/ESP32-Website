@@ -6,6 +6,8 @@
 #include <esp_heap_caps.h>
 #include <string.h>
 
+#include "NetBinding.h"
+
 #include "Config.h"
 #include "appdata_core.h"
 #include "AgentLoop.h"
@@ -508,7 +510,8 @@ void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
   }
   sendResponse(client, 200, "OK", "application/json",
                String(F("{\"ok\":true,\"id\":\"")) + id + F("\",\"bytes\":") + String(have) +
-                   F(",\"type\":\"") + ImageStore::mime() + F("\"}"));
+                   F(",\"count\":") + String(ImageStore::count()) +
+                   F(",\"type\":\"") + ImageStore::mimeOf(id) + F("\"}"));
   client.stop();
 
 }
@@ -589,6 +592,14 @@ void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
   log_ = log;
   net_ = net;
   ssid_ = ssid;
+  // A listening socket takes the *default netif* at creation time, and the C5
+  // netif grabs that as soon as it registers (C5Netif.cpp:231). Without the pin
+  // the PCB listener landed on the C5 interface: DHCP kept working (that server
+  // runs on the AP netif directly) while every TCP connection to 192.168.4.1
+  // vanished without a SYN-ACK. See include/NetBinding.h.
+  if (netPinDefaultToAp()) {
+    Serial.println("[http] bound to the AP interface (the default netif was elsewhere)");
+  }
   server_.begin();
   server_.setNoDelay(true);
   Serial.printf("[http] portal on tcp/%u\n", HTTP_PORT);
@@ -597,6 +608,10 @@ void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
 void HttpPortal::poll() {
   WiFiClient client = server_.available();
   if (!client) return;
+  // One line per accepted connection: with the listener possibly pinned to the
+  // wrong netif (see begin()) this is the cheapest proof that a browser reached
+  // the board at all.
+  Serial.printf("[http] accept %s\n", client.remoteIP().toString().c_str());
   // 浏览器会先开几个「预连接」socket 再发请求，其中一部分永远不发。首请求
   // 那 1200 ms 的等待是给"请求头还在路上"留的余量，可它对空 socket 一样
   // 生效：六个预连接就把这条唯一的 HTTP 任务堵住七秒，2026-12-11 的手机
@@ -842,6 +857,17 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   }
   if (path == "/api/image" && strcmp(method, "POST") == 0) {
     handleImageUpload(client, request, static_cast<size_t>(length));
+    return true;
+  }
+  if (path == "/api/image" && strcmp(method, "DELETE") == 0) {
+    // ?id=img2 drops that one, no id drops the lot: the page clears the strip
+    // after a send and lets a thumbnail's × drop the picture it names.
+    const String id = formValue(query, "id");
+    const bool ok = id.isEmpty() ? (ImageStore::clear(), true) : ImageStore::drop(id);
+    sendResponse(client, ok ? 200 : 404, ok ? "OK" : "Not Found", "application/json",
+                 String(F("{\"ok\":")) + (ok ? F("true") : F("false")) +
+                     F(",\"count\":") + String(ImageStore::count()) + F("}"),
+                 "Cache-Control: no-store\r\n");
     return true;
   }
   if (path == "/cloud/save" && strcmp(method, "POST") == 0) {

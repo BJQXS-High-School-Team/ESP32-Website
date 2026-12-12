@@ -373,16 +373,31 @@ auth_status_t auth_login(auth_t* a, const char* name, const char* plain,
   char token[AUTH_TOKEN_HEX + 1];
   if (auth_token_from_bytes(raw, raw_len, token) != AUTH_OK) return AUTH_ERR_INVALID;
 
-  // One session per account: a second login replaces the first. Two devices
-  // sharing one account is not a feature worth the ambiguity, and it makes
-  // "sign out" mean something.
+  // Sessions belong to a browser, not to an account: signing in from a phone no
+  // longer signs the laptop out. The old rule (one session per account, newest
+  // wins) meant any second client — a second tab, another device, or the same
+  // board reached as 192.168.x.x and as www.iflytek.com — silently logged the
+  // first one out, which is what "每隔一小会儿就要重新登录" looked like.
+  // Full table now evicts the least recently used session instead of failing.
+  int slot = -1;
   for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
-    if (a->sessions[i].used && a->sessions[i].user == index) free_session(a, &a->sessions[i]);
+    if (!a->sessions[i].used) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    int oldest = 0;
+    for (int i = 1; i < AUTH_MAX_SESSIONS; ++i) {
+      if ((int32_t)(a->sessions[i].last_seen_ms - a->sessions[oldest].last_seen_ms) < 0) oldest = i;
+    }
+    slot = oldest;
+    auth_note(a, AUTH_EVENT_EXPIRED, a->sessions[slot].user, "session table full", now_ms);
+    free_session(a, &a->sessions[slot]);
   }
 
-  for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
-    if (a->sessions[i].used) continue;
-    auth_session_t* s = &a->sessions[i];
+  {
+    auth_session_t* s = &a->sessions[slot];
     memset(s, 0, sizeof(*s));
     s->used = 1;
     s->user = (uint8_t)index;
@@ -395,7 +410,6 @@ auth_status_t auth_login(auth_t* a, const char* name, const char* plain,
     auth_note(a, AUTH_EVENT_LOGIN, index, name, now_ms);
     return AUTH_OK;
   }
-  return AUTH_ERR_FULL;
 }
 
 auth_status_t auth_check(auth_t* a, const char* token, uint32_t now_ms,

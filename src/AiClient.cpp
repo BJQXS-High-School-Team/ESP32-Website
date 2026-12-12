@@ -530,22 +530,15 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   payload += F(",{\"role\":\"user\",\"content\":");
   if (useImage && ImageStore::present()) {
-    // Same multimodal shape the agent loop uses: text part + data: URL.
+    // Same multimodal shape the agent loop uses: a text part plus one image_url
+    // part per stored picture (the providers cap a turn at four images, which is
+    // what IMAGE_MAX_COUNT is).
     PsramString parts;
-    if (!parts.reserve(ImageStore::length() * 2 + 256)) {
-      emitEvent(sink, "err", "图片太大，内存不够");
-      emitEvent(sink, "end", "");
-      return false;
-    }
-    parts += F("[{\"type\":\"text\",\"text\":\"");
-    PsramJson::escapeAppend(parts, prompt.c_str(), prompt.length());
-    parts += F("\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
-    if (!ImageStore::appendDataUrl(parts)) {
+    if (!ImageStore::appendParts(parts, prompt.c_str(), prompt.length())) {
       emitEvent(sink, "err", "图片太大，base64 塞不进内存");
       emitEvent(sink, "end", "");
       return false;
     }
-    parts += F("\"}}]");
     payload += parts.c_str();
   } else {
     payload += '"';

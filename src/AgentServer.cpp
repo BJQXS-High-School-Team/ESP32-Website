@@ -4,14 +4,17 @@
 #include <WiFi.h>
 
 #include "AgentLoop.h"
+#include "AgentSession.h"
 #include "PortalPages.h"
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "Config.h"
+#include "HarnessStore.h"
 #include "NetManager.h"
 #include "PortalRoutes.h"
 #include "PsramJson.h"
 #include "PsramString.h"
+#include "SessionStore.h"
 
 namespace {
 
@@ -233,15 +236,27 @@ void taskBody(void* arg) {
 namespace AgentServer {
 
 void stream(StreamSink& sink, const String& method, String& body, NetManager* net) {
+  RunQuota quotaGuard;
   if (!method.equalsIgnoreCase("POST")) {
     sendPlain(sink, 405, "Method Not Allowed", F("{\"ok\":false,\"message\":\"POST only\"}"));
     return;
+  }
+  String workspaceContext;
+  if (body.startsWith("{")) {
+    String owner;
+    const int who = UserService::currentUser();
+    if (who >= 0 && AiClient::jsonString(body, "\"workspaceOwner\"", owner) &&
+        owner == UserService::nameOf(who)) {
+      AiClient::jsonString(body, "\"workspaceContext\"", workspaceContext);
+    }
   }
   String prompt;
   String model;
   String providerId;
   String history;
   bool image = false;
+  bool resumeRequested = false;
+  HarnessStore::Resume resume;
   // Which conversation this client is looking at. The page invents an id and
   // keeps it in sessionStorage, so two tabs (or a phone and a laptop) get two
   // independent threads instead of overwriting each other.
@@ -252,6 +267,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
     if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
     image = jsonFlag(body, "\"image\"");
+    resumeRequested = jsonFlag(body, "\"resume\"");
     // The transcript travels as a JSON array; keep it as raw text (it is already
     // in {role,content} shape) and let the loop splice the tail of it in.
     PsramJson::Span span{};
@@ -261,6 +277,17 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   } else {
     prompt = formValue(body, "prompt");
     model = formValue(body, "model");
+  }
+  if (resumeRequested) {
+    if (!HarnessStore::loadResume(UserService::currentUser(), session, resume)) {
+      sendPlain(sink, 409, "Conflict",
+                F("{\"ok\":false,\"message\":\"这次中断没有可续跑的检查点，请检查工具是否已经执行\"}"));
+      return;
+    }
+    prompt = resume.prompt;
+    model = resume.model;
+    providerId = resume.provider;
+    image = false;
   }
   if (prompt.length() == 0) {
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
@@ -321,14 +348,54 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   ChunkSink chunks(sink);
   // The quota was checked and the slot reserved before this task was spawned, so
   // all that is left here is to give it back however this function ends.
-  RunQuota quotaGuard;
   if (!beginOrExplain(chunks)) {
     chunks.finish();
     return;
   }
-  AgentLoop::run(provider, prompt, model, chunks, false, history, image, session);
+  // The board owns this conversation now. The page stopped echoing its transcript
+  // (that echo reached 32 KB against an 8 KB body cap, and the 413/RST it caused
+  // is what the browser reported as "network error" on the second turn), so the
+  // stored thread is the only place the earlier turns can come from.
+  const int user = UserService::currentUser();
+  String sessionId = session;
+  if (user >= 0 && SessionStore::ready()) {
+    if (sessionId.length() == 0 || !SessionStore::exists(user, sessionId)) {
+      String fresh;
+      char why[96] = {0};
+      if (SessionStore::create(user, String(), &fresh, why, sizeof(why))) {
+        sessionId = fresh;
+      } else {
+        Serial.printf("[agent] session create failed: %s\n", why);
+        sessionId = "";
+      }
+    }
+    if (sessionId.length() > 0) {
+      SessionStore::adoptTitle(user, sessionId, prompt);
+      // A resumed run already has its user turn in the stored thread (it was
+      // written before the interruption), and its history comes from the
+      // checkpoint rather than a fresh splice: appending or loading either one
+      // again would put the same question in the context twice.
+      if (history.length() == 0 && !resumeRequested) {
+        history = SessionStore::historyJson(user, sessionId, 8);
+      }
+      // Named before the run: the page stores this id, and every later reload,
+      // list or switch lands on the same thread.
+      sendEvent(chunks, "sess", sessionId);
+      if (!resumeRequested) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
+    }
+  }
+  if (!resumeRequested) SessionStore::appendReference(history, workspaceContext);
+  workspaceContext = String();
+  AgentLoop::run(provider, prompt, model, chunks, false, history, image,
+                 sessionId.length() > 0 ? sessionId : session, INT32_MIN,
+                 resumeRequested ? &resume : nullptr);
   AiClient::runEnd();
   chunks.finish();
+  // After finish(): the stream is what the user waits on, the archive can follow.
+  if (user >= 0 && SessionStore::ready() && sessionId.length() > 0) {
+    const String answer = AgentSession::lastAnswer(sessionId);
+    if (answer.length() > 0) SessionStore::appendTurn(user, sessionId, "assistant", answer, 0);
+  }
 }
 
 bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
@@ -339,7 +406,6 @@ bool streamAsync(WiFiClient* client, const String& method, const String& body, N
 
   Job* job = new Job{client, method, body, net, user, token};
   if (xTaskCreatePinnedToCore(taskBody, "aiagent", AI_TASK_STACK, job, 1, nullptr, 1) != pdPASS) {
-    delete job->client;
     delete job;
     return false;
   }

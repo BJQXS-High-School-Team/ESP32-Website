@@ -7,7 +7,9 @@
 #include "CaptureLog.h"
 #include "EventBus.h"
 #include "PortalPages.h"
+#include "PsramString.h"
 #include "StorageService.h"
+#include "UserService.h"
 #include "auth_core.h"
 #include "harness_core.h"
 
@@ -17,6 +19,34 @@ CaptureLog* gLog = nullptr;
 harness_checkpoint_t gCheckpoints[AUTH_MAX_USERS];
 int gLoadedUsers = 0;
 bool gRestored = false;
+
+constexpr uint32_t kResumeVersion = 1;
+constexpr size_t kResumeMax = 48 * 1024;
+struct ResumeHeader {
+  uint32_t version;
+  uint32_t bytes;
+  uint32_t promptBytes;
+  uint32_t completedStep;
+  uint32_t lastToolSignature;
+  uint8_t hasToolSignature;
+  char session[HARNESS_ID_LEN];
+  char salt[AUTH_SALT_HEX + 1];
+  char provider[24];
+  char model[96];
+};
+
+bool resumeName(int user, char (&name)[12]) {
+  if (user < 0 || user >= AUTH_MAX_USERS) return false;
+  snprintf(name, sizeof(name), "aresume%d", user);
+  return true;
+}
+
+template <size_t N>
+bool copyField(char (&field)[N], const String& value) {
+  if (value.isEmpty() || value.length() >= N) return false;
+  memcpy(field, value.c_str(), value.length() + 1);
+  return true;
+}
 
 uint32_t epochSeconds() {
   const time_t now = time(nullptr);
@@ -128,7 +158,7 @@ void noteStart(int user, const String& session, const String& prompt) {
   cp.turns = 0;
   cp.started_s = epochSeconds();
   cp.saved_s = cp.started_s;
-  const size_t idLen = session.length() < HARNESS_ID_LEN ? session.length() : HARNESS_ID_LEN;
+  const size_t idLen = session.length() < sizeof(cp.session) ? session.length() : sizeof(cp.session) - 1;
   memcpy(cp.session, session.c_str(), idLen);
   cp.session[idLen] = '\0';
   const size_t qLen = prompt.length() < HARNESS_PROMPT_MAX - 1 ? prompt.length()
@@ -144,8 +174,10 @@ void noteStep(int user, int step, const char* lastTool) {
   ensureLoaded();
   harness_checkpoint_t& cp = gCheckpoints[user];
   if (!cp.used || cp.state != HARNESS_RUNNING) return;
-  if (step > 0 && step < 1000) cp.step = static_cast<uint8_t>(step);
-  if (lastTool != nullptr && lastTool[0] != '\0') {
+  if (step > 0) cp.step = static_cast<uint8_t>(step > UINT8_MAX ? UINT8_MAX : step);
+  if (lastTool == nullptr) {
+    cp.last_tool[0] = '\0';
+  } else if (lastTool[0] != '\0') {
     size_t n = strlen(lastTool);
     if (n > HARNESS_TOOL_NAME_MAX - 1) n = HARNESS_TOOL_NAME_MAX - 1;
     memcpy(cp.last_tool, lastTool, n);
@@ -167,6 +199,75 @@ void noteEnd(int user, bool ok) {
   save(user);
 }
 
+bool clearResume(int user) {
+  char name[12];
+  if (!resumeName(user, name) || !persistent()) return true;
+  const storage_status_t status = StorageService::instance().erase(name);
+  return status == STORAGE_OK || status == STORAGE_ERR_NOT_FOUND;
+}
+
+bool markToolBatchStarted(int user) {
+  char name[12];
+  const char pending = 'P';
+  return resumeName(user, name) && persistent() &&
+         StorageService::instance().put(name, &pending, sizeof(pending)) == STORAGE_OK;
+}
+
+bool saveResume(int user, const Resume& state, const PsramString& messages) {
+  char name[12];
+  if (!resumeName(user, name) || !persistent() || messages.empty() || state.prompt.isEmpty() ||
+      sizeof(ResumeHeader) + messages.length() + state.prompt.length() > kResumeMax) return false;
+  ResumeHeader header{};
+  if (!UserService::copyAccountSalt(user, header.salt) ||
+      memcmp(state.ownerSalt, header.salt, sizeof(header.salt)) != 0 ||
+      !copyField(header.session, String(gCheckpoints[user].session)) ||
+      !copyField(header.provider, state.provider) || !copyField(header.model, state.model)) return false;
+  header.version = kResumeVersion;
+  header.bytes = static_cast<uint32_t>(messages.length());
+  header.promptBytes = state.prompt.length();
+  header.completedStep = state.completedStep;
+  header.lastToolSignature = state.lastToolSignature;
+  header.hasToolSignature = state.hasToolSignature;
+  PsramString record;
+  if (!record.reserve(sizeof(header) + messages.length() + state.prompt.length()) ||
+      !record.append(reinterpret_cast<const char*>(&header), sizeof(header)) ||
+      !record.append(state.prompt) ||
+      !record.append(messages.data(), messages.length())) return false;
+  return StorageService::instance().put(name, record.data(), record.length()) == STORAGE_OK;
+}
+
+bool loadResume(int user, const String& session, Resume& state) {
+  PsramString& messages = state.messages;
+  char name[12];
+  if (!resumeName(user, name) || session.isEmpty() || session.length() >= HARNESS_ID_LEN ||
+      !persistent()) return false;
+  ensureLoaded();
+  const harness_checkpoint_t& cp = gCheckpoints[user];
+  if (!cp.used || cp.state != HARNESS_INTERRUPTED || session != cp.session ||
+      !messages.reserve(kResumeMax + 1)) return false;
+  size_t got = 0;
+  if (StorageService::instance().get(name, messages.mutableData(), kResumeMax, &got) != STORAGE_OK ||
+      got <= sizeof(ResumeHeader)) return false;
+  ResumeHeader header;
+  memcpy(&header, messages.data(), sizeof(header));
+  if (!UserService::copyAccountSalt(user, state.ownerSalt) || header.version != kResumeVersion ||
+      header.promptBytes == 0 || header.promptBytes >= got - sizeof(header) ||
+      header.bytes != got - sizeof(header) - header.promptBytes ||
+      header.completedStep >= INT_MAX || header.session[sizeof(header.session) - 1] != '\0' ||
+      header.provider[sizeof(header.provider) - 1] != '\0' ||
+      header.model[sizeof(header.model) - 1] != '\0' || session != header.session ||
+      memcmp(state.ownerSalt, header.salt, sizeof(header.salt)) != 0) return false;
+  if (!state.prompt.concat(messages.data() + sizeof(header), header.promptBytes)) return false;
+  state.provider = header.provider;
+  state.model = header.model;
+  state.completedStep = header.completedStep;
+  state.lastToolSignature = header.lastToolSignature;
+  state.hasToolSignature = header.hasToolSignature != 0;
+  memmove(messages.mutableData(), messages.data() + sizeof(header) + header.promptBytes, header.bytes);
+  messages.setLength(header.bytes);
+  return !state.prompt.isEmpty() && !state.provider.isEmpty() && !state.model.isEmpty();
+}
+
 String jsonFor(int user) {
   if (user < 0 || user >= AUTH_MAX_USERS) return String("{}");
   ensureLoaded();
@@ -186,7 +287,15 @@ String jsonFor(int user) {
   json += String((unsigned long)cp.saved_s);
   json += F(",\"prompt\":\"");
   json += PortalPages::jsonEscape(String(cp.prompt));
-  json += F("\"}");
+  json += '"';
+  if (cp.state == HARNESS_INTERRUPTED) {
+    char name[12];
+    char byte;
+    const bool exists = resumeName(user, name) &&
+        StorageService::instance().get(name, &byte, sizeof(byte), nullptr) == STORAGE_ERR_TOO_LARGE;
+    json += exists ? F(",\"resumable\":true") : F(",\"resumable\":false");
+  }
+  json += '}';
   return json;
 }
 

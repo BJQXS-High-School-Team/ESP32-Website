@@ -7,11 +7,6 @@
 // prompt text plus a tool hint, so it costs a const array in flash and nothing
 // at runtime. What IS runtime is which skills are enabled, and that is one byte.
 //
-// WHAT THIS LAYER DOES NOT DO
-// It never builds a prompt on its own: `promptBlock()` answers "which of these
-// apply to this question, in what order, and do they fit the budget" through
-// protocol/skills_core.c, and returns an empty string when nothing applies, so
-// the caller adds nothing rather than an empty heading.
 #ifndef SKILLSERVICE_H
 #define SKILLSERVICE_H
 
@@ -28,8 +23,7 @@ bool begin(CaptureLog* log);
 bool ready();
 bool persistent();
 
-// The index block for this question ("" when no skill matched). Bounded by
-// SKILLS_BLOCK_MAX and by the caller's prompt budget.
+// All enabled skills, with up to three marked as recommended.
 String promptBlock(const String& question);
 
 // Full body for skill_load: {"ok":true,"id":…,"name":…,"body":…,"tools":[…]},
@@ -57,6 +51,7 @@ String bodyTextJson(const String& id);
 
 uint8_t enabledMask();
 size_t count();
+bool enabledEntry(size_t i, const char*& id, const char*& name);
 
 }  // namespace SkillService
 

@@ -28,7 +28,7 @@
 ```
 
 - 顶层只认三个键：`v`、`title`、`root`；多一个就整份拒绝（[`protocol/ui_core.c`](../protocol/ui_core.c):859）。
-- 节点对象只认五个键：`t`、`id`、`props`、`children`、`when`；多一个就拒绝（protocol/ui_core.c:752-753）。
+- 节点字段为 `t`、`id`、`props`、`children`、`when`。可分别用 `type`、`p`、`c` 代替 `t`、`props`、`children`。同一字段只写一种形式。
 - `v` 不是「版本号 ≥ 1」，而是**恰好一个字符 `1`**（protocol/ui_core.c:841-845）。`1.0`、`"1"`、`2` 都拒，报 `version`。
 - `root` 必须是对象，层级从 **1** 开始计（protocol/ui_core.c:856 的 `validate_node(&c, &v, 1)`）。
 - `t` 必填（protocol/ui_core.c:707 的「组件缺少 t」）；`id`、`props`、`children`、`when` 都可省略。
@@ -73,7 +73,64 @@
 
 ## 三、组件表
 
-服务端枚举 27 个组件（protocol/ui_core.h:71-100，名字表 protocol/ui_core.c:18-33，折叠规则见 protocol/ui_core.c:8-11），浏览器端同样 27 个（[`src/UiRuntime.cpp`](../src/UiRuntime.cpp):73-76 的 `KINDS`）。**名字匹配忽略 `-`/`_` 并折叠大小写**（protocol/ui_core.c:41-54 的 `name_eq()`；前端对应 src/UiRuntime.cpp:78 的 `key()`），所以 `RadioGroup`、`radio-group`、`radiogroup` 是同一个组件。
+### 数值计算和函数图
+
+在 `/ai` 和 `/agent` 点「工作区 → 面板」，可以直接打开科学计算器和函数绘图。以下文档可以在回答中用 `ui` 围栏展示。
+
+```json
+{
+  "v": 1,
+  "title": "正弦波",
+  "root": {"t": "column", "c": [
+    {"t": "slider", "p": {"label": "振幅", "bind": "a", "min": 0, "max": 3, "step": 0.1, "value": 1}},
+    {"t": "metric", "p": {"label": "峰峰值", "calc": "2*state.a"}},
+    {"t": "chart", "p": {"fn": "state.a*sin(x);cos(x)", "xmin": -6.28, "xmax": 6.28, "labels": "信号,参考"}}
+  ]}
+}
+```
+
+`metric`、`progress`、`gauge` 支持 `calc`。`chart.fn` 可引用自变量 `x`。算式只读取显式的 `state.变量`，支持常数 `pi` 和 `e`，运算符 `+ - * / ^`、括号以及 `sin cos tan sqrt abs log exp round floor ceil`。角度使用弧度，`log` 为自然对数。每条算式最多 192 字符、64 个操作数或子表达式、16 层嵌套。浏览器解析并计算，板端只检查声明结构。函数图每条曲线均匀采样 121 点，间断点或变化过快的区间可能失真。
+
+| chart 属性 | 示例 | 行为 |
+|---|---|---|
+| `fn` | `sin(x);cos(x)` | 多函数图，默认 x 范围为 -5 至 5 |
+| `type: multi` | `series: "1,2,3;2,4,6"` | 最多 6 条曲线，每组最多 256 点 |
+| `type: scatter` | `series: "0:3,1:5,4:2"` | 显式坐标散点。单列旧数据继续使用实时画布 |
+| `type: pie` | `series: "2,3,5"` | 最多 32 个非负值，总数须大于零 |
+
+`labels` 用英文逗号分隔。曲线和散点支持触摸、指针或方向键查看数值。饼图支持聚焦或轻触扇区。新图表根据绑定值重新绘制，旧画布的 `push` 接口保持独立。
+
+### 工作区与会话
+
+- **面板**支持独立预览、铺满浏览器视口、保存、重开和删除。最多保存 16 个。操作按钮仍会将消息交给当前会话。
+- **计划**按会话保存最多 12 步，每步最多 96 字符。模型用 `plan` 围栏逐行返回 `- [ ] 准备材料` 或 `- [x] 选定主题`，点击「加入计划」后才合并。可手动添加、移除和勾选。
+- **记忆**由用户主动填写，最多 600 字符。面板、记忆和计划使用当前站点的浏览器本地存储，按登录名区分。数据不会自动同步到另一台设备，同一浏览器的本地存储不适合保管秘密。
+- **项目**仅向管理员显示。先在 `/studio` 创建项目并保存根目录 `AGENTS.md`（最多 1200 字符），项目技能可放在 `SKILL.md` 或 `skills/<名称>/SKILL.md`（每份最多 1800 字符）。选项目后自动读取规则和列出技能，每次可选择一份技能。核对预览后点「应用到本页」。读取的是当时的文本，编辑后重新应用，刷新或切换已有会话时解除关联。
+- 已保存的记忆、当前计划和已应用的项目资料随提问发给模型，作为用户级参考资料，合计最多 16 KiB。会话转录只写原始问题及回答。Agent 的断点恢复沿用之前的上下文。历史回放在约 6000 字节正文预算内给旧轮次预留摘录空间，再优先给最近轮次补足。截短时保留首尾并标注省略，原始会话文件不变。
+
+### 紧凑声明与本地联动
+
+以下面板可以直接放进回答的 `ui` 围栏。修改章节数时，环形仪表跟着更新。打开提示开关后才显示提示。
+
+```json
+{
+  "v": 1,
+  "title": "学习计划",
+  "root": {"t": "column", "c": [
+    {"t": "stepper", "p": {"label": "章节", "bind": "n", "value": 3, "max": 10}},
+    {"t": "gauge", "p": {"label": "已完成", "bind": "n", "max": 10, "unit": "章"}},
+    {"t": "divider", "p": {"text": "提示设置"}},
+    {"t": "switch", "p": {"label": "显示提示", "bind": "hint", "value": false}},
+    {"t": "callout", "when": "state.hint == true", "p": {"tone": "ok", "text": "记得复习上一章。"}}
+  ]}
+}
+```
+
+`p.bind` 把组件的 `value` 绑定到同名状态，沿用 `{"value":{"bind":"n"}}` 的读写机制。需要初值时，在一个控件上写 `value`，已保存的状态优先。滑块拖动时显示数值，松手再更新面板。`switch` 写入布尔值，`stepper` 支持 `min/max/step/unit`，`gauge` 按 `min/max` 绘制进度，`callout` 支持 `ok/warn/bad`，`divider` 可附带 `text`。这些变化都在浏览器本地完成。
+
+
+
+服务端枚举 32 个组件（protocol/ui_core.h:71-100，名字表 protocol/ui_core.c:18-33，折叠规则见 protocol/ui_core.c:8-11），浏览器端同样 32 个（[`src/UiRuntime.cpp`](../src/UiRuntime.cpp):73-76 的 `KINDS`）。**名字匹配忽略 `-`/`_` 并折叠大小写**（protocol/ui_core.c:41-54 的 `name_eq()`；前端对应 src/UiRuntime.cpp:78 的 `key()`），所以 `RadioGroup`、`radio-group`、`radiogroup` 是同一个组件。
 
 下面每张表都核对过 parser 与 renderer 两侧。props 一栏是渲染器**实际读取**的键；没列出的键不会被拒绝、也不会生效（见 §4.3）。
 
@@ -198,11 +255,9 @@
 
 ### 5.3 `math`
 
-源码取 `expr`、其次 `text`、再次 `value`（src/UiRuntime.cpp:1079）；都空就显示「(空公式)」。实现是一个**纯文本的 LaTeX 子集**，不产生任何 HTML 标记：
+`math` 依次读取 `expr`、`text`、`value`，内容直接写 TeX 公式，JSON 字符串中的反斜杠需要转义。普通回答与 `markdown` 组件可用 `$...$`、`\(...\)`、`$$...$$`、`\[...\]` 及 `math` 或 `latex` 代码围栏。普通代码块和行内代码保持原样。
 
-- 支持 `\frac{}{}`、`\sqrt{}`、`^` / `_`（→ `<sup>`/`<sub>`）、`\text`/`\mathrm`/`\mathbf`/`\operatorname`（拍平成文本）、`\left`/`\right`（只输出紧随的一个字符），以及一张希腊字母与运算符符号表（src/UiRuntime.cpp:933-942）。
-- **不支持的宏原样印成 `\name`**（:1069-1072）——刻意如此：悄悄丢掉会让一条有笔误的公式默默变成另一条。
-- 嵌套深度超过 12 直接截断（:970）。
+首次遇到公式时，浏览器从板上加载 gzip 压缩的 Temml 0.14.1，用系统数学字体显示 MathML。支持分式、矩阵、求和等数学排版。单个公式超过 4096 个字符或解析失败会保留源码。缺少 MathML 的旧浏览器使用内置简化排版。更新本地资源可运行 `python tools/pack_temml.py <node_modules/temml>`，许可证在 `vendor/temml/LICENSE`。桌面回归测试使用 Node 和 Playwright，运行 `node tools/answer_browser_test.js`，可用 `CHROME_PATH` 指定 Chromium。
 
 ## 六、生命周期
 

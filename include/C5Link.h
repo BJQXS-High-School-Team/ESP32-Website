@@ -24,15 +24,24 @@
 
 class CaptureLog;
 
-// Pins, from GOAL.md section 3 ("SDIO 引脚映射") -- that table is the wiring the
-// board actually has, so the firmware follows it rather than the other way round.
-// The C5 half is fixed in silicon (soc/esp32c5/include/soc/sdio_slave_pins.h:
+// Pins. The C5 half is fixed in silicon (soc/esp32c5/include/soc/sdio_slave_pins.h:
 // CLK 9, CMD 10, D0 8, D1 7, D2 14, D3 13); the S3 half is not, because
 // soc/esp32s3/include/soc/sdmmc_pins.h says the S3 routes SDMMC through the GPIO
 // matrix ("kept for compatibility only"), so any six free pads will do.
-// These were once the slot-1 IOMUX defaults (14/15/2/4/12/13), which matched no
-// cable on the bench: the measured symptom was a link that never left the
-// identification phase (sdmmc_init_ocr 0x107) at every clock from 400 kHz up.
+//
+// THE DEFAULTS BELOW ARE NOT THE FINISHED BOARD. The board in the repo
+// (hardware/ESP32S3C5-48x42.epro, assembled 2026-12-12) carries the DOIT
+// ESPC5-12E-H4 pad order, whose S3 side is CLK 12 / CMD 11 / D0 13 / D1 14 /
+// D2 9 / D3 10 -- one digit apart from these defaults on *every* line, which is
+// why it looks plausible and fails completely: CMD lands on the board's CLK pad
+// and vice versa, so CMD5 never gets an answer and every clock rung dies with
+// sdmmc_init_ocr 0x107 while the C5 happily prints "slave up". The PCB
+// environments in platformio.ini override all six with -D PIN_SDIO_*; these
+// 11/12/10/9/13/14 defaults are kept for the WT0132C5 carrier and for the host
+// tests, which never touch a real bus.
+//
+// History: they were once the slot-1 IOMUX defaults (14/15/2/4/12/13), then the
+// WT0132C5 order, and neither matched this board.
 #ifndef PIN_SDIO_CLK
 #define PIN_SDIO_CLK 11
 #endif
@@ -141,6 +150,7 @@ class C5Link {
   void clearScan() { scan_count_ = 0; }
   int scanEntries(proto_scan_entry_t* out, int max) const;
   uint32_t scanAtMs() const { return scan_at_ms_; }
+  const char* scanState() const;
   int scanCount() const { return scan_count_; }
   void localStats(proto_link_stats_t* out) const { c5link_counters(&core_, out); }
   uint8_t peerVersion() const { return core_.peer_version; }
@@ -206,6 +216,7 @@ class C5Link {
   volatile bool probing_ = false;
   int sdio_khz_ = 0;
   int sdio_width_ = 0;
+  bool fallback_to_1bit_ = false;
   // Start at a value no BeginResult can equal, so the very first failure is
   // always logged; every identical retry after it is counted, not printed.
   int logged_result_ = -1;
@@ -223,6 +234,11 @@ class C5Link {
   proto_scan_entry_t scan_[kScanMax] = {};
   int scan_count_ = 0;
   uint32_t scan_at_ms_ = 0;
+  enum ScanState : uint8_t { kScanIdle, kScanRunning, kScanDone, kScanFailed };
+  ScanState scan_state_ = kScanIdle;
+  uint32_t scan_started_ms_ = 0;
+  uint16_t scan_seq_ = 0;
+  bool scan_ack_seen_ = false;
 
   void logLine(const char* fmt, ...);
   // climb=true 时不接受第一级成功：每过一级就拆掉重来，爬到第一级失败为止，

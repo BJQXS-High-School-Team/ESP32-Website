@@ -118,7 +118,10 @@ class StorageService {
   // served from memory: each entry is read from flash once, then kept. Writes
   // update both copies, so the mirror can only be stale for a file written by
   // something that bypasses put()/erase() -- nothing does.
-  static constexpr size_t kCacheSlots = 192;
+  // 192 个格子满了之后这张表就不再收新文件——知识库的正文块（4 KB 一个）排在
+  // 一百八十个小设置文件后面，于是每次检索都回 flash 读一遍（每次 open 约 20 ms，
+  // 十四个块 302 ms，96 个块就是 3.8 秒）。现在满了就按最近最少使用淘汰一个。
+  static constexpr size_t kCacheSlots = 256;
   static constexpr size_t kCacheNameLen = 48;
   static constexpr size_t kCacheTotalMax = 512 * 1024;
 
@@ -127,12 +130,15 @@ class StorageService {
     uint8_t* data;
     uint16_t len;
     uint16_t cap;
+    uint32_t used_at;  // millis() of the last hit or store: the eviction order
   };
 
   CacheSlot* cacheFind(const char* name);
   CacheSlot* cacheReserve(const char* name, size_t len);
   void cacheStore(const char* name, const void* data, size_t len);
   void cacheDrop(const char* name);
+  void cacheDropSlot(CacheSlot* slot);
+  CacheSlot* cacheOldest(CacheSlot* skip);
   void cacheWarm();
   static void cacheTaskEntry(void* arg);
 

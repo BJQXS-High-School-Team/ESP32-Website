@@ -1,5 +1,26 @@
 # SDIO 数据面 0x107 超时排查（S3 主机 ↔ C5 从机）
 
+## 正式 PCB 初次上电 · 2026-12-12
+
+两颗芯片分别通过原生 USB `COM12` 和 CH340 `COM9` 烧录并启动。S3 用仓库原始映射时，连 400 kHz、1-bit 也停在 CMD5 超时。C5 串口已经输出 `slave up`，S3 在 C5 复位期间加弱下拉后六根线仍读高。实物测得 R9、R10、R11 各自导通。
+
+仓库 [`ESP32S3C5-48x42.epro`](../hardware/ESP32S3C5-48x42.epro) 按 WT0132C5 布线。DOIT ESPC5-12E-H4 的 EN、UART 和电源位置相同，SDIO 焊盘排列不同。C5 固件使用芯片固定 SDIO GPIO，S3 通过 GPIO Matrix 补偿焊盘排列。 [DOIT 引脚表](https://esp32s.com/wp-content/uploads/2026/11/datasheet-ESPC5-12E_User_Manual.pdf#page=8) · [WT0132C5-S5 引脚表](https://img03.71360.com/w3/77q677/20250908/fe7cd565ecde7539fbe4f3d2dde65c1b.pdf#page=9)
+
+| 信号 | 原工程 U1 焊盘 | DOIT 对应焊盘 | DOIT 环境所用 S3 GPIO |
+| --- | ---: | ---: | ---: |
+| CLK | 12 | 11 | 12 |
+| CMD | 11 | 12 | 11 |
+| DAT0 | 13 | 10 | 13 |
+| DAT1 | 14 | 9 | 14 |
+| DAT2 | 10 | 14 | 9 |
+| DAT3 | 9 | 13 | 10 |
+
+`esp32-s3-pcb-doit` 实测在 20 MHz、4-bit 下通过枚举、Function 1 和 CMD53 读写探针，C5 串口收到应用握手。S3 在第二次握手后保持 READY 至最后一次采样，约 64 秒，累计发送 149 帧、接收 285 帧，收发丢帧和错误计数均为 0。该轮 C5 没有上行租约，主要覆盖控制帧、心跳和状态同步。带负载吞吐、误码和组合长跑继续按 `ROADMAP.md` 验收。
+
+该轮 S3 应用镜像 SHA-256 `dd5a4970e2d0234d3a916afd62498e6956c73a6671076e88029356edd2348b32`，C5 应用镜像 SHA-256 `0d3f178fd2a1a1d610a02c8e836944fb6f3730883c94127faf35258ec81741d3`。
+
+## 早期开发板排查
+
 > 状态：**已在 S3 侧实施修复补丁**（`src/C5Link.cpp` + `include/C5Link.h`），S3 固件编译通过。
 > C5 侧**未改动**（理由见 §9.3），未提交 git，未烧写。
 > 结论分成两类写法：**VERIFIED** = 有 file:line 或日志行直接支撑；**HYPOTHESIS** = 由前者的推理，尚未用日志/示波器证明。

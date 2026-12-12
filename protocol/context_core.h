@@ -80,6 +80,10 @@ uint32_t context_total(const context_msg_t* msgs, size_t count);
 void context_plan(const context_limits_t* limits, const context_msg_t* msgs, size_t count,
                   context_plan_t* out);
 
+// Newest-first body sizes. Leave room for older turns before spending the
+// remaining budget on recent messages. Returns the number of retained turns.
+size_t context_history(const size_t* lengths, size_t count, size_t budget, size_t* slots);
+
 // Clips one tool result to head + tail with a marker naming the dropped size.
 // Returns the new length; `out` is always NUL-terminated. When `body` already
 // fits, it is copied unchanged (the caller can use the return value to decide

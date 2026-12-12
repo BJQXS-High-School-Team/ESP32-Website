@@ -342,7 +342,7 @@ String listHtml() {
            ".empty{color:var(--dim);font-size:14px}"
            "</style><main><h1>板载网页</h1>"
            "<p class=sub>要断电不丢，把它们提交到 "
-           "<a style='color:var(--acc)' href=\"" SITE_ORIGIN "/cloud\">网页仓库</a>。</p>"
+           "<a style='color:var(--acc)' href=\"/cloud\">网页仓库</a>。</p>"
            "<p class=sub>agent 用 <code>page_write</code> 发布的页面落在 LittleFS 上，重启后自动读回内存；删一条就同时删掉文件。"
            "点开就是真页面，链接都是 www.iflytek.com 的形状。</p>");
   if (!persistent()) {
@@ -365,13 +365,12 @@ String listHtml() {
       out += F(" B");
     }
     out += F("</em><a href=\"");
-    out += SITE_ORIGIN;
     out += F("/p/");
     out += slot.name;
     out += F("\">打开 →</a></li>");
   }
   if (!any) {
-    out += F("<li class=empty>还没有页面。去 <a href=\"" SITE_ORIGIN "/agent\">/agent</a> "
+    out += F("<li class=empty>还没有页面。去 <a href=\"/agent\">/agent</a> "
              "让它写一个，或者用 <code>page_write</code> 直接发。</li>");
   }
   out += F("</ul></main></html>");
