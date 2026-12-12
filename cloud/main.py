@@ -98,9 +98,10 @@ def cmd_device_revoke(args):
 
 def cmd_gc(args):
     store = dbmod.Store(args.data)
-    blobs = store.gc_blobs(dry_run=args.dry_run)
     tombstones = store.prune_tombstones(args.tombstone_days * 86400,
                                        dry_run=args.dry_run)
+    blobs = store.gc_blobs(dry_run=args.dry_run)
+    store.close_connection()
     print(json.dumps({'ok': True, 'dryRun': bool(args.dry_run),
                       'blobs': blobs, 'tombstones': tombstones,
                       'tombstoneDays': args.tombstone_days}, ensure_ascii=False))

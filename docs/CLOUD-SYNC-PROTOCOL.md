@@ -67,7 +67,7 @@ Content-Type: application/octet-stream
 → 200 {"ok":true,"key":…,"version":4,"hash":…,"bytes":…,"unchanged":false}
 → 409 {"ok":false,"conflict":true,"message":"这个对象在云上已经被改过","remote":{…元数据…}}
 → 413 {"ok":false,"message":"一个对象最多 96 KB"}
-→ 507 {"ok":false,"message":"空间用完了，先删掉一些数据","quota":{…}}
+→ 413 {"ok":false,"message":"云端空间用完了","quota":{…}}
 → 400 {"ok":false,"message":"key 不合法（…）"}
 ```
 
@@ -85,9 +85,11 @@ DELETE /api/v1/sync/object?key=<名>&base=<版本>
 
 ## 5. 冲突：谁存档，存成什么名字
 
-- 云端存档名：`<名>@conflict-<base36(服务器时间)>`。
+- 云端存档名使用 `<名>@conflict-<base36(服务器时间)>`，同秒不同内容追加序号。名称接近上限时只裁剪原名前缀，保留存档后缀。响应提供实际名称 `key` 和 `archived`。
 - 板子存档名：`<名>@conflict-<base36(板子 mtime)>`。
 - 形状一样、时间来源不同。文档写清楚，是为了让人在列表里一眼认出这是存档，而不是去追查为什么两个名字只差几位。
+
+云端在同一 SQLite 写事务核对 `base` 和配额，再提交对象、版本和用量。替换已有对象按净增加字节计算，恢复墓碑则重新占用一个对象名额。
 
 冲突永远不静默选边。板子手里的那份保持原名（在用户手上的设备就是这块板子），云上的旧副本改名归档；反过来也一样。**删掉别人的新改动是最坏的结果**，所以墓碑要让位于更晚的编辑：一边删、另一边改，改的那边赢。
 

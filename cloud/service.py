@@ -88,14 +88,12 @@ def day():
     return dbmod.utc_day()
 
 
-def bump(ctx, kind, count=1, nbytes=0):
-    c = ctx.store.conn()
+def bump(c, ctx, kind, count=1, nbytes=0):
     c.execute(
         'INSERT INTO usage(account_id, day, kind, count, bytes) VALUES(?,?,?,?,?) '
         'ON CONFLICT(account_id, day, kind) DO UPDATE SET '
         'count = count + excluded.count, bytes = bytes + excluded.bytes',
         (ctx.account['id'], day(), kind, count, nbytes))
-    c.commit()
 
 
 def audit(ctx, action, key=None, detail=None):
@@ -246,7 +244,7 @@ def record_version(c, account_id, key, version, sha, nbytes, blob_id):
         (account_id, key, account_id, key, VERSIONS_KEEP))
 
 
-def archive_key(key, stamp):
+def archive_key(key, stamp, sequence=0):
     # base36 keeps it short and free of characters the board's name rule bans.
     digits = '0123456789abcdefghijklmnopqrstuvwxyz'
     out = ''
@@ -254,19 +252,23 @@ def archive_key(key, stamp):
     while n:
         out = digits[n % 36] + out
         n //= 36
-    candidate = '%s@conflict-%s' % (key, out)
-    return candidate[:dbmod.KEY_MAX]
+    suffix = '@conflict-' + out
+    if sequence:
+        suffix += '-%d' % sequence
+    return key[:dbmod.KEY_MAX - len(suffix)] + suffix
 
 
-def check_quota(store, account, key, incoming_bytes, replacing):
+def check_quota(store, account, incoming_bytes, row):
     quota = store.quota_of(account)
+    replacing = row is not None and not row['deleted']
+    old_bytes = row['bytes'] if replacing else 0
     if incoming_bytes > account['bytes_max']:
         raise ApiError(413, '一个对象最多 %d 字节' % account['bytes_max'],
                        quota=quota)
     if not replacing and quota['objects'] + 1 > account['objects_max']:
         raise ApiError(413, '对象数量到上限了（%d）' % account['objects_max'],
                        quota=quota)
-    if quota['bytes'] + incoming_bytes > account['bytes_max']:
+    if quota['bytes'] - old_bytes + incoming_bytes > account['bytes_max']:
         raise ApiError(413, '云端空间用完了', quota=quota)
     return quota
 
@@ -373,7 +375,8 @@ def h_object_get(ctx):
     data = ctx.store.get_blob(row['blob_id'])
     if data is None:
         raise ApiError(500, '对象存在但正文不见了（存储不一致）')
-    bump(ctx, 'sync.download', 1, len(data))
+    bump(c, ctx, 'sync.download', 1, len(data))
+    c.commit()
     return 200, ('raw', data, {
         'Content-Type': 'application/octet-stream',
         'X-Object-Hash': row['hash'],
@@ -394,41 +397,48 @@ def h_object_put(ctx):
     base = ctx.q_int('base', -1)
     mtime = ctx.q_int('mtime', dbmod.now())
     on_conflict = (ctx.q('on_conflict') or 'refuse').lower()
-    c = ctx.store.conn()
-    row = object_row(c, ctx.account['id'], key)
-    current = row['version'] if row is not None else 0
-    if base >= 0 and base != current:
-        if on_conflict != 'archive':
-            return 409, {'ok': False, 'conflict': True,
-                         'remote': object_meta(row) if row else None,
-                         'message': '云端这一条已经变了，先拉下来再决定'}
-        key = archive_key(key, dbmod.now())
-        row = object_row(c, ctx.account['id'], key)
-        current = row['version'] if row is not None else 0
-        base = -1
-    check_quota(ctx.store, ctx.account, key, len(ctx.body), row is not None)
     sha = hashlib.sha256(ctx.body).hexdigest()
-    if row is not None and row['hash'] == sha and not row['deleted']:
-        # Same bytes: bump nothing. A sync that rewrites identical content every
-        # minute must not burn a version per tick.
-        return 200, {'ok': True, 'key': key, 'version': current, 'hash': sha,
-                     'bytes': len(ctx.body), 'unchanged': True}
-    sha, nbytes, blob_id = ctx.store.put_blob(ctx.body)
-    version = current + 1
-    c.execute(
-        'INSERT INTO objects(account_id, key, hash, bytes, version, mtime, deleted, '
-        'blob_id, updated, device_id) VALUES(?,?,?,?,?,?,0,?,?,?) '
-        'ON CONFLICT(account_id, key) DO UPDATE SET hash=excluded.hash, '
-        'bytes=excluded.bytes, version=excluded.version, mtime=excluded.mtime, '
-        'deleted=0, blob_id=excluded.blob_id, updated=excluded.updated, '
-        'device_id=excluded.device_id',
-        (ctx.account['id'], key, sha, nbytes, version, mtime, blob_id,
-         dbmod.now(), ctx.device['id']))
-    record_version(c, ctx.account['id'], key, version, sha, nbytes, blob_id)
-    c.commit()
-    bump(ctx, 'sync.upload', 1, nbytes)
-    return 200, {'ok': True, 'key': key, 'version': version, 'hash': sha,
-                 'bytes': nbytes, 'quota': ctx.store.quota_of(ctx.account)}
+    nbytes = len(ctx.body)
+    account_id = ctx.account['id']
+    archived = {}
+    with ctx.store.write_transaction() as c:
+        row = object_row(c, account_id, key)
+        current = row['version'] if row is not None else 0
+        if base >= 0 and base != current:
+            if on_conflict != 'archive':
+                return 409, {'ok': False, 'conflict': True,
+                             'remote': object_meta(row) if row else None,
+                             'message': '云端这一条已经变了，先拉下来再决定'}
+            original = key
+            stamp = dbmod.now()
+            sequence = 0
+            while True:
+                key = archive_key(original, stamp, sequence)
+                row = object_row(c, account_id, key)
+                if row is None or (not row['deleted'] and row['hash'] == sha):
+                    break
+                sequence += 1
+            archived['archived'] = key
+            current = row['version'] if row is not None else 0
+        if row is not None and row['hash'] == sha and not row['deleted']:
+            return 200, {'ok': True, 'key': key, 'version': current, 'hash': sha,
+                         'bytes': nbytes, 'unchanged': True, **archived}
+        check_quota(ctx.store, ctx.account, nbytes, row)
+        blob_id = ctx.store.put_blob(c, sha, ctx.body)
+        version = current + 1
+        c.execute(
+            'INSERT INTO objects(account_id, key, hash, bytes, version, mtime, deleted, '
+            'blob_id, updated, device_id) VALUES(?,?,?,?,?,?,0,?,?,?) '
+            'ON CONFLICT(account_id, key) DO UPDATE SET hash=excluded.hash, '
+            'bytes=excluded.bytes, version=excluded.version, mtime=excluded.mtime, '
+            'deleted=0, blob_id=excluded.blob_id, updated=excluded.updated, '
+            'device_id=excluded.device_id',
+            (account_id, key, sha, nbytes, version, mtime, blob_id,
+             dbmod.now(), ctx.device['id']))
+        record_version(c, account_id, key, version, sha, nbytes, blob_id)
+        bump(c, ctx, 'sync.upload', 1, nbytes)
+        return 200, {'ok': True, 'key': key, 'version': version, 'hash': sha,
+                     'bytes': nbytes, 'quota': ctx.store.quota_of(ctx.account), **archived}
 
 
 def h_object_delete(ctx):
@@ -437,21 +447,20 @@ def h_object_delete(ctx):
     if not authz.key_ok(key):
         raise ApiError(400, 'key 不合法')
     base = ctx.q_int('base', -1)
-    c = ctx.store.conn()
-    row = object_row(c, ctx.account['id'], key)
-    if row is None:
-        return 200, {'ok': True, 'key': key, 'version': 0, 'deleted': True,
-                     'note': '本来就没有'}
-    if base >= 0 and base != row['version']:
-        return 409, {'ok': False, 'conflict': True, 'remote': object_meta(row),
-                     'message': '云端这一条已经变了，先拉下来再决定'}
-    version = row['version'] + 1
-    c.execute(
-        "UPDATE objects SET deleted = 1, hash = '', bytes = 0, version = ?, "
-        "updated = ?, device_id = ?, blob_id = NULL WHERE account_id = ? AND key = ?",
-        (version, dbmod.now(), ctx.device['id'], ctx.account['id'], key))
-    c.commit()
-    bump(ctx, 'sync.delete', 1)
+    with ctx.store.write_transaction() as c:
+        row = object_row(c, ctx.account['id'], key)
+        if row is None:
+            return 200, {'ok': True, 'key': key, 'version': 0, 'deleted': True,
+                         'note': '本来就没有'}
+        if base >= 0 and base != row['version']:
+            return 409, {'ok': False, 'conflict': True, 'remote': object_meta(row),
+                         'message': '云端这一条已经变了，先拉下来再决定'}
+        version = row['version'] + 1
+        c.execute(
+            "UPDATE objects SET deleted = 1, hash = '', bytes = 0, version = ?, "
+            "updated = ?, device_id = ?, blob_id = NULL WHERE account_id = ? AND key = ?",
+            (version, dbmod.now(), ctx.device['id'], ctx.account['id'], key))
+        bump(c, ctx, 'sync.delete', 1)
     return 200, {'ok': True, 'key': key, 'version': version, 'deleted': True}
 
 
@@ -494,22 +503,21 @@ def h_backup_put(ctx):
     if len(ctx.body) > MAX_BACKUP_BYTES:
         raise ApiError(413, '一份备份最多 %d 字节' % MAX_BACKUP_BYTES)
     label = (ctx.q('label') or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
-    sha, nbytes, blob_id = ctx.store.put_blob(ctx.body)
-    c = ctx.store.conn()
-    cur = c.execute(
-        'INSERT INTO backups(account_id, label, bytes, sha256, entries, created, blob_id) '
-        'VALUES(?,?,?,?,?,?,?)',
-        (ctx.account['id'], label, nbytes, sha, ctx.q_int('entries', 0),
-         dbmod.now(), blob_id))
-    backup_id = cur.lastrowid
-    # Keep the newest N, delete the rest. Automatic backup without retention
-    # fills the disk with the same 10 KB package every night.
-    c.execute(
-        'DELETE FROM backups WHERE account_id = ? AND id NOT IN '
-        '(SELECT id FROM backups WHERE account_id = ? ORDER BY created DESC, id DESC LIMIT ?)',
-        (ctx.account['id'], ctx.account['id'], BACKUPS_KEEP))
-    c.commit()
-    bump(ctx, 'backup.push', 1, nbytes)
+    sha = hashlib.sha256(ctx.body).hexdigest()
+    nbytes = len(ctx.body)
+    with ctx.store.write_transaction() as c:
+        blob_id = ctx.store.put_blob(c, sha, ctx.body)
+        cur = c.execute(
+            'INSERT INTO backups(account_id, label, bytes, sha256, entries, created, blob_id) '
+            'VALUES(?,?,?,?,?,?,?)',
+            (ctx.account['id'], label, nbytes, sha, ctx.q_int('entries', 0),
+             dbmod.now(), blob_id))
+        backup_id = cur.lastrowid
+        c.execute(
+            'DELETE FROM backups WHERE account_id = ? AND id NOT IN '
+            '(SELECT id FROM backups WHERE account_id = ? ORDER BY created DESC, id DESC LIMIT ?)',
+            (ctx.account['id'], ctx.account['id'], BACKUPS_KEEP))
+        bump(c, ctx, 'backup.push', 1, nbytes)
     return 200, {'ok': True, 'id': backup_id, 'bytes': nbytes, 'sha256': sha,
                  'label': label,
                  'quota': ctx.store.quota_of(ctx.account)}
@@ -538,7 +546,8 @@ def h_backup_get(ctx, backup_id=None):
     data = ctx.store.get_blob(row['blob_id'])
     if data is None:
         raise ApiError(500, '备份记录在但正文不见了')
-    bump(ctx, 'backup.pull', 1, len(data))
+    bump(c, ctx, 'backup.pull', 1, len(data))
+    c.commit()
     return 200, ('raw', data, {
         'Content-Type': 'application/octet-stream',
         'X-Backup-Sha256': row['sha256'],
@@ -622,7 +631,8 @@ def h_export(ctx):
         info.size = len(blob)
         tf.addfile(info, io.BytesIO(blob))
     body = buf.getvalue()
-    bump(ctx, 'export', 1, len(body))
+    bump(c, ctx, 'export', 1, len(body))
+    c.commit()
     audit(ctx, 'export')
     return 200, ('raw', body, {
         'Content-Type': 'application/gzip',
@@ -851,6 +861,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(500, {'ok': False, 'message': '服务端出错了'})
             except Exception:
                 pass
+        finally:
+            self.server.store.close_connection()
 
     def do_GET(self):
         self._serve('GET')

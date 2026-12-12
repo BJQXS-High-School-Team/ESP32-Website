@@ -8,6 +8,8 @@ arrives twice.
 Run: python3 cloud/tests/test_service.py   (no network, no server required)
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import http.client
 import json
 import os
@@ -16,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -42,6 +45,7 @@ class CloudTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.store.close_connection()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     # ------------------------------------------------------------- helpers
@@ -212,6 +216,37 @@ class CloudTest(unittest.TestCase):
                                token=self.admin)
         self.assertEqual(data, b'v2')
 
+    def test_full_length_conflicting_key_keeps_original_and_every_archive(self):
+        key = 'page.' + 'n' * (dbmod.KEY_MAX - len('page.'))
+        self.assertEqual(self.put(key, 'current', base=0)[0], 200)
+        with patch.object(dbmod, 'now', return_value=1700000000):
+            archived = [json.loads(self.put(key, body, base=0, extra='&on_conflict=archive')[2])
+                        for body in ('first', 'second', 'second')]
+        first, second, repeat = [item['archived'] for item in archived]
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, key)
+        self.assertEqual(second, repeat)
+        self.assertTrue(archived[2]['unchanged'])
+        for name, expected in ((key, b'current'), (first, b'first'), (second, b'second')):
+            self.assertLessEqual(len(name), dbmod.KEY_MAX)
+            self.assertEqual(self.call('GET', '/api/v1/sync/object?key=' + name,
+                                       token=self.admin)[2], expected)
+
+    def test_same_base_concurrent_writes_have_one_winner(self):
+        key = 'page.parallel'
+        self.assertEqual(self.put(key, 'v1', base=0)[0], 200)
+        writers = 6
+        start = threading.Barrier(writers)
+
+        def send(value):
+            start.wait(timeout=10)
+            return self.put(key, 'v2 from %d' % value, base=1)[0]
+
+        with ThreadPoolExecutor(max_workers=writers) as pool:
+            self.assertEqual(sorted(pool.map(send, range(writers))), [200] + [409] * (writers - 1))
+        _, _, data = self.call('GET', '/api/v1/versions?key=' + key, token=self.admin)
+        self.assertEqual([v['version'] for v in json.loads(data)['versions']], [2, 1])
+
     def test_delete_is_a_tombstone(self):
         info = json.loads(self.put('page.gone', 'bye')[2])
         status, _, data = self.call('DELETE', '/api/v1/sync/object?key=page.gone',
@@ -303,6 +338,22 @@ class CloudTest(unittest.TestCase):
         c.execute('UPDATE accounts SET bytes_max = 67108864 WHERE name = ?', ('other',))
         c.commit()
 
+    def test_quota_counts_only_live_objects_and_net_bytes(self):
+        account = 'tight-quota'
+        service.create_account(self.store, account, 'tight-pass-1')
+        c = self.store.conn()
+        c.execute('UPDATE accounts SET bytes_max=5, objects_max=1 WHERE name=?', (account,))
+        c.commit()
+        token = self.login(account, 'tight-pass-1')
+        original = 'page.tight-original'
+        other = 'page.tight-other'
+        self.assertEqual(self.put(original, 'aaaaa', token=token)[0], 200)
+        self.assertTrue(json.loads(self.put(original, 'aaaaa', token=token)[2])['unchanged'])
+        self.assertEqual(self.put(original, 'bbbbb', token=token)[0], 200)
+        self.assertEqual(self.call('DELETE', '/api/v1/sync/object?key=' + original, token=token)[0], 200)
+        self.assertEqual(self.put(other, 'x', token=token)[0], 200)
+        self.assertEqual(self.put(original, 'c', token=token)[0], 413)
+
     def test_backups(self):
         status, _, data = self.call('POST', '/api/v1/backups?label=night&entries=47',
                                     b'iflytek-backup/1\nfake', self.admin)
@@ -376,6 +427,22 @@ class CloudTest(unittest.TestCase):
         _, _, data = self.call('GET', '/api/v1/sync/object?key=page.kept',
                                token=self.admin)
         self.assertEqual(data, b'keep me')
+
+    def test_gc_reclaims_legacy_positive_ref_after_backup_delete(self):
+        body = b'unique backup body for garbage collection'
+        sha = hashlib.sha256(body).hexdigest()
+        _, _, data = self.call('POST', '/api/v1/backups?label=gc-only', body, self.admin)
+        backup_id = json.loads(data)['id']
+        self.assertEqual(self.call('DELETE', '/api/v1/backups/%d' % backup_id,
+                                   token=self.admin)[0], 200)
+        c = self.store.conn()
+        c.execute('UPDATE blobs SET refs=10 WHERE sha256=?', (sha,))
+        c.commit()
+        self.assertTrue(os.path.isfile(self.store.blob_path(sha)))
+        self.assertGreaterEqual(self.store.gc_blobs(dry_run=True), 1)
+        self.assertGreaterEqual(self.store.gc_blobs(), 1)
+        self.assertFalse(os.path.exists(self.store.blob_path(sha)))
+        self.assertIsNone(c.execute('SELECT id FROM blobs WHERE sha256=?', (sha,)).fetchone())
 
     def test_account_delete_removes_everything(self):
         service.create_account(self.store, 'doomed', 'doomed-pass-1', 'user')

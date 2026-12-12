@@ -4,9 +4,10 @@ Everything that touches SQLite or the blob directory lives here so the HTTP
 layer above it stays a translation between JSON and function calls.
 """
 
-import hashlib
+from contextlib import contextmanager, nullcontext
 import os
 import sqlite3
+import tempfile
 import threading
 
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'schema.sql')
@@ -25,7 +26,10 @@ class Store:
         self.blob_dir = os.path.join(self.data_dir, 'blobs')
         os.makedirs(self.blob_dir, exist_ok=True)
         self._local = threading.local()
-        self._migrate()
+        try:
+            self._migrate()
+        finally:
+            self.close_connection()
 
     # ---------------------------------------------------------------- plumbing
 
@@ -40,6 +44,19 @@ class Store:
             c.execute('PRAGMA busy_timeout = 15000')
             self._local.conn = c
         return c
+
+    def close_connection(self):
+        c = getattr(self._local, 'conn', None)
+        if c is not None:
+            del self._local.conn
+            c.close()
+
+    @contextmanager
+    def write_transaction(self):
+        c = self.conn()
+        c.execute('BEGIN IMMEDIATE')
+        with c:
+            yield c
 
     def _migrate(self):
         c = self.conn()
@@ -56,36 +73,32 @@ class Store:
     def blob_path(self, sha):
         return os.path.join(self.blob_dir, sha[:2], sha)
 
-    def put_blob(self, data):
-        """Store a body under its content hash. Returns (sha, bytes, blob_id).
+    def put_blob(self, c, sha, data):
+        """Store a body under its hash inside a write transaction.
 
         The file is written to a temporary name and renamed, so a crash leaves
         either the old file or the new one: a half-written body that still
         matches its name would be the one unrecoverable corruption here.
         """
-        sha = hashlib.sha256(data).hexdigest()
         path = self.blob_path(sha)
         if not os.path.exists(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + '.tmp.%d' % os.getpid()
-            with open(tmp, 'wb') as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        blob_id, refs = self._blob_row(sha, len(data))
-        self.conn().execute('UPDATE blobs SET refs = refs + 1 WHERE id = ?', (blob_id,))
-        return sha, len(data), blob_id
-
-    def _blob_row(self, sha, size):
-        c = self.conn()
-        row = c.execute('SELECT id FROM blobs WHERE sha256 = ?', (sha,)).fetchone()
-        if row is not None:
-            return row['id'], True
-        cur = c.execute(
-            'INSERT INTO blobs(sha256, bytes, created, refs) VALUES(?,?,?,0)',
-            (sha, size, now()))
-        return cur.lastrowid, False
+            directory = os.path.dirname(path)
+            os.makedirs(directory, exist_ok=True)
+            f = tempfile.NamedTemporaryFile(dir=directory, prefix='.blob-', delete=False)
+            try:
+                with f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(f.name, path)
+            finally:
+                try:
+                    os.unlink(f.name)
+                except FileNotFoundError:
+                    pass
+        c.execute('INSERT INTO blobs(sha256, bytes, created) VALUES(?,?,?) '
+                  'ON CONFLICT(sha256) DO NOTHING', (sha, len(data), now()))
+        return c.execute('SELECT id FROM blobs WHERE sha256 = ?', (sha,)).fetchone()['id']
 
     def get_blob(self, blob_id):
         c = self.conn()
@@ -102,24 +115,24 @@ class Store:
         """Drop bodies nothing points at. Safe to run while serving: it only
         deletes files whose blob row has no reference, and every reference check
         and delete happens in one transaction."""
-        c = self.conn()
-        rows = c.execute(
-            'SELECT id, sha256 FROM blobs WHERE refs <= 0 '
-            'AND id NOT IN (SELECT blob_id FROM objects WHERE blob_id IS NOT NULL) '
-            'AND id NOT IN (SELECT blob_id FROM object_versions WHERE blob_id IS NOT NULL) '
-            'AND id NOT IN (SELECT blob_id FROM backups WHERE blob_id IS NOT NULL)'
-        ).fetchall()
-        removed = 0
-        for row in rows:
-            if not dry_run:
+        transaction = nullcontext(self.conn()) if dry_run else self.write_transaction()
+        with transaction as c:
+            rows = c.execute(
+                'SELECT id, sha256 FROM blobs '
+                'WHERE id NOT IN (SELECT blob_id FROM objects WHERE blob_id IS NOT NULL) '
+                'AND id NOT IN (SELECT blob_id FROM object_versions WHERE blob_id IS NOT NULL) '
+                'AND id NOT IN (SELECT blob_id FROM backups WHERE blob_id IS NOT NULL)'
+            ).fetchall()
+            if dry_run:
+                return len(rows)
+            for row in rows:
                 path = self.blob_path(row['sha256'])
-                if os.path.exists(path):
+                try:
                     os.remove(path)
+                except FileNotFoundError:
+                    pass
                 c.execute('DELETE FROM blobs WHERE id = ?', (row['id'],))
-            removed += 1
-        if not dry_run:
-            c.commit()
-        return removed
+            return len(rows)
 
     def prune_tombstones(self, max_age_seconds, dry_run=False):
         """Drop "this was deleted" rows that are older than max_age_seconds.
@@ -130,18 +143,19 @@ class Store:
         forever means an account that churns files grows a graveyard.
         """
         cutoff = now() - int(max_age_seconds)
-        c = self.conn()
-        rows = c.execute(
-            'SELECT account_id, key FROM objects WHERE deleted = 1 AND updated <= ?',
-            (cutoff,)).fetchall()
-        if not dry_run:
+        transaction = nullcontext(self.conn()) if dry_run else self.write_transaction()
+        with transaction as c:
+            rows = c.execute(
+                'SELECT account_id, key FROM objects WHERE deleted = 1 AND updated <= ?',
+                (cutoff,)).fetchall()
+            if dry_run:
+                return len(rows)
             for row in rows:
                 c.execute('DELETE FROM object_versions WHERE account_id = ? AND key = ?',
                           (row['account_id'], row['key']))
                 c.execute('DELETE FROM objects WHERE account_id = ? AND key = ?',
                           (row['account_id'], row['key']))
-            c.commit()
-        return len(rows)
+            return len(rows)
 
     # ------------------------------------------------------------------ quotas
 

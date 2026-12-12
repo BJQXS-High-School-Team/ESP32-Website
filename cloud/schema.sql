@@ -49,8 +49,8 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS devices_account ON devices(account_id);
 
--- Content-addressed bodies. refs is a convenience counter: it can be wrong
--- after a crash and is only used by gc, never for correctness.
+-- Content-addressed bodies. refs remains in v1 databases for compatibility.
+-- Collection checks the live foreign keys.
 CREATE TABLE IF NOT EXISTS blobs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256     TEXT NOT NULL UNIQUE,
