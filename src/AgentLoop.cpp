@@ -25,10 +25,23 @@ extern "C" {
 #include "PsramString.h"
 #include "harness_core.h"
 #include "context_core.h"
+#include "provider_core.h"
 #include "SkillService.h"
 
 namespace AgentLoop {
 namespace {
+
+// Thousandths of a yuan as the page writes it (0.004), because the number in the
+// ledger is not the number an operator recognises.
+String yuanText(uint32_t milli) {
+  String out(static_cast<unsigned>(milli / 1000u));
+  const uint32_t frac = milli % 1000u;
+  out += '.';
+  if (frac < 100u) out += '0';
+  if (frac < 10u) out += '0';
+  out += String(static_cast<unsigned>(frac));
+  return out;
+}
 
 // Per-run control block. Each AI run owns one of these on its own task stack and
 // registers it here, so /api/agent/stop can reach exactly the run the browser is
@@ -711,6 +724,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // The quota is booked at the end (see below) rather than per step, because a
   // run that is cut off still produced the text already shown to the user.
   uint32_t chargedChars = 0;
+  // 预算低的时候只说一次，别每一步都念一遍。
+  bool budgetWarned = false;
 
   for (int step = 1; maxSteps <= 0 || step <= maxSteps; ++step) {
     if (ctx.share) AgentSession::noteStep(ctx.id, step);
@@ -738,6 +753,31 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
       emit(ctx, sink, "err", "内存不足，提前结束");
       break;
+    }
+    // 3.6 预算不是悬崖。整轮的花费在收尾时才记帐（见 chargedChars），所以这里
+    // 要先问一句"今天还剩多少钱"：一步的价钱按 2000 进 800 出估（约 ¥0.011），
+    // 付不起就别开这一步 —— 开着走到一半被记账，用户看到的是"下一轮突然 429"，
+    // 而这一次该跑完的东西已经不可能补上了。
+    {
+      const uint32_t leftMilli = UserService::remainingCostMilli();
+      if (leftMilli != 0xFFFFFFFFu) {
+        const uint32_t stepMilli = provider_cost_milli(2000, 800);
+        // 这一轮自己也已经花掉了一些，而账本要等收尾才记 —— 所以两边一起算，
+        // 否则"今天还剩 ¥0.02"会让一轮一路跑下去，收尾时一次性把余额记穿。
+        uint32_t runTokens = chargedChars / 3u;
+        if (chargedChars > 0 && runTokens == 0) runTokens = 1;
+        const uint32_t runMilli = runTokens > 0 ? provider_cost_milli(runTokens, runTokens) : 0;
+        if (leftMilli < runMilli + stepMilli) {
+          const String spent = runMilli > 0 ? ("这一轮已经花了 ¥" + yuanText(runMilli) + "，") : String();
+          emit(ctx, sink, "err", "今天的预算只剩 ¥" + yuanText(leftMilli) + "，" + spent +
+                                "不够再跑一步（一步约 ¥" + yuanText(stepMilli) + "），先停在这里");
+          break;
+        }
+        if (!budgetWarned && leftMilli < stepMilli * 20u) {
+          budgetWarned = true;
+          emit(ctx, sink, "think", "\n（今天的预算只剩 ¥" + yuanText(leftMilli) + "，这一轮能跑几步算几步）\n");
+        }
+      }
     }
     if (AI_AGENT_CONTEXT_BYTES > 0 && messages.length() > AI_AGENT_CONTEXT_BYTES) {
       emit(ctx, sink, "err", "这一轮的上下文已经到 " +

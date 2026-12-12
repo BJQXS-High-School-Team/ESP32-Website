@@ -69,6 +69,17 @@ bool beginRun(char* why, size_t why_cap);
 void endRun();
 void chargeRun(uint32_t out_chars);
 
+// What today's money budget has left, in thousandths of a yuan. Returns
+// 0xFFFFFFFF when the account has no money budget at all (the ledger's own
+// answer for "there is nothing to run out of"), so a caller can compare
+// "remaining < price" without special-casing that account.
+//
+// This exists because spending is booked at the end of a run: a ten-step
+// agent run can otherwise cost a whole day's allowance between two
+// bookkeeping moments, and the only place that shows up is the *next*
+// request being refused. A long run has to be able to ask between steps.
+uint32_t remainingCostMilli();
+
 // Sets today's ceilings for one account. `tokens` of 0 is refused (it would lock
 // the account out for good, which nothing on any page can undo), while `milli`
 // of 0 means "no money budget" — the distinction the core draws, kept here so a

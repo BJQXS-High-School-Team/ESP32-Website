@@ -569,6 +569,9 @@ String jsonField(const String& body, const char* key);
 // a schedule that silently became midnight is worse than a 400, because nothing
 // ever tells the user it is not what they asked for.
 long jsonNumber(const String& body, const char* key, long fallback);
+// 有小数点的数字（费用上限是元，0.5 不是一个整数）。同上：裸数字和带引号的
+// 字符串都认，认不出来回 fallback —— 调用方用负的 fallback 区分"没写"和"看不懂"。
+double jsonDecimal(const String& body, const char* key, double fallback);
 // Booleans have the same problem as numbers, plus a worse failure mode: the old
 // code sniffed the literal `"reset":true`, so a client that pretty-prints
 // `{"reset": true}` (Python's json.dumps does exactly that) took the other
@@ -626,6 +629,44 @@ long jsonNumber(const String& body, const char* key, long fallback) {
   }
   if (digits == 0) return fallback;
   return negative ? -value : value;
+}
+
+double jsonDecimal(const String& body, const char* key, double fallback) {
+  const String needle = String('"') + key + '"';
+  int at = body.indexOf(needle);
+  if (at < 0) return fallback;
+  at = body.indexOf(':', at + needle.length());
+  if (at < 0) return fallback;
+  ++at;
+  while (at < static_cast<int>(body.length()) && (body[at] == ' ' || body[at] == '\t')) ++at;
+  if (at >= static_cast<int>(body.length())) return fallback;
+  const char first = body[at];
+  // A quoted number is a different mistake from a real one, but the same value;
+  // accept both. atof() stops at the first byte it cannot read, so the closing
+  // quote is harmless here.
+  if (first == '"') {
+    // Quoted is fine, "abc" is not: atof() reads that as 0, and 0 here means
+    // "no money budget" — the same silent widening the numbers above were fixed
+    // for. Require at least one digit and nothing but a number inside the quotes.
+    const int close = body.indexOf('"', at + 1);
+    if (close < 0) return fallback;
+    bool digit = false;
+    for (int i = at + 1; i < close; ++i) {
+      const char c = body[i];
+      if (c >= '0' && c <= '9') {
+        digit = true;
+        continue;
+      }
+      if (c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') continue;
+      return fallback;
+    }
+    if (!digit) return fallback;
+    return atof(body.c_str() + at + 1);
+  }
+  if (first == '-' || (first >= '0' && first <= '9')) {
+    return atof(body.c_str() + at);
+  }
+  return fallback;
 }
 
 bool jsonFlag(const String& body, const char* key, bool fallback) {
@@ -1534,14 +1575,29 @@ void resolveInner(const String& method, const String& path, const String& query,
       // account" must not be one keystroke apart on a page where both are
       // buttons next to a name.
       if (put && body.length() > 0) {
-        const String tokensText = jsonField(body, "tokens");
-        const String costText = jsonField(body, "cost");
-        const uint32_t tokens =
-            tokensText.length() > 0 ? (uint32_t)strtoul(tokensText.c_str(), nullptr, 10)
-                                    : (uint32_t)AUTH_DEFAULT_TOKEN_QUOTA;
+        // Both fields are read as JSON — bare numbers and quoted strings alike.
+        // The page happens to send strings (prompt() gives it strings), so for a
+        // long time this route only worked for that one client: sending
+        // {"tokens":2000000,"cost":0.5} silently fell back to the default token
+        // quota and to milli 0, and **0 means "no money budget"** — a client that
+        // asked for a *smaller* ceiling removed the ceiling.
+        const bool hasTokens = body.indexOf(F("\"tokens\"")) >= 0;
+        const bool hasCost = body.indexOf(F("\"cost\"")) >= 0;
+        const long tokensIn = jsonNumber(body, "tokens", -1);
+        const double yuanIn = jsonDecimal(body, "cost", -1.0);
+        // Written but unreadable is a 400, not a silent default: the whole point
+        // of accepting numbers is that the caller means a number.
+        if ((hasTokens && tokensIn <= 0) || (hasCost && yuanIn < 0.0)) {
+          out.code = 400;
+          out.reason = "Bad Request";
+          setJson(out, F("{\"ok\":false,\"message\":\"上限要写成数字：{\\\"tokens\\\":2000000,"
+                         "\\\"cost\\\":0.5}（元，0 表示不限）\"}"));
+          return;
+        }
+        const uint32_t tokens = tokensIn > 0 ? (uint32_t)tokensIn : (uint32_t)AUTH_DEFAULT_TOKEN_QUOTA;
         // The page speaks yuan because that is the unit on a bill; the ledger
         // keeps thousandths so no rounding happens twice.
-        const double yuan = costText.length() > 0 ? atof(costText.c_str()) : 0.0;
+        const double yuan = yuanIn >= 0.0 ? yuanIn : 0.0;
         const uint32_t milli = (uint32_t)(yuan * 1000.0 + 0.5);
         if (!UserService::setBudget(name, tokens, milli, why, sizeof(why))) {
           out.code = 400;

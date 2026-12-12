@@ -51,7 +51,7 @@
 | `/api/login` | POST | `{"user","pass"}` → `Set-Cookie: sid`；错密码 401；**一个账号只保留一个会话**（`protocol/auth_core.c` 的 `auth_login()` 会先释放同账号的旧会话，新登录踢掉旧的，所以第二次登录后旧 cookie 立刻 401） |
 | `/api/setup` | POST | 首次开机建管理员；已有账号时 403 |
 | `/api/logout` | POST | 作废当前令牌 |
-| `/api/users` | GET/POST/PATCH/DELETE | 账号表（管理员） |
+| `/api/users` | GET/POST/PUT/DELETE | 账号表（管理员）；`PUT ?name=` 带上限，`{"tokens":2000000,"cost":0.5}` 与 `{"tokens":"2000000","cost":"0.5"}` 都认，写错（`"abc"`）回 400 而不是把上限静默清零（0 = 不限） |
 
 ### 聊天、AI 与 agent
 

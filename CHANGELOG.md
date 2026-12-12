@@ -1,3 +1,73 @@
+## 预算见底时它停在开口之前，而不是跑到一半才开始算账
+
+这一轮都是围绕"额度"的两个洞，一个在花的时候，一个在设的时候。
+
+**洞一：账是在收尾时记的，闸却在开口前。** `AgentLoop` 把整轮产生的字符攒在
+`chargedChars` 里，等这一轮结束才 `UserService::chargeRun()` —— 这样"被掐断的一轮
+也已经把话说给了用户"才对得上账。代价是：一轮十步、每步几秒，中间没有任何人看余额，
+一轮就能把一整天的 ¥0.50 花穿，而用户"发现"的时机是**下一个**请求被 429
+`今日费用预算已用完`。对一个正在跑长任务的人，这等于任务做到一半被拿走工具。
+
+现在每一步之前问一句今天还剩多少钱：
+
+```cpp
+const uint32_t leftMilli = UserService::remainingCostMilli();
+const uint32_t stepMilli = provider_cost_milli(2000, 800);   // 一步约 ¥0.011
+uint32_t runTokens = chargedChars / 3u;                       // 这一轮已经说掉的
+const uint32_t runMilli = runTokens > 0 ? provider_cost_milli(runTokens, runTokens) : 0;
+if (leftMilli < runMilli + stepMilli) { /* emit err, break */ }
+```
+
+真板实测（`PUT /api/users?name=admin` 把上限压到 ¥0.004 再问"只回一个字：好"）：
+
+```
+{"t": "err", "d": "今天的预算只剩 ¥0.004，不够再跑一步（一步约 ¥0.011），先停在这里"}
+{"t": "end", "d": ""}
+```
+
+连 `step` 帧都没有 —— 开口就要花钱，所以停在开口之前；余额一分没动（4 → 4）。
+上限给到 ¥0.050 时是另一条路：先一句 `（今天的预算只剩 ¥0.050，这一轮能跑几步算几步）`，
+然后正常作答，收尾记 1 个千分之一元（50 → 49）。
+
+`UserService::remainingCostMilli()` 对"没有钱上限"的账号回 `0xFFFFFFFF`：这个区别本来就
+由 `auth_remaining_cost()` 决定（它把"额度用光"和"没设额度"分成 0 与 `0xFFFFFFFF`），
+上层再包一层 `cap == 0` 的判断就是在两个地方维护同一件事。
+
+**洞二：把上限调低，结果把上限拿掉了。** 写探针时发了一份**合法 JSON**：
+
+```
+PUT /api/users?name=admin   {"tokens":2000000,"cost":0.004}
+→ 200 {"ok":true,"tokens":40000,"cost_milli":0}
+```
+
+`cost_milli: 0` 在这个 API 里的意思是**不限**。真凶是这一行读的是 `jsonField()`，
+而它对数字返回空串（本文件上面早就为这件事写过 `jsonNumber()`/`jsonFlag()`）：
+于是 `tokens` 回落到默认额度、`cost` 回落到 0。页面没踩到只是因为 `prompt()` 给的是
+字符串 —— 一条只对某一个客户端成立的读法。
+
+现在两条路都认，写错就回 400：
+
+```
+numbers        -> 200 {"ok":true,"tokens":2000000,"cost_milli":500}
+numbers+space  -> 200 {"ok":true,"tokens":2000000,"cost_milli":250}
+strings        -> 200 {"ok":true,"tokens":2000000,"cost_milli":500}
+ints as cost   -> 200 {"ok":true,"tokens":2000000,"cost_milli":1000}
+bad cost       -> 400 {"ok":false,"message":"上限要写成数字：{\"tokens\":2000000,\"cost\":0.5}（元，0 表示不限）"}
+bad tokens     -> 400 （同上）
+zero cost      -> 200 {"ok":true,"tokens":2000000,"cost_milli":0}   ← 0 仍然清清楚楚地表示"不限"
+```
+
+带引号也必须是数字：`{"cost":"abc"}` 一开始仍然回 200 —— `atof("abc")` 是 0，而 0 又是"不限"，
+正是同一个静默放宽的坑。`jsonDecimal()` 现在要求引号里至少有一位数字、且只由
+`0-9 . - + e E` 组成。
+
+宿主侧 `ALL HOST TESTS PASSED (30 suite(s)`、`STATIC CHECK OK (9 step(s)`；
+板上 `tools/budget_check.py`（临时账号、上限 ¥0.004、跑一轮、删号）报 `BUDGET GATE OK`。
+
+顺带把 `ROADMAP.md` 的 4.1 / 4.2 / 4.3 从 `[~]` 改成 `✅`：4.2 末尾那句
+"`when` 条件渲染还没接（属于 4.3）"与同一行前面"`when` 条件渲染已接 ✅"自相矛盾，
+而 `src/UiRuntime.cpp:1098` / `:1138` / `:1160` 与 `docs/UI-SCHEMA.md` 4.5 都说明它早就在跑。
+
 ## 自己的备份，自己装不回去
 
 `regress` 在 2026-12-12 红了一条：`the package uploads :: {"ok":false,"bytes":49380,"limit":49152,

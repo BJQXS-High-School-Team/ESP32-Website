@@ -619,4 +619,15 @@ void chargeRun(uint32_t out_chars) {
   auth_spend_cost(&gAuth, user, cost, dayBucket());
 }
 
+uint32_t remainingCostMilli() {
+  Lock lock(portMAX_DELAY);
+  const int user = currentUser();
+  // No filesystem, no ledger: nothing can be refused, and 0xFFFFFFFF is how
+  // every caller spells "no ceiling".
+  if (user < 0) return 0xFFFFFFFFu;
+  // auth_remaining_cost() already answers 0xFFFFFFFF for "no money budget set",
+  // which is exactly the shape the callers want; one place decides this, not two.
+  return auth_remaining_cost(&gAuth, user);
+}
+
 }  // namespace UserService
