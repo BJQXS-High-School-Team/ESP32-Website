@@ -9,7 +9,7 @@ const open = src.indexOf('R"PAGE(');
 const close = src.indexOf(')PAGE"', open);
 const page = src.slice(open + 'R"PAGE('.length, close);
 const i = page.lastIndexOf('<script>');
-const j = page.lastIndexOf('</script>');
+const j = page.indexOf('</script>', i);
 let code = page.slice(i + '<script>'.length, j);
 code = code.replace(/\}\)\(\);\s*$/,
   'globalThis.__t={loadProjects:loadProjects,loadFiles:loadFiles,open:open,save:save,' +
@@ -23,6 +23,10 @@ function mk(tag) {
     tag, children: [], _text: '', className: '', hidden: false, disabled: false,
     value: '', attrs: {}, listeners: [], style: {}, classList: null,
     appendChild(c) { this.children.push(c); return c; },
+    querySelectorAll(selector) {
+      if (selector !== '.f span') throw new Error('unsupported selector ' + selector);
+      return this.children.filter(c => c.classList.contains('f')).map(c => c.firstChild);
+    },
     setAttribute(k, v) { this.attrs[k] = v; },
     removeAttribute(k) { delete this.attrs[k]; },
     addEventListener(k, f) { (this.listeners[k] = this.listeners[k] || []).push(f); },
@@ -45,7 +49,7 @@ function mk(tag) {
 }
 ['proj', 'files', 'text', 'msg', 'state', 'fileCount', 'openPath', 'bytes',
  'versions', 'pubState', 'pv', 'pvState', 'label', 'newPath', 'newProj', 'delProj',
- 'reload', 'save', 'delFile', 'newFile', 'preview', 'snapshot', 'publish'].forEach(k => {
+ 'reload', 'save', 'delFile', 'newFile', 'preview', 'snapshot', 'publish', 'dirty'].forEach(k => {
   nodes[k] = mk(k === 'proj' ? 'select' : (k === 'text' ? 'textarea' : 'div'));
 });
 nodes.label.value = '';
@@ -65,8 +69,11 @@ let putBody = null;
 const calls = [];
 const ctx = {
   console, setTimeout, JSON, encodeURIComponent, Date, Promise,
+  addEventListener() {},
+  confirm: () => false,
   location: { origin: 'http://10.0.0.1' },
   document: {
+    documentElement: { dataset: {} },
     getElementById: id => nodes[id] || null,
     createElement: t => mk(t),
   },
@@ -99,7 +106,8 @@ vm.runInContext(code, ctx);
 
 (async function () {
   const fails = [];
-  const check = (c, what) => { if (!c) fails.push(what); };
+  let checks = 0;
+  const check = (c, what) => { checks++; if (!c) fails.push(what); };
   const t = ctx.__t;
 
   await t.loadProjects();
@@ -121,10 +129,15 @@ vm.runInContext(code, ctx);
   check(nodes.versions.children[1].children[2].textContent === '重新发布', 'live version can be re-published');
 
   nodes.text.value = '<h1>edited</h1>';
+  nodes.text.listeners.input[0]();
+  check(nodes.dirty.textContent.includes('未保存'), 'typing marks the editor dirty');
+  await nodes.files.children[1].onclick();
+  check(t.openFile === 'index.html', 'cancelled confirmation keeps document and edits');
   await t.save();
   check(putBody && putBody.project === 'counter' && putBody.path === 'index.html', 'save sends project+path');
   check(putBody && putBody.text === '<h1>edited</h1>', 'save sends the editor text');
   check(nodes.msg.textContent.indexOf('已保存') >= 0, 'save message');
+  check(!nodes.dirty.textContent, 'successful save clears the edit status');
 
   await t.open('about.html');
   check(t.openFile === 'about.html', 'open switched files');
@@ -143,8 +156,12 @@ vm.runInContext(code, ctx);
 
   nodes.newPath.value = 'new.html';
   await t.createFile();
-  check(putBody && putBody.path === 'new.html', 'new file is written through save');
+  check(putBody && putBody.path === 'new.html' && putBody.text === '', 'new file is created empty');
+  const writes = calls.filter(c => c.startsWith('PUT')).length;
+  nodes.newPath.value = 'index.html';
+  await t.createFile();
+  check(calls.filter(c => c.startsWith('PUT')).length === writes, 'new-file action never empties an existing listed file');
 
   if (fails.length) { console.log('STUDIO DOM FAIL'); fails.forEach(f => console.log('  FAIL ' + f)); process.exit(1); }
-  console.log('STUDIO DOM OK ' + 27 + ' checks');
+  console.log('STUDIO DOM OK ' + checks + ' checks');
 })();

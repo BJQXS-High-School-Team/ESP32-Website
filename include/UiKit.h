@@ -20,6 +20,7 @@ size_t scriptLength();
 
 // `@@UIHEAD@@` 的内容：在 <head> 里先把 data-theme 定下来，避免刷新时闪一下白。
 String head();
+void icon(String& out, const char* name);
 
 // `@@SHELL@@` 的内容：侧栏 + 顶栏 + <main> 的开头。页面自己负责收尾
 // （`</main></div></div>` 与 `/shell.js`），这样每页的正文都不用改结构。

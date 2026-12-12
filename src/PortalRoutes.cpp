@@ -88,6 +88,8 @@ const char* resetReasonName(esp_reset_reason_t why) {
 #include "appmgr_core.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
+#include "KnowledgePage.h"
+#include "DesktopPage.h"
 #include "CloudSync.h"
 #include "SyncStore.h"
 #include "BackupStore.h"
@@ -2248,7 +2250,20 @@ void resolveInner(const String& method, const String& path, const String& query,
     return;
   }
 
-  // ---- 知识库（6.1）：读所有人，写管理员（adminOnlyPath 挡在前面） ----
+  if (path == "/knowledge") {
+    const int user = UserService::currentUser();
+    if (user < 0 || UserService::role(user) != AUTH_ROLE_ADMIN) {
+      out.code = 403;
+      out.reason = "Forbidden";
+      out.body = F("<!doctype html><meta charset=utf-8><title>知识库</title>"
+                   "<h1>需要管理员</h1><a href=\"/\">回到工作台</a>");
+      return;
+    }
+    out.body = KnowledgePage::html();
+    return;
+  }
+
+  // ---- 知识库（6.1）：页面与接口均由管理员门保护 ----
   if (path == "/api/kb") {
     const int kbUser = UserService::currentUser();
     if (kbUser < 0) {
@@ -3686,7 +3701,12 @@ if (path == "/api/audit") {
     // twice does not pay for the page again.
     return;
   }
-  if (path == "/" || path.equalsIgnoreCase("/index.html") || path == "/dashboard") {
+  if (path == "/" || path.equalsIgnoreCase("/index.html")) {
+    const int user = UserService::currentUser();
+    out.body = DesktopPage::html(user >= 0 && UserService::role(user) == AUTH_ROLE_ADMIN);
+    return;
+  }
+  if (path == "/dashboard") {
     if (log != nullptr) {
       out.body = PortalPages::dashboard(*log, apIp, apSsid);
     } else {

@@ -171,7 +171,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   html += UiKit::head();
   html += kStyle;
   html += F("</head><body>");
-  html += UiKit::shell("/", "看板", "板子抓到的请求、它服务出去的页面，都在这", "");
+  html += UiKit::shell("/dashboard", "看板", "板子抓到的请求、它服务出去的页面，都在这", "");
   html += F("<div id=\"dash\"><p class=\"sub\">AP ");
   html += escape(ssid);
   html += F(" · DNS ");

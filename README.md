@@ -7,8 +7,8 @@
 - 工程：S3 = PlatformIO / Arduino framework（`env:esp32-s3-n16r8`、`env:esp32-s3-napt`）；C5 = 独立 ESP-IDF 5.5 工程 `firmware/c5`（见 `firmware/c5/README.md`）
 - 架构：`ARCHITECTURE.md`（双 SoC 分层、SDIO 线协议、数据契约）；阶段计划与验收 `ROADMAP.md`；旧代码资产盘点 `LEGACY_INVENTORY.md`
 - **文档索引：[`docs/README.md`](docs/README.md)**——安全/内存/存储/云四份审计，`docs/ROUTES.md` 是每个板载路径的门与行为，`docs/CLOUD-SYNC-PROTOCOL.md` 是板子↔服务器的唯一契约
-- 板载网页：捕获面板 `/`（顶部导航直达聊天室、AI、配置）、设备配置页（`www.iflytek.com` / `/setup`）、局域网聊天室 `/chat`、AI 对话 `/ai`（SSE 流式）、板内 agent `/agent`、网页仓库 `/cloud`、街机厅 `/play`、在线升级 `/ota`
-- V2 新增的页面（都在管理员门后）：应用工作台 `/studio`（项目/文件/版本/发布/草稿预览）、定时任务 `/workflows`、应用统计 `/apps`、备份 `/backup`（导出、上传、预演恢复）；发布的页面在 `/p/<名字>`，应用沙箱在 `/a/<项目>/<文件>`
+- 板载应用桌面 `/` 提供应用启动器和任务栏。AI 对话 `/ai`、板内 Agent `/agent`、系统监控 `/monitor` 可从桌面打开，也可通过原路径直接访问。聊天室 `/chat`、网页仓库 `/cloud` 和街机厅 `/play` 继续提供独立页面。
+- 管理员可访问应用工作台 `/studio`、知识库 `/knowledge`、任务中心 `/workflows`、应用统计 `/apps` 和备份 `/backup`。发布页位于 `/p/<名字>`，应用预览位于 `/a/<项目>/<文件>`。
 - 不含任何密钥：仓库里没有 API key、没有私钥、没有别人的 SSID；证书在首次编译时本地生成（`certs/` 与 `include/PortalCerts.h` 已 gitignore），key 用 `/setup` 页写进板子或放进 `include/Secrets.h`
 
 ![配置页](docs/config-page.png)
@@ -157,7 +157,8 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 | 路径 | 作用 |
 | --- | --- |
-| `/` | 捕获面板（HTML，3 秒刷新），顶部一排导航卡片直达 `/chat`、`/ai`、`/agent`、`/play`、`/p`、`/cloud`、`/ota`、`/setup`，下面还有一排子站点卡片 |
+| `/` | 应用桌面，包含常用应用、启动菜单和窗口任务栏 |
+| `/dashboard` | 旧诊断看板 |
 | `/setup`、`/config` | 设备配置页（配网 / 状态 / 设备信息，「子站点」区块把板子所有页面都列成十宫格卡片） |
 | Host 为 `www.iflytek.com` 的任意路径 | 同一个配置页（`www.iflytek.com` 指过来看到的就是它），同时记一条 HTTP 日志 |
 | `/chat` | **局域网聊天室**（仅 HTTP；热点下所有设备共享，消息存在板子 RAM） |

@@ -1,4 +1,5 @@
 #include "UiKit.h"
+#include "UserService.h"
 
 namespace {
 
@@ -12,8 +13,8 @@ namespace {
 // 在四个文件里是四个灰值，改一次颜色要改十几次——这就是这次重构的起点。
 const char kCss[] = R"CSS(:root{
   color-scheme:dark;
-  --bg:#101216; --side:#15181d; --surface:#191d23; --surface-2:#1e232a; --line:#2b3038;
-  --text:#e7eaf0; --dim:#9da6b4; --faint:#6f7986; --accent:#62c8d4; --accent-ink:#04191c;
+  --bg:#111a20; --side:#0c141a; --surface:#17232b; --surface-2:#1e3039; --line:#2e424e;
+  --text:#eaf3f4; --dim:#a7bac2; --faint:#879fa9; --accent:#8de0d1; --accent-ink:#102621;
   --ok:#55b995; --warn:#d8ac61; --bad:#e16d72;
   --r-sm:8px; --r:10px; --r-lg:14px; --r-pill:999px;
   --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px;
@@ -25,16 +26,16 @@ const char kCss[] = R"CSS(:root{
 }
 html[data-theme="light"]{
   color-scheme:light;
-  --bg:#f7f8fa; --side:#ffffff; --surface:#ffffff; --surface-2:#f2f4f7; --line:#e2e6eb;
-  --text:#20252d; --dim:#5c6672; --faint:#8b95a1; --accent:#087d8c; --accent-ink:#ffffff;
+  --bg:#edf3f2; --side:#f7faf9; --surface:#fff; --surface-2:#e4eeec; --line:#c8d9d7;
+  --text:#173037; --dim:#465f65; --faint:#506a72; --accent:#116b61; --accent-ink:#fff;
   --ok:#1f8f6b; --warn:#9a6d15; --bad:#c0454a;
   --shadow:0 1px 2px rgba(16,18,22,.06);
 }
 @media (prefers-color-scheme:light){
   html[data-theme="auto"]{
     color-scheme:light;
-    --bg:#f7f8fa; --side:#ffffff; --surface:#ffffff; --surface-2:#f2f4f7; --line:#e2e6eb;
-    --text:#20252d; --dim:#5c6672; --faint:#8b95a1; --accent:#087d8c; --accent-ink:#ffffff;
+    --bg:#edf3f2; --side:#f7faf9; --surface:#fff; --surface-2:#e4eeec; --line:#c8d9d7;
+    --text:#173037; --dim:#465f65; --faint:#506a72; --accent:#116b61; --accent-ink:#fff;
     --ok:#1f8f6b; --warn:#9a6d15; --bad:#c0454a;
     --shadow:0 1px 2px rgba(16,18,22,.06);
   }
@@ -70,9 +71,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 .brand{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-1) var(--s-1)}
 .brand-link{display:flex;align-items:center;gap:10px;min-width:0;color:inherit;text-decoration:none}
 .brand-link:hover{text-decoration:none}
-.mark{width:28px;height:28px;flex:0 0 auto;border-radius:9px;display:grid;place-items:center;
-  background:linear-gradient(140deg,var(--accent),#3f8fd6);color:var(--accent-ink);
-  font:700 12px/1 var(--font);letter-spacing:.02em}
+.mark{width:32px;height:32px;flex:0 0 auto;border-radius:8px;display:grid;place-items:center;
+  background:var(--surface-2);border:1px solid var(--line);color:var(--accent)}
+.mark svg{width:20px;height:20px}
 .brand-t{font-weight:650;font-size:var(--fs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand-t em{font-style:normal;color:var(--dim);font-weight:500}
 .side-toggle{margin-left:auto}
@@ -101,13 +102,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 .body{display:flex;flex-direction:column;min-width:0}
 .top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:var(--s-2);
-  min-height:56px;padding:8px var(--s-5);background:color-mix(in srgb,var(--bg) 88%,transparent);
-  backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  min-height:56px;padding:8px var(--s-5);background:var(--side);border-bottom:1px solid var(--line)}
 .crumb{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--dim);min-width:0}
 .crumb strong{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .crumb .sep{color:var(--faint)}
 .top-actions{display:flex;align-items:center;gap:var(--s-2);margin-left:auto}
-.main{width:100%;max-width:var(--main-max);padding:var(--s-5);flex:1;min-width:0}
+.main{width:100%;max-width:var(--main-max);padding:var(--s-5);flex:1;min-width:0;margin-inline:auto}
 .main.wide{max-width:none}
 
 /* ------------------------------------------------------------ page header */
@@ -134,6 +134,7 @@ button,input,select,textarea{font:inherit;color:inherit}
   border:1px solid transparent;background:transparent;color:var(--dim);cursor:pointer}
 .icon-btn:hover{background:var(--surface-2);color:var(--text)}
 .icon-btn svg{width:18px;height:18px}
+#drawerBtn{display:none}
 
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .field > label,.label{font-size:var(--fs-xs);color:var(--dim);font-weight:550}
@@ -217,8 +218,10 @@ body[data-drawer="open"] .drawer-backdrop{display:block}
 @media (max-width:1024px){
   .shell{grid-template-columns:minmax(0,1fr)}
   .side{position:fixed;left:0;top:0;bottom:0;width:var(--side-w);z-index:50;
-    transform:translateX(-100%);transition:transform .18s ease;box-shadow:var(--shadow)}
-  body[data-drawer="open"] .side{transform:none}
+    transform:translateX(-100%);visibility:hidden;transition:transform .18s ease,visibility .18s;
+    box-shadow:var(--shadow)}
+  body[data-drawer="open"] .side{transform:none;visibility:visible}
+  #drawerBtn{display:inline-grid}
   .side-toggle{display:none}
   .top{padding:8px var(--s-4)}
   .main{padding:var(--s-4)}
@@ -244,6 +247,11 @@ html[data-side="collapsed"] .side-inner{padding:var(--s-4) 8px;align-items:stret
 html[data-side="collapsed"] .nav-link{justify-content:center;padding:0}
 html[data-side="collapsed"] .side-foot{flex-direction:column;gap:6px}
 @media (max-width:1024px){ html[data-side="collapsed"] .shell{grid-template-columns:minmax(0,1fr)} }
+html[data-embedded] .shell{display:block}
+html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top,
+html[data-embedded] .shell>.body>.main>.page-head{display:none}
+html[data-embedded] .shell>.body>.main{max-width:none}
+html[data-embedded] .agwrap{height:calc(100dvh - 48px);min-height:0}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
@@ -260,7 +268,6 @@ const char kScript[] = R"JS((function(){
 'use strict';
 var root=document.documentElement, KEY_THEME='ui-theme', KEY_SIDE='ui-side';
 function store(k,v){try{localStorage.setItem(k,v);}catch(e){}}
-function load(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 
 // 主题：auto / dark / light 三档，auto 跟随系统。按钮上是"下一档"。
 var THEMES=['auto','dark','light'];
@@ -284,11 +291,13 @@ function paintSideBtn(){
   btn.setAttribute('aria-expanded',collapsed?'false':'true');
   btn.title=collapsed?'展开侧栏':'收起侧栏';
 }
-function setDrawer(open){
+function setDrawer(open,returnFocus){
   if(open){document.body.dataset.drawer='open';}
   else{delete document.body.dataset.drawer;}
   var btn=document.getElementById('drawerBtn');
   if(btn) btn.setAttribute('aria-expanded',open?'true':'false');
+  if(open){var entry=document.querySelector('.nav-link[aria-current],.nav-link');if(entry)entry.focus();}
+  else if(returnFocus&&btn)btn.focus();
 }
 
 function on(id,ev,fn){var el=document.getElementById(id); if(el) el.addEventListener(ev,fn);}
@@ -296,26 +305,35 @@ function on(id,ev,fn){var el=document.getElementById(id); if(el) el.addEventList
 function init(){
   setTheme(theme()); paintSideBtn(); setDrawer(false);
   on('themeBtn','click',function(){var i=THEMES.indexOf(theme()); setTheme(THEMES[(i+1)%THEMES.length]);});
+  window.addEventListener('storage',function(e){
+    if(e.key===KEY_THEME&&THEMES.indexOf(e.newValue)>=0){root.dataset.theme=e.newValue;paintThemeBtn();}
+  });
   on('sideToggle','click',function(){setSide(root.dataset.side==='collapsed'?'':'collapsed');});
   on('drawerBtn','click',function(){setDrawer(document.body.dataset.drawer!=='open');});
   on('side','click',function(e){
     if(document.body.dataset.drawer==='open'&&e.target.closest('a')) setDrawer(false);
   });
   document.addEventListener('keydown',function(e){
-    if(e.key==='Escape'){setDrawer(false);}
+    if(e.key==='Escape'&&document.body.dataset.drawer==='open'){setDrawer(false,true);}
   });
   var bd=document.querySelector('.drawer-backdrop');
-  if(bd) bd.addEventListener('click',function(){setDrawer(false);});
+  if(bd) bd.addEventListener('click',function(){setDrawer(false,true);});
 }
 
 // 侧栏底部那一个状态点：一次 /api/status，之后页面可见时每 60 s 一次。
 // 详细指标在 /monitor，这里只要"在线 / 掉线 / 内存紧"三种。
-var timer=null, last=0;
+var last=0, pending=false;
 function paint(){
   var dev=document.getElementById('dev'), txt=document.getElementById('devTxt');
-  if(!dev||!txt) return;
+  if(!dev||!txt||pending) return;
+  var peer=document.getElementById('devicePeer');
+  pending=true;
   fetch('/api/status',{cache:'no-store'}).then(function(r){
-    if(r.status===401||r.status===403){dev.dataset.state='bad'; txt.textContent='未登录'; return null;}
+    if(r.status===401||r.status===403){
+      dev.dataset.state='bad'; txt.textContent='未登录';
+      if(peer)peer.textContent='ESP32-C5 状态未知';
+      return null;
+    }
     if(!r.ok) throw new Error('HTTP '+r.status);
     return r.json();
   }).then(function(st){
@@ -324,19 +342,20 @@ function paint(){
     var free=(st.heap&&st.heap.free)||0, min=(st.heap&&st.heap.min)||0;
     var tight=free>0&&free<16*1024;
     dev.dataset.state=tight?'warn':'ok';
-    var where=st.mode&&st.mode.name==='lan'?'局域网':'劫持';
-    txt.textContent='在线 · 内存 '+(free/1024).toFixed(0)+' KB · '+where;
-    dev.title='空闲 '+free+' B，历史最低 '+min+' B；模式 '+where;
+    txt.textContent=tight?'ESP32-S3 内存偏低':'ESP32-S3 在线';
+    dev.title='空闲 '+free+' B，历史最低 '+min+' B';
+    if(peer)peer.textContent=st.c5link&&st.c5link.ready?'ESP32-C5 已连接':'ESP32-C5 未连接';
   }).catch(function(){
     dev.dataset.state='bad';
     txt.textContent = last ? '失去连接' : '无法连接';
-  });
+    if(peer)peer.textContent='ESP32-C5 状态未知';
+  }).then(function(){pending=false;});
 }
 function tick(){ if(!document.hidden) paint(); }
 function start(){
-  if(!document.getElementById('dev')) return;
+  if(root.dataset.embedded||!document.getElementById('dev')) return;
   tick();
-  timer=setInterval(tick,60000);
+  setInterval(tick,60000);
   document.addEventListener('visibilitychange',function(){ if(!document.hidden) tick(); });
 }
 
@@ -349,12 +368,12 @@ start();
 // ---------------------------------------------------------------- nav model
 //
 // 导航只列"真的能打开"的页面：UI-DESIGN 要求接口没实现时标注不可用，而不是画一个
-// 点不动的入口。知识库 / 文件 / 笔记今天只有 API 没有页面（见 docs/ROUTES.md），
-// 所以它们不在这里。
+// 点不动的入口。文件与笔记暂时由应用工作台与知识库承载。
 struct NavItem {
   const char* href;
   const char* label;
   const char* icon;
+  bool admin;
 };
 
 struct NavGroup {
@@ -364,28 +383,29 @@ struct NavGroup {
 };
 
 const NavItem kWorkbench[] = {
-    {"/", "首页", "home"},
-    {"/ai", "AI 对话", "ai"},
-    {"/agent", "Agent", "agent"},
-    {"/studio", "应用创作", "studio"},
-    {"/workflows", "任务中心", "tasks"},
+    {"/", "桌面", "home", false},
+    {"/ai", "AI 对话", "ai", false},
+    {"/agent", "Agent", "agent", false},
+    {"/studio", "应用创作", "studio", true},
+    {"/workflows", "任务中心", "tasks", true},
 };
 const NavItem kLibrary[] = {
-    {"/p", "网页", "page"},
-    {"/skills", "Skills", "skill"},
-    {"/apps", "应用库", "apps"},
-    {"/cloud", "云端仓库", "cloud"},
+    {"/knowledge", "知识库", "book", true},
+    {"/p", "网页", "page", false},
+    {"/skills", "Skills", "skill", true},
+    {"/apps", "应用库", "apps", true},
+    {"/cloud", "云端仓库", "cloud", false},
 };
 const NavItem kLocal[] = {
-    {"/chat", "聊天室", "room"},
-    {"/play", "街机厅", "play"},
+    {"/chat", "聊天室", "room", false},
+    {"/play", "街机厅", "play", false},
 };
 const NavItem kAdmin[] = {
-    {"/config", "模型与设备", "config"},
-    {"/accounts", "账户", "user"},
-    {"/backup", "存储与同步", "db"},
-    {"/monitor", "系统监控", "pulse"},
-    {"/ota", "固件更新", "download"},
+    {"/config", "模型与设备", "config", true},
+    {"/accounts", "账户", "user", true},
+    {"/backup", "存储与同步", "db", true},
+    {"/monitor", "系统监控", "pulse", false},
+    {"/ota", "固件更新", "download", true},
 };
 
 const NavGroup kGroups[] = {
@@ -397,6 +417,8 @@ const NavGroup kGroups[] = {
 
 // 16–20 个线性图标，stroke 用 currentColor，尺寸交给 CSS。
 const char* iconPath(const char* name) {
+  if (!strcmp(name, "chip")) return "M6 6h12v12H6z M9 9h6v6H9z M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3";
+  if (!strcmp(name, "book")) return "M12 6c-2-2-5-2-8-1v13c3-1 6-1 8 1 2-2 5-2 8-1V5c-3-1-6-1-8 1z M12 6v13";
   if (!strcmp(name, "home")) return "M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z";
   if (!strcmp(name, "ai")) return "M5 6h14v9H10l-5 4z M9 10h6";
   if (!strcmp(name, "agent")) return "M8 5h8v3H8z M6 8h12v11H6z M10 13h1 M13 13h1";
@@ -444,6 +466,7 @@ size_t cssLength() { return sizeof(kCss) - 1; }
 
 const char* script() { return kScript; }
 size_t scriptLength() { return sizeof(kScript) - 1; }
+void icon(String& out, const char* name) { appendIcon(out, name); }
 
 String head() {
   // 视口与主题都写在这里：套壳的页面不必各写一份（2026-12-11 之前 /cloud 的
@@ -454,17 +477,22 @@ String head() {
                   "if(t)document.documentElement.dataset.theme=t;"
                   "var s=localStorage.getItem('ui-side');if(s)document.documentElement.dataset.side=s;}"
                   "catch(e){}if(!document.documentElement.dataset.theme)"
-                  "document.documentElement.dataset.theme='auto';</script>"
-                  "<link rel=\"stylesheet\" href=\"/ui.css?v=1\">"));
+                  "document.documentElement.dataset.theme='dark';"
+                  "try{if(window.frameElement&&window.frameElement.hasAttribute('data-desktop-app'))"
+                  "document.documentElement.dataset.embedded='true'}catch(e){}</script>"
+                  "<link rel=\"stylesheet\" href=\"/ui.css?v=2\">"));
 }
 
 String shell(const String& active, const String& title, const String& subtitle, const String& actions) {
+  const int user = UserService::currentUser();
+  const bool admin = user >= 0 && UserService::role(user) == AUTH_ROLE_ADMIN;
   String out;
   out.reserve(3600);
   out += F("<a class=\"skip\" href=\"#main\">跳到内容</a>\n<div class=\"drawer-backdrop\"></div>\n"
            "<div class=\"shell\">\n<aside class=\"side\" id=\"side\">\n<div class=\"side-inner\">\n"
-           "<div class=\"brand\"><a class=\"brand-link\" href=\"/\"><span class=\"mark\">ES</span>"
-           "<span class=\"brand-t\">ESP32 <em>工作空间</em></span></a>"
+           "<div class=\"brand\"><a class=\"brand-link\" href=\"/\"><span class=\"mark\">");
+  appendIcon(out, "chip");
+  out += F("</span><span class=\"brand-t\">ESP32 <em>工作空间</em></span></a>"
            "<button class=\"icon-btn side-toggle\" id=\"sideToggle\" type=\"button\" aria-expanded=\"true\" "
            "aria-controls=\"side\" title=\"收起侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" "
            "stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\"><path d=\"M15 6l-6 6 6 6\"/>"
@@ -479,9 +507,9 @@ String shell(const String& active, const String& title, const String& subtitle, 
     out += F("</div>\n");
     for (size_t i = 0; i < kGroups[g].count; ++i) {
       const NavItem& item = kGroups[g].items[i];
+      if (item.admin && !admin) continue;
       const bool here = active == item.href ||
-                        (!strcmp(item.href, "/p") && active.startsWith("/p/")) ||
-                        (!strcmp(item.href, "/") && (active == "/" || active == "/dashboard"));
+                        (!strcmp(item.href, "/p") && active.startsWith("/p/"));
       out += F("<a class=\"nav-link\" href=\"");
       out += item.href;
       out += '"';

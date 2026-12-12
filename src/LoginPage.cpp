@@ -6,11 +6,8 @@
 // whether the second password field is even on screen. So there is exactly one
 // form to keep right, and it works before the script runs.
 //
-// Nothing here talks to the network except the one POST the visitor triggers, and
-// nothing is fetched from anywhere else: the only host that can answer is the
-// board, so the page is CSS, HTML and one script, all of it inline.
-
 #include "LoginPage.h"
+#include "UiKit.h"
 
 namespace {
 
@@ -41,33 +38,30 @@ const char kPage[] = R"PAGE(<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>IFLYTEK TRACE · 登录</title>
+<title>登录 · ESP32 工作空间</title>
 <link rel="icon" href="/favicon.svg">
+@@UIHEAD@@
 <style>
-:root{--bg:#0b1220;--card:#0d1526;--line:#1e2b45;--line2:#2b3b5c;--txt:#e8eef8;--dim:#93a6c4;--acc:#2f6bff;--acc2:#4dd6c1}
+:root{--card:var(--surface);--line2:var(--line);--txt:var(--text);--acc:var(--accent)}
 *{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:flex;flex-direction:column;align-items:center;color:var(--txt);background:var(--bg);
-font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",Arial,sans-serif;
+body{min-height:100vh;min-height:100dvh;height:auto;display:flex;flex-direction:column;align-items:center;color:var(--txt);
+background:radial-gradient(ellipse at 75% 15%,var(--surface-2),transparent 70%),var(--bg);
 padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
 .wrap{width:100%;max-width:380px;margin:auto;display:flex;flex-direction:column;gap:16px}
 header{display:flex;align-items:center;gap:11px;padding-bottom:14px;border-bottom:1px solid var(--line)}
-.mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;color:#04101f;font-weight:800;font-size:13px;
-background:linear-gradient(135deg,var(--acc),var(--acc2))}
-.brand b{display:block;font-size:15px}
-.brand span{font-size:11px;color:var(--dim);text-transform:uppercase}
 h1{font-size:22px}
 .lead{color:var(--dim);font-size:13px;margin-top:-8px}
 .msg{padding:10px 12px;border-radius:10px;border:1px solid var(--line2);background:var(--card);font-size:13px;overflow-wrap:anywhere}
 .msg:empty{display:none}
-.msg.bad{border-color:#6f2b2b;color:#ffc9c9}
+.msg.bad{border-color:var(--bad);color:var(--bad)}
 form{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;padding:4px 15px 15px;background:var(--card)}
 .f{display:flex;flex-direction:column;margin-top:12px}
 label{font-size:12px;color:var(--dim);margin-bottom:5px}
-input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line2);background:#0a1120;color:var(--txt);
+input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line2);background:var(--bg);color:var(--txt);
 font-size:16px;font-family:inherit;outline:none}
 input:focus{border-color:var(--acc)}
 button{margin-top:18px;min-height:46px;border:0;border-radius:10px;font-size:15px;font-family:inherit;font-weight:600;
-cursor:pointer;color:#f4f8ff;background:linear-gradient(135deg,var(--acc),#1d4ed8)}
+cursor:pointer;color:var(--accent-ink);background:var(--accent)}
 button:disabled{opacity:.55;cursor:default}
 .hint{font-size:11.5px;color:var(--dim);margin-top:10px}
 footer{color:var(--dim);font-size:11.5px;border-top:1px solid var(--line);padding-top:12px}
@@ -77,8 +71,8 @@ body[data-mode="setup"] .m-login{display:none}
 <body data-mode="@@MODE@@">
 <div class="wrap">
 <header>
-  <div class="mark">iF</div>
-  <div class="brand"><b>IFLYTEK TRACE</b><span class="m-login">sign in</span><span class="m-setup">first boot</span></div>
+  <div class="mark">@@CHIP@@</div>
+  <b>ESP32 工作空间</b>
 </header>
 <h1 class="m-login">登录</h1>
 <h1 class="m-setup">建一个管理员账号</h1>
@@ -182,6 +176,10 @@ namespace LoginPage {
 
 String html(const String& apIp, bool firstBoot, const String& message) {
   String page(kPage);
+  String chip;
+  UiKit::icon(chip, "chip");
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@CHIP@@", chip);
   page.replace("@@MODE@@", firstBoot ? "setup" : "login");
   page.replace("@@APIP@@", escape(apIp));
   // Last: a message is arbitrary text, never a placeholder.

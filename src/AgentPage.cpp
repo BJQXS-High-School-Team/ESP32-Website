@@ -131,9 +131,8 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 const char kBody[] =
     "<div class=statusbar><span id=stDot class='dot idle'></span><span id=stState>空闲</span><span class=sep>·</span><span>第 <b id=stStep>0</b> 步</span><span class=sep>·</span><span id=stModel>—</span><span class=sep>·</span><span id=stTime>0.0s</span>"
     "<button type=button id=inspBtn class=inspBtn aria-expanded=false>详情</button></div>"
-    "<div id=log class=aglog><div class=hint id=hint>问一句，板子会先用工具看真实数据再回答；<br><b>它只能看到自己</b>：堆、屏幕、抓包、已发布的页面。"
-    "<br>不限步数：它一直做，直到不再要工具、撞上内存门槛，或者你按<b>停止</b>。"
-    "<br>做页面：写完的页面会<b>自动同步到服务器</b>（断电不丢），改已有的会先读回来再整篇重写。"
+    "<div id=log class=aglog><div class=hint id=hint><h2>交给 Agent 一项任务</h2>"
+    "<p>运行中可查看工具调用和文件变化。需要你确认的操作会在这里提示。</p>"
     "</div></div><footer><form id=f>"
     "<textarea id=q rows=1 placeholder='让板子做点事，例如：做个状态页发布到 /p/status'></textarea>"
     "<label id=picBtn class=pick title='发一张图给模型看，浏览器会先缩到 768 像素'>图片"
@@ -145,9 +144,9 @@ const char kBody[] =
     "</form>"
     "<div class=chips>"
     "<span class=chip>板上现在什么状态？</span>"
-    "<span class=chip>最近抓到了哪些请求？</span>"
+    "<span class=chip>列出本机已发布的应用</span>"
     "<span class=chip>做个深色状态页发布到 /p/status</span>"
-    "<span class=chip>在屏幕上显示一句 hello</span>"
+    "<span class=chip>设计一个番茄钟网页</span>"
     "</div><div class=meta id=meta></div></footer>"
     "<aside id=insp class=insp aria-hidden=true><header>运行详情<span id=inspSub></span>"
 "<button type=button id=inspX title='关闭'>×</button></header>"
@@ -481,8 +480,8 @@ const char kScript[] =
     "es.addEventListener('agent',function(){refreshState(false)});"
     "es.addEventListener('restart',function(){refreshState(true)});"
     "}else{setInterval(function(){refreshState(false)},3000)}"
-    "q.focus()})();</script></div></main></div></div>"
-    "<script src=\"/shell.js\"></script></body></html>";
+    "if(!document.documentElement.dataset.embedded)q.focus()})();</script></div></main></div></div>"
+    "<script src=\"/shell.js?v=2\"></script></body></html>";
 
 }  // namespace
 

@@ -25,10 +25,10 @@ SOURCES = [
 ]
 DOC = "docs/ROUTES.md"
 
-# `path == "/x"`, `path.startsWith("/x")`, `path.endsWith("/x")`, and the same
+# `path == "/x"`, `path.equalsIgnoreCase("/x")`, prefix/suffix tests, and the same
 # written against `route` (the name TlsPortal uses).
 EXPR = re.compile(
-    r'\b(path|route)\s*(?:\n\s*)?(\.startsWith|\.endsWith|==)\s*(?:\(\s*)?"([^"\\]{1,80})"')
+    r'\b(path|route)\s*(?:\n\s*)?(\.startsWith|\.endsWith|\.equalsIgnoreCase|==)\s*(?:\(\s*)?"([^"\\]{1,80})"')
 # A literal in the other order: `"/x" == path`.
 EXPR_R = re.compile(r'"([^"\\]{1,80})"\s*==\s*\b(path|route)\b')
 # Table cells and code spans in the doc.

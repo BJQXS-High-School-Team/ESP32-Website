@@ -14,7 +14,7 @@ const char kAiTemplate[] = R"HTML(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0d1016">
-<title>AI · IFLYTEK TRACE</title>
+<title>AI 对话 · ESP32 工作空间</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 @@UIHEAD@@
 <style>
@@ -26,14 +26,7 @@ const char kAiTemplate[] = R"HTML(<!doctype html>
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--bg)}
-.app{width:100%;max-width:820px;min-height:100dvh;margin:0 auto;display:flex;flex-direction:column}
-.app header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;
-  padding:12px 16px;border-bottom:1px solid var(--line);background:var(--surface);backdrop-filter:blur(14px)}
-.logo{width:34px;height:34px;border-radius:10px;flex:0 0 auto;display:grid;place-items:center;
-  background:linear-gradient(135deg,var(--blue),var(--cyan));color:#04121f;font-weight:700;font-size:12px}
-h1{margin:0;font-size:14px;letter-spacing:.16em;font-weight:650}
 .meta{font-size:11px;color:var(--dim);margin-top:1px}
-.spacer{flex:1}
 select,.btn{font:inherit;font-size:12px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:999px;padding:7px 12px;cursor:pointer;outline:none}
 select{max-width:190px;appearance:none;background-image:none}
@@ -41,8 +34,8 @@ select:focus,.btn:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px 
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .btn{white-space:nowrap}
 main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
-.hero{margin:6px auto 2px;text-align:center;max-width:560px}
-.hero h2{margin:0 0 6px;font-size:22px;letter-spacing:.01em}
+.hero{margin:clamp(12px,6dvh,68px) auto 14px;text-align:center;max-width:560px}
+.hero h2{margin:0 0 8px;font-size:clamp(22px,3vw,34px);letter-spacing:-.035em}
 .hero p{margin:0;color:var(--dim);font-size:13px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:16px}
 .chip{border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-size:13px;
@@ -90,8 +83,8 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .bot .text :not(pre)>code{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:1px 5px}
 .bot .text ul,.bot .text ol{margin:0 0 10px;padding-left:20px}
 .bot .text li{margin:2px 0}
-.bot .text strong{color:#fff}
-.bot .text .h1,.bot .text .h2,.bot .text .h3,.bot .text .h4{font-weight:600;color:#fff;margin:12px 0 6px}
+.bot .text strong{color:var(--text)}
+.bot .text .h1,.bot .text .h2,.bot .text .h3,.bot .text .h4{font-weight:600;color:var(--text);margin:12px 0 6px}
 .bot .text .h1{font-size:17px}
 .bot .text .h2{font-size:16px}
 .think{border:1px solid var(--line);background:var(--panel-2);border-radius:11px;margin-bottom:10px;font-size:13px}
@@ -114,15 +107,15 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
 .btn.pic{position:relative;white-space:nowrap}
 #thumb{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
 header select{max-width:132px}
-footer{position:sticky;bottom:0;z-index:5;background:linear-gradient(to top,var(--surface) 55%,var(--surface-2));
-  backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+.ap footer{position:sticky;bottom:0;z-index:5;background:var(--surface);border:1px solid var(--line);
+  border-radius:12px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 .composer{max-width:820px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
-textarea{flex:1;resize:none;min-height:46px;max-height:150px;padding:12px 14px;border-radius:14px;
+textarea{flex:1;min-width:0;resize:none;min-height:46px;max-height:150px;padding:12px 14px;border-radius:10px;
   border:1px solid var(--line);background:var(--panel-2);color:var(--text);font:inherit;line-height:1.5;outline:none}
 textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent)}
 button.primary,button.stop{border:0;border-radius:14px;min-width:66px;padding:0 16px;height:46px;font:inherit;
   font-weight:600;cursor:pointer;transition:filter .15s,transform .1s}
-button.primary{background:linear-gradient(135deg,var(--blue),var(--cyan));color:#04121f}
+button.primary{background:var(--accent);color:var(--accent-ink)}
 button.stop{background:var(--surface-2);color:var(--bad);border:1px solid var(--line)}
 button.primary:hover{filter:brightness(1.08)}
 button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
@@ -153,7 +146,12 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   select{max-width:132px}
   .hero h2{font-size:19px}
 }
-input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}.ap{width:100%;max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding:0 0 96px}
+input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}.ap{width:100%;max-width:940px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.ap #aiMain{min-width:0}
+.ap .toolbar select{min-height:36px}
+html[data-embedded] .ap{min-height:calc(100dvh - 48px)}
+html[data-embedded] .ap #aiMain{flex:1}
+@media(max-width:640px){html[data-embedded] .ap{min-height:calc(100dvh - 44px)}}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;
   border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
 .tb-title{display:flex;flex-direction:column;gap:2px;margin-right:auto;min-width:150px}
@@ -165,8 +163,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 <div class="ap">
   <div class="toolbar" role="group" aria-label="对话设置">
     <div class="tb-title">
-      <h2>IFLYTEK TRACE AI</h2>
-      <div class="meta">板载代理 · @@HOST@@ · 密钥不离开芯片</div>
+      <h2>对话设置</h2>
     </div>
     <select id="provider" title="AI 通道">
       <option value="commandcode">Command Code</option>
@@ -183,8 +180,6 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
     <img id="thumb" alt="" hidden>
     <button class="btn" id="new" title="开一个新对话">新对话</button>
     <button class="btn" id="sessionsBtn" title="这台板子上存着的对话">会话</button>
-    <a class="btn" href="@@SITE@@/chat">聊天室</a>
-    <a class="btn" href="@@SITE@@/">看板</a>
   </div>
 
   <div class="drawer" id="drawer" hidden>
@@ -199,11 +194,11 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 
   <div id="aiMain">
     <div class="hero" id="hero">
-      <h2>和板子聊聊</h2>
-      <p>这台 ESP32-S3 只有一个 2.8 寸屏和 8 MB PSRAM，但它能把请求转发给真的模型。</p>
+      <h2>今天想聊什么？</h2>
+      <p>输入一个问题，或从下面的示例开始。</p>
       <div class="chips" id="chips">
-        <button class="chip">用一句话说明 DNS 劫持是怎么做到的</button>
-        <button class="chip">写一段 20 行的 Python，扫描局域网存活主机</button>
+        <button class="chip">帮我理解二次函数的图像</button>
+        <button class="chip">用 HTML 画一条正弦曲线</button>
         <button class="chip">ESP32-S3 和 ESP32-C3 的主要区别？</button>
         <button class="chip">给我三个周末能做完的硬件小项目</button>
       </div>
@@ -212,7 +207,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 
   <footer>
     <div class="composer">
-      <textarea id="text" rows="1" placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <textarea id="text" rows="1" aria-label="对话内容" placeholder="输入消息"></textarea>
       <button class="primary" id="send">发送</button>
       <button class="stop" id="stop" hidden>停止</button>
     </div>
@@ -712,7 +707,18 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
     fillModels(localStorage.getItem('iflytek-ai-model')||'');
     if(localStorage.getItem('iflytek-ai-tools')==='0') toolsChk.checked=false;
   }catch(e){ fillModels(''); }
-  field.focus();
+  if(!document.documentElement.dataset.embedded) field.focus();
+  window.addEventListener('message',function(e){
+    if(!document.documentElement.dataset.embedded||e.source!==window.parent||e.origin!==location.origin||
+       !e.data||e.data.type!=='esp32:ai-draft'||typeof e.data.text!=='string'||
+       !e.data.text.trim()||e.data.text.length>4000)return;
+    var text=e.data.text, combined=field.value.trim()?field.value+'\n'+text:text;
+    if(field.maxLength>0&&combined.length>field.maxLength)return;
+    field.value=combined;
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+    field.focus();
+    e.source.postMessage({type:'esp32:ai-draft-ready',text:text},location.origin);
+  });
   // Deep link first: /ai?ask=<question> asks straight away (handy for demo
   // links), and it must not fight the stored thread for the transcript area.
   var asked=false;
@@ -726,7 +732,7 @@ input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;pad
 })();
 </script>
 </main></div></div>
-<script src="/shell.js"></script>
+<script src="/shell.js?v=2"></script>
 </body></html>
 )HTML";
 

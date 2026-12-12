@@ -241,7 +241,8 @@ function apply(data) {
 
 var timer = null, busy = false;
 function load() {
-  if (busy || document.hidden) return;
+  if (busy || document.hidden ||
+      (window.frameElement && window.frameElement.dataset.desktopActive === 'false')) return;
   busy = true;
   var url = '/api/monitor?series=' + SERIES.join(',');
   fetch(url, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (d) {

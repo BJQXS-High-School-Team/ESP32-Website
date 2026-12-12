@@ -67,7 +67,29 @@ SETTLED = ("(async () => {"
 
 
 PAGES = [
-    ("/", [], 2.0),
+    ("/", [
+        ("AI window accepts a draft and survives minimize/restore",
+         """(async function(){
+           const form=document.getElementById('deskPrompt'), input=document.getElementById('deskDraft');
+           if (!form || !input || form.hidden) return false;
+           input.value='桌面交互回归验证';
+           form.requestSubmit();
+           for (let i=0;i<40;i++) {
+             const box=document.querySelector('.desk-window.front');
+             const pane=box?.querySelector('iframe')?.contentDocument;
+             if (!input.value && pane?.getElementById('text')?.value==='桌面交互回归验证') {
+               box.querySelector('[data-action=min]').click();
+               if (!box.hidden) return false;
+               document.querySelector('.desk-task[data-open]').click();
+               const restored=!box.hidden && pane.getElementById('text').value==='桌面交互回归验证';
+               box.querySelector('[data-action=close]').click();
+               return restored && !document.querySelector('.desk-layer iframe');
+             }
+             await new Promise(resolve=>setTimeout(resolve,200));
+           }
+           return false;
+         })()""", True),
+    ], 2.0),
     ("/chat", [], 2.5, 60),
     ("/ai", [
         ("the suggestion chips are on screen",
@@ -98,6 +120,10 @@ PAGES = [
          "})()"),
     ], 2.5),
     ("/studio", [], 1.5),
+    ("/knowledge", [
+        ("knowledge list and search form are present",
+         "(() => !!document.getElementById('kbSearch') && !!document.getElementById('kbItems'))()"),
+    ], 1.5),
     ("/workflows", [("task list settled", SETTLED, True)], 2.0),
     ("/apps", [("app list settled", SETTLED, True)], 2.0),
     ("/backup", [

@@ -7,7 +7,7 @@
 
 | 门 | 判据 | 打不开时 |
 | --- | --- | --- |
-| 公开 | `HttpPortal::serveOne()` 里的 `openPath`：`/login`、`/api/login`、`/api/setup`、`/ca.crt`、`/favicon.ico`、`/a` 与 `/a/…`、`/api/appdata`、`/api/apps/error` | — |
+| 公开 | `HttpPortal::serveOne()` 的 `openPath` 包含 `/login`、`/api/login`、`/api/setup`、`/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.css`、`/a` 与 `/a/…`、`/api/appdata`、`/api/apps/error` | — |
 | 登录 | 其余全部：请求头 `Cookie: sid=<令牌>` 能换到一个账号（`UserService::check`） | 页面 303 到 `/login`；API 回 `401 {"ok":false,"need_login":true}` |
 | 管理员 | `HttpPortal::adminOnlyPath()`：`/config`、`/setup`、`/accounts`、`/skills`、`/studio`、`/workflows`、`/apps`、`/backup`，以及 `/api/setup`、`/api/aikey`、`/api/wipe`、`/api/clear`、`/api/ota*`、`/api/wifi*`、`/api/ap`、`/api/scan`、`/api/users*`、`/api/audit*`、`/api/skills*`、`/api/apps*`（`/api/apps/error` 除外）、`/api/kb`、`/api/sync*`、`/api/backup*`、`/api/cloud*`、`/api/workflows*`、`/api/ai/base`、`/api/ai/ping`、`/api/workspace*` | 页面 403 页；API 回 `403 {"ok":false,"forbidden":true,"message":"这个操作需要管理员"}` |
 | 应用令牌 | `/api/appdata` 自己验：`token` 必须等于该项目的 `WorkspaceStore::appToken(index)` | `403 应用的令牌不对` |
@@ -18,7 +18,8 @@
 
 | 路径 | 作用 | 门 |
 | --- | --- | --- |
-| `/`、`/dashboard` | 捕获面板：DNS/SNI/HTTP 事件流、堆与存储、AI 调用统计 | 登录 |
+| `/`、`/index.html` | 桌面工作区，含应用启动器、任务栏和 AI 草稿入口 | 登录 |
+| `/dashboard` | 旧诊断看板 | 登录 |
 | `/chat`、`/chat/`、`/chat.html` | 局域网聊天室（SSE 流式）。后两个是旧链接的别名 | 登录 |
 | `/ai` | AI 对话（SSE 流式、图片附件、工具调用） | 登录 |
 | `/agent` | agent 控制台：31 个工具、回合记录、运行队列 | 登录 |
@@ -27,6 +28,7 @@
 | `/accounts` | 账号与审计尾巴 | 管理员 |
 | `/skills` | 技能开关（改的是每个账号的 agent 提示词） | 管理员 |
 | `/studio` | 应用工作台：项目、文件、版本、发布、草稿预览 | 管理员 |
+| `/knowledge` | 导入或粘贴 TXT、Markdown、JSON，按关键词检索，查看引用片段和删除资料 | 管理员 |
 | `/workflows` | 定时任务：创建/启停/立即运行/看结果页 | 管理员 |
 | `/apps` | 应用统计：文件数、字节、版本、数据键、最近错误 | 管理员 |
 | `/backup` | 导出整机备份、上传并预演恢复、确认恢复 | 管理员 |
@@ -37,7 +39,8 @@
 | `/p/<名字>` | 已发布的页面（工作流结果、云端书架） | 登录 |
 | `/a/<项目>/<文件>` | 应用沙箱（CSP `sandbox`），`?draft=1` 取草稿 | 公开（草稿仅管理员） |
 | `/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.js` | CA 证书、图标（`.ico` 与 `.svg` 各一份）、UI 运行时脚本 | 公开 / 登录 |
-| `/ui.css`、`/shell.js` | 统一外观：设计 tokens + 组件样式、侧栏/顶栏/抽屉/主题脚本（都给 HTML 页面用，也是 `@@UIHEAD@@` 与 `@@SHELL@@` 的来源） | 公开 |
+| `/ui.css` | 共享主题、应用壳与组件样式 | 公开 |
+| `/shell.js` | 侧栏、抽屉、主题切换与设备状态 | 登录 |
 
 ## API
 
@@ -92,7 +95,7 @@
 
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
-| `/api/kb` | GET/POST/PUT/DELETE | 知识库：加文档、`?q=` 检索（BM25 + 分块引用）、删文档 |
+| `/api/kb` | GET/POST/PUT/DELETE | 管理员索引当前账号的文档，`?q=` 检索返回 BM25 结果和原文片段，`?id=` 删除文档 |
 | `/api/sync` | GET | 同步表现状；`?scan=1` 才重算哈希（慢，约 5 s/32 条） |
 | `/api/sync/export` | GET | 导出同步包（`#BODIES` 之后是原始正文） |
 | `/api/sync/import` | POST/PUT | 导入同步包；冲突存档 `<key>@conflict-<stamp>` |

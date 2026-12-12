@@ -7,50 +7,46 @@ const char kPage[] = R"PAGE(<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>IFLYTEK TRACE · 应用工作台</title>
+<title>应用工作台 · ESP32 工作空间</title>
 <link rel="icon" href="/favicon.svg">
 @@UIHEAD@@
 <style>
-:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
-.wrap{max-width:920px;margin:0 auto}
-h1{font-size:20px;margin:0 0 4px}
-.sub{color:var(--dim);font-size:13px;margin:0 0 16px}
+.wrap{max-width:1120px;margin:0 auto}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
-select,input[type=text]{background:#0a1120;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font:inherit}
-button{border:1px solid #24406b;background:#12203a;color:var(--txt);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+.wrap select,.wrap input[type=text]{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%;min-height:40px}
+.wrap button{border:1px solid var(--line);background:var(--surface-2);color:var(--text);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;min-height:38px}
+.wrap button:hover{border-color:var(--faint)}
 button:active{transform:translateY(1px)}
 button:disabled{opacity:.45;cursor:default}
-button.primary{border-color:#1f5b3a;background:#0d2a1b;color:#a8f0c4}
-button.danger{border-color:#5b2432;background:#2a0d15;color:#ff9db1}
-.grid{display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:14px;align-items:start}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.wrap button.primary{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}
+.wrap button.danger{color:var(--bad)}
+.wrap .grid{grid-template-columns:minmax(200px,240px) minmax(0,1fr);gap:14px;align-items:start}
+.wrap .card{min-width:0}
 .card h2{font-size:15px;margin:0 0 10px;font-weight:600}
 .card h2 span{color:var(--dim);font-weight:400;font-size:12px}
 .files{display:flex;flex-direction:column;gap:2px}
-.f{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;font-family:var(--mono);font-size:13px}
-.f:hover{background:#12203a}
-.f.on{background:#16294a;color:#cfe0ff}
+.wrap .f{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;min-width:0;
+  background:transparent;text-align:left;font:13px var(--mono)}
+.f span{overflow-wrap:anywhere}
+.wrap .f.on{background:var(--surface-2);color:var(--accent);border-color:var(--accent)}
 .f em{color:var(--dim);font-style:normal;font-size:11px}
-textarea{width:100%;min-height:340px;background:#080e1a;border:1px solid var(--line);color:#cfe0ff;border-radius:8px;padding:10px;font:13px/1.55 var(--mono);resize:vertical}
+textarea{width:100%;min-height:clamp(220px,43dvh,520px);background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:12px;font:13px/1.55 var(--mono);resize:vertical}
 .ver{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:13px}
 .ver:first-child{border-top:0}
 .ver .id{font-family:var(--mono);color:var(--dim);font-size:12px}
 .ver .lb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tag{font-size:11px;border:1px solid #1f5b3a;background:#0d2a1b;color:#8ef0b6;border-radius:999px;padding:1px 8px}
+.tag{font-size:11px;border:1px solid var(--line);background:var(--surface-2);color:var(--ok);border-radius:999px;padding:1px 8px}
 iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;background:#fff}
 .msg{min-height:20px;font-size:13px;margin-top:10px}
 .msg.ok{color:var(--ok)}.msg.bad{color:var(--warn)}
-.foot{color:var(--dim);font-size:12px;margin-top:16px}
 .hint{color:var(--dim);font-size:12px;margin-top:6px}
-@media(max-width:820px){.grid{grid-template-columns:1fr}textarea{min-height:240px}iframe{height:320px}}
+@media(max-width:720px){.wrap .grid{grid-template-columns:minmax(0,1fr)}textarea{min-height:220px}iframe{height:320px}}
 </style>
 </head><body>
 @@SHELL@@
 <div class="wrap">
-<p class="sub">左边是文件，右边是正文和版本。预览框看的是<strong>草稿</strong>（正在改的这一份），发布出去的链接看的是<strong>已发布版本</strong>——两者可以不一样，这是故意的。</p>
-
 <div class="bar">
-  <select id="proj"></select>
+  <select id="proj" aria-label="项目"></select>
   <button id="newProj">新建项目</button>
   <button id="delProj" class="danger">删除项目</button>
   <button id="reload">刷新</button>
@@ -69,12 +65,13 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 
   <div class="card">
     <h2>正文 <span id="openPath"></span></h2>
-    <textarea id="text" spellcheck="false" placeholder="左边选一个文件；没有文件就先新建一个 index.html"></textarea>
+    <textarea id="text" spellcheck="false" aria-label="文件正文" placeholder="先选择或新建一个文件"></textarea>
     <div class="bar" style="margin:10px 0 0">
       <button id="save" class="primary">保存</button>
       <button id="delFile" class="danger">删除文件</button>
       <button id="preview">预览草稿</button>
       <span class="hint" id="bytes"></span>
+      <span class="hint" id="dirty" role="status"></span>
     </div>
   </div>
 </div>
@@ -96,7 +93,6 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 </div>
 
 <div class="msg" id="msg"></div>
-<p class="foot">应用和门户同一个来源，所以发布页里不要放管理动作；普通账号本来就进不了这些接口。</p>
 </div>
 
 <script>
@@ -106,6 +102,26 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
       state=$('state'), fileCount=$('fileCount'), openPath=$('openPath'),
       bytes=$('bytes'), versions=$('versions'), pubState=$('pubState'), pv=$('pv'), pvState=$('pvState');
   var current = '', openFile = '', lastProj = null;
+  var savedText = '', openRequest = 0;
+
+  function paintDirty(){
+    var dirty = Boolean(openFile && textBox.value !== savedText);
+    document.documentElement.dataset.studioDirty = String(dirty);
+    $('dirty').textContent = dirty ? '有未保存的更改' : '';
+    return dirty;
+  }
+  function canDiscard(){
+    return !paintDirty() || confirm('放弃当前文件未保存的更改？');
+  }
+  function clearEditor(){
+    openRequest++;
+    openFile = '';
+    savedText = '';
+    textBox.value = '';
+    openPath.textContent = '';
+    bytes.textContent = '';
+    paintDirty();
+  }
 
   function say(text, ok){
     msg.textContent = text || '';
@@ -209,14 +225,13 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     if (!current){
       filesBox.innerHTML = '';
       filesBox.appendChild(el('div', 'hint', '先新建一个项目。'));
-      textBox.value = '';
-      openFile = '';
-      openPath.textContent = '';
-      bytes.textContent = '';
+      clearEditor();
       pvState.textContent = '';
       return Promise.resolve();
     }
-    return api('GET', '/api/workspace/files?name=' + encodeURIComponent(current)).then(function(d){
+    var project = current;
+    return api('GET', '/api/workspace/files?name=' + encodeURIComponent(project)).then(function(d){
+      if (current !== project) return;
       filesBox.innerHTML = '';
       var files = d.files || [];
       fileCount.textContent = files.length ? files.length + ' 个' : '（空）';
@@ -224,10 +239,11 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
         filesBox.appendChild(el('div', 'hint', '还没有文件。'));
       }
       files.forEach(function(f){
-        var row = el('div', 'f' + (f.path === openFile ? ' on' : ''));
+        var row = el('button', 'f' + (f.path === openFile ? ' on' : ''));
+        row.type = 'button';
         row.appendChild(el('span', null, f.path));
         row.appendChild(el('em', null, size(f.bytes)));
-        row.onclick = function(){ return open(f.path); };
+        row.onclick = function(){ if (f.path !== openFile && canDiscard()) return open(f.path); };
         filesBox.appendChild(row);
       });
       if (!openFile && files.length) return open(files[0].path);
@@ -237,10 +253,14 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 
   function open(path){
     if (!current) return Promise.resolve();
-    return api('GET', '/api/workspace/file?name=' + encodeURIComponent(current) +
+    var project = current, ticket = ++openRequest, pendingText = textBox.value;
+    return api('GET', '/api/workspace/file?name=' + encodeURIComponent(project) +
                '&path=' + encodeURIComponent(path)).then(function(d){
+      if (project !== current || ticket !== openRequest || textBox.value !== pendingText) return;
       openFile = d.path;
-      textBox.value = d.text || '';
+      savedText = d.text || '';
+      textBox.value = savedText;
+      paintDirty();
       openPath.textContent = d.path + ' · ' + d.type;
       bytes.textContent = size(d.bytes || 0);
       Array.prototype.forEach.call(filesBox.children, function(n){
@@ -255,9 +275,13 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 
   function save(){
     if (!current || !openFile) { say('先选一个文件', false); return Promise.resolve(); }
+    var project = current, path = openFile, content = textBox.value;
     return api('PUT', '/api/workspace/file',
-               {project: current, path: openFile, text: textBox.value}).then(function(d){
-      say(d.changed ? '已保存 ' + openFile : '内容没变，什么都没写', true);
+               {project: project, path: path, text: content}).then(function(d){
+      if (current !== project || openFile !== path) return;
+      savedText = content;
+      paintDirty();
+      say(d.changed ? '已保存 ' + path : '文件已是最新版本', true);
       return loadFiles();
     }).catch(function(e){ say(e.message, false); });
   }
@@ -296,12 +320,14 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
   }
 
   function createProject(){
+    if (!canDiscard()) return Promise.resolve();
     var name = prompt('项目名（小写字母、数字、横线，会成为 /a/<名字>/）');
     if (!name) return Promise.resolve();
     var title = prompt('标题（页面上显示的名字）', name) || name;
     if (!confirm('新建项目 ' + name + '？')) return Promise.resolve();
     return api('POST', '/api/workspace', {name: name, title: title}).then(function(){
       current = name;
+      clearEditor();
       say('建好了，先写 index.html 再发布', true);
       return loadProjects();
     }).catch(function(e){ say(e.message, false); });
@@ -313,8 +339,7 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     return api('DELETE', '/api/workspace?name=' + encodeURIComponent(current)).then(function(){
       say('已删除 ' + current, true);
       current = '';
-      openFile = '';
-      textBox.value = '';
+      clearEditor();
       return loadProjects();
     }).catch(function(e){ say(e.message, false); });
   }
@@ -323,10 +348,17 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     var path = $('newPath').value.trim();
     if (!path){ say('先写个文件名', false); return Promise.resolve(); }
     if (!current){ say('先新建一个项目', false); return Promise.resolve(); }
-    openFile = path;
-    textBox.value = '';
-    $('newPath').value = '';
-    return save().then(function(){ return open(path); });
+    if (Array.prototype.some.call(filesBox.querySelectorAll('.f span'), function(entry){return entry.textContent === path;})){
+      say('已有同名文件', false); return Promise.resolve();
+    }
+    if (!canDiscard()) return Promise.resolve();
+    var project = current;
+    return api('PUT', '/api/workspace/file', {project: project, path: path, text: ''}).then(function(d){
+      if (current !== project) return;
+      $('newPath').value = '';
+      say(d.changed ? '已新建 ' + path : '文件已存在', true);
+      return open(path).then(loadFiles);
+    }).catch(function(e){ say(e.message, false); });
   }
 
   function removeFile(){
@@ -335,15 +367,19 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     return api('DELETE', '/api/workspace/file?name=' + encodeURIComponent(current) +
                '&path=' + encodeURIComponent(openFile)).then(function(){
       say('已删除 ' + openFile, true);
-      openFile = '';
-      textBox.value = '';
-      openPath.textContent = '';
+      clearEditor();
       return loadFiles();
     }).catch(function(e){ say(e.message, false); });
   }
 
-  projSel.onchange = function(){ current = projSel.value; openFile = ''; textBox.value = '';
-    openPath.textContent = ''; loadFiles(); refreshPreview(); };
+  projSel.onchange = function(){
+    if (!canDiscard()){projSel.value = current;return;}
+    current = projSel.value; clearEditor(); loadFiles(); refreshPreview();
+  };
+  textBox.addEventListener('input',paintDirty);
+  window.addEventListener('beforeunload',function(e){
+    if(paintDirty()){e.preventDefault();e.returnValue='';}
+  });
   $('newProj').onclick = createProject;
   $('delProj').onclick = removeProject;
   $('reload').onclick = function(){ return loadProjects(); };
@@ -358,7 +394,7 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 })();
 </script>
 </main></div></div>
-<script src="/shell.js"></script>
+<script src="/shell.js?v=2"></script>
 </body></html>)PAGE";
 
 }  // namespace
