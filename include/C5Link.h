@@ -217,6 +217,12 @@ class C5Link {
   int sdio_khz_ = 0;
   int sdio_width_ = 0;
   bool fallback_to_1bit_ = false;
+  // 40 MHz is above what this link was born on (20 MHz), so it is on probation:
+  // the ladder may pick it, but one young death at that clock drops the rest of
+  // the boot to the rung below (see the drop paths in poll()/rawReset()). A clock
+  // that enumerates and then dies under load must not be re-chosen on every retry.
+  uint32_t link_up_ms_ = 0;
+  bool high_speed_vetoed_ = false;  // 40 MHz proven bad: skip it until reboot
   // Start at a value no BeginResult can equal, so the very first failure is
   // always logged; every identical retry after it is counted, not printed.
   int logged_result_ = -1;

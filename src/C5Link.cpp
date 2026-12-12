@@ -83,9 +83,11 @@ namespace {
 // 开始，逐步上调"), and probe?mode=climb reports each rung so the fastest one that
 // works is a number, not a guess.
 //
-// kSdioLadder descends from 20 MHz, not 40: 40 MHz enumerates every time in a climb
-// but has not survived a re-enumeration in three tries (0x107), and boot is exactly a
-// re-enumeration. 20 MHz 4-bit is what the link actually holds.
+// kSdioLadder descends from the fastest rung that is likely to hold. On the dev
+// board that was 20 MHz: 40 MHz enumerated every time then died on the next
+// re-enumeration (0x107), measured on the *wrong pin map*, so the finished PCB
+// retakes the measurement with 40 MHz in the table (C5_SDIO_PCB block below).
+// The 1-bit rungs are the fallback order and carry the same numbers.
 //
 // kSdioLadder descends: the boot path wants the best link it can get, so it starts at
 // the fastest rung measured good and falls back. Both lists are 4-bit only: on the
@@ -110,7 +112,7 @@ constexpr size_t kSdioClimbCount = sizeof(kSdioClimb) / sizeof(kSdioClimb[0]);
 // 位宽本身的问题（D1..D3 的某根线或从机的 4-bit 时序），跟速度无关；如果低到
 // 400 kHz 就能写，那就只是杜邦线的边沿余量，等 PCB 短走线自然解决。
 static const Rung kSdioClimb4[] = {
-    {400, 4}, {1000, 4}, {4000, 4}, {10000, 4}, {20000, 4},
+    {400, 4}, {1000, 4}, {4000, 4}, {10000, 4}, {20000, 4}, {40000, 4},
 };
 constexpr size_t kSdioClimb4Count = sizeof(kSdioClimb4) / sizeof(kSdioClimb4[0]);
 // vendor/essl/essl_sdio.c:33 的同一个数（它没有导出这个宏）：发送窗口的结束地址，
@@ -135,7 +137,15 @@ static void appendErrName(String& out, int code) {
 }
 static const Rung kSdioLadder[] = {
 #if defined(C5_SDIO_PCB) && C5_SDIO_PCB
-    {20000, 4}, {10000, 4}, {4000, 4}, {1000, 4},
+    // 40 MHz first, on probation. The finished PCB is short traces with real
+    // pull-ups, which is exactly what the dupont-wire pair never had - so the
+    // old "40 MHz never survives a re-enumeration" measurement (wrong pin map,
+    // 2026-12-07/08) has to be retaken on hardware that can actually do it.
+    // The rung is gated by the same Function-1 probe as every other one (write
+    // into the tx ring + read the 0x44 token counter), so a clock that only
+    // enumerates does not get accepted. If 40 MHz then dies young twice,
+    // poll() sets high_speed_vetoed_ and the rest of the boot starts at 20 MHz.
+    {40000, 4}, {20000, 4}, {10000, 4}, {4000, 4}, {1000, 4},
 #endif
     // 1-bit only, and that is a measurement rather than caution. probe?mode=climb4
     // (2026-12-08) separates the two directions on the same bus:
@@ -270,6 +280,12 @@ void C5Link::begin(CaptureLog* log) {
     int firstRung = 0;
     if (fallback_to_1bit_) {
         while (kSdioLadder[firstRung].width == 4) ++firstRung;
+    } else if (high_speed_vetoed_) {
+        // 40 MHz died young twice: do not keep re-choosing it on every retry.
+        while (firstRung < static_cast<int>(kSdioLadderCount) &&
+               kSdioLadder[firstRung].khz >= 40000) {
+            ++firstRung;
+        }
     }
     Serial.printf("[c5] SDIO CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d RESET=%d\n",
                   PIN_SDIO_CLK, PIN_SDIO_CMD, PIN_SDIO_D0, PIN_SDIO_D1,
@@ -694,6 +710,7 @@ C5Link::BeginResult C5Link::tryStart(int firstRung, bool climb, bool leaveDown) 
             }
             logLine("sdio link up: %d kHz, %d-bit", khz, width);
             Serial.printf("[c5] sdio link up: %d kHz %d-bit\n", khz, width);
+            link_up_ms_ = nowMs();
             return kOk;
         }
 
@@ -1424,8 +1441,23 @@ void C5Link::poll() {
                         (unsigned)recv_fails_);
                 Serial.printf("[c5] up but %u reads failed - link dropped\n",
                               (unsigned)recv_fails_);
+                // 40 MHz is on probation. A young death at that clock means the
+                // rate does not hold, which says nothing about the 4 data lines:
+                // drop the rung, keep the width, and let the ladder retry at
+                // 20 MHz instead of giving up 4-bit entirely.
+                const int died_khz = sdio_khz_;
+                const uint32_t held = (died_khz >= 40000 && link_up_ms_ != 0)
+                                          ? (now - link_up_ms_) : 0;
                 started_ = false;
-                if (sdio_width_ == 4) fallback_to_1bit_ = true;
+                if (died_khz >= 40000) {
+                    high_speed_vetoed_ = true;
+                    logLine("sdio: 40 MHz held %u ms - falling back to 20 MHz 4-bit",
+                            static_cast<unsigned>(held));
+                    Serial.printf("[c5] 40 MHz held %u ms - falling back to 20 MHz 4-bit\n",
+                                  static_cast<unsigned>(held));
+                } else if (sdio_width_ == 4) {
+                    fallback_to_1bit_ = true;
+                }
                 sdio_khz_ = 0;
                 sdio_width_ = 0;
                 recv_fails_ = 0;
@@ -1499,7 +1531,23 @@ void C5Link::rawReset() {
         logLine("link reset #%u (no reset pin configured)", static_cast<unsigned>(resets_));
         return;
     }
-    if (sdio_width_ == 4) {
+    if (sdio_khz_ >= 40000) {
+      // The core asked for a reset after its protocol probe timed out at 40 MHz.
+      // That rung is the suspect, not the width: retry the same 4-bit bus one
+      // clock down instead of reopening in 1-bit (which would throw away three
+      // of the four data lines over a clock problem).
+      const uint32_t held = link_up_ms_ != 0 ? (nowMs() - link_up_ms_) : 0;
+      high_speed_vetoed_ = true;
+      started_ = false;
+      sdio_khz_ = 0;
+      sdio_width_ = 0;
+      logLine("sdio: 40 MHz gave up after %u ms - reopening at 20 MHz 4-bit",
+              static_cast<unsigned>(held));
+      Serial.printf("[c5] 40 MHz gave up after %u ms - reopening at 20 MHz 4-bit\n",
+                    static_cast<unsigned>(held));
+      return;
+  }
+  if (sdio_width_ == 4) {
         // The core asks for reset after its protocol-level probe times out.
         // Reopen the host in 1-bit even when CMD53 itself still returns OK.
         fallback_to_1bit_ = true;

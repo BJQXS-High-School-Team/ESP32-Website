@@ -19,6 +19,7 @@
 - 两个对话页都支持一次选多张图片（最多 4 张）：图片按槽位存在板子上，`img1..img4` 编号不变，缩略图上的 × 只删那一张。`/api/image` 增加 `DELETE`，删除全部或不带 id 删一张。
 - 设备配置页扫描网络时优先问 C5（5 GHz 只有它能扫），只有板子明确回 409/502 才退回 S3 自己的 2.4 GHz 射频。
 - 成品 PCB 的 SDIO 接线实际是 DOIT ESPC5-12E-H4 的排法：S3 侧 `CLK 12 / CMD 11 / D0 13 / D1 14 / D2 9 / D3 10`。按 `GOAL.md` 的旧表（11/12/10/9/13/14）接，每一档时钟都停在 `sdmmc_init_ocr 0x107`，而 C5 侧 `sdio_link: slave up` 照常打印。改对这六个脚后 1-bit 与 4-bit @ 20 MHz 一次通过（`[c5] SDIO ready 20000 kHz 4-bit tx=39 rx=78 tx_drop=0 rx_drop=0 errors=0`）。`esp32-s3-pcb` 现在默认就是这组脚，`esp32-s3-pcb-1bit` 保留 1-bit 当退路，`esp32-s3-pcb-doit` 收成别名；`GOAL.md`、`ARCHITECTURE.md`、`docs/SDIO-PROTOCOL.md` 与 `include/C5Link.h` 的接线说明同步改成实测值。
+- 4-bit 40 MHz 试过了，结论是"上得去、跑不住"：`fn1 probe @40000 kHz 4-bit` 的四项（写窗口顶、写环形区、读 0x44、读 0x60）全 `ESP_OK`，`sdio link up: 40000 kHz 4-bit` 也打印了，但协议握手在约 10 秒后放弃（`tx=15 rx=42`，随后 `40 MHz gave up after 9992 ms`）。所以 40 MHz 留在梯子最上面但带考察期：一次young death 就 `high_speed_vetoed_`，本次开机退回 **20 MHz 4-bit**——不再像以前那样掉一级就把总线降成 1-bit（40 的问题在时钟，不在那三根数据线）。20 MHz 4-bit 仍是这块板子稳的档位。
 
 ## 第二轮之后的 network error，是 413 被当成了"回答"
 
