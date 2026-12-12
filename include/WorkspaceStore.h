@@ -32,7 +32,7 @@ bool begin(CaptureLog* log);
 bool ready();
 bool persistent();
 
-// 读一次索引（幂等）。返回 false 时 ready() 仍然可用，只是工作区只在内存里。
+// 读一次索引。失败时保留磁盘内容，随后访问时重试。
 bool reload();
 
 // 项目
@@ -52,7 +52,7 @@ bool readFile(int index, const String& path, PsramString* out, char* why, size_t
 bool readPublished(int index, const String& path, PsramString* out, bool* drafted,
                    char* why, size_t why_cap);
 bool writeFile(int index, const String& path, const char* data, size_t len, bool* changed,
-               char* why, size_t why_cap);
+               char* why, size_t why_cap, bool createOnly = false);
 bool removeFile(int index, const String& path, char* why, size_t why_cap);
 bool renameFile(int index, const String& from, const String& to, char* why, size_t why_cap);
 // 局部修改：oldText 必须恰好出现一次，替换成 newText。

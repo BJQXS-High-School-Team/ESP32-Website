@@ -334,3 +334,19 @@ const char* session_status_name(session_status_t st) {
   }
   return "?";
 }
+size_t session_trim_transcript(char* entry, size_t len, size_t limit) {
+  const size_t header = SESS_ENTRY_HEADER_BYTES;
+  if (entry == NULL || len < header || limit < header) return 0;
+  size_t keep = header;
+  for (size_t at = header; at < len;) {
+    if (len - at < SESS_RECORD_HEADER_BYTES) return 0;
+    const size_t bytes = (uint8_t)entry[at + 1] | ((size_t)(uint8_t)entry[at + 2] << 8);
+    if (bytes > len - at - SESS_RECORD_HEADER_BYTES) return 0;
+    at += SESS_RECORD_HEADER_BYTES + bytes;
+    if (len - (keep - header) > limit) keep = at;
+  }
+  if (keep == header) return len;
+  memmove(entry + header, entry + keep, len - keep);
+  entry[1] = (char)((uint8_t)entry[1] | SESS_TRANSCRIPT_TRUNCATED);
+  return header + len - keep;
+}

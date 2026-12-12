@@ -84,8 +84,8 @@
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
 | `/api/workspace` | GET/POST/PATCH/DELETE | 项目列表/新建/改名/删除（最多 4 个） |
-| `/api/workspace/files` | GET/POST/DELETE | 项目内文件列表/新建/删除 |
-| `/api/workspace/file` | GET/POST/PUT | 读、写、`mode=patch` 局部替换；返回 `changed` 与 `hits` |
+| `/api/workspace/files` | GET | 项目内文件列表 |
+| `/api/workspace/file` | GET/PUT/DELETE | 读、写、删文件。PUT 的 `mode=create` 拒绝覆盖，`mode=patch` 局部替换并返回 `hits` |
 | `/api/workspace/snapshot` | POST | 存一个版本，返回版本 id |
 | `/api/workspace/publish` | POST | 发布某个版本为线上（`?draft=1` 取草稿时用） |
 | `/api/workspace/restore` | POST | 把工作区回滚到某个版本：只改索引，正文是按哈希存的、没动过；线上页不动，要它跟着变得再 publish 一次 |
@@ -100,7 +100,7 @@
 | `/api/sync/export` | GET | 导出同步包（`#BODIES` 之后是原始正文） |
 | `/api/sync/import` | POST/PUT | 导入同步包；冲突存档 `<key>@conflict-<stamp>` |
 | `/api/backup` | GET | 备份能力：覆盖哪些前缀、跳过哪些、待恢复字节数 |
-| `/api/backup/export` | GET | 整机备份包（`iflytek-backup/1`，逐条 sha 校验） |
+| `/api/backup/export` | GET | 整机备份包（`iflytek-backup/1`），以 `application/octet-stream` 原样下载 |
 | `/api/backup/upload` | PUT/POST/DELETE | 分块上传到 RAM（`?ofs=`），DELETE 放弃 |
 | `/api/backup/apply` | POST/PUT | 应用/预演（`?dry=1` 只报数）；写盘时索引最后写 |
 | `/api/cloud` | GET | 云客户端状态：`configured`、上次结果、计数器 |

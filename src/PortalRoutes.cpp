@@ -1857,6 +1857,12 @@ void resolveInner(const String& method, const String& path, const String& query,
 
     if (path == "/api/workspace") {
       if (method.equalsIgnoreCase("GET")) {
+        if (WorkspaceStore::persistent() && !WorkspaceStore::ensureLoaded()) {
+          out.code = 503;
+          out.reason = "Service Unavailable";
+          out.body = F("{\"ok\":false,\"message\":\"工作区索引不可用\"}");
+          return;
+        }
         out.body = String(F("{\"ok\":true,\"persistent\":")) +
                    (WorkspaceStore::persistent() ? "true" : "false") +
                    F(",\"projects\":") + WorkspaceStore::projectsJson() + F("}");
@@ -1943,7 +1949,8 @@ void resolveInner(const String& method, const String& path, const String& query,
       }
       if (put) {
         bool changed = false;
-        if (bodyValue(body, "mode") == "patch") {
+        const String mode = bodyValue(body, "mode");
+        if (mode == "patch") {
           unsigned hits = 0;
           const bool ok = WorkspaceStore::patchFile(index, filePath, bodyValue(body, "find"),
                                                     bodyValue(body, "replace"), &hits, &changed,
@@ -1956,7 +1963,7 @@ void resolveInner(const String& method, const String& path, const String& query,
         } else {
           const String text = bodyValue(body, "text");
           const bool ok = WorkspaceStore::writeFile(index, filePath, text.c_str(), text.length(),
-                                                    &changed, why, sizeof(why));
+                                                    &changed, why, sizeof(why), mode == "create");
           if (ok) {
             out.body = String(F("{\"ok\":true,\"changed\":")) + (changed ? "true" : "false") +
                        F(",\"bytes\":") + String(static_cast<unsigned long>(text.length())) +
@@ -2352,8 +2359,8 @@ void resolveInner(const String& method, const String& path, const String& query,
       }
       // 正文直接从 PSRAM 缓冲发出去，不再复制一份到 String：
       // 内部堆只剩几十 KB，复制一次等于把一份备份变成两次内存开销。
-      out.contentType = "text/plain; charset=utf-8";
-      out.extraHeader = F("Content-Disposition: attachment; filename=\"board-backup.txt\"\r\n");
+      out.contentType = "application/octet-stream";
+      out.extraHeader = F("Content-Disposition: attachment; filename=\"board-backup.bin\"\r\n");
       out.extraHeader += F("X-Backup-Entries: ");
       out.extraHeader += static_cast<unsigned>(entries);
       out.extraHeader += F("\r\nX-Backup-Left-Out: ");

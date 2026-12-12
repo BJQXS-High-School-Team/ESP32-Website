@@ -15,6 +15,7 @@ namespace Psram {
 void* alloc(size_t bytes);
 // Copies `oldBytes` into a fresh block of `newBytes` and frees the old one, so
 // a buffer that started in the internal heap can still migrate to PSRAM.
+// On allocation failure, returns nullptr and leaves the old block owned by the caller.
 void* grow(void* block, size_t oldBytes, size_t newBytes);
 void release(void* block);
 size_t freeBytes();

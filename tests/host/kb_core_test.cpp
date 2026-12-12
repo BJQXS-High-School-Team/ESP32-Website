@@ -346,6 +346,37 @@ static void test_serialize() {
   checkEq(static_cast<long>(kb_serialize(&s, buf, 4)), 0, "a tiny buffer writes nothing");
 }
 
+static void test_sparse_document_indexes() {
+  kb_state_t index;
+  kb_init(&index);
+  char why[KB_WHY_MAX];
+  checkEq(kb_doc_add(&index, "doc001", "已删除", KB_TYPE_TEXT, 3, 0, why, sizeof(why)),
+          KB_OK, "add the first document");
+  checkEq(kb_doc_add(&index, "doc002", "仍保留", KB_TYPE_TEXT, 6, 0, why, sizeof(why)),
+          KB_OK, "add a later document");
+  checkEq(kb_chunk_add(&index, 1, 0, 6, 2, why, sizeof(why)), KB_OK, "index the later document");
+  checkEq(kb_doc_remove(&index, "doc001"), KB_OK, "remove the first document");
+
+  kb_state_t restored;
+  const char legacy[] = "kb1|2\nD|doc002|0|1|6|0|Legacy\nC|1|0|6|2\n";
+  checkEq(kb_parse(legacy, sizeof(legacy) - 1, &restored, why, sizeof(why)), KB_OK,
+          "repair a slot gap in a historical kb1 index");
+  checkEq(kb_chunk_at(&restored, 0, 0), 0, "legacy chunk follows the remaining document");
+
+  char text[512];
+  size_t length = kb_serialize(&index, text, sizeof(text));
+  checkEq(kb_parse(text, length, &restored, why, sizeof(why)), KB_OK, "new kb1 round-trips");
+  checkEq(kb_chunk_at(&restored, 0, 0), 0, "serialized chunk uses a dense document index");
+  index.docs[1].bank = 1;
+  length = kb_serialize(&index, text, sizeof(text));
+  check(std::strstr(text, "kb2|2\n") == text, "alternate bank has an explicit index version");
+  checkEq(kb_parse(text, length, &restored, why, sizeof(why)), KB_OK, "new kb2 round-trips");
+  checkEq(restored.docs[0].bank, 1, "reboot restores the active bank");
+  checkEq(kb_chunk_at(&restored, 0, 0), 0, "kb2 chunk follows the remaining document");
+  checkEq(kb_serialize(&index, text, 16), 0, "refuse a buffer that would leave a partial index");
+  check(text[0] == '\0', "a partial index cannot leak out as success");
+}
+
 int main() {
   test_types();
   test_docs();
@@ -355,6 +386,7 @@ int main() {
   test_bm25();
   test_hits();
   test_serialize();
+  test_sparse_document_indexes();
 
   if (failures == 0) {
     std::printf("PASS kb_core (%d checks)\n", checks);

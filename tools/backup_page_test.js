@@ -9,7 +9,7 @@ const open = src.indexOf('R"PAGE(');
 const close = src.indexOf(')PAGE"', open);
 const page = src.slice(open + 'R"PAGE('.length, close);
 const i = page.lastIndexOf('<script>');
-const j = page.lastIndexOf('</script>');
+const j = page.indexOf('</script>', i);
 let code = page.slice(i + '<script>'.length, j);
 code = code.replace(/\}\)\(\);\s*$/,
   'globalThis.__t={load:load,upload:upload,preview:preview,apply:apply,' +
@@ -43,7 +43,8 @@ function mk(tag) {
 }
 
 const ids = ['status', 'expInfo', 'msg1', 'msg2', 'file', 'upload', 'preview',
-             'apply', 'export', 'bar', 'plan', 'push', 'msg3', 'pushInfo'];
+             'apply', 'export', 'bar', 'plan', 'push', 'msg3', 'pushInfo',
+             'clList', 'clRows', 'clInfo', 'clMsg'];
 const nodes = {};
 ids.forEach(k => { nodes[k] = mk(k === 'file' ? 'input' : 'div'); });
 
@@ -51,8 +52,11 @@ const STATUS = {
   ok: true, ready: true, uploadBytes: 0, bundleMax: 98304,
   covers: ['page.', 'sess.', 'wsp'], skips: ['syncstate'],
 };
-const EXPORT_TEXT = 'iflytek-backup/1\ncreated 1796556910\nboard esp32-s3\nentries 2\nbytes 40\n' +
-  'B|page.a|10|0000000000000001\nalpha\n\nB|page.b|10|0000000000000002\nbravo\n\n';
+const prefix = Buffer.from('iflytek-backup/1\n');
+const exportBytes = Buffer.concat([
+  prefix, Buffer.alloc(48 * 1024 - prefix.length - 1, 0x61),
+  Buffer.from('中文'), Buffer.from([0, 0xff, 0x80]),
+]);
 
 let exportHeaders = { 'X-Backup-Entries': '2', 'X-Backup-Left-Out': '0' };
 const uploaded = [];
@@ -61,21 +65,13 @@ const pushed = [];
 let pushFails = false;
 let applyBody = null;
 let confirmAnswer = true;
-let blobText = null, downloaded = null;
+let downloadBlob = null, wrongOffset = false;
 
 const ctx = {
   console, setTimeout, JSON, Date, Promise, String, Math, parseInt,
   location: { origin: 'http://10.0.0.1' },
   confirm() { return confirmAnswer; },
-  URL: { createObjectURL(b) { blobText = b.parts.join(''); return 'blob:1'; }, revokeObjectURL() {} },
-  Blob: function (parts) { this.parts = parts; },
-  FileReader: function () {
-    const self = this;
-    this.onload = null;
-    this.readAsText = function (file) {
-      setTimeout(function () { self.result = file.text; if (self.onload) self.onload(); }, 0);
-    };
-  },
+  URL: { createObjectURL(blob) { downloadBlob = blob; return 'blob:1'; }, revokeObjectURL() {} },
   document: {
     getElementById: id => nodes[id] || null,
     createElement: t => mk(t),
@@ -89,13 +85,16 @@ const ctx = {
       return Promise.resolve({
         ok: true, status: 200,
         headers: { get: k => exportHeaders[k] || null },
-        text: () => Promise.resolve(EXPORT_TEXT),
+        blob: () => Promise.resolve(new Blob([exportBytes])),
       });
     }
     if (url.indexOf('/api/backup/upload') === 0) {
       const ofs = Number(/ofs=(\d+)/.exec(url)[1]);
-      uploaded.push({ ofs, len: String(opt.body).length });
-      return Promise.resolve(rep({ ok: true, filled: ofs + String(opt.body).length }));
+      return opt.body.arrayBuffer().then(data => {
+        const body = Buffer.from(data);
+        uploaded.push({ ofs, body });
+        return rep({ ok: true, bytes: ofs + body.length - Number(wrongOffset) });
+      });
     }
     if (url.indexOf('/api/backup/apply') === 0) {
       applyBody = opt && opt.body ? JSON.parse(opt.body) : {};
@@ -151,7 +150,8 @@ function tallies(n) {
 
   // ---- export downloads a file
   await new Promise(r => { nodes.export.listeners.click[0](); setTimeout(r, 10); });
-  check(blobText !== null && blobText.indexOf('iflytek-backup/1') === 0, 'export puts the bundle in a blob');
+  check(downloadBlob && Buffer.from(await downloadBlob.arrayBuffer()).equals(exportBytes),
+    'export downloads the exact server bytes');
   check(nodes.expInfo._text.indexOf('2 项') >= 0, 'export reports how many entries went in');
   check(nodes.expInfo._text.indexOf('全都进去了') >= 0, 'export reports nothing was left out');
   check(nodes.msg1.className.indexOf('ok') > 0, 'export says it started');
@@ -162,22 +162,31 @@ function tallies(n) {
   check(nodes.expInfo._text.indexOf('还有 3 项没进去') >= 0, 'left-out entries are named');
 
   // ---- picking a file enables upload only
-  nodes.file.files = [{ text: EXPORT_TEXT }];
+  nodes.file.files = [new Blob([exportBytes])];
   nodes.file.listeners.change[0]();
   await new Promise(r => setTimeout(r, 10));
   check(nodes.upload.disabled === false, 'upload is enabled after a file is picked');
-  check(T.pending.length === EXPORT_TEXT.length, 'the picked text is held for upload');
+  check(T.pending.size === exportBytes.length, 'the picked file is held for upload');
   check(nodes.preview.disabled === true, 'preview stays disabled until the upload finished');
 
   // ---- upload in chunks, ofs marches forward
   await T.upload();
-  check(uploaded.length >= 1, 'upload sent at least one chunk');
+  check(uploaded.length === 2, 'upload splits the binary file into two chunks');
   check(uploaded[0].ofs === 0, 'the first chunk starts at zero');
   let walked = 0;
-  uploaded.forEach(u => { check(u.ofs === walked, 'chunk offset ' + u.ofs + ' follows ' + walked); walked += u.len; });
-  check(walked === EXPORT_TEXT.length, 'every byte was sent');
+  uploaded.forEach(u => { check(u.ofs === walked, 'chunk offset ' + u.ofs + ' follows ' + walked); walked += u.body.length; });
+  check(walked === exportBytes.length, 'every byte was sent');
+  check(Buffer.concat(uploaded.map(u => u.body)).equals(exportBytes),
+    'multibyte text split across parts and binary bytes survive');
   check(nodes.preview.disabled === false, 'preview is enabled once the upload finished');
   check(nodes.msg2.className.indexOf('ok') > 0, 'upload reports success');
+  wrongOffset = true;
+  uploaded.length = 0;
+  await T.upload();
+  check(uploaded.length === 1 && nodes.preview.disabled && nodes.msg2._text.includes('字节数不符'),
+    'wrong server offset stops before the next part and keeps preview disabled');
+  wrongOffset = false;
+  await T.upload();
 
   // ---- preview writes nothing
   applied.length = 0;

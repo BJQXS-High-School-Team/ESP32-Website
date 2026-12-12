@@ -56,7 +56,7 @@ input[type=file]{font-size:13px;color:var(--dim)}
 <div class="card">
   <h2>恢复</h2>
   <div class="row">
-    <input type="file" id="file" accept=".txt,text/plain">
+    <input type="file" id="file" accept=".bin,.txt,application/octet-stream">
     <button id="upload" disabled>上传</button>
     <button id="preview" disabled>预演</button>
     <button class="danger" id="apply" disabled>确认恢复</button>
@@ -166,31 +166,33 @@ input[type=file]{font-size:13px;color:var(--dim)}
 
   function upload(){
     if (!pending) return Promise.reject(new Error('先选一个文件'));
-    var text = pending, chunk = 48*1024, ofs = 0;
+    var file = pending, chunk = 48*1024, ofs = 0;
     bar.hidden = false;
+    fileEl.disabled = true;
     upBtn.disabled = true; preBtn.disabled = true; applyBtn.disabled = true;
     function step(){
-      if (ofs >= text.length){
+      if (ofs >= file.size){
         barFill.style.width = '100%';
-        say(msg2, '上传完成，' + size(text.length) + '，先预演再恢复', true);
+        say(msg2, '上传完成，' + size(file.size) + '，先预演再恢复', true);
         upBtn.disabled = false; preBtn.disabled = false;
         return Promise.resolve();
       }
-      var part = text.slice(ofs, ofs + chunk);
+      var part = file.slice(ofs, ofs + chunk, 'application/octet-stream');
       return fetch('/api/backup/upload?ofs=' + ofs, {method:'PUT', credentials:'same-origin',
                  headers:{'Content-Type':'application/octet-stream'}, body:part})
         .then(function(r){ return r.text().then(function(t){
           var d = null; try { d = JSON.parse(t); } catch (e) { d = null; }
-          if (!r.ok) throw new Error((d && d.message) || ('上传失败 HTTP ' + r.status));
-          ofs += part.length;
-          barFill.style.width = Math.round(ofs * 100 / text.length) + '%';
+          if (!r.ok || !d || !d.ok) throw new Error((d && d.message) || ('上传失败 HTTP ' + r.status));
+          if (d.bytes !== ofs + part.size) throw new Error('设备接收的字节数不符，请重新上传');
+          ofs = d.bytes;
+          barFill.style.width = Math.round(ofs * 100 / file.size) + '%';
           return step();
         }); });
     }
     return step().catch(function(e){
       say(msg2, e.message, false);
       upBtn.disabled = false;
-    });
+    }).then(function(){ fileEl.disabled = false; });
   }
 
   function preview(){
@@ -236,24 +238,15 @@ input[type=file]{font-size:13px;color:var(--dim)}
 
   fileEl.addEventListener('change', function(){
     var f = fileEl.files && fileEl.files[0];
-    pending = null;
-    upBtn.disabled = !f;
+    pending = f && f.size > 0 ? f : null;
+    upBtn.disabled = !pending;
     preBtn.disabled = true;
     applyBtn.disabled = true;
     planEl.innerHTML = '';
     bar.hidden = true;
     expInfo.textContent = '';
-    if (!f) return;
-    var reader = new FileReader();
-    return new Promise(function(resolve){
-      reader.onload = function(){
-        pending = String(reader.result || '');
-        resolve(pending);
-      };
-      reader.readAsText(f);
-    }).then(function(text){
-      say(msg2, '已读入 ' + size(text.length) + '，点上传', true);
-    });
+    if (pending) say(msg2, '已选中 ' + size(pending.size) + '，点上传', true);
+    else say(msg2, f ? '备份文件为空' : '', false);
   });
 
   upBtn.addEventListener('click', upload);
@@ -272,16 +265,15 @@ input[type=file]{font-size:13px;color:var(--dim)}
         }
         var entries = r.headers.get('X-Backup-Entries') || '?';
         var left = r.headers.get('X-Backup-Left-Out') || '0';
-        return r.text().then(function(text){
-          var blob = new Blob([text], {type:'text/plain;charset=utf-8'});
+        return r.blob().then(function(blob){
           var a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
-          a.download = 'board-backup.txt';
+          a.download = 'board-backup.bin';
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
           setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
-          expInfo.textContent = entries + ' 项，' + size(text.length) +
+          expInfo.textContent = entries + ' 项，' + size(blob.size) +
             (left === '0' ? '，全都进去了' : '，还有 ' + left + ' 项没进去');
           say(msg1, '下载已开始', true);
         });

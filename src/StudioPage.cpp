@@ -353,7 +353,7 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
     }
     if (!canDiscard()) return Promise.resolve();
     var project = current;
-    return api('PUT', '/api/workspace/file', {project: project, path: path, text: ''}).then(function(d){
+    return api('PUT', '/api/workspace/file', {project: project, path: path, text: '', mode: 'create'}).then(function(d){
       if (current !== project) return;
       $('newPath').value = '';
       say(d.changed ? '已新建 ' + path : '文件已存在', true);

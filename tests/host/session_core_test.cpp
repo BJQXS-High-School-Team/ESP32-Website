@@ -369,6 +369,24 @@ static void test_keep_len(void) {
   CHECK_EQ(session_keep_len(two, twoLen, twoLen - 3), fence);
 }
 
+static void test_trim_transcript(void) {
+  char entry[] = {1, 2, 0, 2, 0, 0, 0, 0, 0, 'a', 'b',
+                  1, 1, 0, 0, 0, 0, 0, 'c',
+                  0, 1, 0, 0, 0, 0, 0, 'd'};
+  const size_t len = sizeof(entry);
+  CHECK_EQ(session_trim_transcript(entry, len, len), len);
+  CHECK_EQ(entry[1], 2);
+  CHECK_EQ(session_trim_transcript(entry, len, 18), 18);
+  CHECK_EQ(entry[0], 1);
+  CHECK_EQ(entry[1], 2 | SESS_TRANSCRIPT_TRUNCATED);
+  CHECK_EQ(entry[2], 1);
+  CHECK_EQ(entry[9], 'c');
+  CHECK_EQ(entry[17], 'd');
+  CHECK_EQ(session_trim_transcript(entry, 17, 17), 0);
+  CHECK_EQ(session_trim_transcript(entry, 18, 9), 2);
+  CHECK_EQ(entry[0], 1);
+}
+
 int main(void) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   printf("session_core\n");
@@ -381,6 +399,7 @@ int main(void) {
   test_remove();
   test_touch();
   test_keep_len();
+  test_trim_transcript();
   test_null_safety();
   if (gFailures == 0) {
     printf("  PASS session_core (%d checks)\n", gChecks);

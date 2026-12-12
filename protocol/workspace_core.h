@@ -34,7 +34,8 @@ extern "C" {
 #define WS_WHY_MAX 96
 #define WS_SEARCH_MAX 16
 #define WS_PATCH_MAX (96 * 1024)
-#define WS_INDEX_MAX (8 * 1024)
+// ws1 需要容纳 4 个项目、96 个最长路径及 24 个版本条目。
+#define WS_INDEX_MAX (12 * 1024)
 
 typedef struct {
   bool used;

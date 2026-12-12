@@ -64,6 +64,7 @@ typedef struct {
   char id[KB_ID_MAX + 1];
   char title[KB_TITLE_MAX + 1];
   uint8_t type;
+  uint8_t bank;      // 替换正文时交替使用两组存储名。
   uint16_t chunks;
   uint32_t bytes;
   uint32_t mtime;

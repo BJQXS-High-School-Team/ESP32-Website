@@ -12,8 +12,10 @@
 #include <FS.h>
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
+#include <esp_partition.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
@@ -21,6 +23,8 @@
 #endif  // STORAGE_FLASH_ENABLED
 
 namespace {
+
+bool gListComplete = false;  // Set by the transport under the storage mutex.
 
 #if STORAGE_FLASH_ENABLED
 
@@ -30,6 +34,25 @@ namespace {
 // and fs_list_names() below, which is the one transport call that does not go
 // through Arduino's File layer and therefore does not inherit the prefix.
 constexpr const char* kMountPoint = "/littlefs";
+constexpr const char* kPartitionLabel = "littlefs";
+
+bool partitionIsErased() {
+  const esp_partition_t* partition =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, kPartitionLabel);
+  if (partition == nullptr) return false;
+
+  uint8_t block[1024];
+  for (size_t offset = 0; offset < partition->size; offset += sizeof(block)) {
+    const size_t remaining = partition->size - offset;
+    const size_t count = remaining < sizeof(block) ? remaining : sizeof(block);
+    if (esp_partition_read_raw(partition, offset, block, count) != ESP_OK) return false;
+    for (size_t i = 0; i < count; ++i) {
+      if (block[i] != 0xff) return false;
+    }
+    if ((offset & 0xffff) == 0) vTaskDelay(1);
+  }
+  return true;
+}
 
 // The vtable implementations. Every one of them returns bytes or a negative
 // value and none of them is reentrant -- StorageService holds the mutex.
@@ -145,16 +168,22 @@ int fs_list_names(void*, const char* dir, char* out, size_t cap, size_t* out_len
   size_t written = 0;
   int count = 0;
   struct dirent* entry = nullptr;
+  errno = 0;
   while ((entry = readdir(d)) != nullptr) {
     if (entry->d_name[0] == '.') continue;  // . and .. and dotfiles
     const size_t name_len = strlen(entry->d_name);
-    if (written + name_len + 1 > cap) break;  // truncate the list, not the name
+    if (written + name_len + 1 >= cap) break;
     memcpy(out + written, entry->d_name, name_len);
     written += name_len;
     out[written++] = '\n';
     ++count;
   }
+  const bool complete = entry == nullptr;
+  const int readError = errno;
   closedir(d);
+  if (complete && readError != 0) return -1;
+  gListComplete = complete;
+  out[written] = '\0';
   if (out_len != nullptr) *out_len = written;
   return count;
 }
@@ -259,11 +288,11 @@ bool StorageService::begin(CaptureLog* log) {
     logLine("no mutex; storage disabled");
     return false;
   }
-  // formatOnFail=true, label "littlefs": see partitions_ota.csv. False keeps
-  // the board bootable when the partition is missing entirely (an old table),
-  // which is a different failure from a corrupt filesystem.
-  if (!LittleFS.begin(true, kMountPoint, 10, "littlefs")) {
-    logLine("mount failed");
+  // Provision a factory-erased partition only. An existing volume can fail
+  // to mount after a read fault, and formatting it would destroy recovery data.
+  if (!LittleFS.begin(false, kMountPoint, 10, kPartitionLabel) &&
+      !(partitionIsErased() && LittleFS.begin(true, kMountPoint, 10, kPartitionLabel))) {
+    logLine("mount failed; existing flash left intact");
     return false;
   }
   if (!ensureDirs()) {
@@ -540,6 +569,8 @@ storage_status_t StorageService::erase(const char* name) {
 }
 
 storage_status_t StorageService::list(char* out, size_t cap, size_t* out_len) {
+  if (out_len != nullptr) *out_len = 0;
+  if (mutex_ == nullptr || !mounted_) return STORAGE_ERR_NOT_MOUNTED;
   if (out == nullptr || cap == 0) return STORAGE_ERR_INVALID_NAME;
   // The root listing is 120 names and re-reading it from LittleFS costs 400 ms,
   // which was the last slow part of a backup export. Read it once, keep it in
@@ -549,11 +580,13 @@ storage_status_t StorageService::list(char* out, size_t cap, size_t* out_len) {
   size_t len = 0;
   if (list_len_ != 0) {
     len = list_len_ < cap - 1 ? list_len_ : cap - 1;
+    while (len > 0 && list_cache_[len - 1] != '\n') --len;
     memcpy(out, list_cache_, len);
     out[len] = '\0';
   } else {
+    gListComplete = false;
     rc = storage_list(core_, out, cap, &len);
-    if (rc == STORAGE_OK && len > 0 && len < kListCacheMax) {
+    if (rc == STORAGE_OK && gListComplete && len > 0 && len < kListCacheMax) {
       if (list_cache_ == nullptr) {
         list_cache_ = static_cast<char*>(
             heap_caps_malloc(kListCacheMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

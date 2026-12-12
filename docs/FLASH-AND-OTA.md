@@ -206,7 +206,7 @@ python tools\c5_flash.py --check      # 只做复位那一半，不烧
 - **OTA**（写空闲 app 槽）：除了被写的那 4 MiB，flash 上什么都没有动。`nvs`、`phy_init`、`otadata`（只有选槽指针）、`littlefs` 7 MiB、`coredump` 全部原样。所以 WiFi 密码、AI key、已发布页面、知识库、工作流都在。
 - **USB 烧 S3**：`pio run -t upload` 写 bootloader（`0x0`）+ 分区表（`0x8000`）+ app（写进 `0x20000`，实测一次真实写入是 `Wrote 2404016 bytes @0x00020000`，`CHANGELOG.md:39`）。`0x9000` 之后的 NVS 和 `0x820000` 之后的 LittleFS 不在写入范围里，一样保留——**前提是分区表没变**。
 - **分区表变了**（比如改了 `littlefs` 的偏移或大小）：`nvs` 那几样会因为偏移对得上而还在，LittleFS 挂不上。挂不上不致命：`StorageService` 打 `[storage] littlefs unavailable - running without persistence` 继续开机（`src/main.cpp:216-218`，注释理由：拒绝启动比降级更糟），但持久化的东西都要重建。
-- LittleFS 的挂载是 `LittleFS.begin(true, "/littlefs", 10, "littlefs")`——第一个 `true` 就是 **formatOnFail**（`src/StorageService.cpp:245-251`，注释：「False keeps the board bootable when the partition is missing entirely (an old table), which is a different failure from a corrupt filesystem」）。所以「文件系统坏了」和「分区表里根本没有这块地方」是两种结局：前者下次开机会被格式化掉、然后照常挂载（原来存的东西没了），后者永远挂不上、只能改分区表。
+- LittleFS 首先以 `formatOnFail=false` 尝试挂载。失败时逐块读取 `littlefs` 分区，只有整块都是擦除态字节 `0xff` 才初始化新卷。分区缺失、读错误或分区内已有数据时，设备保持存储未挂载，原始 Flash 留作恢复。
 
 ### 6.2 什么会丢
 

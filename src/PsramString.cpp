@@ -19,7 +19,7 @@ void* alloc(size_t bytes) {
 void* grow(void* block, size_t oldBytes, size_t newBytes) {
   if (newBytes <= oldBytes) return block;
   void* fresh = alloc(newBytes);
-  if (fresh == nullptr) return block;  // caller keeps the old, smaller buffer
+  if (fresh == nullptr) return nullptr;  // The caller still owns the old block.
   if (block != nullptr && oldBytes > 0) memcpy(fresh, block, oldBytes);
   release(block);
   return fresh;

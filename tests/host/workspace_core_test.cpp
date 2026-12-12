@@ -437,6 +437,44 @@ void test_index_round_trip() {
   checkStr(small, "", "and writes nothing");
 }
 
+void test_full_index_fits() {
+  const std::string title(WS_TITLE_MAX, 't');
+  const std::string folder = std::string(WS_SEG_MAX, 'a') + "/" + std::string(WS_SEG_MAX, 'b') + "/";
+  const std::string filename(WS_PATH_MAX - folder.size() - 2, 'f');
+  char why[WS_WHY_MAX];
+  ws_state_t state;
+  ws_init(&state);
+  constexpr uint32_t recent = 4102444800u;
+  for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
+    const std::string name = std::string(WS_NAME_MAX - 1, 'p') + std::to_string(p);
+    const int index = ws_create(&state, name.c_str(), name.size(), title.c_str(), title.size(),
+                                recent, why, sizeof(why));
+    checkEq(index, p, "create at capacity");
+    if (index < 0) return;
+    ws_project_t* project = &state.items[index];
+    for (int f = 0; f < WS_MAX_FILES; ++f) {
+      char suffix[4];
+      std::snprintf(suffix, sizeof(suffix), "%02d", f);
+      const std::string path = folder + filename + suffix;
+      checkEq(ws_file_put(project, path.c_str(), path.size(), 48 * 1024,
+                          4000000000u + f, recent, nullptr), WS_OK, "write a longest file path");
+      if (f == 0) checkEq(ws_set_root(project, path.c_str(), path.size()), WS_OK, "longest root");
+    }
+    for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
+      const std::string id = std::string(WS_VERSION_MAX - 1, 'v') + std::to_string(v);
+      checkEq(ws_version_add(project, title.c_str(), title.size(), id.c_str(), id.size(),
+                             recent + v), WS_OK, "store a longest version row");
+      if (v == 0) checkEq(ws_publish(project, id.c_str(), id.size()), WS_OK, "publish the first version");
+    }
+  }
+  char data[WS_INDEX_MAX];
+  const size_t length = ws_serialize(&state, data, sizeof(data));
+  check(length > 8192, "valid full index exceeds the old buffer");
+  ws_state_t restored;
+  checkEq(ws_parse(data, length, &restored, why, sizeof(why)), WS_OK, "read full index");
+  checkEq(ws_count(&restored), WS_MAX_PROJECTS, "keep all projects at capacity");
+}
+
 void test_hash() {
   const char* a = "hello";
   const char* b = "hellO";
@@ -579,6 +617,7 @@ int main() {
   test_versions();
   test_search();
   test_index_round_trip();
+  test_full_index_fits();
   test_hash();
   test_manifest();
   test_null_safety();

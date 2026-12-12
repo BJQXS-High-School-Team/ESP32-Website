@@ -25,7 +25,7 @@ static void copy_field(char* dst, size_t cap, const char* src, size_t len) {
 
 static size_t append_str(char* out, size_t cap, size_t used, const char* text) {
   const size_t len = strlen(text);
-  if (used + len + 1 > cap) return used;
+  if (used >= cap || len >= cap - used) return cap;
   memcpy(out + used, text, len);
   return used + len;
 }
@@ -597,19 +597,25 @@ static unsigned long kb_num(const char* line, kb_span_t span) {
 }
 
 size_t kb_serialize(const kb_state_t* s, char* out, size_t cap) {
-  if (out == NULL || cap < 8) return 0;
+  if (s == NULL || out == NULL || cap < 8) return 0;
   size_t used = 0;
   out[0] = '\0';
 
   size_t lines = 0;
+  bool alternate = false;
+  uint8_t dense[KB_MAX_DOCS];
+  memset(dense, UINT8_MAX, sizeof(dense));
   for (int i = 0; i < KB_MAX_DOCS; ++i) {
-    if (s->docs[i].used) ++lines;
+    if (!s->docs[i].used) continue;
+    if (s->docs[i].bank > 1) return 0;
+    alternate |= s->docs[i].bank != 0;
+    dense[i] = (uint8_t)lines++;
   }
   for (int i = 0; i < KB_MAX_CHUNKS; ++i) {
     if (s->chunks[i].used) ++lines;
   }
 
-  used = append_str(out, cap, used, "kb1|");
+  used = append_str(out, cap, used, alternate ? "kb2|" : "kb1|");
   used = append_uint(out, cap, used, (unsigned long)(lines));
   used = append_str(out, cap, used, "\n");
 
@@ -627,6 +633,10 @@ size_t kb_serialize(const kb_state_t* s, char* out, size_t cap) {
     used = append_str(out, cap, used, "|");
     used = append_uint(out, cap, used, d->mtime);
     used = append_str(out, cap, used, "|");
+    if (alternate) {
+      used = append_uint(out, cap, used, d->bank);
+      used = append_str(out, cap, used, "|");
+    }
     used = append_str(out, cap, used, d->title);
     used = append_str(out, cap, used, "\n");
   }
@@ -634,8 +644,9 @@ size_t kb_serialize(const kb_state_t* s, char* out, size_t cap) {
   for (int i = 0; i < KB_MAX_CHUNKS; ++i) {
     const kb_chunk_t* c = &s->chunks[i];
     if (!c->used) continue;
+    if (c->doc >= KB_MAX_DOCS || dense[c->doc] == UINT8_MAX) return 0;
     used = append_str(out, cap, used, "C|");
-    used = append_uint(out, cap, used, c->doc);
+    used = append_uint(out, cap, used, dense[c->doc]);
     used = append_str(out, cap, used, "|");
     used = append_uint(out, cap, used, c->offset);
     used = append_str(out, cap, used, "|");
@@ -645,6 +656,10 @@ size_t kb_serialize(const kb_state_t* s, char* out, size_t cap) {
     used = append_str(out, cap, used, "\n");
   }
 
+  if (used >= cap) {
+    out[0] = '\0';
+    return 0;
+  }
   out[used] = '\0';
   return used;
 }
@@ -674,10 +689,12 @@ kb_status_t kb_parse(const char* text, size_t len, kb_state_t* out, char* why, s
 
   kb_span_t head[3];
   const size_t hn = kb_split(text, header_end, head, 3);
-  if (hn < 2 || head[0].len != 3 || memcmp(text + head[0].at, "kb1", 3) != 0) {
-    why_set(why, why_cap, "不是 kb1 索引");
+  if (hn < 2 || head[0].len != 3 || strncmp(text + head[0].at, "kb", 2) != 0 ||
+      (text[head[0].at + 2] != '1' && text[head[0].at + 2] != '2')) {
+    why_set(why, why_cap, "知识库索引版本不受支持");
     return KB_ERR_STATE;
   }
+  const bool alternate = text[head[0].at + 2] == '2';
   const unsigned long declared = kb_num(text, head[1]);
   pos = header_end + 1;
 
@@ -691,8 +708,9 @@ kb_status_t kb_parse(const char* text, size_t len, kb_state_t* out, char* why, s
     const size_t line_len = line_end - pos;
     if (line_len > 0) {
       const char* line = text + pos;
-      kb_span_t f[7];
-      const size_t fn = kb_split(line, line_len, f, 7);
+      kb_span_t f[8];
+      const size_t title_field = alternate ? 7 : 6;
+      const size_t fn = kb_split(line, line_len, f, title_field + 1);
       if (fn >= 1 && f[0].len == 1 && line[f[0].at] == 'D') {
         if (fn < 6) goto bad;
         if (seen_docs >= KB_MAX_DOCS) goto bad;
@@ -705,9 +723,12 @@ kb_status_t kb_parse(const char* text, size_t len, kb_state_t* out, char* why, s
         d->chunks = (uint16_t)(kb_num(line, f[3]) & 0xFFFFu);
         d->bytes = (uint32_t)(kb_num(line, f[4]));
         d->mtime = (uint32_t)(kb_num(line, f[5]));
-        // 标题是最后一个字段，所以它自带的那几个 `|` 都落在 f[6] 里
-        if (fn >= 7) {
-          copy_field(d->title, sizeof(d->title), line + f[6].at, line_len - f[6].at);
+        if (alternate) {
+          if (fn != 8 || f[6].len != 1 || (line[f[6].at] != '0' && line[f[6].at] != '1')) goto bad;
+          d->bank = (uint8_t)(line[f[6].at] - '0');
+        }
+        if (fn > title_field) {
+          copy_field(d->title, sizeof(d->title), line + f[title_field].at, f[title_field].len);
         } else {
           copy_field(d->title, sizeof(d->title), "未命名文档", strlen("未命名文档"));
         }
@@ -739,6 +760,26 @@ kb_status_t kb_parse(const char* text, size_t len, kb_state_t* out, char* why, s
     why_set(why, why_cap, "行数对不上（写了一半？）");
     kb_init(out);
     return KB_ERR_STATE;
+  }
+  // 老 kb1 写入的是内存槽号。按文档行顺序和块数恢复删除后留下的空洞。
+  // kb2 和新版 kb1 都按文档行编号保存。
+  {
+    uint16_t chunks_by_slot[KB_MAX_DOCS] = {0};
+    uint8_t by_slot[KB_MAX_DOCS];
+    for (size_t i = 0; i < seen_chunks; ++i) ++chunks_by_slot[out->chunks[i].doc];
+    size_t doc = 0;
+    for (size_t slot = 0; slot < KB_MAX_DOCS; ++slot) {
+      if (chunks_by_slot[slot] == 0) continue;
+      while (doc < seen_docs && out->docs[doc].chunks == 0) ++doc;
+      if (doc >= seen_docs || (alternate && doc != slot) ||
+          out->docs[doc].chunks != chunks_by_slot[slot]) goto bad;
+      by_slot[slot] = (uint8_t)doc++;
+    }
+    while (doc < seen_docs && out->docs[doc].chunks == 0) ++doc;
+    if (doc != seen_docs) goto bad;
+    for (size_t i = 0; i < seen_chunks; ++i) {
+      out->chunks[i].doc = by_slot[out->chunks[i].doc];
+    }
   }
   why_set(why, why_cap, "");
   return KB_OK;

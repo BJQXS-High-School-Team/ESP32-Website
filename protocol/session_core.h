@@ -35,6 +35,9 @@ extern "C" {
 #define SESS_ID_LEN 12
 #define SESS_TITLE_MAX 40
 #define SESS_BRANCH_NONE 0xFFFFu
+#define SESS_ENTRY_HEADER_BYTES 2
+#define SESS_RECORD_HEADER_BYTES 7
+#define SESS_TRANSCRIPT_TRUNCATED 1u
 
 // SESS_FLAG_BRANCH marks a session that forked from another. It is stored so a
 // listing can draw the fork without chasing pointers it may not have loaded.
@@ -118,6 +121,10 @@ const char* session_status_name(session_status_t st);
 // block just means the page has no widget to draw. Returns the byte count to
 // keep, which is <= budget and <= len.
 size_t session_keep_len(const char* text, size_t len, size_t budget);
+
+// Validate the stored record boundaries and discard oldest complete records to
+// fit limit bytes. Includes the two-byte file header; returns zero on corruption.
+size_t session_trim_transcript(char* entry, size_t len, size_t limit);
 
 #ifdef __cplusplus
 }  // extern "C"

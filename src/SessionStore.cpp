@@ -1,5 +1,6 @@
 #include "SessionStore.h"
 
+#include <stdarg.h>
 #include <string.h>
 #include <time.h>
 
@@ -26,13 +27,13 @@ constexpr size_t kSessPrefixLen = 5;
 // ChatStore does: a struct would be padded and the file would depend on the
 // compiler's alignment rules.
 constexpr uint8_t kTranscriptVersion = 1;
-constexpr uint8_t kFlagTruncated = 1u << 0;
+constexpr uint8_t kFlagTruncated = SESS_TRANSCRIPT_TRUNCATED;
 // Room reserved at the end of a clipped turn for the marker that explains the
 // clip. It has to sit inside SESS_TURN_BYTES: the marker is the only part of
 // "this reply was cut" that reaches the reader.
 constexpr size_t kTurnMarkerRoom = 160;
-constexpr size_t kEntryHeader = 2;
-constexpr size_t kRecordHeader = 7;
+constexpr size_t kEntryHeader = SESS_ENTRY_HEADER_BYTES;
+constexpr size_t kRecordHeader = SESS_RECORD_HEADER_BYTES;
 constexpr uint8_t kRoleUser = 0;
 constexpr uint8_t kRoleAssistant = 1;
 
@@ -137,13 +138,14 @@ String indexText() {
   return text;
 }
 
-void saveIndexLocked(int user) {
-  if (!StorageService::instance().mounted()) return;
+bool saveIndexLocked(int user) {
+  if (!StorageService::instance().mounted()) return true;
   char name[16];
   indexNameFor(user, name, sizeof(name));
   const String text = indexText();
   const storage_status_t st = StorageService::instance().put(name, text.c_str(), text.length());
   if (st != STORAGE_OK) logLine("%s write failed: %s", name, storage_status_name(st));
+  return st == STORAGE_OK;
 }
 
 // Splits a line on '|' into at most `fields` pieces; the last piece keeps any
@@ -163,10 +165,17 @@ size_t splitLine(const char* line, char* copy, size_t copyCap, const char** out,
   return n;
 }
 
-void loadIndexLocked(int user) {
+bool ensureLoadedLocked(int user, char* error = nullptr, size_t errorCap = 0) {
+  if (user < 0) return false;
+  if (gLoadedUser == user) return true;
+  if (error != nullptr && errorCap > 0) snprintf(error, errorCap, "%s", "会话索引读取失败");
   session_init(&gIndex);
-  gLoadedUser = user;
-  if (!StorageService::instance().mounted()) return;
+  gLoadedUser = -1;
+  if (!StorageService::instance().mounted()) {
+    gLoadedUser = user;
+    if (error != nullptr && errorCap > 0) error[0] = '\0';
+    return true;
+  }
   char name[16];
   indexNameFor(user, name, sizeof(name));
   // Eight sessions with 40-char titles is ~1.6 KB; 4 KB leaves room for a file
@@ -175,12 +184,17 @@ void loadIndexLocked(int user) {
   size_t len = 0;
   const storage_status_t st =
       StorageService::instance().get(name, buffer, sizeof(buffer) - 1, &len);
-  if (st == STORAGE_ERR_NOT_FOUND) return;
+  if (st == STORAGE_ERR_NOT_FOUND) {
+    gLoadedUser = user;
+    if (error != nullptr && errorCap > 0) error[0] = '\0';
+    return true;
+  }
   if (st != STORAGE_OK) {
     logLine("%s read failed: %s", name, storage_status_name(st));
-    return;
+    return false;
   }
   buffer[len] = '\0';
+  if (len < 3 || buffer[len - 1] != '\n') return false;
   char* line = buffer;
   bool header = true;
   size_t restored = 0;
@@ -190,10 +204,9 @@ void loadIndexLocked(int user) {
     if (header) {
       // A different header means a format this build does not understand. The
       // file is left alone so a downgrade does not destroy a newer index.
-      if (strncmp(line, "v1", 2) != 0) {
-        logLine("%s header %s not understood, ignoring file", name, line);
-        session_init(&gIndex);
-        return;
+      if (strcmp(line, "v1") != 0) {
+        logLine("%s: incompatible session index", name);
+        return false;
       }
       header = false;
     } else if (line[0] != '\0') {
@@ -226,49 +239,54 @@ void loadIndexLocked(int user) {
           m.updated_s = (uint32_t)strtoul(f[7], nullptr, 10);
           ++restored;
         } else {
-          logLine("skipping %s: %s", f[0], session_status_name(why));
+          logLine("%s: invalid session row (%s)", name, session_status_name(why));
+          return false;
         }
+      } else {
+        return false;
       }
     }
     if (nl == nullptr) break;
     line = nl + 1;
   }
   logLine("user %d: restored %u session(s)", user, (unsigned)restored);
+  gLoadedUser = user;
+  if (error != nullptr && errorCap > 0) error[0] = '\0';
+  return true;
 }
 
-void ensureLoadedLocked(int user) {
-  if (gLoadedUser == user) return;
-  loadIndexLocked(user);
-}
-
-// Reads a whole transcript into `out`, including the entry header. Returns false
-// when there is no transcript yet (a session created but never used), which is
-// not an error.
+// Reads and checks a whole transcript. An unused session returns
+// STORAGE_ERR_NOT_FOUND. Other failures must never replace its saved contents.
 //
 // storage_get() has no size probe: it answers STORAGE_ERR_TOO_LARGE when the
 // value is bigger than the buffer rather than reporting how big it is, so the
 // buffer is allocated at the ceiling the writer respects. A transcript larger
 // than SESS_TRANSCRIPT_BYTES therefore did not come from this build and is
 // refused loudly instead of being silently truncated.
-bool readTranscript(const String& id, PsramString* out, uint8_t* flags) {
+storage_status_t readTranscript(const String& id, PsramString* out, uint8_t* flags) {
   char name[32];
-  if (!storeName(id, name, sizeof(name))) return false;
+  if (!storeName(id, name, sizeof(name))) return STORAGE_ERR_INVALID_NAME;
+  if (!StorageService::instance().mounted()) return STORAGE_ERR_NOT_FOUND;
   const size_t cap = (size_t)SESS_TRANSCRIPT_BYTES + 1024;
   if (!out->reserve(cap)) {
     logLine("no memory for a %u-byte transcript", (unsigned)cap);
-    return false;
+    return STORAGE_ERR_IO;
   }
   size_t got = 0;
   const storage_status_t st =
       StorageService::instance().get(name, out->mutableData(), cap, &got);
-  if (st == STORAGE_ERR_NOT_FOUND) return false;
-  if (st != STORAGE_OK || got == 0) {
+  if (st == STORAGE_ERR_NOT_FOUND) return st;
+  if (st != STORAGE_OK) {
     logLine("transcript read: %s", storage_status_name(st));
-    return false;
+    return st;
+  }
+  if (session_trim_transcript(out->mutableData(), got, got) == 0) {
+    logLine("%s: bad transcript record boundaries", name);
+    return STORAGE_ERR_IO;
   }
   out->setLength(got);
   if (flags != nullptr) *flags = got > 1 ? (uint8_t)out->data()[1] : 0;
-  return true;
+  return STORAGE_OK;
 }
 
 bool writeTranscript(const String& id, const char* data, size_t len) {
@@ -340,14 +358,14 @@ size_t eachRecord(const PsramString& entry, Fn fn) {
   return count;
 }
 
-void appendRecord(PsramString* entry, uint8_t role, const char* text, size_t len, uint32_t ts) {
+bool appendRecord(PsramString* entry, uint8_t role, const char* text, size_t len, uint32_t ts) {
   uint8_t header[kRecordHeader];
   header[0] = role;
   header[1] = (uint8_t)(len & 0xFF);
   header[2] = (uint8_t)((len >> 8) & 0xFF);
   for (int b = 0; b < 4; ++b) header[3 + b] = (uint8_t)((ts >> (8 * b)) & 0xFF);
-  entry->append(reinterpret_cast<const char*>(header), kRecordHeader);
-  entry->append(text, len);
+  return entry->append(reinterpret_cast<const char*>(header), kRecordHeader) &&
+         entry->append(text, len);
 }
 
 }  // namespace
@@ -385,7 +403,7 @@ bool create(int user, const String& title, String* outId, char* why, size_t whyC
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "存储忙，请重试");
     return false;
   }
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user, why, whyCap)) return false;
   // Retry on collision: the id is random, but "random" and "unique" are
   // different words and the table is small.
   const String wanted = utf8Clip(title, SESS_TITLE_MAX);
@@ -396,7 +414,11 @@ bool create(int user, const String& title, String* outId, char* why, size_t whyC
                                      wanted.length() > 0 ? wanted.c_str() : kAutoTitle, nullptr,
                                      0, epochSeconds(), &st);
     if (index >= 0) {
-      saveIndexLocked(user);
+      if (!saveIndexLocked(user)) {
+        session_remove(&gIndex, id.c_str());
+        if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "会话索引写入失败");
+        return false;
+      }
       if (outId != nullptr) *outId = id;
       publishChange("create");
       return true;
@@ -417,17 +439,23 @@ bool rename(int user, const String& id, const String& title, char* why, size_t w
   if (why != nullptr && whyCap > 0) why[0] = '\0';
   Lock lock(pdMS_TO_TICKS(500));
   if (!lock.held) return false;
-  ensureLoadedLocked(user);
-  if (session_find(&gIndex, id.c_str()) < 0) {
+  if (!ensureLoadedLocked(user, why, whyCap)) return false;
+  const int index = session_find(&gIndex, id.c_str());
+  if (index < 0) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个会话");
     return false;
   }
+  const session_meta_t before = gIndex.items[index];
   if (!session_rename(&gIndex, id.c_str(), utf8Clip(title, SESS_TITLE_MAX).c_str(),
                       epochSeconds())) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "标题要 1-40 个字符，不能有换行");
     return false;
   }
-  saveIndexLocked(user);
+  if (!saveIndexLocked(user)) {
+    gIndex.items[index] = before;
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "会话索引写入失败");
+    return false;
+  }
   publishChange("rename");
   return true;
 }
@@ -436,12 +464,19 @@ bool setArchived(int user, const String& id, bool on, char* why, size_t whyCap) 
   if (why != nullptr && whyCap > 0) why[0] = '\0';
   Lock lock(pdMS_TO_TICKS(500));
   if (!lock.held) return false;
-  ensureLoadedLocked(user);
-  if (!session_set_archive(&gIndex, id.c_str(), on, epochSeconds())) {
+  if (!ensureLoadedLocked(user, why, whyCap)) return false;
+  const int index = session_find(&gIndex, id.c_str());
+  if (index < 0) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个会话");
     return false;
   }
-  saveIndexLocked(user);
+  const session_meta_t before = gIndex.items[index];
+  if (!session_set_archive(&gIndex, id.c_str(), on, epochSeconds())) return false;
+  if (!saveIndexLocked(user)) {
+    gIndex.items[index] = before;
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "会话索引写入失败");
+    return false;
+  }
   publishChange(on ? "archive" : "unarchive");
   return true;
 }
@@ -450,11 +485,13 @@ int remove(int user, const String& id, bool sweep, char* why, size_t whyCap) {
   if (why != nullptr && whyCap > 0) why[0] = '\0';
   Lock lock(pdMS_TO_TICKS(500));
   if (!lock.held) return -1;
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user, why, whyCap)) return -1;
   if (session_find(&gIndex, id.c_str()) < 0) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个会话");
     return -1;
   }
+  const session_t before = gIndex;
+  char removedIds[SESS_MAX][SESS_ID_LEN + 1];
   int removed = 0;
   if (sweep) {
     // The WHOLE subtree is collected before anything is removed. Removing a
@@ -464,15 +501,19 @@ int remove(int user, const String& id, bool sweep, char* why, size_t whyCap) {
     int kids[SESS_MAX];
     const size_t n = session_descendants(&gIndex, id.c_str(), kids, SESS_MAX);
     for (size_t i = 0; i < n && i < SESS_MAX; ++i) {
-      const String child = gIndex.items[kids[i]].id;
-      if (child.length() != SESS_ID_LEN) continue;
-      eraseTranscript(child);
-      if (session_remove(&gIndex, child.c_str())) ++removed;
+      const char* child = before.items[kids[i]].id;
+      if (session_remove(&gIndex, child)) {
+        memcpy(removedIds[removed++], child, SESS_ID_LEN + 1);
+      }
     }
   }
-  eraseTranscript(id);
-  if (session_remove(&gIndex, id.c_str())) ++removed;
-  saveIndexLocked(user);
+  if (session_remove(&gIndex, id.c_str())) memcpy(removedIds[removed++], id.c_str(), SESS_ID_LEN + 1);
+  if (!saveIndexLocked(user)) {
+    gIndex = before;
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "会话索引写入失败");
+    return -1;
+  }
+  for (int i = 0; i < removed; ++i) eraseTranscript(String(removedIds[i]));
   publishChange("delete");
   return removed;
 }
@@ -482,7 +523,7 @@ bool branch(int user, const String& parentId, uint16_t at, String* outId, char* 
   if (why != nullptr && whyCap > 0) why[0] = '\0';
   Lock lock(pdMS_TO_TICKS(500));
   if (!lock.held) return false;
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user, why, whyCap)) return false;
   const int parentIndex = session_find(&gIndex, parentId.c_str());
   if (parentIndex < 0) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个会话");
@@ -492,7 +533,13 @@ bool branch(int user, const String& parentId, uint16_t at, String* outId, char* 
   // user forked from instead of an empty transcript that claims to be history.
   PsramString parentEntry;
   uint8_t parentFlags = 0;
-  const bool haveParent = readTranscript(parentId, &parentEntry, &parentFlags);
+  const storage_status_t read = readTranscript(parentId, &parentEntry, &parentFlags);
+  if (read != STORAGE_OK &&
+      (read != STORAGE_ERR_NOT_FOUND || (persistent() && gIndex.items[parentIndex].turns > 0))) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "原会话记录读取失败");
+    return false;
+  }
+  const bool haveParent = read == STORAGE_OK;
   size_t parentTurns = 0;
   if (haveParent) {
     parentTurns = eachRecord(parentEntry, [](uint8_t, const char*, size_t, uint32_t) {});
@@ -520,18 +567,27 @@ bool branch(int user, const String& parentId, uint16_t at, String* outId, char* 
 
   if (haveParent && at > 0) {
     PsramString copied;
-    copied.append("\x01", 1);
-    copied.append("\x00", 1);
+    bool complete = copied.append(static_cast<char>(kTranscriptVersion)) &&
+                    copied.append(static_cast<char>(parentFlags & kFlagTruncated));
     size_t taken = 0;
     eachRecord(parentEntry, [&](uint8_t role, const char* text, size_t len, uint32_t ts) {
-      if (taken >= at) return;
-      appendRecord(&copied, role, text, len, ts);
+      if (!complete || taken >= at) return;
+      complete = appendRecord(&copied, role, text, len, ts);
       ++taken;
     });
-    writeTranscript(id, copied.data(), copied.length());
+    if (!complete || !writeTranscript(id, copied.data(), copied.length())) {
+      session_remove(&gIndex, id.c_str());
+      if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "分支记录写入失败");
+      return false;
+    }
     session_touch(&gIndex, id.c_str(), 0, (uint32_t)copied.length(), epochSeconds());
   }
-  saveIndexLocked(user);
+  if (!saveIndexLocked(user)) {
+    session_remove(&gIndex, id.c_str());
+    if (haveParent && at > 0) eraseTranscript(id);
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "会话索引写入失败");
+    return false;
+  }
   if (outId != nullptr) *outId = id;
   publishChange("branch");
   return true;
@@ -541,7 +597,7 @@ bool exists(int user, const String& id) {
   if (gMutex == nullptr || id.length() != SESS_ID_LEN) return false;
   Lock lock(pdMS_TO_TICKS(300));
   if (!lock.held) return false;
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user)) return false;
   return session_find(&gIndex, id.c_str()) >= 0;
 }
 
@@ -554,8 +610,9 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
   if (epochS == 0) epochS = epochSeconds();
   Lock lock(pdMS_TO_TICKS(800));
   if (!lock.held) return false;
-  ensureLoadedLocked(user);
-  if (session_find(&gIndex, id.c_str()) < 0) return false;
+  if (!ensureLoadedLocked(user)) return false;
+  const int index = session_find(&gIndex, id.c_str());
+  if (index < 0) return false;
 
   // One turn is bounded: a model that answers with 20 KB should not be able to
   // fill the partition in a single reply. But a reply that simply STOPS in the
@@ -570,13 +627,12 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
     const size_t window = (size_t)SESS_TURN_BYTES - kTurnMarkerRoom;
     const size_t keep = session_keep_len(text.c_str(), len, window);
     const String head = utf8Clip(text, keep);
-    stored.reserve(head.length() + kTurnMarkerRoom);
-    stored += head;
+    if (!stored.reserve(head.length() + kTurnMarkerRoom) || !stored.append(head)) return false;
     char marker[kTurnMarkerRoom];
     snprintf(marker, sizeof(marker),
              "\n\n…（这一轮太长，只留下前 %u 字节，原文 %u 字节）",
              static_cast<unsigned>(head.length()), static_cast<unsigned>(len));
-    stored += marker;
+    if (!stored.append(marker)) return false;
     body = stored.c_str();
     len = stored.length();
     logLine("%s clipped a %u B turn to %u B%s", id.c_str(),
@@ -585,39 +641,21 @@ bool appendTurn(int user, const String& id, const char* role, const String& text
   }
 
   PsramString entry;
-  uint8_t flags = 0;
-  readTranscript(id, &entry, &flags);
-  if (entry.length() < kEntryHeader) {
-    entry.clear();
-    entry.append("\x01", 1);
-    entry.append("\x00", 1);
+  const storage_status_t read = readTranscript(id, &entry, nullptr);
+  if (read == STORAGE_ERR_NOT_FOUND) {
+    if (persistent() && gIndex.items[index].turns > 0) return false;
+    if (!entry.append(static_cast<char>(kTranscriptVersion)) || !entry.append('\0')) return false;
+  } else if (read != STORAGE_OK) {
+    return false;
   }
-  appendRecord(&entry, strcmp(role, "user") == 0 ? kRoleUser : kRoleAssistant, body, len,
-               epochS);
-
-  // Bounded window: drop the oldest whole records until the entry fits. Dropping
-  // mid-record would corrupt the walk, so the loop advances by whole records and
-  // records that it did — the page then says "early turns were dropped" instead
-  // of showing a conversation that starts mid-sentence.
-  size_t dropped = 0;
-  while (entry.length() > (size_t)SESS_TRANSCRIPT_BYTES) {
-    if (entry.length() < kEntryHeader + kRecordHeader) break;
-    const uint8_t* base = reinterpret_cast<const uint8_t*>(entry.data());
-    const uint16_t first =
-        (uint16_t)base[kEntryHeader + 1] | ((uint16_t)base[kEntryHeader + 2] << 8);
-    const size_t skip = kRecordHeader + first;
-    if (skip >= entry.length()) break;
-    // No eraseFront() on PsramString: move the tail down and shorten, which
-    // keeps the allocation and cannot fail.
-    memmove(entry.mutableData(), entry.mutableData() + skip, entry.length() - skip);
-    entry.setLength(entry.length() - skip);
-    ++dropped;
-  }
-  if (dropped > 0) {
-    entry.mutableData()[1] = (uint8_t)(entry.data()[1] | kFlagTruncated);
-    logLine("%s dropped %u old turn(s) to fit", id.c_str(), (unsigned)dropped);
-  }
-  writeTranscript(id, entry.data(), entry.length());
+  if (!appendRecord(&entry, strcmp(role, "user") == 0 ? kRoleUser : kRoleAssistant,
+                    body, len, epochS)) return false;
+  const size_t kept = session_trim_transcript(entry.mutableData(), entry.length(),
+                                             SESS_TRANSCRIPT_BYTES);
+  if (kept == 0) return false;
+  entry.setLength(kept);
+  entry.mutableData()[0] = static_cast<char>(kTranscriptVersion);
+  if (!writeTranscript(id, entry.data(), entry.length())) return false;
   session_touch(&gIndex, id.c_str(), 1, (uint32_t)(kRecordHeader + len), epochSeconds());
   saveIndexLocked(user);
   publishChange("turn");
@@ -628,7 +666,7 @@ void adoptTitle(int user, const String& id, const String& question) {
   if (gMutex == nullptr) return;
   Lock lock(pdMS_TO_TICKS(200));
   if (!lock.held) return;
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user)) return;
   const int index = session_find(&gIndex, id.c_str());
   if (index < 0) return;
   if (strcmp(gIndex.items[index].title, kAutoTitle) != 0) return;
@@ -702,7 +740,7 @@ String listJson(int user, const String& query) {
 
   Lock lock(pdMS_TO_TICKS(400));
   if (!lock.held) return F("{\"ok\":false,\"message\":\"存储忙\"}");
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user)) return F("{\"ok\":false,\"message\":\"会话索引读取失败\"}");
   int order[SESS_MAX];
   const size_t n = session_search(&gIndex, needle.c_str(), order, SESS_MAX, includeArchived);
   String json;
@@ -749,14 +787,17 @@ String turnsJson(int user, const String& id) {
     // which is exactly what per-account indexes exist to prevent.
     Lock lock(pdMS_TO_TICKS(300));
     if (!lock.held) return F("{\"ok\":false,\"message\":\"存储忙\"}");
-    ensureLoadedLocked(user);
+    if (!ensureLoadedLocked(user)) return F("{\"ok\":false,\"message\":\"会话索引读取失败\"}");
     if (session_find(&gIndex, id.c_str()) < 0) {
       return F("{\"ok\":false,\"message\":\"没有这个会话\"}");
     }
   }
   PsramString entry;
   uint8_t flags = 0;
-  const bool have = readTranscript(id, &entry, &flags);
+  const storage_status_t read = readTranscript(id, &entry, &flags);
+  if (read != STORAGE_OK && read != STORAGE_ERR_NOT_FOUND) {
+    return F("{\"ok\":false,\"message\":\"会话记录读取失败\"}");
+  }
   PsramString json;
   json.append("{\"ok\":true,\"id\":\"");
   json.append(id.c_str(), id.length());
@@ -764,7 +805,7 @@ String turnsJson(int user, const String& id) {
   json.append((flags & kFlagTruncated) != 0 ? "true" : "false");
   json.append(",\"turns\":[");
   size_t emitted = 0;
-  if (have) {
+  if (read == STORAGE_OK) {
     eachRecord(entry, [&](uint8_t role, const char* text, size_t len, uint32_t ts) {
       if (emitted > 0) json.append(',');
       json.append("{\"role\":\"");
@@ -788,10 +829,9 @@ String turnsJson(int user, const String& id) {
 }
 
 String historyJson(int user, const String& id, size_t maxTurns) {
-  if (id.length() != SESS_ID_LEN) return F("[]");
+  if (!exists(user, id)) return F("[]");
   PsramString entry;
-  uint8_t flags = 0;
-  if (!readTranscript(id, &entry, &flags)) return F("[]");
+  if (readTranscript(id, &entry, nullptr) != STORAGE_OK) return F("[]");
 
   // The page budgeted ~6 KB of history; the same cap here keeps a long thread
   // from turning every question into a large prompt. Walked into a small array
@@ -801,29 +841,27 @@ String historyJson(int user, const String& id, size_t maxTurns) {
     size_t len;
     uint8_t role;
   };
-  Rec all[SESS_HISTORY_TURNS * 4];
-  size_t allCount = 0;
+  Rec latest[SESS_HISTORY_TURNS];
+  size_t seen = 0;
   const uint8_t* base = reinterpret_cast<const uint8_t*>(entry.data());
   size_t pos = kEntryHeader;
-  while (pos + kRecordHeader <= entry.length() && allCount < sizeof(all) / sizeof(all[0])) {
+  while (pos + kRecordHeader <= entry.length()) {
     const uint8_t role = base[pos];
     const uint16_t len = (uint16_t)base[pos + 1] | ((uint16_t)base[pos + 2] << 8);
     if (pos + kRecordHeader + (size_t)len > entry.length()) break;
-    all[allCount].offset = pos + kRecordHeader;
-    all[allCount].len = len;
-    all[allCount].role = role;
-    ++allCount;
+    latest[seen % SESS_HISTORY_TURNS] = {pos + kRecordHeader, len, role};
+    ++seen;
     pos += kRecordHeader + len;
   }
   Rec picks[SESS_HISTORY_TURNS];
   size_t count = 0;
   size_t budget = 6000;
-  for (size_t i = allCount; i > 0; --i) {
-    if (count >= maxTurns || count >= SESS_HISTORY_TURNS) break;
-    const size_t cost = all[i - 1].len + 8;
+  while (count < seen && count < maxTurns && count < SESS_HISTORY_TURNS) {
+    const Rec& record = latest[(seen - 1 - count) % SESS_HISTORY_TURNS];
+    const size_t cost = record.len + 8;
     if (cost > budget) break;
     budget -= cost;
-    picks[count++] = all[i - 1];
+    picks[count++] = record;
   }
 
   PsramString json;
@@ -846,7 +884,7 @@ String historyJson(int user, const String& id, size_t maxTurns) {
 size_t count(int user) {
   Lock lock(pdMS_TO_TICKS(200));
   if (!lock.held) return 0;
-  ensureLoadedLocked(user);
+  if (!ensureLoadedLocked(user)) return 0;
   return session_count(&gIndex);
 }
 

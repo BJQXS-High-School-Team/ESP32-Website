@@ -1,7 +1,10 @@
 #include "WorkspaceStore.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <memory>
+#include <new>
 
 #include "PsramString.h"
 #include "StorageService.h"
@@ -32,7 +35,7 @@ bool gReady = false;
 constexpr const char* kIndexName = "wsp";
 constexpr const char* kBlobPrefix = "wsb";
 constexpr const char* kManifestPrefix = "wsm";
-constexpr size_t kManifestMax = 10 * 1024;
+constexpr size_t kManifestMax = 4 + WS_MAX_FILES * (WS_PATH_MAX + 1 + 8 + 1 + 10 + 1);
 constexpr size_t kNameMax = 48;
 
 struct Lock {
@@ -126,8 +129,9 @@ size_t sweepOrphanBlobsLocked();  // 定义在下面，loadIndexLocked 里要用
 const char* eraseAppDataLocked(const char* project);
 size_t sweepOrphanAppDataLocked();
 
-bool loadIndexLocked() {
+bool loadIndexLocked(char* whyOut = nullptr, size_t whyCap = 0) {
   if (gLoaded) return true;
+  if (whyOut != nullptr && whyCap > 0) snprintf(whyOut, whyCap, "%s", "工作区索引不可用");
   if (!gReady) return false;
   // storage_get 没有"先问大小"的接口：超了只回 TOO_LARGE 并把长度留成 0，
   // 所以这里一次要够 sizeof(ws_index_max)，不能分两次读。
@@ -141,28 +145,31 @@ bool loadIndexLocked() {
   if (st == STORAGE_OK && len > 0) {
     const ws_status_t parsed = ws_parse(buf, len, &gState, why, sizeof(why));
     if (parsed != WS_OK) {
-      logLine("index unreadable (%s): %s - starting empty", ws_status_name(parsed), why);
+      logLine("index unreadable (%s): %s", ws_status_name(parsed), why);
       ok = false;
     }
   } else if (st != STORAGE_ERR_NOT_FOUND) {
-    logLine("index read failed (%d) - starting empty", static_cast<int>(st));
+    logLine("index read failed (%d)", static_cast<int>(st));
     ok = false;
   }
   free(buf);
-  if (!ok) ws_init(&gState);
+  if (!ok) {
+    ws_init(&gState);
+    return false;
+  }
   gLoaded = true;
-  // 索引刚读到内存，正是清孤儿的时候（见 sweepOrphanBlobsLocked 的注释）。
-  const size_t swept = sweepOrphanBlobsLocked();
-  if (swept > 0) logLine("swept %u orphaned blob(s) left by an interrupted write",
-                        static_cast<unsigned>(swept));
-  // 只在索引读成功时才扫应用数据：读失败时 gState 是空的，照扫会把整块板子的
-  // 应用数据当成"没有项目"的证据全删掉。
-  if (ok) {
+  // A missing index can be a new volume or lost metadata. Reclaim only after
+  // reading an existing, valid index, including a deliberately empty one.
+  if (st == STORAGE_OK) {
+    const size_t swept = sweepOrphanBlobsLocked();
+    if (swept > 0) logLine("swept %u orphaned blob(s) left by an interrupted write",
+                          static_cast<unsigned>(swept));
     const size_t appSwept = sweepOrphanAppDataLocked();
     if (appSwept > 0) logLine("swept %u app-data object(s) whose project is gone",
                              static_cast<unsigned>(appSwept));
   }
-  return ok;
+  if (whyOut != nullptr && whyCap > 0) whyOut[0] = '\0';
+  return true;
 }
 
 bool saveIndexLocked() {
@@ -179,52 +186,89 @@ bool saveIndexLocked() {
   return ok;
 }
 
-// 已发布版本的清单里有没有这个 hash。清单是 `path|hash|bytes` 的行，正文全靠它
-// 才找得到，所以回收 blob 时必须把它算进去——2026-12-09 之前没算：改一下线上应用
-// 的文件，旧正文当场被删，已经发出去的链接从此回 500（"正文丢了（清单还在）"）。
-bool hashInPublishedManifestLocked(uint32_t hash) {
+class ProjectChange {
+ public:
+  ProjectChange(ws_project_t& project, char* why, size_t whyCap)
+      : project_(project), previous_(new (std::nothrow) ws_project_t(project)),
+        why_(why), whyCap_(whyCap) {
+    if (!previous_) explain("内存不足，无法修改工作区");
+  }
+  ~ProjectChange() { rollback(); }
+  explicit operator bool() const { return previous_ != nullptr; }
+
+  void rollback() {
+    if (!previous_) return;
+    project_ = *previous_;
+    previous_.reset();
+  }
+
+  bool commit() {
+    if (!saveIndexLocked()) {
+      rollback();
+      explain("工作区索引写入失败");
+      return false;
+    }
+    previous_.reset();
+    return true;
+  }
+
+ private:
+  void explain(const char* message) {
+    if (why_ != nullptr && whyCap_ > 0) snprintf(why_, whyCap_, "%s", message);
+  }
+
+  ws_project_t& project_;
+  std::unique_ptr<ws_project_t> previous_;
+  char* why_;
+  size_t whyCap_;
+};
+
+// 正文由当前文件和所有保留版本共同引用。清单读失败时保留正文供恢复。
+bool hashInVersionManifestLocked(uint32_t hash) {
+  struct Manifest {
+    char text[kManifestMax];
+    ws_file_t files[WS_MAX_FILES];
+  };
   char name[kNameMax];
-  char* text = nullptr;
-  for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
-    const ws_project_t* proj = &gState.items[p];
-    if (!proj->used || proj->published[0] == '\0' || ws_published_offline(proj)) continue;
-    WorkspaceStore::manifestName(proj->name, proj->published, name, sizeof(name));
-    if (text == nullptr) {
-      text = static_cast<char*>(malloc(kManifestMax + 64));
-      if (text == nullptr) return true;  // 读不到就当作还在用：宁可留垃圾，别删正文
-    }
-    size_t len = 0;
-    if (StorageService::instance().get(name, text, kManifestMax + 64, &len) != STORAGE_OK) {
-      continue;
-    }
-    text[len] = '\0';
-    // 解析交给 protocol/workspace_core.c 那一份（它认格式头、也校验每一行）。
-    if (ws_manifest_has_hash(text, len, hash)) {
-      free(text);
-      return true;
+  std::unique_ptr<Manifest> manifest;
+  for (const ws_project_t& project : gState.items) {
+    if (!project.used) continue;
+    for (const ws_version_t& version : project.versions) {
+      if (!version.used) continue;
+      if (!manifest) {
+        manifest.reset(new (std::nothrow) Manifest);
+        if (!manifest) return true;
+      }
+      WorkspaceStore::manifestName(project.name, version.id, name, sizeof(name));
+      size_t len = 0;
+      if (StorageService::instance().get(name, manifest->text, sizeof(manifest->text), &len) !=
+          STORAGE_OK) return true;
+      const int count = ws_manifest_parse(manifest->text, len, manifest->files, WS_MAX_FILES,
+                                          STORAGE_VALUE_MAX);
+      if (count != version.files) return true;
+      for (int i = 0; i < count; ++i) {
+        if (manifest->files[i].hash == hash) return true;
+      }
     }
   }
-  free(text);
   return false;
 }
 
 // 正文有没有别的文件也在用：删项目/删文件时要问一句，否则会删掉别人还在用的内容。
-// "别的文件"包括已发布版本清单里记着的那些（见 hashInPublishedManifestLocked）。
-bool hashStillUsedLocked(uint32_t hash, const ws_project_t* skip, int skipFile) {
+bool hashStillUsedLocked(uint32_t hash) {
   for (int p = 0; p < WS_MAX_PROJECTS; ++p) {
     const ws_project_t* proj = &gState.items[p];
     if (!proj->used) continue;
     for (int f = 0; f < WS_MAX_FILES; ++f) {
       if (!proj->files[f].used) continue;
-      if (proj == skip && f == skipFile) continue;
       if (proj->files[f].hash == hash) return true;
     }
   }
-  return hashInPublishedManifestLocked(hash);
+  return hashInVersionManifestLocked(hash);
 }
 
-void dropBlobIfUnusedLocked(uint32_t hash, const ws_project_t* skip, int skipFile) {
-  if (hashStillUsedLocked(hash, skip, skipFile)) return;
+void dropBlobIfUnusedLocked(uint32_t hash) {
+  if (hashStillUsedLocked(hash)) return;
   char name[kNameMax];
   blobName(hash, name, sizeof(name));
   StorageService::instance().erase(name);
@@ -262,7 +306,7 @@ size_t sweepOrphanBlobsLocked() {
           else { looked = false; break; }
           hash = (hash << 4) | static_cast<uint32_t>(digit);
         }
-        if (looked && hash != 0 && !hashStillUsedLocked(hash, nullptr, -1)) {
+        if (looked && hash != 0 && !hashStillUsedLocked(hash)) {
           char name[kNameMax];
           blobName(hash, name, sizeof(name));
           if (StorageService::instance().erase(name) == STORAGE_OK) ++erased;
@@ -406,12 +450,21 @@ int create(const String& name, const String& title, const String& root, char* wh
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "存储还没准备好");
     return -1;
   }
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return -1;
   const int index = ws_create(&gState, name.c_str(), name.length(), title.c_str(), title.length(),
                               nowEpoch(), why, whyCap);
   if (index >= 0) {
-    if (root.length() > 0) ws_set_root(&gState.items[index], root.c_str(), root.length());
-    saveIndexLocked();
+    ws_project_t& project = gState.items[index];
+    if (root.length() > 0 && ws_set_root(&project, root.c_str(), root.length()) != WS_OK) {
+      project = {};
+      if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "入口文件路径不合法");
+      return -1;
+    }
+    if (!saveIndexLocked()) {
+      project = {};
+      if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "工作区索引写入失败");
+      return -1;
+    }
   }
   return index;
 }
@@ -419,12 +472,14 @@ int create(const String& name, const String& title, const String& root, char* wh
 bool remove(int index, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   ws_project_t* proj = (index >= 0 && index < WS_MAX_PROJECTS) ? &gState.items[index] : nullptr;
   if (proj == nullptr || !proj->used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
+  ProjectChange edit(*proj, why, whyCap);
+  if (!edit) return false;
   // 先把正文都记下来（ws_remove 会把结构清空），再从表里删。
   uint32_t hashes[WS_MAX_FILES];
   memset(hashes, 0, sizeof(hashes));
@@ -440,9 +495,9 @@ bool remove(int index, char* why, size_t whyCap) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  saveIndexLocked();
+  if (!edit.commit()) return false;
   for (int f = 0; f < WS_MAX_FILES; ++f) {
-    if (hashes[f] != 0) dropBlobIfUnusedLocked(hashes[f], nullptr, -1);
+    if (hashes[f] != 0) dropBlobIfUnusedLocked(hashes[f]);
   }
   // 应用数据（wad<项目>-<8hex>）与令牌（wst<项目>）是独立对象：项目没了，它们就是
   // 没人认领的垃圾，既占 flash，又占同步表的行（96 行满了新对象就进不来）。
@@ -454,48 +509,50 @@ bool remove(int index, char* why, size_t whyCap) {
 bool setTitle(int index, const String& title, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
+  ProjectChange edit(gState.items[index], why, whyCap);
+  if (!edit) return false;
   const ws_status_t st = ws_set_title(&gState.items[index], title.c_str(), title.length());
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  saveIndexLocked();
-  return true;
+  return edit.commit();
 }
 
 bool setRoot(int index, const String& root, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
+  ProjectChange edit(gState.items[index], why, whyCap);
+  if (!edit) return false;
   const ws_status_t st = ws_set_root(&gState.items[index], root.c_str(), root.length());
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  saveIndexLocked();
-  return true;
+  return edit.commit();
 }
 
 int findProject(const String& name) {
   Lock lock;
   if (!lock.held) return -1;
-  loadIndexLocked();
+  if (!loadIndexLocked()) return -1;
   return ws_find(&gState, name.c_str(), name.length());
 }
 
 bool listFiles(int index, String* outJson, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
@@ -531,7 +588,7 @@ bool readFile(int index, const String& path, PsramString* out, char* why, size_t
   if (out == nullptr) return false;
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
@@ -564,7 +621,6 @@ bool readFile(int index, const String& path, PsramString* out, char* why, size_t
   return true;
 }
 
-bool projectHasVersions(const ws_project_t* proj);
 void manifestName(const char* project, const char* version, char* out, size_t cap);
 
 bool readPublished(int index, const String& path, PsramString* out, bool* drafted,
@@ -573,7 +629,7 @@ bool readPublished(int index, const String& path, PsramString* out, bool* drafte
   if (out == nullptr) return false;
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
@@ -640,7 +696,7 @@ bool readPublished(int index, const String& path, PsramString* out, bool* drafte
 }
 
 bool writeFile(int index, const String& path, const char* data, size_t len, bool* changed,
-               char* why, size_t whyCap) {
+               char* why, size_t whyCap, bool createOnly) {
   if (changed != nullptr) *changed = false;
   if (data == nullptr) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有内容");
@@ -654,53 +710,70 @@ bool writeFile(int index, const String& path, const char* data, size_t len, bool
   }
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
   ws_project_t* proj = &gState.items[index];
   const uint32_t hash = ws_hash(data, len);
+  if (hash == 0 || !ws_path_ok(path.c_str(), path.length())) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "文件路径或正文指纹不合法");
+    return false;
+  }
   const int fi = ws_file_find(proj, path.c_str(), path.length());
-  // 内容一模一样就不写：正文已经在 flash 上，索引也不该动（mtime 一刷新，
-  // 版本时间线就变成"每次保存都变"的噪音）。
-  if (fi >= 0 && proj->files[fi].hash == hash && proj->files[fi].bytes == len) return true;
-
+  if (createOnly && fi >= 0) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "已有同名文件");
+    return false;
+  }
+  const bool sameFile = fi >= 0 && proj->files[fi].hash == hash && proj->files[fi].bytes == len;
   char name[kNameMax];
   blobName(hash, name, sizeof(name));
-  bool stored = StorageService::instance().put(name, data, len) == STORAGE_OK;
-  if (!stored) {
-    // 已经有一模一样的正文（另一个文件先写的）也算成功。TOO_LARGE 同样是
-    // "存在"的证据——probe 缓冲区只有 4 字节，任何真实文件都会超。
-    size_t probe = 0;
-    char scratch[4];
-    const storage_status_t got =
-        StorageService::instance().get(name, scratch, sizeof(scratch), &probe);
-    stored = got == STORAGE_OK || got == STORAGE_ERR_TOO_LARGE;
-  }
-  if (!stored) {
+  size_t received = 0;
+  char probe = '\0';
+  StorageService& store = StorageService::instance();
+  const storage_status_t existing = store.get(name, &probe, sizeof(probe), &received);
+  if (existing == STORAGE_OK || existing == STORAGE_ERR_TOO_LARGE) {
+    // A hash match alone cannot authorize replacing a body shared by snapshots.
+    PsramString stored;
+    if (!stored.reserve(len + 1) ||
+        store.get(name, stored.mutableData(), len, &received) != STORAGE_OK ||
+        received != len || (len > 0 && memcmp(stored.data(), data, len) != 0)) {
+      if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "现有正文无法校验");
+      return false;
+    }
+  } else if (existing != STORAGE_ERR_NOT_FOUND || store.put(name, data, len) != STORAGE_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "写 flash 失败");
     logLine("blob write failed: %s (%u bytes)", path.c_str(), static_cast<unsigned>(len));
     return false;
   }
+  if (sameFile) return true;
 
   const uint32_t oldHash = fi >= 0 ? proj->files[fi].hash : 0;
+  ProjectChange edit(*proj, why, whyCap);
+  if (!edit) {
+    dropBlobIfUnusedLocked(hash);
+    return false;
+  }
   bool didChange = false;
   const ws_status_t st = ws_file_put(proj, path.c_str(), path.length(), len, hash,
                                      nowEpoch(), &didChange);
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
-    dropBlobIfUnusedLocked(hash, nullptr, -1);
+    edit.rollback();
+    dropBlobIfUnusedLocked(hash);
     return false;
   }
-  if (changed != nullptr) *changed = didChange;
   // 先落盘索引，再回收旧正文：顺序反过来时，断电会留下"索引还指着刚被删掉的
   // 正文"，于是这个文件永久返回"正文丢了（索引还在）"。反过来的坏结果只是一块
   // 没人指着的数据——那是垃圾，不是坏数据。（tools/powerloss_check.py 实测出来的）
-  saveIndexLocked();
-  if (didChange && oldHash != 0 && oldHash != hash && !projectHasVersions(proj)) {
-    const int nowAt = ws_file_find(proj, path.c_str(), path.length());
-    dropBlobIfUnusedLocked(oldHash, proj, nowAt);
+  if (!edit.commit()) {
+    dropBlobIfUnusedLocked(hash);
+    return false;
+  }
+  if (changed != nullptr) *changed = didChange;
+  if (didChange && oldHash != 0 && oldHash != hash) {
+    dropBlobIfUnusedLocked(oldHash);
   }
   return true;
 }
@@ -708,7 +781,7 @@ bool writeFile(int index, const String& path, const char* data, size_t len, bool
 bool removeFile(int index, const String& path, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
@@ -720,39 +793,44 @@ bool removeFile(int index, const String& path, char* why, size_t whyCap) {
     return false;
   }
   const uint32_t hash = proj->files[fi].hash;
+  ProjectChange edit(*proj, why, whyCap);
+  if (!edit) return false;
   const ws_status_t st = ws_file_remove(proj, path.c_str(), path.length());
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
   // 同上：索引先落盘，正文后回收。
-  saveIndexLocked();
-  dropBlobIfUnusedLocked(hash, proj, fi);
+  if (!edit.commit()) return false;
+  dropBlobIfUnusedLocked(hash);
   return true;
 }
 
 bool renameFile(int index, const String& from, const String& to, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
+  ProjectChange edit(gState.items[index], why, whyCap);
+  if (!edit) return false;
   const ws_status_t st = ws_file_rename(&gState.items[index], from.c_str(), from.length(),
                                        to.c_str(), to.length());
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  saveIndexLocked();
-  return true;
+  return edit.commit();
 }
 
 bool patchFile(int index, const String& path, const String& oldText, const String& newText,
                unsigned* hits, bool* changed, char* why, size_t whyCap) {
   if (hits != nullptr) *hits = 0;
   if (changed != nullptr) *changed = false;
+  Lock lock;
+  if (!lock.held) return false;
   PsramString body;
   if (!readFile(index, path, &body, why, whyCap)) return false;
   // 读进一块、写进另一块：ws_patch_apply 不承诺能就地改（源和目标重叠时
@@ -781,16 +859,7 @@ bool patchFile(int index, const String& path, const String& oldText, const Strin
 // 不会再改已经发出去的 URL。
 // 版本号只在项目内唯一（ws_version_add 查的是项目自己的表），所以清单名必须
 // 带上项目名：两个项目在同一秒拍照会拿到同一个 id，光用 id 会互相覆盖清单。
-// 一个项目有过版本，就不能回收它换下来的正文：清单里的哈希还在指着那些
-// blob，回收掉就等于把"发出去的内容"删了（实测过：发布 v1 → 改成 v2 → v1 的
-// 链接 404）。代价是有版本的项目会多占一点 flash，换来的是发布真的冻结。
-bool projectHasVersions(const ws_project_t* proj) {
-  for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
-    if (proj->versions[v].used) return true;
-  }
-  return false;
-}
-
+// 当前文件和保留版本都可引用同一正文。只有两处都没有引用才能回收。
 void manifestName(const char* project, const char* version, char* out, size_t cap) {
   snprintf(out, cap, "%s%s-%s", kManifestPrefix, project, version);
 }
@@ -821,15 +890,14 @@ bool writeManifestLocked(const ws_project_t* proj, const char* version) {
 bool snapshot(int index, const String& label, String* outId, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
-  // WS_VERSION_MAX is the ID's LENGTH, not its buffer: ws_version_add refuses a
-  // buffer that has no room for the terminator, and that read as "参数不合法".
-  // WS_VERSION_MAX is the ID's LENGTH, not its buffer: ws_version_add refuses a
-  // buffer that has no room for the terminator, and that read as "参数不合法".
+  ws_project_t& project = gState.items[index];
+  ProjectChange edit(project, why, whyCap);
+  if (!edit) return false;
   const uint32_t now = nowEpoch();
   char base[12];
   base36(static_cast<unsigned long>(now), base, sizeof(base));
@@ -840,8 +908,8 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
   char before[WS_MAX_VERSIONS][WS_VERSION_MAX + 1];
   for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
     before[v][0] = '\0';
-    if (gState.items[index].versions[v].used) {
-      snprintf(before[v], sizeof(before[v]), "%s", gState.items[index].versions[v].id);
+    if (project.versions[v].used) {
+      snprintf(before[v], sizeof(before[v]), "%s", project.versions[v].id);
     }
   }
   // Two snapshots inside one second would collide on the timestamp alone, and the
@@ -849,40 +917,41 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
   // for 26 of them and still fits the 12-character budget.
   for (char suffix = 'a'; suffix <= 'z'; ++suffix) {
     snprintf(id, sizeof(id), "%s%c", base, suffix);
-    st = ws_version_add(&gState.items[index], label.c_str(), label.length(), id, strlen(id), now);
-    if (st == WS_OK) break;
+    st = ws_version_add(&project, label.c_str(), label.length(), id, strlen(id), now);
+    if (st != WS_ERR_EXISTS) break;
   }
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
+    return false;
+  }
+  if (!writeManifestLocked(&project, id)) {
+    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "写版本清单失败（flash 满？）");
+    return false;
+  }
+  if (!edit.commit()) {
+    char name[kNameMax];
+    manifestName(project.name, id, name, sizeof(name));
+    StorageService::instance().erase(name);
     return false;
   }
   for (int v = 0; v < WS_MAX_VERSIONS; ++v) {
     if (before[v][0] == '\0') continue;
     bool stillThere = false;
     for (int w = 0; w < WS_MAX_VERSIONS; ++w) {
-      if (gState.items[index].versions[w].used &&
-          strcmp(gState.items[index].versions[w].id, before[v]) == 0) {
+      if (project.versions[w].used && strcmp(project.versions[w].id, before[v]) == 0) {
         stillThere = true;
         break;
       }
     }
     if (!stillThere) {
       char gone[kNameMax];
-      manifestName(gState.items[index].name, before[v], gone, sizeof(gone));
+      manifestName(project.name, before[v], gone, sizeof(gone));
       StorageService::instance().erase(gone);
       logLine("version %s evicted, manifest erased", before[v]);
     }
   }
 
-  // 版本先入库，再写清单：ws_version_add 会校验 id，清单要用校验过的 id 命名。
-  // 清单写不进去就说明这个版本发不出去，宁可当场说出来。
-  if (!writeManifestLocked(&gState.items[index], id)) {
-    if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "写版本清单失败（flash 满？）");
-    saveIndexLocked();
-    return false;
-  }
   if (outId != nullptr) *outId = id;
-  saveIndexLocked();
   return true;
 }
 
@@ -891,7 +960,7 @@ bool snapshot(int index, const String& label, String* outId, char* why, size_t w
 bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
@@ -929,18 +998,32 @@ bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap
   // 解析交给 protocol/workspace_core.c 那一份。它认第一行的 "v1" 格式头，
   // 而这里原来的紧循环把表头当坏行——所以 2026-12-09 之前 workspace_rollback
   // 在任何真实清单上都回"清单读不懂"（`writeManifestLocked()` 就写那行表头）。
-  ws_file_t fresh[WS_MAX_FILES];
+  ws_file_t fresh[WS_MAX_FILES] = {};
   const int count = ws_manifest_parse(text, len, fresh, WS_MAX_FILES, kFileMax);
   free(text);
-  if (count <= 0) {
+  if (len == 0 || count != ver->files) {
     if (why != nullptr && whyCap > 0) {
-      snprintf(why, whyCap, "%s", count == 0 ? "这个版本的清单是空的" : "这个版本的清单读不懂");
+      snprintf(why, whyCap, "%s", "这个版本的清单读不懂");
     }
     return false;
   }
   const uint32_t now = nowEpoch();
-  for (int i = 0; i < count; ++i) fresh[i].mtime = now;
+  for (int i = 0; i < count; ++i) {
+    blobName(fresh[i].hash, name, sizeof(name));
+    char probe;
+    size_t got = 0;
+    const storage_status_t st = StorageService::instance().get(name, &probe, sizeof(probe), &got);
+    const bool valid = st == STORAGE_OK ? got == fresh[i].bytes
+                       : st == STORAGE_ERR_TOO_LARGE && fresh[i].bytes > sizeof(probe);
+    if (!valid) {
+      if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "该版本缺少文件正文");
+      return false;
+    }
+    fresh[i].mtime = now;
+  }
 
+  ProjectChange edit(*proj, why, whyCap);
+  if (!edit) return false;
   uint32_t old[WS_MAX_FILES];
   int oldCount = 0;
   for (int f = 0; f < WS_MAX_FILES; ++f) {
@@ -948,9 +1031,8 @@ bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap
   }
   memcpy(proj->files, fresh, sizeof(fresh));
   proj->updated = now;
-  // 清单里没有的旧正文现在可能没人要了；hashStillUsedLocked 会替发布清单说话。
-  for (int i = 0; i < oldCount; ++i) dropBlobIfUnusedLocked(old[i], nullptr, -1);
-  saveIndexLocked();
+  if (!edit.commit()) return false;
+  for (int i = 0; i < oldCount; ++i) dropBlobIfUnusedLocked(old[i]);
   logLine("restored %s to version %s (%d file(s))", proj->name, ver->id, count);
   return true;
 }
@@ -958,24 +1040,25 @@ bool restoreVersion(int index, const String& versionId, char* why, size_t whyCap
 bool publish(int index, const String& versionId, char* why, size_t whyCap) {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
+  if (!loadIndexLocked(why, whyCap)) return false;
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", "没有这个项目");
     return false;
   }
+  ProjectChange edit(gState.items[index], why, whyCap);
+  if (!edit) return false;
   const ws_status_t st = ws_publish(&gState.items[index], versionId.c_str(), versionId.length());
   if (st != WS_OK) {
     if (why != nullptr && whyCap > 0) snprintf(why, whyCap, "%s", ws_status_text(st));
     return false;
   }
-  saveIndexLocked();
-  return true;
+  return edit.commit();
 }
 
 String projectJson(int index) {
   Lock lock;
   if (!lock.held) return String("{}");
-  loadIndexLocked();
+  if (!loadIndexLocked()) return String("{}");
   if (index < 0 || index >= WS_MAX_PROJECTS || !gState.items[index].used) return String("{}");
   const ws_project_t* proj = &gState.items[index];
   String out;
@@ -1031,7 +1114,7 @@ String projectJson(int index) {
 String projectsJson() {
   Lock lock;
   if (!lock.held) return String("[]");
-  loadIndexLocked();
+  if (!loadIndexLocked()) return String("[]");
   String out;
   out.reserve(768);
   out += '[';
@@ -1049,8 +1132,7 @@ String projectsJson() {
 bool ensureLoaded() {
   Lock lock;
   if (!lock.held) return false;
-  loadIndexLocked();
-  return gReady;
+  return loadIndexLocked();
 }
 
 const ws_state_t* core() {
@@ -1758,9 +1840,7 @@ bool appDataStats(int index, uint16_t* keys, uint32_t* bytes) {
 void persist(const char* why) {
   Lock lock;
   if (!lock.held) return;
-  loadIndexLocked();
-  saveIndexLocked();
-  if (why != nullptr) logLine("persisted (%s)", why);
+  if (loadIndexLocked() && saveIndexLocked() && why != nullptr) logLine("persisted (%s)", why);
 }
 
 }  // namespace WorkspaceStore

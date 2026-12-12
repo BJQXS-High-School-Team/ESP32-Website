@@ -2,6 +2,8 @@
 
 #include <stdarg.h>
 #include <string.h>
+#include <memory>
+#include <new>
 
 #include "StorageService.h"
 
@@ -33,7 +35,8 @@ uint8_t gTf[KB_MAX_CHUNKS][KB_TERMS_MAX];
 uint16_t gDl[KB_MAX_CHUNKS];
 
 struct Lock {
-  explicit Lock(uint32_t ticks) : held(xSemaphoreTakeRecursive(gMutex, ticks) == pdTRUE) {}
+  explicit Lock(uint32_t ticks)
+      : held(gMutex != nullptr && xSemaphoreTakeRecursive(gMutex, ticks) == pdTRUE) {}
   ~Lock() {
     if (held) xSemaphoreGiveRecursive(gMutex);
   }
@@ -59,8 +62,17 @@ void whySet(char* why, size_t cap, const char* text) {
 
 void indexName(int user, char* out, size_t cap) { snprintf(out, cap, "%s%d", kIndexPrefix, user); }
 
-void chunkName(int user, const char* docId, int n, char* out, size_t cap) {
-  snprintf(out, cap, "%s%d%s%02d", kChunkPrefix, user, docId, n);
+void chunkName(int user, const kb_doc_t& doc, int n, char* out, size_t cap) {
+  snprintf(out, cap, "%s%d%s%s%02d", kChunkPrefix, user, doc.id, doc.bank ? "-" : "", n);
+}
+
+void eraseChunks(int user, const kb_doc_t& doc, int count) {
+  for (int i = 0; i < count; ++i) {
+    char name[32];
+    chunkName(user, doc, i, name, sizeof(name));
+    const storage_status_t st = StorageService::instance().erase(name);
+    if (st != STORAGE_OK) logLine("chunk %s erase failed (%d)", name, static_cast<int>(st));
+  }
 }
 
 void jsonEscape(String& out, const char* text, size_t len) {
@@ -90,7 +102,7 @@ void jsonQuote(String& out, const char* text, size_t len) {
   out += '"';
 }
 
-bool saveIndexLocked(int user) {
+bool saveIndexLocked(int user, const kb_state_t& index) {
   if (gIndexUser != user) return false;  // 索引属于别人：先加载，再改
   char name[16];
   indexName(user, name, sizeof(name));
@@ -100,7 +112,7 @@ bool saveIndexLocked(int user) {
     logLine("serialize buffer: no memory for user %d", user);
     return false;
   }
-  const size_t len = kb_serialize(&gIndex, text, cap);
+  const size_t len = kb_serialize(&index, text, cap);
   if (len == 0) {
     free(text);
     logLine("serialize failed for user %d", user);
@@ -115,29 +127,30 @@ bool saveIndexLocked(int user) {
   return true;
 }
 
-void loadIndexLocked(int user) {
-  if (gIndexUser == user) return;
-  gIndexUser = user;
+bool loadIndexLocked(int user) {
+  if (gIndexUser == user) return true;
+  gIndexUser = -1;
   kb_init(&gIndex);
-  if (!gPersistent) return;
 
   char name[16];
   indexName(user, name, sizeof(name));
   const size_t cap = KB_INDEX_MAX_VALUE;
   char* text = static_cast<char*>(malloc(cap + 64));
-  if (text == nullptr) return;
+  if (text == nullptr) return false;
   size_t len = 0;
   const storage_status_t st = StorageService::instance().get(name, text, cap + 64, &len);
-  if (st == STORAGE_OK && len > 0) {
+  bool ok = st == STORAGE_ERR_NOT_FOUND;
+  if (st == STORAGE_OK) {
     char why[KB_WHY_MAX];
     const kb_status_t parsed = kb_parse(text, len, &gIndex, why, sizeof(why));
-    if (parsed != KB_OK) {
-      // 读不回来就从空库开始：一个坏索引不该让知识库永远用不了。
+    ok = parsed == KB_OK;
+    if (!ok) {
       logLine("index for user %d unreadable (%s): %s", user, kb_status_name(parsed), why);
-      kb_init(&gIndex);
     }
   }
   free(text);
+  if (ok) gIndexUser = user;
+  return ok;
 }
 
 // 找一个不超过 limit 的切点，且不把 UTF-8 字符切开；能落在换行上更好——
@@ -165,7 +178,7 @@ bool begin(CaptureLog* log) {
   kb_init(&gIndex);
   gIndexUser = -1;
   gPersistent = StorageService::instance().mounted();
-  gReady = gMutex != nullptr;
+  gReady = gMutex != nullptr && gPersistent;
   return gReady;
 }
 
@@ -185,7 +198,7 @@ size_t docCount(int user) {
   if (!gReady || user < 0 || user >= kMaxUsers) return 0;
   Lock lock(pdMS_TO_TICKS(kLockWaitMs));
   if (!lock.held) return 0;
-  loadIndexLocked(user);
+  if (!loadIndexLocked(user)) return 0;
   return static_cast<size_t>(kb_doc_count(&gIndex));
 }
 
@@ -213,62 +226,68 @@ bool addText(int user, const String& id, const String& title, kb_type_t type, co
     whySet(why, whyCap, "知识库正忙，稍后再试");
     return false;
   }
-  loadIndexLocked(user);
-  kb_state_t* s = &gIndex;
-
-  // 同一个 id 再传一次是"更新"，不是错误：模型写错一次标题会重传。
-  if (kb_doc_find(s, id.c_str()) >= 0) {
-    removeDoc(user, id, why, whyCap);  // 自己已经持锁，下面重新加
+  if (!loadIndexLocked(user)) {
+    whySet(why, whyCap, "知识库索引读取失败");
+    return false;
   }
+  std::unique_ptr<kb_state_t> next(new (std::nothrow) kb_state_t(gIndex));
+  if (!next) {
+    whySet(why, whyCap, "内存不足，无法更新资料");
+    return false;
+  }
+  const int old = kb_doc_find(&gIndex, id.c_str());
+  const kb_doc_t previous = old >= 0 ? gIndex.docs[old] : kb_doc_t{};
+  if (old >= 0) kb_doc_remove(next.get(), id.c_str());
 
   char docWhy[KB_WHY_MAX];
   const kb_status_t added =
-      kb_doc_add(s, id.c_str(), title.length() > 0 ? title.c_str() : nullptr, type,
+      kb_doc_add(next.get(), id.c_str(), title.length() > 0 ? title.c_str() : nullptr, type,
                  static_cast<uint32_t>(len), static_cast<uint32_t>(millis() / 1000), docWhy,
                  sizeof(docWhy));
   if (added != KB_OK) {
     whySet(why, whyCap, docWhy);
     return false;
   }
-  const int doc = kb_doc_find(s, id.c_str());
+  const int doc = kb_doc_find(next.get(), id.c_str());
+  kb_doc_t& prepared = next->docs[doc];
+  prepared.bank = old >= 0 ? 1 - previous.bank : 0;
 
-  size_t offset = 0;
-  int chunkNo = 0;
-  while (offset < len) {
+  // Validate the full piece count before staging any new bodies.
+  for (size_t offset = 0; offset < len;) {
     const size_t take = cutPoint(text + offset, len - offset, KB_CHUNK_BYTES);
-    if (take == 0) break;
-    char name[32];
-    chunkName(user, id.c_str(), chunkNo, name, sizeof(name));
-    const storage_status_t put = StorageService::instance().put(name, text + offset, take);
-    if (put != STORAGE_OK) {
-      // 一块写不进去就整篇撤回：半篇文档在检索里出现，比没有更让人困惑。
-      logLine("chunk %s write failed (%d)", name, static_cast<int>(put));
-      char drop[KB_WHY_MAX];
-      kb_doc_remove(s, id.c_str());
-      saveIndexLocked(user);
-      whySet(why, whyCap, "flash 写不进去了（可能满了）");
-      return false;
-    }
     const uint32_t tokens = kb_count_tokens(text + offset, take);
-    const kb_status_t chunky = kb_chunk_add(s, doc, static_cast<uint32_t>(offset),
-                                            static_cast<uint32_t>(take),
-                                            static_cast<uint16_t>(tokens > 0xFFFF ? 0xFFFF : tokens),
-                                            docWhy, sizeof(docWhy));
-    if (chunky != KB_OK) {
-      logLine("chunk %s refused (%s)", name, kb_status_name(chunky));
-      kb_doc_remove(s, id.c_str());
-      saveIndexLocked(user);
+    const kb_status_t status = kb_chunk_add(
+        next.get(), doc, static_cast<uint32_t>(offset), static_cast<uint32_t>(take),
+        static_cast<uint16_t>(tokens > UINT16_MAX ? UINT16_MAX : tokens), docWhy, sizeof(docWhy));
+    if (status != KB_OK) {
       whySet(why, whyCap, docWhy);
       return false;
     }
     offset += take;
-    ++chunkNo;
   }
 
-  if (!saveIndexLocked(user)) {
+  int chunkNo = 0;
+  for (; chunkNo < prepared.chunks; ++chunkNo) {
+    const kb_chunk_t& piece = next->chunks[kb_chunk_at(next.get(), doc, chunkNo)];
+    char name[32];
+    chunkName(user, prepared, chunkNo, name, sizeof(name));
+    const storage_status_t put =
+        StorageService::instance().put(name, text + piece.offset, piece.bytes);
+    if (put != STORAGE_OK) {
+      logLine("chunk %s write failed (%d)", name, static_cast<int>(put));
+      eraseChunks(user, prepared, chunkNo);
+      whySet(why, whyCap, "flash 写不进去了（可能满了）");
+      return false;
+    }
+  }
+
+  if (!saveIndexLocked(user, *next)) {
+    eraseChunks(user, prepared, chunkNo);
     whySet(why, whyCap, "索引写盘失败（flash 满了？）");
     return false;
   }
+  gIndex = *next;
+  if (old >= 0) eraseChunks(user, previous, previous.chunks);
   logLine("user %d added %s: %u bytes, %d chunks", user, id.c_str(),
           static_cast<unsigned>(len), chunkNo);
   whySet(why, whyCap, "");
@@ -285,31 +304,38 @@ bool removeDoc(int user, const String& id, char* why, size_t whyCap) {
     whySet(why, whyCap, "知识库正忙，稍后再试");
     return false;
   }
-  loadIndexLocked(user);
-  kb_state_t* s = &gIndex;
-  const int doc = kb_doc_find(s, id.c_str());
+  if (!loadIndexLocked(user)) {
+    whySet(why, whyCap, "知识库索引读取失败");
+    return false;
+  }
+  const int doc = kb_doc_find(&gIndex, id.c_str());
   if (doc < 0) {
     whySet(why, whyCap, "没有这个文档");
     return false;
   }
-  // 先把块从 flash 删掉，再删索引：反过来的话，中途断电会留下一堆没人认领的块。
-  for (int n = kb_chunk_at(s, doc, 0), i = 0; n >= 0; n = kb_chunk_at(s, doc, ++i)) {
-    char name[32];
-    chunkName(user, id.c_str(), i, name, sizeof(name));
-    StorageService::instance().erase(name);
+  std::unique_ptr<kb_state_t> next(new (std::nothrow) kb_state_t(gIndex));
+  if (!next) {
+    whySet(why, whyCap, "内存不足，无法删除资料");
+    return false;
   }
-  kb_doc_remove(s, id.c_str());
-  const bool ok = saveIndexLocked(user);
-  whySet(why, whyCap, ok ? "" : "索引写盘失败（flash 满了？）");
-  if (ok) logLine("user %d removed %s", user, id.c_str());
-  return ok;
+  const kb_doc_t previous = gIndex.docs[doc];
+  kb_doc_remove(next.get(), id.c_str());
+  if (!saveIndexLocked(user, *next)) {
+    whySet(why, whyCap, "索引写盘失败");
+    return false;
+  }
+  gIndex = *next;
+  eraseChunks(user, previous, previous.chunks);
+  whySet(why, whyCap, "");
+  logLine("user %d removed %s", user, id.c_str());
+  return true;
 }
 
 String listJson(int user) {
   if (!gReady || user < 0 || user >= kMaxUsers) return String(F("{\"ok\":false,\"docs\":[]}"));
   Lock lock(pdMS_TO_TICKS(kLockWaitMs));
   if (!lock.held) return String(F("{\"ok\":false,\"docs\":[]}"));
-  loadIndexLocked(user);
+  if (!loadIndexLocked(user)) return String(F("{\"ok\":false,\"message\":\"知识库索引读取失败\"}"));
   const kb_state_t* s = &gIndex;
 
   String out(F("{\"ok\":true,\"persistent\":"));
@@ -348,7 +374,7 @@ String searchJson(int user, const String& query, size_t maxBytes) {
   }
   Lock lock(pdMS_TO_TICKS(kLockWaitMs));
   if (!lock.held) return String(F("{\"ok\":false,\"message\":\"知识库正忙\"}"));
-  loadIndexLocked(user);
+  if (!loadIndexLocked(user)) return String(F("{\"ok\":false,\"message\":\"知识库索引读取失败\"}"));
   const kb_state_t* s = &gIndex;
 
   kb_term_t terms[KB_TERMS_MAX];
@@ -374,7 +400,7 @@ String searchJson(int user, const String& query, size_t maxBytes) {
       if (s->chunks[k].used && s->chunks[k].doc == c->doc) ++nth;
     }
     char name[32];
-    chunkName(user, d->id, nth, name, sizeof(name));
+    chunkName(user, *d, nth, name, sizeof(name));
     size_t len = 0;
     const storage_status_t got =
         StorageService::instance().get(name, gChunkBuf, sizeof(gChunkBuf) - 1, &len);
@@ -426,14 +452,13 @@ String searchJson(int user, const String& query, size_t maxBytes) {
     const kb_hit_t* hit = &hits[h];
     const kb_doc_t* d = &s->docs[hit->doc];
     if (!d->used) continue;
-    const kb_chunk_t* c = &s->chunks[hit->chunk];
     // 引用要能落地：文档 id、标题、块号、以及块里的原文片段。
     int nth = 0;
     for (int k = 0; k < static_cast<int>(hit->chunk); ++k) {
       if (s->chunks[k].used && s->chunks[k].doc == hit->doc) ++nth;
     }
     char name[32];
-    chunkName(user, d->id, nth, name, sizeof(name));
+    chunkName(user, *d, nth, name, sizeof(name));
     size_t len = 0;
     String snippet;
     if (StorageService::instance().get(name, gChunkBuf, sizeof(gChunkBuf) - 1, &len) == STORAGE_OK) {

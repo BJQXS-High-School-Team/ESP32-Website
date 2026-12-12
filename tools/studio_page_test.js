@@ -156,7 +156,8 @@ vm.runInContext(code, ctx);
 
   nodes.newPath.value = 'new.html';
   await t.createFile();
-  check(putBody && putBody.path === 'new.html' && putBody.text === '', 'new file is created empty');
+  check(putBody && putBody.path === 'new.html' && putBody.text === '' && putBody.mode === 'create',
+    'new file is created empty without overwriting an existing file');
   const writes = calls.filter(c => c.startsWith('PUT')).length;
   nodes.newPath.value = 'index.html';
   await t.createFile();
