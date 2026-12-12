@@ -322,10 +322,27 @@ def run():
     check(entries > 0, 'the package holds entries', hd.get('x-backup-entries', '0'))
     check(hd.get('x-backup-left-out') == '0', 'nothing was left out of the backup',
           hd.get('x-backup-left-out', ''))
-    st, _, data = admin.call('PUT', '/api/backup/upload?ofs=0', data,
-                             ctype='application/octet-stream')
-    ok = js(data) or {}
-    check(st == 200 and ok.get('ok'), 'the package uploads', data.decode('utf-8', 'replace')[:120])
+    # The package is bigger than one request body on purpose (the export budget is
+    # 96 KB, the upload cap 48 KB), so it goes up in chunks with ?ofs= exactly the
+    # way the /backup page does. A single PUT used to work only while the board was
+    # nearly empty; on 2026-12-12 the export reached 49,380 bytes and this step
+    # started failing with a clean 413 instead.
+    chunk = 16 * 1024
+    up_ok = True
+    up_why = ''
+    sent = 0
+    while sent < len(data):
+        piece = data[sent:sent + chunk]
+        st, _, back = admin.call('PUT', '/api/backup/upload?ofs=%d' % sent, piece,
+                                 ctype='application/octet-stream')
+        got = js(back) or {}
+        if st != 200 or not got.get('ok') or got.get('bytes') != sent + len(piece):
+            up_ok = False
+            up_why = 'ofs=%d st=%s %s' % (sent, st, back.decode('utf-8', 'replace')[:160])
+            break
+        sent += len(piece)
+    check(up_ok, 'the package uploads',
+          up_why or '%d bytes in %d chunk(s)' % (sent, (sent + chunk - 1) // chunk))
     st, _, data = admin.call('POST', '/api/backup/apply?dry=1', {})
     plan = js(data) or {}
     check(st == 200 and plan.get('dry') is True, 'a dry run reports a plan',

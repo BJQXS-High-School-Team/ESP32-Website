@@ -152,6 +152,39 @@ def drive(frames, error, session, allow, seconds=240, limit=4, answered=0):
     return answers
 
 
+def looks_like_transport(error):
+    """一轮死在 TCP 上，和一轮死在门上，是两件不同的事。
+
+    这块板子的链路（C5 中继 + SDIO）在忙的时候会掐断一条连接，客户端看到的
+    是 `IncompleteRead(0 bytes)`；把它算成"确认门坏了"会让这条检查在真正的好
+    天气里也红。重开一轮是诚实的做法：真的门坏了，三次都过不去。
+    """
+    needles = ('IncompleteRead', 'Connection', 'timed out', 'RemoteDisconnected', 'Reset')
+    for item in error:
+        text = str(item)
+        if any(n in text for n in needles):
+            return True
+    return False
+
+
+def run_leg(prompt, session, tries=3, seconds=120):
+    """开一轮、等第一个问题。传输层断掉就整轮重来。"""
+    frames, error, ask, th = [], [], None, None
+    for attempt in range(tries):
+        frames, error = [], []
+        th = threading.Thread(target=stream, args=(prompt, session, frames, error))
+        th.start()
+        ask = wait_for(frames, 'ask', seconds)
+        err = text_of(frames, 'err')
+        retry = ask is None and (looks_like_transport(error) or (err and '上游' in err))
+        if not retry:
+            break
+        print('  %s: transport broke on attempt %d (%r), starting over'
+              % (session, attempt + 1, (error or [err])[:1]))
+        th.join(timeout=30)
+    return th, frames, error, ask
+
+
 def main():
     global HOST
     HOST = os.environ.get('ESP32_HOST') or ''
@@ -172,10 +205,7 @@ def main():
     prompt = '把工作区项目 %s 删掉，删完只回一句「删了」。不要先列出项目。' % PROJECT
 
     # ---- 1. 先问，再拒绝（中间故意安静 9 秒）--------------------------------
-    frames, error = [], []
-    th = threading.Thread(target=stream, args=(prompt, 's41', frames, error))
-    th.start()
-    ask = wait_for(frames, 'ask', 120)
+    th, frames, error, ask = run_leg(prompt, 's41')
     if not ask:
         print('NO ASK FRAME; frames=%s error=%s' % (types(frames), error))
         # A run that ended with `err` never reached a tool: the provider (or the
@@ -240,10 +270,7 @@ def main():
         bad += 1
 
     # ---- 2. 再问一次，这次允许 ---------------------------------------------
-    frames, error = [], []
-    th = threading.Thread(target=stream, args=(prompt, 's42', frames, error))
-    th.start()
-    ask = wait_for(frames, 'ask', 120)
+    th, frames, error, ask = run_leg(prompt, 's42')
     if not ask:
         print('NO ASK FRAME on the second run; frames=%s error=%s' % (types(frames), error))
         why = text_of(frames, 'err')

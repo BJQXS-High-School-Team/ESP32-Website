@@ -976,8 +976,9 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
       return true;
     }
     if (!agentCall && want > bodyCap) {
+      const bool isBackupUpload = path == "/api/backup/upload";
       String why;
-      why.reserve(200);
+      why.reserve(280);
       why += F("{\"ok\":false,\"bytes\":");
       why += String(static_cast<unsigned>(want));
       why += F(",\"limit\":");
@@ -986,7 +987,16 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
       why += String(static_cast<unsigned>(bodyCap));
       why += F(" 字节（这一条 ");
       why += String(static_cast<unsigned>(want));
-      why += F(" 字节）。分几次发，或者把值改小\"}");
+      // A backup package is routinely bigger than one body (the export budget is
+      // 96 KB, this cap is 48 KB), and "分几次发" is a dead end unless the reader
+      // knows about ?ofs=. Found on the bench on 2026-12-12: the regression suite
+      // PUT the whole 49,380-byte export in one shot and got this message, which
+      // named the limit but not the way around it.
+      if (isBackupUpload) {
+        why += F(" 字节）。备份包请分块：PUT /api/backup/upload?ofs=<已发字节数>，每块不超过这个上限\"}");
+      } else {
+        why += F(" 字节）。分几次发，或者把值改小\"}");
+      }
       sendResponse(client, 413, "Payload Too Large", "application/json", why);
       drainBody(client, want, 800);
       client.stop();
