@@ -74,10 +74,13 @@ bool skills_is_enabled(const skill_state_t* state, uint8_t index);
 uint8_t skills_enabled_mask(const skill_state_t* state);
 void skills_state_from_mask(skill_state_t* state, uint8_t mask);
 
-// Case-insensitive for ASCII, byte-exact for everything else. Returns -1 when
+// Exact byte comparison for administrative operations. Returns -1 when
 // the id is unknown or not exactly `len` bytes long (a prefix must not address a
 // skill: "page" and "page-publish" would otherwise be the same request).
 int skills_find(const skill_def_t* defs, size_t count, const char* id, size_t len);
+
+// Read-only tool lookup. Never used to edit, reset or enable a skill.
+int skills_load_index(const skill_def_t* defs, size_t count, const char* input, size_t len);
 
 // Keyword hits, summed. Exposed because the ranking is the whole behaviour and
 // it is easier to explain a wrong pick with a number than with a paragraph.

@@ -108,7 +108,8 @@
 - 拒绝串：非 http(s) → `only absolute http:// or https:// URLs`；无 host → `no host in url`；`localhost`/`127.0.0.1`/AP IP/STA IP → `refusing to fetch the board itself`（`:882-886`）；连不上 → `connect failed`。门：普通用户可用。
 
 ### `skill_load`
-- 参数：`id` 必填。返回：`SkillService::bodyJson(id, 2400)` 的结果——`{"ok":true,"id","name","tools","body"}`（正文超 2400 字节从尾部截），或 `{"ok":false,"message":"没有这个技能"|"这个技能被停用了"|"技能正文缺失"}`（`src/SkillService.cpp:242-272`）。`id` 空回 `{"error":"pass the skill id from the prompt index"}`（`src/AgentTools.cpp:1633-1644`）。
+- 推荐调用 `skill_load({"id":"intelligent-ui"})`。精简目录也保留必填的 `id`。读取时依次兼容 `skill`、`skill_id`、`name`，可用中文名称、下划线或带推荐星号的 ID。`ui`、`iui` 指向 `intelligent-ui`。管理操作仍要求精确 ID。
+- 成功返回标准 ID、名称、工具和正文。参数缺失、未知或已停用时，返回 `ok:false`、原因和 `available_ids`，有启用项时附带调用示例。没有可用项时直接继续回答。
 - 副作用：无（管理员可在 /skills 编辑正文，覆盖内容保存在 LittleFS）。门：普通用户可用。
 
 ### `ui_render`

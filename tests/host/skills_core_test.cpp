@@ -70,6 +70,21 @@ void test_index() {
   check(!skills_index(kDefs,kCount,&st,&plan,buf,sizeof(buf)), "no empty heading");
 }
 
+void test_load_index() {
+  const skill_def_t defs[] = {
+      {"intelligent-ui", "智能界面", "", kQuiet, 0, 1},
+      {"web-development", "网页制作", "", kQuiet, 0, 1}};
+  const char* variants[] = {"intelligent-ui", "intelligent_ui", "ui", "iui",
+      "* intelligent-ui", " Intelligent_UI ", "智能界面", "intelligent-ui 智能界面"};
+  for (const char* id : variants)
+    checkEq(skills_load_index(defs, 2, id, std::strlen(id)), 0, id);
+  checkEq(skills_load_index(defs, 2, "web_development", 15), 1, "other id");
+  for (const char* id : {"", "intelligent", "ui x", "ui-demo", "web", "* "})
+    checkEq(skills_load_index(defs, 2, id, std::strlen(id)), -1, "no guessing");
+  checkEq(skills_find(defs, 2, "ui", 2), -1, "no administrative aliases");
+  checkEq(skills_load_index(kDefs, kCount, "ui", 2), -1, "no nonexistent targets");
+}
+
 void test_state() {
   skill_state_t st;
   skills_state_init(&st);
@@ -283,6 +298,7 @@ void test_null_safety() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  test_load_index();
   test_index();
   test_state();
   test_find();

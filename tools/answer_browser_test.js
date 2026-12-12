@@ -39,7 +39,10 @@ function html(name) {
           request=route.request().postDataJSON();
           const chunks=['流式 $a^2$\n\n```ui\n{"v":','1,"root":{"t":"callout","p":{"text":"面板完成"}}}\n```'];
           const data=[{t:'sess',d:'demo-session'}].concat(chunks.map(d=>({t:'text',d}))).concat({t:'end'});
-          return route.fulfill({contentType:'text/event-stream',body:data.map(e=>'data: '+JSON.stringify(e)+'\n\n').join('')});
+          if(name==='Agent')data.splice(1,0,
+            {t:'tool',d:'skill_load({"skill":"ui"}) -> {"ok":true,"id":"intelligent-ui","name":"智能界面","body":"'+ 'x'.repeat(600)},
+            {t:'tool',d:'skill_load({}) -> {"ok":false,"error":"缺少字符串参数 id","available_ids":["intelligent-ui"],"message":"请用完整 ID"}'});
+          return route.fulfill({contentType:'text/event-stream' ,body:data.map(e=>'data: '+JSON.stringify(e)+'\n\n').join('')});
         }
         return route.fulfill({json:{}});
       });
@@ -146,6 +149,12 @@ function html(name) {
       assert.equal(await page.locator('.md-pending').count(),0);
       assert.equal(await page.locator('msup').count(),1);
       assert.deepEqual(errors,[]);
+      if(name==='Agent'){
+        assert.equal(await page.locator('.tool-name').first().innerText(),'已加载技能');
+        assert.match(await page.locator('.tool-args').first().innerText(),/智能界面 · intelligent-ui/);
+        assert.equal(await page.locator('details.tool[open] .tool-badge.bad').count(),1);
+        assert.match(await page.locator('details.tool[open] pre').innerText(),/可用 ID：intelligent-ui/);
+      }
       assert.equal(request.workspaceOwner,'tester');
       for(const part of ['项目使用深色主题','只使用本地图标','简洁说明','整理资料','[x] 确认需求','[ ] 设计布局'])assert.ok(request.workspaceContext.includes(part),part);
       assert.equal(request.prompt,'测试流式回答');

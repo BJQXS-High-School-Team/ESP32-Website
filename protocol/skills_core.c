@@ -77,6 +77,44 @@ int skills_find(const skill_def_t* defs, size_t count, const char* id, size_t le
   return -1;
 }
 
+static bool skill_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+int skills_load_index(const skill_def_t* defs, size_t count, const char* input, size_t len) {
+  if (!defs || !input || !len || len > 128) return -1;
+  while (len && (skill_space(*input) || *input == '*' || *input == '-' || *input == '$')) {
+    ++input;
+    --len;
+  }
+  while (len && skill_space(input[len - 1])) --len;
+  if (!len) return -1;
+  // A model may copy an entire "id display-name" pair. Only accept a suffix
+  // that exactly matches that entry, never a prefix or arbitrary trailing text.
+  size_t token = 0;
+  while (token < len && !skill_space(input[token])) ++token;
+  size_t suffix = token;
+  while (suffix < len && skill_space(input[suffix])) ++suffix;
+  char normalized[129];
+  for (size_t i = 0; i < token; ++i)
+    normalized[i] = input[i] == '_' ? '-' : lower_ascii(input[i]);
+  int found = skills_find(defs, count, normalized, token);
+  if (found < 0 && ((token == 2 && !memcmp(normalized, "ui", 2)) ||
+                    (token == 3 && !memcmp(normalized, "iui", 3)))) {
+    found = skills_find(defs, count, "intelligent-ui", sizeof("intelligent-ui") - 1);
+  }
+  if (found >= 0) {
+    if (suffix == len) return found;
+    const char* name = defs[found].name;
+    return name && text_len(name) == len - suffix && !memcmp(name, input + suffix, len - suffix)
+        ? found : -1;
+  }
+  for (size_t i = 0; i < count && i < SKILLS_MAX; ++i) {
+    if (text_len(defs[i].name) != len || memcmp(defs[i].name, input, len)) continue;
+    if (found >= 0) return -1;
+    found = (int)i;
+  }
+  return found;
+}
+
 int skills_score(const skill_def_t* defs, size_t count, uint8_t index,
                  const char* question, size_t qlen) {
   if (defs == NULL || question == NULL || qlen == 0) return 0;
@@ -219,7 +257,7 @@ void skills_plan(const skill_def_t* defs, size_t count, const skill_state_t* sta
 
 size_t skills_index(const skill_def_t* defs, size_t count, const skill_state_t* state,
                     const skill_plan_t* plan, char* out, size_t cap) {
-  static const char heading[] = "\n可用技能（* 推荐，按需 skill_load 加载正文）\n";
+  static const char heading[] = "\n可用技能（* 推荐）。按需调用 skill_load({\"id\":\"技能ID\"})，只填第一列 ID，勿带星号或名称。\n";
   if (!out || !cap) return 0;
   out[0] = 0;
   if (!defs || !state || !plan || cap < sizeof(heading)) return 0;

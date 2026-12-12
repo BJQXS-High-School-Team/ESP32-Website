@@ -134,9 +134,8 @@ const ToolSpec kTools[] = {
      "(tags stripped). Use it to read a site the user points at.",
      R"({"type":"object","properties":{"url":{"type":"string","description":"absolute http:// or https:// URL"},"max_chars":{"type":"integer","description":"100-24000, default 6000"}},"required":["url"],"additionalProperties":false})"},
     {"skill_load",
-     "Load the full instructions of one named skill. The system prompt lists the skills "
-     "enabled for this session; call this when you need more than the one-line summary.",
-     R"({"type":"object","properties":{"id":{"type":"string","description":"a skill id from the prompt index, e.g. web-development"}},"required":["id"],"additionalProperties":false})"},
+     "Load one skill by its id.",
+     R"({"type":"object","properties":{"id":{"type":"string"}},"required":["id"]})"},
     // The document travels as a nested object, not as an escaped string: the
     // validator walks the same bytes the client will receive, so there is no
     // unescape step that could change what was validated.
@@ -231,6 +230,14 @@ void argText(const char* args, size_t len, const char* quotedKey, PsramString& o
 void argProject(const char* args, size_t len, PsramString& out) {
   argText(args, len, "\"project\"", out);
   if (out.empty()) argText(args, len, "\"name\"", out);
+}
+
+// Keep one canonical schema, but accept the keys used by older model turns.
+void argSkillId(const char* args, size_t len, PsramString& out) {
+  for (const char* field : {"\"id\"", "\"skill\"", "\"skill_id\"", "\"name\""}) {
+    argText(args, len, field, out);
+    if (!out.empty()) return;
+  }
 }
 
 int argInt(const char* args, size_t len, const char* quotedKey, int fallback) {
@@ -1332,7 +1339,8 @@ const char* catalog() {
       built += kTools[i].summary;
     }
     built += F("\",\"parameters\":");
-    if (AI_AGENT_CATALOG_COMPACT) {
+    // Even at level 3 the model needs the literal "id" field to load a skill.
+    if (AI_AGENT_CATALOG_COMPACT && strcmp(kTools[i].name, "skill_load") != 0) {
       // Level 2 also blanks the parameter list of the tools whose schema is
       // long. Every byte here is paid for twice: once in the request body the
       // board can barely push, and once in the pbufs that body eats (the heap
@@ -2128,17 +2136,9 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
   } else if (nameIs(name, nameLen, "fetch_url")) {
     toolFetch(args, argsLen, out);
   } else if (nameIs(name, nameLen, "skill_load")) {
-    // Reads one compiled-in skill body. The system prompt carries only the index
-    // (see skills_core.h), so this is the only way the model gets the detail —
-    // and the only place the answer can say "that skill is off".
     PsramString id;
-    argText(args, argsLen, "\"id\"", id);
-    if (id.length() == 0) {
-      out += F("{\"error\":\"pass the skill id from the prompt index\"}");
-    } else {
-      const String body = SkillService::bodyJson(id.toString(), 2400);
-      out += body;
-    }
+    argSkillId(args, argsLen, id);
+    out += SkillService::bodyJson(id.toString(), 2400);
   } else if (nameIs(name, nameLen, "ui_render")) {
     toolUiRender(args, argsLen, out);
   } else if (nameIs(name, nameLen, "kb_search")) {

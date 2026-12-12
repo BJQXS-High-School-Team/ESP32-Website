@@ -337,14 +337,41 @@ bool enabledEntry(size_t i, const char*& id, const char*& name) {
   return true;
 }
 
+static String loadError(const char* reason) {
+  String out;
+  out.reserve(420);
+  out = F("{\"ok\":false,\"error\":\"");
+  out += reason;
+  out += F("\",\"available_ids\":[");
+  const char* first = nullptr;
+  for (size_t i = 0; i < kCatalogSize; ++i) {
+    if (!skills_is_enabled(&gState, i)) continue;
+    if (first) out += ',';
+    else first = kCatalog[i].id;
+    out += '"';
+    out += kCatalog[i].id;
+    out += '"';
+  }
+  out += F("],\"message\":\"");
+  if (first) {
+    out += F("只用 available_ids 中的完整 ID。没有合适技能就继续回答，不要猜别名。\",\"example\":{\"id\":\"");
+    out += first;
+    out += F("\"}}");
+  } else {
+    out += F("没有启用的技能，请直接回答，不要重试。\"}");
+  }
+  return out;
+}
+
 String bodyJson(const String& id, size_t maxBytes) {
-  const int index = skills_find(kCatalog, kCatalogSize, id.c_str(), id.length());
+  if (!id.length()) return loadError("缺少字符串参数 id");
+  const int index = skills_load_index(kCatalog, kCatalogSize, id.c_str(), id.length());
   if (index < 0) {
-    return String(F("{\"ok\":false,\"message\":\"没有这个技能\"}"));
+    return loadError("没有这个技能");
   }
   const uint8_t at = static_cast<uint8_t>(index);
   if (!skills_is_enabled(&gState, at)) {
-    return String(F("{\"ok\":false,\"message\":\"这个技能被停用了\"}"));
+    return loadError("这个技能被停用了");
   }
   String body;
   if (!resolveBody(at, body)) return String(F("{\"ok\":false,\"message\":\"技能正文缺失\"}"));
