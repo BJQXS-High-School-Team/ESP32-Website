@@ -100,7 +100,19 @@ PAGES = [
     ("/studio", [], 1.5),
     ("/workflows", [("task list settled", SETTLED, True)], 2.0),
     ("/apps", [("app list settled", SETTLED, True)], 2.0),
-    ("/backup", [("card agrees with the board", "const c=document.getElementById('clCount');!c||!c.textContent.includes('读取中')")], 2.0),
+    ("/backup", [
+        # 这两条以前是一条：`getElementById('clCount')` —— 页面上没有这个 id
+        # （它用的是 clInfo / clRows），`!c` 于是恒真，那条断言从来没检查过
+        # 任何东西。现在改成查真按钮的状态：没选文件、没预演之前，"上传"和
+        # "确认恢复"必须是灰的。
+        ("confirm restore waits for a preview",
+         "(() => {const a=document.getElementById('apply');"
+         " const u=document.getElementById('upload');"
+         " return !!a && !!u && a.disabled === true && u.disabled === true;})()"),
+        ("the export button is armed",
+         "(() => {const b=document.getElementById('export');"
+         " return !!b && b.disabled === false;})()"),
+    ], 2.0),
     ("/cloud", [], 2.0),
     ("/play", [], 1.5),
     ("/ota", [], 1.5),
@@ -360,14 +372,16 @@ async def run(args):
                 # takes ~5 s, so poll instead of assuming a fixed settle time.
                 if path == "/backup":
                     await js("const b=document.getElementById('clList'); if (b) b.click(); true")
+                    # clLoad() 先把 #clInfo 写成"问服务器…"再发请求，所以"非空"
+                    # 不是"答完了"。等到文字不再等于那个中间态为止。
                     clicked = ""
-                    for _ in range(12):
+                    for _ in range(20):
                         await dev.drain(0.8)
                         clicked = await js(
                             "(() => {const i=document.getElementById('clInfo');"
                             " return i ? String(i.textContent || '').trim() : '';})()"
                         )
-                        if clicked:
+                        if clicked and clicked != "问服务器…":
                             break
                     checks += 1
                     if not clicked:
@@ -379,6 +393,51 @@ async def run(args):
                         problems.append("clList click left #clInfo empty (%s)" % (diag,))
                     elif "失败" in clicked or "连不上" in clicked:
                         problems.append("clList click reported: %s" % clicked[:80])
+
+                    # 再点一次恢复路径上"只读"的那一半：每行第一个按钮是"预演"，
+                    # 它把整包从云端拉下来、算出会新增/覆盖多少，一个字节都不写。
+                    # 这是唯一能在真浏览器里证明"取回"按钮接对了的办法 —— "取回"会
+                    # 覆盖这块板子，不应该是巡检会点的东西。
+                    rows = 0
+                    for _ in range(30):
+                        rows = await js(
+                            "(() => {const r=document.getElementById('clRows');"
+                            " return r ? r.children.length : 0;})()")
+                        if rows:
+                            break
+                        await dev.drain(1.0)
+                    if rows:
+                        await js(
+                            "(() => {const r=document.getElementById('clRows');"
+                            " if (!r || !r.children.length) return false;"
+                            " const b=r.children[0].querySelectorAll('button')[0];"
+                            " if (!b) return false; b.click(); return true;})()")
+                        said = ""
+                        for _ in range(45):
+                            await dev.drain(1.0)
+                            said = await js(
+                                "(() => {const m=document.getElementById('clMsg');"
+                                " return m ? String(m.textContent || '').trim() : '';})()")
+                            if "预演完了" in said or "失败" in said or "连不上" in said:
+                                break
+                        checks += 1
+                        if "预演完了" not in said:
+                            problems.append("the dry run never finished (%r)" % (said[:80],))
+                        elif "没有任何东西被写进去" not in said:
+                            problems.append("the dry run did not say it wrote nothing (%r)"
+                                            % (said[:80],))
+                        else:
+                            print("     dry run from the cloud row: %s" % said[:70])
+                    else:
+                        # 架子上没有备份时不该算"点过了"。把原因说出来，别让它静默通过。
+                        empty = await js(
+                            "(() => {const i=document.getElementById('clInfo');"
+                            " return i ? String(i.textContent || '').trim() : '';})()")
+                        print("     no cloud row to dry-run (%r)" % (empty[:60],))
+                        checks += 1
+                        if "还没有备份" not in (empty or ""):
+                            problems.append("no cloud backups shown, and the page did not say "
+                                            "the shelf is empty (%r)" % (empty[:60],))
 
                 if args.mobile:
                     # Two phone-only breakages, both cheap to state and cheap to
