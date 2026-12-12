@@ -13,6 +13,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -56,6 +57,14 @@ static uint32_t s_data_bad;
 // reports its drop counters, and the data path itself sits below the command
 // handlers it serves.
 static proto_data_reasm_t s_uplink_reasm;
+
+// A "rejoin what NVS holds" that arrived while restart_station() had the driver
+// stopped cannot be applied at that instant (esp_wifi_set_config() answers
+// ESP_ERR_WIFI_STATE between esp_wifi_stop() and esp_wifi_start()). The request is
+// parked here and retried by the heartbeat loop instead of being answered with a
+// failure the host has no way to act on - this is the recovery path, it must not
+// depend on winning a race against our own radio restart. 0 means nothing parked.
+static uint32_t s_reconnect_due_ms;
 
 
 static void send_event(uint8_t type, const void* payload, size_t len) {
@@ -289,7 +298,27 @@ static void handle_connect(uint16_t seq, const uint8_t* payload, size_t len) {
     const size_t copy = len < sizeof(req) ? len : sizeof(req);
     memcpy(&req, payload, copy);
 
-    if (req.ssid_len == 0 || req.ssid_len > PROTO_SSID_MAX || req.pass_len > PROTO_PASS_MAX ||
+    if (req.ssid_len == 0) {
+        // "Rejoin what you already know": no credentials at all means the ones in
+        // NVS. net_sta_autostart() is the same call app_main() makes at boot, so
+        // there is one code path for both, and nothing has to remember the
+        // passphrase to undo a wrong one.
+        const esp_err_t back = net_sta_autostart();
+        if (back == ESP_ERR_WIFI_STATE) {
+            // See s_reconnect_due_ms: the driver was mid-restart. Answer OK (the
+            // frame did arrive) and let the heartbeat loop finish the job.
+            s_reconnect_due_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS) + 1200;
+            ESP_LOGW(TAG, "reconnect deferred: the driver is restarting, retrying in 1.2 s");
+            send_ack(seq, PROTO_OK, 0);
+            return;
+        }
+        if (back != ESP_OK) {
+            ESP_LOGW(TAG, "reconnect refused: nothing usable in nvs (%s)", esp_err_to_name(back));
+        }
+        send_ack(seq, back == ESP_OK ? PROTO_OK : PROTO_ERR_INVAL, (uint16_t)back);
+        return;
+    }
+    if (req.ssid_len > PROTO_SSID_MAX || req.pass_len > PROTO_PASS_MAX ||
         (req.pass_len > 0 && req.pass_len < PROTO_PASS_MIN)) {
         // Same limits as c5link_send_connect() on the S3 and net_sta_connect()
         // below; saying which one broke saves a round trip through the host log.
@@ -627,6 +656,16 @@ void app_main(void) {
         link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
                       sizeof(ack), 20);
         expire_uplink_reasm();
+        // A reconnect parked by handle_connect() while the driver was restarting.
+        if (s_reconnect_due_ms != 0) {
+            const uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+            if ((int32_t)(now_ms - s_reconnect_due_ms) >= 0) {
+                s_reconnect_due_ms = 0;
+                const esp_err_t back = net_sta_autostart();
+                ESP_LOGW(TAG, "reconnect retry from the heartbeat: %s", esp_err_to_name(back));
+                send_state_event();
+            }
+        }
         // A wedge looks exactly like a dead chip from the outside: the board
         // falls off the LAN, the UART goes quiet, and nothing says whether the
         // application is still running. One line every 10 s answers that, and

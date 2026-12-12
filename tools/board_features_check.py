@@ -239,8 +239,24 @@ def c5_log_section(board, ck, ssid, password):
             time.sleep(2)
         ck.ok('the link is back on the 5 GHz AP', bool(addr) and addr != '0.0.0.0', addr)
     else:
-        print('  （没给 C5_PASS，链路留在未连接状态；想接回去：')
-        print('    C5_PASS=… python -X utf8 tools/board_features_check.py）')
+        # This step broke the association on purpose; leaving it broken is how the
+        # suite used to lose its own door (the next two steps then had no uplink
+        # and skipped). /api/c5/reconnect asks the C5 to rejoin what it has in NVS,
+        # so nobody needs the passphrase here.
+        print('  没给 C5_PASS：用 C5 自己存着的那一组凭据把链路接回去…')
+        status, text = board.call('POST', '/api/c5/reconnect', {})
+        sent = status == 200 and bool((as_json(text) or {}).get('sent'))
+        deadline = time.time() + 40
+        addr = ''
+        while sent and time.time() < deadline:
+            _, text = board.call('GET', '/api/c5/wifi')
+            addr = ((as_json(text) or {}).get('ip') or {}).get('ip') or ''
+            if addr and addr != '0.0.0.0':
+                break
+            time.sleep(2)
+        ck.ok('the link heals itself from the credentials the C5 kept',
+              sent and bool(addr) and addr != '0.0.0.0',
+              'POST %d, then ip %s' % (status, addr or '(none)'))
 
 
 def main():

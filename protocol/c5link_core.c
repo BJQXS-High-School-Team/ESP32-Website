@@ -259,6 +259,18 @@ bool c5link_send_connect(c5link_t* link, const char* ssid, size_t ssid_len, cons
     return send_frame(link, PROTO_MSG_CMD_CONNECT, take_seq(link), &req, sizeof(req), now_ms);
 }
 
+bool c5link_send_reconnect(c5link_t* link, uint32_t now_ms) {
+    if (link->state != C5LINK_READY) return false;
+    // Same message type and same 104-byte shape as c5link_send_connect(), with
+    // both lengths zero. The C5 reads ssid_len == 0 as "use what NVS holds"
+    // (firmware/c5/main/coproc_main.c handle_connect), which is why this needs no
+    // opcode of its own: a coprocessor from before that change answers
+    // PROTO_ERR_INVAL instead of doing something surprising with an empty SSID.
+    proto_connect_req_t req;
+    memset(&req, 0, sizeof(req));
+    return send_frame(link, PROTO_MSG_CMD_CONNECT, take_seq(link), &req, sizeof(req), now_ms);
+}
+
 void c5link_restart(c5link_t* link, uint32_t now_ms) {
     link->probe_inflight = false;
     link->backoff_ms = 0;

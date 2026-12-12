@@ -383,6 +383,27 @@ void test_commands_need_ready() {
     std::memcpy(&open_req, payload, sizeof(open_req));
     CHECK(open_req.pass_len == 0);
     CHECK(open_req.ssid_len == 8);
+
+    // Reconnect is the same frame with both lengths zero: the C5 reads that as
+    // "use what NVS holds" (coproc_main.c handle_connect). An empty SSID never
+    // travels for any other reason, so this is free compatibility rather than a
+    // new opcode — and an older coprocessor answers PROTO_ERR_INVAL instead of
+    // guessing.
+    CHECK(c5link_send_reconnect(&h.link, 65));
+    CHECK(h.sent.back()[3] == PROTO_MSG_CMD_CONNECT);
+    CHECK(proto_decode(h.sent.back().data(), h.sent.back().size(), &type, &seq, &payload,
+                       &payload_len));
+    CHECK(payload_len == sizeof(proto_connect_req_t));
+    proto_connect_req_t back_req;
+    std::memcpy(&back_req, payload, sizeof(back_req));
+    CHECK(back_req.ssid_len == 0);
+    CHECK(back_req.pass_len == 0);
+
+    // It is a command, not a data-plane write: a link that is not READY refuses
+    // it the same way connect() does, so the caller can surface 409 instead of
+    // pretending something was sent.
+    h.link.state = C5LINK_IDLE;
+    CHECK(!c5link_send_reconnect(&h.link, 70));
 }
 
 void test_restart_negotiates_again() {

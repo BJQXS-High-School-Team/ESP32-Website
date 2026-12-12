@@ -1555,6 +1555,14 @@ bool C5Link::connect(const char* ssid, size_t ssid_len, const char* pass, size_t
     return started_ && c5link_send_connect(&core_, ssid, ssid_len, pass, pass_len, nowMs());
 }
 
+bool C5Link::reconnect() {
+    // Same "no IP yet" reset as connect(): the address the previous network handed
+    // out is not this network's answer.
+    ipinfo_seen_ = false;
+    memset(&ipinfo_, 0, sizeof(ipinfo_));
+    return started_ && c5link_send_reconnect(&core_, nowMs());
+}
+
 bool C5Link::disconnect() {
     return started_ && c5link_send_cmd(&core_, PROTO_MSG_CMD_DISCONNECT, nowMs());
 }

@@ -508,6 +508,13 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
         return err;
     }
 
+    // A retry scheduled by the credentials this call is replacing would fire a
+    // second or two from now and disconnect the association we are about to make
+    // (`wifi:sta is connected, disconnect before connecting to new ap` is what that
+    // looked like on 2026-12-12, right after a heal). One command, one owner of the
+    // radio.
+    if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
+
     // The radio is re-tuned 400 ms from now: this command arrived over the
     // station it is about to replace, and the response has to get out first.
     if (s_connect_timer != NULL) {

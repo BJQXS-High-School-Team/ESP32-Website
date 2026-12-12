@@ -111,6 +111,9 @@ class C5Link {
   // back to the local radio instead of waiting on a dead bus.
   bool scan();
   bool connect(const char* ssid, size_t ssid_len, const char* pass, size_t pass_len);
+  // Rejoin the uplink using the credentials the C5 already stored. False when the
+  // link is not READY.
+  bool reconnect();
   bool disconnect();
   bool requestState();
   bool requestIpInfo();

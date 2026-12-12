@@ -145,6 +145,7 @@
 | `/api/net/bench` | GET | 同一条路读到底：`url`、`egress=c5|default`、可选 `bytes`（默认 65536，上限 262144），回 `bytes`/`ms`/`kBps`（管理员） |
 | `/api/c5/wifi` | GET | C5 眼里的世界：`sta`（阶段/SSID/RSSI/信道/频段）、`ip`、`remote`（C5 记的收发与链路错误）、`scan` 计数。缺哪个快照就在这次请求里补问一次 |
 | `/api/c5/scan` | GET/POST | GET 读上一次扫描的快照（`count`/`at_ms`/`items`，最多 16 个 AP）；POST 让 C5 扫一次（链路非 READY 回 409） |
+| `/api/c5/reconnect` | POST | 空 body：让 C5 用它自己 NVS 里存着的那一组凭据重新连（管理员）。换网络填错密码、或者某个测试故意弄断关联之后的恢复路径 —— 不需要任何人记得口令。链路非 READY 回 409，命令没发出去回 502 |
 | `/api/c5/connect`、`/api/c5/disconnect` | POST | `{"ssid":"…","pass":"…"}` / 空 body：改 C5 的上行（管理员——改上行等于改网络层） |
 | `/api/duel/join`、`/api/duel/state`、`/api/duel/blob` | POST | 街机厅联机（遗留演示） |
 

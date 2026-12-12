@@ -34,6 +34,68 @@ const c = document.getElementById('clCount'); !c || !c.textContent.includes('读
 "no cloud backups shown" —— `/` 那一页第一个就红。现象是"除了备份页，别的页全
 挂"，而不是"备份页挂了"，这个方向反过来找就很快。
 
+## 上行断了以后，没有"回到上一次那张网"的路
+
+巡检里 `features` 那一步是**故意**把 C5 的关联弄断的：换个同长度但错误的密码发下去，等 C5 自己
+在日志里抱怨一句（`W (52046) wifi:`），这就是"协处理器的告警会走过来"的判据。问题是它只在给了
+`C5_PASS` 环境变量时才会用真密码接回去——CI 里没人给，于是这一步做完，整块板子就没有上行门了
+（`UPLINK_VIA_C5=1` 时 C5 的租约是唯一入口），后面两步只能 skip。板子本身没有毛病：`/api/log`
+里 18 条事件、`c5stat` 十秒一行，`/api/c5/wifi` 老老实实说着 `connected false`。
+
+缺的不是测试脚本的收尾，是产品的一条路：**上行断了之后，怎么回到上一次那张网。** 人也会遇到——
+网页上的"换网络"把密码填错，那一瞬间板子就从局域网里消失了。
+
+现在有了 `POST /api/c5/reconnect`（空 body，管理员）：让 C5 用它自己 NVS 里存着的那一组凭据
+重新连，**不需要任何人记得口令**。协议层没有新增操作码——`CMD_CONNECT` 的 104 字节请求里
+`ssid_len == 0` 就是这个意思，而空 SSID 在此之前是被拒的，所以这条语义变更向后兼容（比它老的
+协处理器对同一帧回 `PROTO_ERR_INVAL`，不会乱猜一个 SSID 出来）：
+
+```
+POST /api/c5/reconnect   → 200 {"ok":true,"sent":true,"from":"nvs"}
+GET  /api/c5/reconnect   → 405 只接受 POST（空 body）：用 C5 里存着的那一组凭据重新连
+链路非 READY              → 409 上行链路还没到 READY：先看 /api/status 的 c5link
+```
+
+```
+31.916 I net_sta: rejoining "CU_kA5u_5G" from nvs          ← 这一行就是那条恢复路
+32.573 I wifi:connected with CU_kA5u_5G, aid = 3, channel 36, BW20(ABOVE, 00)
+35.320 I net_sta: got ip, rssi -55, channel 36 (5 GHz)
+35.331 W c5net: apply napt=1 rc=1 live=1 addr=192.168.1.63 route=st->st
+```
+
+两个竞态，都是实测踩出来的：
+
+1. **重连正好撞上我们自己的电台重启。** 连续三次 `reason 15` 之后 `restart_station()` 会
+   `esp_wifi_stop()` / `esp_wifi_start()`，而 `esp_wifi_set_config()` 在这个窗口里回
+   `ESP_ERR_WIFI_STATE` —— 日志当时写的是 `reconnect refused: nothing usable in nvs
+   (ESP_ERR_WIFI_STATE)`，把 NVS 当成了背锅的。恢复路不该靠赢一场和自己电台的赛跑：现在这种
+   失败会挂进 `s_reconnect_due_ms`，1.2 秒后由心跳循环重试（`reconnect retry from the
+   heartbeat: ESP_OK`）。
+2. **上一组凭据留下的重试定时器会在愈合后再踢一脚。** `net_sta_connect()` 换了凭据却没停
+   `s_retry_timer`，于是一两秒后 `wifi:sta is connected, disconnect before connecting to new
+   ap` —— 这次它接回来了，代价是白断一次。现在命令入口先把它停掉：一条命令，一个电台的主人。
+
+`tools/board_features_check.py` 的那一段也改了：没给 `C5_PASS` 时不再打印"链路留在未连接状态"
+就退出，而是自己走 `/api/c5/reconnect` 把链路接回来，并断言接回来了。
+
+验收（`tools/tmp_break_heal.py`，错密码 → 等 0.2/3/8 秒 → 重连，全程读 COM7）：
+
+```
+break    -> 200 {"ok":true,"sent":true,"ssid":"CU_kA5u_5G"}
+broken   : {'ip': '0.0.0.0', 'phase': 1, 'ssid': 'CU_kA5u_5G'}
+        1.102 W net_sta: disconnected, reason 8,  retry 1 in 2000 ms
+        7.379 W net_sta: disconnected, reason 15, retry 2 in 4000 ms
+       25.896 W net_sta: disconnected, reason 15, retry 3 in 8000 ms
+reconnect-> 200 {"ok":true,"sent":true,"from":"nvs"} (+0.1s)
+healed   : {'ip': '192.168.1.63', 'phase': 2, 'ssid': 'CU_kA5u_5G'} after 6.3s
+C5 BREAK+HEAL OK
+```
+
+三次连跑全过（6.3 / 6.6 / 6.4 秒）。宿主侧另加两条断言（`tests/host/c5link_core_test.cpp`）：
+重连发的是 `CMD_CONNECT` 且 `ssid_len == pass_len == 0`，链路不是 READY 时返回 false 而不是
+假装发出去。`ALL HOST TESTS PASSED (30 suite(s)`、`STATIC CHECK OK (9 step(s)`。
+协处理器镜像 `esp32c5_coproc.bin 0xf0e60`（app 分区剩 36%）。
+
 ## 预算见底时它停在开口之前，而不是跑到一半才开始算账
 
 这一轮都是围绕"额度"的两个洞，一个在花的时候，一个在设的时候。

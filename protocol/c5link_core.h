@@ -136,6 +136,13 @@ bool c5link_send_cmd(c5link_t* link, uint8_t msg_type, uint32_t now_ms);
 bool c5link_send_connect(c5link_t* link, const char* ssid, size_t ssid_len, const char* pass,
                          size_t pass_len, uint32_t now_ms);
 
+// CMD_CONNECT with both lengths zero: "rejoin what you already know". The C5
+// keeps its uplink credentials in NVS, so this is the recovery path after
+// somebody typed a wrong password into the change-network form - and the only
+// way back for anything that does not know the passphrase (the suite's C5 step
+// breaks the association on purpose, see tools/board_features_check.py).
+bool c5link_send_reconnect(c5link_t* link, uint32_t now_ms);
+
 // Cuts the link on purpose (config page "forget the uplink"): drops to IDLE and
 // renegotiates from scratch, without counting it as a link failure.
 void c5link_restart(c5link_t* link, uint32_t now_ms);

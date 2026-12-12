@@ -2835,7 +2835,7 @@ if (path == "/api/c5/probe") {
   // 扫描是异步的：POST 只把命令发出去，结果靠 C5 的事件一条条回来（快照在
   // C5Link::scanEntries()），所以客户端要"发一次、过一秒读一次"。
   if (path == "/api/c5/wifi" || path == "/api/c5/scan" || path == "/api/c5/connect" ||
-      path == "/api/c5/disconnect") {
+      path == "/api/c5/reconnect" || path == "/api/c5/disconnect") {
     if (UserService::currentUser() < 0) {
       out.code = 401;
       out.body = F("{\"ok\":false,\"need_login\":true}");
@@ -2938,6 +2938,30 @@ if (path == "/api/c5/probe") {
         return;
       }
       out.body = String(F("{\"ok\":true,\"sent\":true,\"ssid\":\"")) + jsonString(ssid) + '"' + '}';
+      return;
+    }
+
+    // 重连：不带凭据，让 C5 用它自己 NVS 里存着的那一组。有人把密码填错（网页上的
+    // "换网络"）或者某个测试故意把关联弄断之后，这条是唯一不需要口令就能把上行接回来
+    // 的路——而这正是 UPLINK_VIA_C5 为 1 时最要紧的一条（板子的唯一地址就在 C5 的租约上）。
+    if (path == "/api/c5/reconnect") {
+      if (!post) {
+        out.code = 405;
+        out.reason = "Method Not Allowed";
+        out.body = F("{\"ok\":false,\"message\":\"只接受 POST（空 body）：用 C5 里存着的那一组凭据重新连\"}");
+        return;
+      }
+      if (!link.ready()) {
+        out.code = 409;
+        out.body = F("{\"ok\":false,\"message\":\"上行链路还没到 READY：先看 /api/status 的 c5link\"}");
+        return;
+      }
+      if (!link.reconnect()) {
+        out.code = 502;
+        out.body = F("{\"ok\":false,\"message\":\"重连命令没发出去\"}");
+        return;
+      }
+      out.body = F("{\"ok\":true,\"sent\":true,\"from\":\"nvs\"}");
       return;
     }
 
