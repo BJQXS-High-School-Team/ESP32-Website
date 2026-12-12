@@ -81,6 +81,10 @@ STEPS = [
     # 沙箱之后、cloudtime 之前 —— 它要的是能用的模型，不是刚刷完的板子。
     ('confirm', '待确认操作（问一句、拒绝、允许，9 秒静默里流不能死）',
      [PY, '-X', 'utf8', 'tools/agent_confirm_check.py']),
+    # 3.6：额度见底时它该停在开口之前，而且说清数字。用临时账号跑（建号、设
+    # ¥0.004、跑一轮、删号），所以动不到 admin 的额度，也就不该跳。
+    ('budget', '预算闸（临时账号 ¥0.004，答案该是"不够再跑一步"）',
+     [PY, '-X', 'utf8', 'tools/budget_check.py']),
 
     # Last on purpose: it needs the clock (SNTP) and a working TLS session, both
     # of which settle a couple of minutes after a flash. The budget encodes the

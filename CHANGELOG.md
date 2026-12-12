@@ -62,7 +62,8 @@ zero cost      -> 200 {"ok":true,"tokens":2000000,"cost_milli":0}   ← 0 仍然
 `0-9 . - + e E` 组成。
 
 宿主侧 `ALL HOST TESTS PASSED (30 suite(s)`、`STATIC CHECK OK (9 step(s)`；
-板上 `tools/budget_check.py`（临时账号、上限 ¥0.004、跑一轮、删号）报 `BUDGET GATE OK`。
+板上 `tools/budget_check.py`（临时账号、上限 ¥0.004、跑一轮、删号）报 `BUDGET GATE OK`，
+并且已经接成整套巡检的第九步（`AFTER RUN OK (10 step(s)`，它跑 2.7 s）。
 
 顺带把 `ROADMAP.md` 的 4.1 / 4.2 / 4.3 从 `[~]` 改成 `✅`：4.2 末尾那句
 "`when` 条件渲染还没接（属于 4.3）"与同一行前面"`when` 条件渲染已接 ✅"自相矛盾，
