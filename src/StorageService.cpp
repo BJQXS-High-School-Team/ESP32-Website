@@ -1,7 +1,7 @@
 #include "StorageService.h"
 
 #include <stdarg.h>
-#include <string.h>
+#include <cstring>
 
 #include "CaptureLog.h"
 #include "Config.h"
@@ -16,7 +16,6 @@
 #include <freertos/task.h>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <dirent.h>
 
 #endif  // STORAGE_FLASH_ENABLED
