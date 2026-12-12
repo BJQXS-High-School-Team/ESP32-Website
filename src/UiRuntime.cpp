@@ -674,11 +674,12 @@ var CHART_WINDOW=200;    // points a push() keeps on screen by default
 
 function parseSeries(v){
   var out=[];
-  if(typeof v==='number'){out.push(v);return out;}
-  if(typeof v!=='string')return out;
-  var parts=v.split(/[,\s]+/);
-  for(var i=0;i<parts.length&&out.length<CHART_POINTS;i++){
-    if(!parts[i])continue;
+  if(typeof v==='number')return isFinite(v)?[v]:out;
+  var parts=typeof v==='string'?v.split(/[,\s]+/):arr(v);
+  if(!parts&&typeof ArrayBuffer!=='undefined'&&ArrayBuffer.isView(v))parts=v;
+  if(!parts)return out;
+  for(var i=0;i<parts.length&&i<CHART_POINTS;i++){
+    if(parts[i]==='')continue;
     var n=Number(parts[i]);
     if(!isFinite(n))break;   // junk ends the series, exactly as on the board
     out.push(n);
@@ -720,7 +721,8 @@ function chartLayout(st){
   st.padT=Math.round(8*dpr);st.padB=Math.round(16*dpr);
   var win=st.win||CHART_WINDOW;
   var avail=Math.max(2,st.w-st.padL-st.padR);
-  st.col=Math.max(1,Math.floor(avail/Math.max(1,win-1)));
+  var step=avail/Math.max(1,win-1);
+  st.col=step<1?step:Math.floor(step);
   st.plotW=st.col*(win-1);
   if(!st.plot){st.plot=document.createElement('canvas');st.p2=st.plot.getContext('2d');}
   if(!st.scratch){st.scratch=document.createElement('canvas');st.s2=st.scratch.getContext('2d');}
@@ -739,9 +741,7 @@ function chartY(st,v){
   return st.padT+(1-t)*(st.h-st.padT-st.padB);
 }
 
-function chartGrid(st){
-  var p=st.p2;
-  p.clearRect(0,0,st.w,st.h);
+function chartGrid(st,p){
   p.strokeStyle='rgba(255,255,255,.09)';
   p.lineWidth=Math.max(1,Math.round(st.dpr*0.6));
   for(var k=0;k<=3;k++){
@@ -800,6 +800,7 @@ function chartStroke(st,from,to){
 function chartBlit(st){
   var c2=st.c2;
   c2.clearRect(0,0,st.w,st.h);
+  chartGrid(st,c2);
   c2.drawImage(st.plot,0,0);
   c2.fillStyle='rgba(255,255,255,.55)';
   c2.font=Math.round(st.dpr*10)+'px system-ui,sans-serif';
@@ -817,7 +818,7 @@ function chartDraw(st){
   st.win=win;
   var r=chartRangeOf(st);
   st.lo=r[0];st.hi=r[1];
-  chartGrid(st);
+  st.p2.clearRect(0,0,st.w,st.h);
   chartStroke(st,0,st.data.length);
   st.painted=st.data.length;
   st.draws=(st.draws||0)+1;
@@ -848,28 +849,34 @@ function chartPush(st,v){
   if(!st||!st.p2||!isFinite(v))return false;
   var win=st.win||CHART_WINDOW;
   st.data.push(v);
-  if(st.data.length>win)st.data.shift();
+  var rolling=st.data.length>win;
+  var dropped=rolling?st.data.shift():null;
   // The bitmap holds `painted` points. After an append it holds one fewer than the
   // data (the window full case: same count), and both are exactly what shifting by
   // one column fixes. Anything else means the picture changed shape.
   var fresh=(st.painted===st.data.length||st.painted===st.data.length-1);
-  if(!fresh||st.data.length<2||v<st.lo||v>st.hi){
+  if(!fresh||st.data.length<2||v<st.lo||v>st.hi||
+     (rolling&&(st.col<1||(st.fixedLo==null&&dropped===st.lo)||(st.fixedHi==null&&dropped===st.hi)))){
     chartDraw(st);
+    return true;
+  }
+  if(!rolling){
+    chartStroke(st,st.data.length-1,st.data.length);
+    st.painted=st.data.length;
+    chartBlit(st);
     return true;
   }
   var p=st.p2;
   st.s2.clearRect(0,0,st.w,st.h);
   st.s2.drawImage(st.plot,0,0);
   p.clearRect(0,0,st.w,st.h);
-  p.drawImage(st.scratch,-st.col,0);
   p.save();
   p.beginPath();
-  p.rect(st.w-st.col,0,st.col,st.h);
+  p.rect(st.padL,0,st.plotW+st.padR,st.h);
   p.clip();
+  p.drawImage(st.scratch,-st.col,0);
   chartStroke(st,st.data.length-1,st.data.length);
   p.restore();
-  p.clearRect(st.w-st.col,0,st.col,st.h);
-  chartStroke(st,st.data.length-1,st.data.length);
   chartBlit(st);
   return true;
 }
@@ -879,17 +886,16 @@ function chartEl(node,ctx,host){
   var p=props(node);
   var type=key(p.type||'line');
   var cssH=Math.max(60,Math.min(480,num(p.height,160)));
+  var win=Math.floor(Math.max(2,Math.min(CHART_POINTS,num(p.window,CHART_WINDOW))));
+  var lo=isFinite(Number(p.min))&&p.min!=null?Number(p.min):null;
+  var hi=isFinite(Number(p.max))&&p.max!=null?Number(p.max):null;
   var st=node.__uirChart;
   if(!st){
     var wrap=mk('div','uir-chart');
     var cv=mk('canvas');
     wrap.appendChild(cv);
     st=node.__uirChart={cv:cv,wrap:wrap,c2:null,p2:null,s2:null,type:'',data:[],painted:0,
-      draws:0,lo:0,hi:0,w:0,h:0,col:1,plotW:1,win:Math.max(2,Math.min(CHART_POINTS,num(p.window,CHART_WINDOW))),
-      fixedLo:isFinite(Number(p.min))&&p.min!=null?Number(p.min):null,
-      fixedHi:isFinite(Number(p.max))&&p.max!=null?Number(p.max):null,label:null};
-    st.fallbackW=num(p.width,320);
-    st.fallbackH=cssH;
+      draws:0,lo:0,hi:0,w:0,h:0,col:1,plotW:1,label:null};
   }
   st.wrap.style.height=cssH+'px';
   var c2=st.cv.getContext?st.cv.getContext('2d'):null;
@@ -901,19 +907,26 @@ function chartEl(node,ctx,host){
   }
   st.c2=c2;
   if(!st.label){
-    st.label=put(mk('div','uir-cap'),p.label||'');
+    st.label=mk('div','uir-cap');
     st.wrap.appendChild(st.label);
   }
-  chartLayout(st);
-  var data=parseSeries(p.series);
-  var sum=0;
-  for(var i=0;i<data.length;i++)sum+=data[i];
-  var same=st.type===type&&st.data.length===data.length&&st.sum===sum&&st.painted>0;
+  put(st.label,p.label||'');
+  var reset=!st.initialized||st.series!==p.series;
+  var reshape=st.type!==type||st.win!==win||st.fixedLo!==lo||st.fixedHi!==hi;
+  st.fallbackW=Math.min(1536,num(p.width,320));
+  st.fallbackH=cssH;
   st.type=type;
-  if(!same){
-    st.sum=sum;
-    chartSet(st,data,type);
-  }else{
+  st.win=win;
+  st.fixedLo=lo;
+  st.fixedHi=hi;
+  chartLayout(st);
+  if(reset){
+    st.initialized=true;
+    st.series=p.series;
+    chartSet(st,parseSeries(p.series),type);
+  }else if(reshape||st.painted===0){
+    chartDraw(st);
+  }else {
     chartBlit(st);
   }
   return st.wrap;
@@ -922,7 +935,7 @@ function chartEl(node,ctx,host){
 function chartHandle(st){
   return {
     push:function(v){chartPush(st,Number(v));return st.data.slice();},
-    set:function(list){chartSet(st,list&&list.length!==undefined?Array.prototype.slice.call(list):parseSeries(list),st.type);return st.data.slice();},
+    set:function(list){chartSet(st,parseSeries(list),st.type);return st.data.slice();},
     data:function(){return st.data.slice();},
     type:function(){return st.type;},
     size:function(){return {w:st.w,h:st.h,col:st.col,points:st.data.length,lo:st.lo,hi:st.hi,draws:st.draws||0};}

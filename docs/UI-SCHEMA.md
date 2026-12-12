@@ -194,7 +194,7 @@
 | `min` / `max` | 自动 | 固定纵轴范围 |
 | `label` | — | 图表左上角的说明文字 |
 
-没有 canvas 环境时降级成 `div.uir-text`，写「图表（N 点）」（src/UiRuntime.cpp:896-900）。运行时可用 `ctl.chart(sel)` 拿到 `{push, set, data, type, size}` 句柄做增量更新（:1195-1209、:922-930），`push` 只补画最后一列。
+没有 Canvas 时显示「图表（N 点）」。`ctl.chart(sel)` 提供 `push`、`set`、`data`、`type` 和 `size`。未填满实时窗口时，`push` 只在右侧追加。填满后，坐标比例保持且每点至少占一像素时，平移数据位图并补画新点。坐标范围变化或采样点更密时重绘整图。绑定的 `series` 改变时替换数据，其他属性重绘保留实时样本。
 
 ### 5.3 `math`
 

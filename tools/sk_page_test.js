@@ -13,7 +13,7 @@ const open = src.indexOf('R"PAGE(');
 const close = src.indexOf(')PAGE"', open);
 const page = src.slice(open + 'R"PAGE('.length, close);
 const i = page.lastIndexOf('<script>');
-const j = page.lastIndexOf('</script>');
+const j = page.indexOf('</script>', i);
 const js = page.slice(i + '<script>'.length, j);
 const code = js.replace(/\}\)\(\);\s*$/, 'globalThis.__t={load:load,preview:preview};\n})();');
 
@@ -30,7 +30,8 @@ function mk(tag) {
   };
   return n;
 }
-['list', 'msg', 'out', 'foot', 'q', 'preview'].forEach(k => { nodes[k] = mk('div'); });
+['list', 'msg', 'out', 'foot', 'q', 'preview', 'skid', 'sktext', 'skcount',
+ 'skSave', 'skReset'].forEach(k => { nodes[k] = mk('div'); });
 
 function reply(o) {
   return { ok: o.ok !== false, status: o.status || 200, text: () => Promise.resolve(JSON.stringify(o)) };

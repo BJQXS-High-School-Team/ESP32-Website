@@ -470,10 +470,35 @@ function pathsAll() { return opsAll('moveTo') + opsAll('lineTo'); }
   ch.push(2.5);
   check(ch.data().length === 4, 'push appends a point');
   check(ch.size().draws === draws0, 'an in-range push does not repaint the plot');
-  check(opsAll('clip') === clips0 + 1, 'an in-range push clips to the new column');
-  check(opsAll('drawImage') >= blits0 + 2, 'an in-range push shifts the bitmap instead of redrawing');
+  check(opsAll('clip') === clips0, 'a partially filled chart leaves older points in place');
+  check(opsAll('drawImage') === blits0 + 1, 'an append before the window fills only blits the visible chart');
   check(pathsAll() > 0, 'the shifted bitmap still has a path');
   check(ch.size().points === 4, 'the handle reports the new size');
+}
+
+{
+  const ctl = UIRender.mount(chartDoc({ series: { bind: 'points' }, window: 5, label: { bind: 'label' } }),
+    host(), { points: '1,2,3', label: 'first' });
+  const ch = ctl.chart('cpu');
+  ctl.set('points', '3,2,1');
+  check(ch.data().join(',') === '3,2,1', 'different order repaints even when the series sum matches');
+  ch.push(2);
+  ctl.set('label', 'second');
+  check(ch.data().join(',') === '3,2,1,2', 'repainting a label preserves live samples');
+  ch.set('9,7,5');
+  check(ch.data().join(',') === '9,7,5', 'set parses numeric strings instead of splitting characters');
+  ch.set([7, NaN, 2]);
+  check(ch.data().join(',') === '7', 'non-finite samples stop a programmatic series');
+}
+
+{
+  const ctl = UIRender.mount(chartDoc({ window: 3, min: 0, max: 10 }), host(), {});
+  const ch = ctl.chart('cpu');
+  const clips = opsAll('clip'), draws = ch.size().draws;
+  ch.push(4);
+  check(ch.data().join(',') === '2,3,4', 'a full chart rolls forward by one point');
+  check(opsAll('clip') === clips + 1 && ch.size().draws === draws,
+    'a full chart shifts the plot within its clipping region');
 }
 
 {
