@@ -1,5 +1,6 @@
 #include "SystemMonitor.h"
 
+#include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -89,12 +90,11 @@ void fillCommon(monitor_sample_t* s) {
   monitor_field_set(s, MON_PSRAM_KB, toKb(ESP.getFreePsram()));
 
   // --- flash ----------------------------------------------------------------
-  // getSketchSize() + getFreeSketchSpace() is the app slot this image runs from,
-  // which is the number that matters for the next OTA. LittleFS is reported
-  // separately because it is the one that fills up in normal use.
-  const size_t sketch = ESP.getSketchSize();
-  const size_t freeSketch = ESP.getFreeSketchSpace();
-  monitor_field_set(s, MON_FLASH_PM, perMille(sketch, sketch + freeSketch));
+  // A factory image has no next update slot. Measure its actual partition.
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  if (running && running->size) {
+    monitor_field_set(s, MON_FLASH_PM, perMille(ESP.getSketchSize(), running->size));
+  }
 
   StorageService& store = StorageService::instance();
   if (store.available() && store.mounted()) {

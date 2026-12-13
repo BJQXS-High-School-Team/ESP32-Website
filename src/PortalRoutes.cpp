@@ -59,7 +59,6 @@ const char* resetReasonName(esp_reset_reason_t why) {
 #include "AgentPage.h"
 #include "AgentSession.h"
 #include "DuelRoom.h"
-#include "OtaPage.h"
 #include "Ota.h"
 #include "PageStore.h"
 #include "PortalPages.h"
@@ -1071,6 +1070,27 @@ void resolveInner(const String& method, const String& path, const String& query,
   }
   // The declarative-UI renderer. Handed out from flash as raw bytes: it is the
   // same script for /ai and /agent, and a second copy would be a second dialect.
+  if (path == "/openui.js" || path == "/copilot.js") {
+    // PlatformIO objcopy keeps the relative path. IDF's embedder uses the basename.
+#if CAPTURE_NAPT
+#define IUI_PREFIX "_binary_"
+#else
+#define IUI_PREFIX "_binary_vendor_intelligent_ui_"
+#endif
+#define IUI_RESOURCE(name) \
+    extern const char name##Start[] asm(IUI_PREFIX #name "_js_gz_start"); \
+    extern const char name##End[] asm(IUI_PREFIX #name "_js_gz_end")
+    IUI_RESOURCE(openui);
+    IUI_RESOURCE(copilot);
+#undef IUI_RESOURCE
+#undef IUI_PREFIX
+    const bool ck = path == "/copilot.js";
+    out.raw = ck ? copilotStart : openuiStart;
+    out.rawLen = (ck ? copilotEnd : openuiEnd) - out.raw;
+    out.contentType = "application/javascript; charset=utf-8";
+    out.extraHeader = F("Content-Encoding: gzip\r\nCache-Control: private, max-age=86400\r\n");
+    return;
+  }
   if (path == "/temml-0.14.1.js") {
     static const char gzipJs[] =
 #include "../vendor/temml/temml.inc"
@@ -1329,8 +1349,11 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
   }
-  if (path == "/ota") {
-    out.body = OtaPage::html();
+  if (path == "/ota" || path == "/api/ota" || path == "/api/ota/pull") {
+    out.code = 410;
+    out.reason = "Gone";
+    out.contentType = "application/json; charset=utf-8";
+    out.body = F(R"({"ok":false,"message":"单固件分区，请通过 USB 更新"})");
     return;
   }
   if (path == "/api/agent/state") {
@@ -1407,60 +1430,6 @@ void resolveInner(const String& method, const String& path, const String& query,
     }
     out.contentType = "application/json; charset=utf-8";
     out.extraHeader = "Cache-Control: no-store\r\n";
-    return;
-  }
-  if (path == "/api/ota") {
-    // GET is harmless from either portal (the HTTP side serves it too, before
-    // routing, so this copy is what :443 answers). Uploads only work over the
-    // plain-HTTP portal because that handler streams the body straight into
-    // Update: the TLS side caps request bodies at a few hundred bytes.
-    if (strcmp(method.c_str(), "POST") != 0) {
-      out.body = Ota::statusJson();
-      out.contentType = "application/json; charset=utf-8";
-      out.extraHeader = "Cache-Control: no-store\r\n";
-      return;
-    }
-    out.code = 405;
-    out.reason = "Method Not Allowed";
-    out.contentType = "application/json";
-    out.body = F("{\"ok\":false,\"message\":\"固件上传请走 http://www.iflytek.com/api/ota（不加密那条）\"}");
-    out.extraHeader = "Cache-Control: no-store\r\n";
-    return;
-  }
-  if (path == "/api/ota/pull") {
-    // The board fetches the relay's newest image and flashes it itself: this is
-    // the path an "OTA agent" ends up using, and it also works when nobody has a
-    // .bin handy on their phone.
-    if (strcmp(method.c_str(), "POST") != 0) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      out.contentType = "application/json";
-      out.body = F("{\"ok\":false,\"message\":\"POST /api/ota/pull\"}");
-      return;
-    }
-    String version;
-    String url;
-    String sha;
-    size_t bytes = 0;
-    String err;
-    if (!Cloud::fwLatest(version, url, sha, bytes, err)) {
-      out.code = 502;
-      out.reason = "Bad Gateway";
-      out.contentType = "application/json";
-      out.body = String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(err) + F("\"}");
-      return;
-    }
-    size_t written = 0;
-    const bool ok = Ota::pullUrl(url, sha, err, written);
-    String report;
-    String ignored;
-    Cloud::fwReport(version, ok, ok ? String("ok ") + String(static_cast<unsigned>(written)) + F(" B") : err, ignored);
-    out.contentType = "application/json";
-    out.extraHeader = "Cache-Control: no-store\r\n";
-    out.body = String(F("{\"ok\":")) + (ok ? F("true") : F("false")) + F(",\"version\":\"") +
-               PortalPages::jsonEscape(version) + F("\",\"bytes\":") + String(static_cast<unsigned>(written)) +
-               F(",\"message\":\"") + PortalPages::jsonEscape(ok ? String("写好了，板子马上重启") : err) + F("\"}");
-    if (ok) Ota::scheduleReboot(1800);
     return;
   }
   if (path == "/web" || path == "/web/") {
@@ -3496,6 +3465,16 @@ if (path == "/api/audit") {
   }
 
   if (path == "/api/status") {
+    if (formValue(query, "brief") == "1") {
+      // The desktop badge only needs these three values. Use the same
+      // authenticated route without generating the complete monitoring tree.
+      char brief[120];
+      snprintf(brief, sizeof(brief),
+               "{\"heap\":{\"free\":%u,\"min\":%u},\"c5link\":{\"ready\":%s}}",
+               ESP.getFreeHeap(), ESP.getMinFreeHeap(), C5Link::instance().ready() ? "true" : "false");
+      setJson(out, brief);
+      return;
+    }
     setJson(out, statusJson(net, log, apIp, apSsid));
     return;
   }
@@ -3807,17 +3786,10 @@ if (path == "/api/audit") {
     return;
   }
 
-  // The hijacked host is the setup UI now: www.iflytek.com lands on the config
-  // page instead of a marketing mock.
-  if (PortalPages::isIflytekHost(host) || path == "/setup" || path == "/config") {
-    const String apName = (net != nullptr && net->apSsid().length() > 0) ? net->apSsid() : apSsid;
-    const String apFactory = (net != nullptr) ? net->factoryApSsid() : apName;
-    out.body = ConfigPage::html(apIp, apName, apFactory);
-    // The setup page is a static shell: the numbers on it come from /api/status,
-    // which stays no-store. 30 days here means a phone that joins the hotspot
-    // twice does not pay for the page again.
-    return;
-  }
+  // "/" and "/dashboard" are matched before the hijacked-host rule on purpose:
+  // the authenticated shell links 桌面 to "/" and every page keeps the same
+  // relative navigation, so on www.iflytek.com those two must not fall into the
+  // setup page or the sidebar would bounce straight back to it.
   if (path == "/" || path.equalsIgnoreCase("/index.html")) {
     const int user = UserService::currentUser();
     out.body = DesktopPage::html(user >= 0 && UserService::role(user) == AUTH_ROLE_ADMIN);
@@ -3833,6 +3805,18 @@ if (path == "/api/audit") {
     return;
   }
 
+  // The hijacked host is the setup UI now: www.iflytek.com lands on the config
+  // page instead of a marketing mock. This is the last resort on purpose, so
+  // every page listed above stays reachable through the hijacked host too.
+  if (PortalPages::isIflytekHost(host) || path == "/setup" || path == "/config") {
+    const String apName = (net != nullptr && net->apSsid().length() > 0) ? net->apSsid() : apSsid;
+    const String apFactory = (net != nullptr) ? net->factoryApSsid() : apName;
+    out.body = ConfigPage::html(apIp, apName, apFactory);
+    // The setup page is a static shell: the numbers on it come from /api/status,
+    // which stays no-store. 30 days here means a phone that joins the hotspot
+    // twice does not pay for the page again.
+    return;
+  }
   out.body = PortalPages::capture(host, path, agent);
 }
 

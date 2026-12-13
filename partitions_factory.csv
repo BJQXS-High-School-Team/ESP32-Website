@@ -1,0 +1,9 @@
+# ESP32-S3 16 MiB, USB updates only. Keep NVS, PHY and the app at their old offsets.
+# The Arduino uploader may write boot_app0.bin to 0xe000. Leave that range unused.
+# Old A/B devices require a filesystem migration BEFORE flashing. See docs/FLASH-AND-OTA.md.
+# Name,     Type, SubType,  Offset,    Size,      Flags
+nvs,        data, nvs,      0x9000,    0x4000,
+phy_init,   data, phy,      0xd000,    0x1000,
+factory,    app,  factory,  0x20000,   0x400000,
+littlefs,   data, spiffs,   0x420000,  0xb80000,
+coredump,   data, coredump, 0xfa0000,  0x60000,

@@ -1,4 +1,34 @@
-# UI Schema v1（界面文档）
+# Intelligent UI
+
+`/ai` 与 `/agent` 共用两套上游声明。固件内置按需加载的脚本，来源和重建方法见 [vendor/intelligent-ui](../vendor/intelligent-ui/README.md)。
+
+## OpenUI Lang
+
+整个回答可以直接是程序。与 Markdown 混排时用 `openui` 围栏。每行一个赋值，组件按位置传参，`root` 是入口，`$变量` 可双向绑定。智能体可用 `ui_render({})` 查参数表。
+
+```openui
+root = Col([Title("电平示意"),Slider($y,20,80,1,"位置"),diagram])
+$y = 40
+diagram = Svg([Line(40,$y,240,$y,"#10a452",4),SvgText("D+",140,$y-8,12,"ink","middle")],"0 0 280 100","电平线")
+```
+
+工作区的「电平对比」示例用 Grid 和两幅 Svg 组合。浏览器保存面板声明和 OpenUI 状态。发送给助手的动作需要在外层页面点击确认。
+
+## CopilotKit Open Generative UI
+
+可用 `open-generative-ui` 围栏放入上游 activity 的 content 对象，或直接返回完整的 activity。html 和 jsExpressions 为字符串数组，css 和 jsFunctions 为字符串。脚本在回答结束后于独立沙箱中执行，外部依赖被禁用。工作区保存声明，重新打开时会重建脚本状态。
+
+```open-generative-ui
+{"html":["<button>计数 0</button>"],"css":"button{padding:10px}","jsFunctions":"let count=0","jsExpressions":["document.querySelector('button').onclick=e=>e.target.textContent='计数 '+(++count)"]}
+```
+
+地图和标记组件未打包。联网图片、图片搜索和视频取决于浏览器网络和第三方站点限制。面板声明上限为 32768 个 JavaScript 字符单元。
+
+---
+
+## 旧版 UI Schema v1（仅用于历史面板兼容）
+
+以下章节描述旧版协议和旧工具行为。新回答请采用上面的上游声明。
 
 这是一份**写 schema 和审 schema 的人**用的参考手册：一个「界面文档」长什么样、每一层有什么限制、哪个组件叫什么名字、哪些 prop 会被真的读、状态怎么绑、事件怎么回到 agent、出错时板子和浏览器各做什么。文中每个数字、组件名和路由都从当前代码读出并标了位置；标「未确认」的地方是代码里没有答案、或者需要上板才能定论。
 
@@ -139,7 +169,7 @@
 | `t` | 接受的 props | 渲染成什么 | 行为 / 事件 |
 | --- | --- | --- | --- |
 | `card` | `title` | `div.uir-card`，`title` 变成一条 `div.uir-cap`（src/UiRuntime.cpp:560-565） | 无 |
-| `column` | — | `div.uir-col`（:566-570） | 无 |
+| `column`（也接受 `col` / `cols` / `stack`） | — | `div.uir-col`（:566-570） | 无 |
 | `row` | — | `div.uir-row`，每个子节点包一层 `div.uir-cell`（:571-579） | 无 |
 | `grid` | `cols` | `div.uir-grid`，`grid-template-columns: repeat(n,minmax(0,1fr))`，`cols` 夹到 1–6、默认 2（:580-586） | 无 |
 | `tabs` | `tabs`（字符串数组） | 标签条 `div.uir-tabs` + 每个子节点一个 pane（:587-608） | 点标签发 `uir-change` `{id, tab:i}`；标签名缺省为「选项 N」；无子节点时显示「（tabs 没有内容）」 |
@@ -275,6 +305,12 @@
 **schema 表达不出来的东西**
 
 - 没有布局原语：没有宽高、间距、对齐、颜色、字体、主题。样式全在 src/UiRuntime.cpp:24-71 那段固定 CSS 里。
+
+**颜色不是 schema 的一部分（2026-12-12 明确）**
+
+- 模型没有 `color` / `class` / `style` 这类键，任何颜色都从页面主题推出来：正文用 `currentColor`，状态色映射页面的 `--ok` / `--warn` / `--bad`，主色（进度条、选中态、图表系列、仪表环）取 `var(--accent)`，中性层是 `color-mix(currentColor 7/11/17/20/55/76%)`。同一份文档因此在深色和浅色主题下都成立，模型也不用猜配色。
+- 这条规则有闸门：`tools/uir_contrast_check.py` 用真 Chrome 把组件全集在两套配色下各渲染一遍，沿祖先链复合半透明背景与 `opacity`，按 WCAG 公式算对比度（正文 ≥ 4.5:1、大字 ≥ 3:1、控件边缘 ≥ 3:1），低于 AA 就逐条打印选择器、两种颜色和比值；`tools/after_run_check.py --static` 里的 `uirc` 那一步跑它（找不到 Chrome 时算 skip）。
+- 已知取舍：`--uir-acc` 以前写死 `#4c8dff`，在白底上只有 2.6:1；现在按页面 `--accent` 混合（深色青、浅色墨绿）。图表系列色也走这条路——`chartInk()` 现在解析 `color(srgb …)`，之前 `color-mix()` 的计价值解析不了，系列在任何配色下都退回蓝色。
 - 没有图片、图标、链接、iframe、自定义组件。渲染器一律用 `textContent`，模型文本永远不进 `innerHTML`（src/UiRuntime.cpp:1-14 的设计规则）。
 - 没有循环/列表渲染：重复内容只能一个个展开成 `children`，受 128 节点、32 子节点限制。
 - 没有算术：`when` 只做比较和逻辑连接，不能写 `state.a + 1`。

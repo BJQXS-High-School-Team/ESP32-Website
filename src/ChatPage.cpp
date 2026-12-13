@@ -31,9 +31,9 @@ body{
   font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
   display:flex; justify-content:center;
 }
-.app{width:100%; max-width:720px; height:100dvh; display:flex; flex-direction:column;
+.app{width:100%; max-width:720px; height:100vh;height:100dvh; display:flex; flex-direction:column;
   border-left:1px solid rgba(255,255,255,.04); border-right:1px solid rgba(255,255,255,.04)}
-header{padding:14px 16px 10px; display:flex; align-items:center; gap:12px;
+header{padding:14px 16px 10px; display:flex; align-items:center;
   border-bottom:1px solid var(--line); background:rgba(11,15,20,.82); backdrop-filter:blur(12px)}
 .logo{width:36px;height:36px;border-radius:11px;flex:0 0 auto;
   background:linear-gradient(135deg,#2f6bff,#4dd6c1); display:grid;place-items:center;
@@ -41,19 +41,19 @@ header{padding:14px 16px 10px; display:flex; align-items:center; gap:12px;
 .titles{min-width:0;flex:1}
 h1{margin:0;font-size:15px;letter-spacing:.14em;text-transform:uppercase;font-weight:650}
 .sub{margin:2px 0 0;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tools{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-width:0}
+.tools{display:flex;align-items:center;flex:0 0 auto;min-width:0}
 .pill{border:1px solid var(--line);background:var(--card);color:var(--dim);
   font-size:12px;padding:6px 10px;border-radius:999px;cursor:pointer;text-decoration:none;
-  display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:border-color .15s,color .15s}
+  display:inline-flex;align-items:center;white-space:nowrap;transition:border-color .15s,color .15s}
 .pill:hover{border-color:#33506e;color:var(--text)}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px currentColor}
 .dot.ok{background:#4ade80}
 .dot.bad{background:#ef5350}
-.log{flex:1;overflow-y:auto;padding:16px 14px 6px;display:flex;flex-direction:column;gap:10px;
+.log{flex:1;overflow-y:auto;padding:16px 14px 6px;display:flex;flex-direction:column;
   scrollbar-width:thin;scrollbar-color:#2a3746 transparent}
 .log::-webkit-scrollbar{width:8px}
 .log::-webkit-scrollbar-thumb{background:#243040;border-radius:8px}
-.msg{display:flex;flex-direction:column;gap:4px;max-width:86%;align-items:flex-start}
+.msg{display:flex;flex-direction:column;max-width:86%;align-items:flex-start}
 .msg.mine{align-self:flex-end;align-items:flex-end}
 .who{font-size:11px;color:var(--dim);letter-spacing:.02em}
 .bubble{padding:9px 13px;border-radius:14px;background:var(--theirs);border:1px solid var(--line);
@@ -65,7 +65,7 @@ h1{margin:0;font-size:15px;letter-spacing:.14em;text-transform:uppercase;font-we
 .jump{position:sticky;bottom:8px;align-self:center;border:1px solid var(--line);background:#182231;
   color:var(--text);font-size:12px;padding:6px 12px;border-radius:999px;cursor:pointer;display:none}
 .jump.show{display:block}
-form{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+form{display:flex;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
   border-top:1px solid var(--line);background:rgba(11,15,20,.9);backdrop-filter:blur(12px)}
 textarea{flex:1;min-width:0;resize:none;min-height:44px;max-height:132px;padding:11px 13px;border-radius:13px;
   border:1px solid var(--line);background:var(--card-2);color:var(--text);font:inherit;line-height:1.5;outline:none}
@@ -81,12 +81,16 @@ a.inline:hover{text-decoration:underline}
 @media(max-width:560px){
   .sub{display:none}
   .app{border:0}
-  header{gap:8px;padding:12px 12px 9px}
-  .tools{gap:6px}
+  header{padding:12px 12px 9px}
+
   .pill{padding:6px 9px;font-size:11px}
   #boardLink{display:none}
   button.send{min-width:64px;padding:0 14px}
 }
+header > *:not(:last-child),.tools > *:not(:last-child),form > *:not(:last-child){margin-right:8px}
+.pill > *:not(:last-child){margin-right:6px}
+.log > *:not(:last-child){margin-bottom:10px}
+.msg > *:not(:last-child){margin-bottom:4px}
 </style>
 </head>
 <body>
@@ -125,8 +129,14 @@ a.inline:hover{text-decoration:underline}
       whoami=document.getElementById('whoami'), stateEl=document.getElementById('state'),
       dot=document.getElementById('dot');
   var NAME_KEY='iflytek-chat-name';
-  var nick=localStorage.getItem(NAME_KEY)||'游客'+Math.floor(1000+Math.random()*9000);
-  localStorage.setItem(NAME_KEY,nick); whoami.textContent=nick;
+  var nick;
+  try{nick=localStorage.getItem(NAME_KEY);}catch(e){}
+  function showNick(){
+    whoami.textContent=nick;
+    try{localStorage.setItem(NAME_KEY,nick);}catch(e){}
+  }
+  if(!nick)nick='游客'+Math.floor(1000+Math.random()*9000);
+  showNick();
   var lastId=0, seen=0, stick=true, sending=false;
 
   function esc(s){return s;}
@@ -196,7 +206,7 @@ a.inline:hover{text-decoration:underline}
     if(next===null) return;
     next=next.trim().slice(0,@@NAMEMAX@@);
     if(!next) return;
-    nick=next; localStorage.setItem(NAME_KEY,nick); whoami.textContent=nick;
+    nick=next; showNick();
   });
 
   log.addEventListener('scroll',function(){
@@ -209,8 +219,8 @@ a.inline:hover{text-decoration:underline}
     field.style.height='auto';
     field.style.height=Math.min(132,field.scrollHeight)+'px';
   });
-  field.addEventListener('keydown',function(e){
-    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit();}
+  var composing=false;field.addEventListener('compositionstart',function(){composing=true});field.addEventListener('compositionend',function(){composing=false});field.addEventListener('keydown',function(e){
+    if(e.key==='Enter'&&!e.shiftKey&&!composing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();sendBtn.click();}
   });
 
   form.addEventListener('submit',function(e){

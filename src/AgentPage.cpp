@@ -12,7 +12,7 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 <title>板内 Agent · IFLYTEK TRACE</title><link rel=icon href='/favicon.svg'>
 @@UIHEAD@@
 <style>
-.agwrap{--card:var(--surface);--fg:var(--text);--acc:var(--accent);--err:var(--bad);--line2:var(--surface-2);max-width:820px;margin:0 auto;padding:2px 0 0;display:flex;flex-direction:column;height:calc(100dvh - 170px);min-height:320px}
+.agwrap{--card:var(--surface);--fg:var(--text);--acc:var(--accent);--err:var(--bad);--line2:var(--surface-2);max-width:820px;margin:0 auto;padding:2px 0 0;display:flex;flex-direction:column;height:calc(100vh - 170px);height:calc(100dvh - 170px);min-height:320px}
 .agwrap .aglog{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .agwrap .turn{margin:0 0 1rem}
 .agwrap .who{font-size:.72rem;color:var(--dim);letter-spacing:.06em;text-transform:uppercase}
@@ -112,7 +112,7 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .insp .irow[role=button]:hover b{color:var(--accent)}
 .agwrap .insp .irow button{background:none;border:0;color:var(--faint);font:inherit;font-size:13px;line-height:16px;padding:0 2px;cursor:pointer;flex:none}
 .agwrap .insp .irow button:hover{color:var(--bad)}
-@media (min-width:1000px){
+@media (min-width:900px){
   body.insp-open #main{padding-right:330px;transition:padding-right .16s ease}
 }
 @media (max-width:720px){
@@ -122,7 +122,7 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 /* 矮视口：sticky 输入区自己长到 180 px 就把日志区挤没了 —— 页脚先瘦身，
    页脚里的 meta 行和状态栏重复（模型/步数），直接让位。 */
 @media (max-height:640px){
-  .agwrap{height:calc(100dvh - 150px)}
+  .agwrap{height:calc(100vh - 150px);height:calc(100dvh - 150px)}
   .agwrap .hint{margin:4px auto 0;line-height:1.6;font-size:12px}
   .agwrap footer{padding:6px 10px 8px}
   .agwrap textarea{min-height:40px;max-height:88px;padding:.45rem .6rem}
@@ -133,11 +133,11 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
   .agwrap .meta{display:none}
   .agwrap .statusbar{padding:2px 2px 5px;margin-bottom:6px}
   /* 底部抽屉在矮视口里也要给会话抽屉留出位置，否则两个抽屉会叠在一起 */
-  .agwrap .drawer{width:min(320px,92vw)}
+  .agwrap .drawer{width:320px;max-width:92vw}
 }
 /* 会话抽屉（和 /ai 同一个交互）：左边滑出，列表来自板子的 SessionStore，
    本地不留副本，两个标签页看到的是同一份数据。 */
-.agwrap .drawer{position:fixed;inset:0 auto 0 0;z-index:45;display:flex;flex-direction:column;
+.agwrap .drawer{position:fixed;top:0;bottom:0;left:0;right:auto;z-index:45;display:flex;flex-direction:column;
   background:var(--surface);border-right:1px solid var(--line);box-shadow:8px 0 24px rgba(0,0,0,.14);
   transform:translateX(-102%);transition:transform .16s ease;width:340px;max-width:88vw}
 .agwrap .drawer.open{transform:none}
@@ -162,6 +162,9 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
   .agwrap .drawer>header{padding:5px 10px}
   .agwrap .drawer .srow{padding:5px 7px}
 }
+html.pad-gap .agwrap form > *:not(:last-child),html.pad-gap .agwrap .statusbar > *:not(:last-child),html.pad-gap .agwrap .insp>header > *:not(:last-child),html.pad-gap .agwrap .drawer>header > *:not(:last-child),html.pad-gap .agwrap .drawer .srow .m > *:not(:last-child){margin-right:8px}
+html.pad-gap .agwrap .tick > *:not(:last-child),html.pad-gap .agwrap .tool summary > *:not(:last-child),html.pad-gap .agwrap .insp .irow > *:not(:last-child),html.pad-gap .agwrap .insp .itabs > *:not(:last-child),html.pad-gap .agwrap .drawer .srow .acts > *:not(:last-child){margin-right:5px}
+html.pad-gap .agwrap .drawer .ilist > *:not(:last-child){margin-bottom:2px}
 </style></head><body>@@SHELL@@<div class=agwrap>)HTML";
 
 const char kBody[] =
@@ -501,8 +504,8 @@ const char kScript[] =
     // repaint and across a page reload; an action comes back as the next prompt,
     // which is the only way a button inside an answer can mean anything.
     // The plumbing is /ui.js (`UIPage.mount`), shared with /ai.
-    "function mountUi(box,body){"
-    "return window.UIPage.mount(box,body,{session:sid||'',send:send})}"
+    "function mountUi(box,body,streaming){"
+    "return window.UIPage.mount(box,body,{streaming:streaming,session:sid||'',send:send})}"
     "function send(prompt,resumeRun){"
     "if(busy||!prompt.trim())return;"
     "setBusy(true);"
@@ -513,7 +516,7 @@ const char kScript[] =
     // No transcript is echoed: the board keeps the thread in SessionStore and
     // splices it in itself, which is also what keeps this body under the 8 KB cap.
     "var out=bubble('bot'),body=out.body,ans='',thinkText='',think=null,queueLine=null,"
-    "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);var frame=0;function paintAnswer(streaming){frame=0;txt.replaceChildren(md(ans,streaming));scroll()}"
+    "caret=el('span','caret'),txt=el('div','ans');body.appendChild(txt);body.appendChild(caret);var frame=0;function paintAnswer(streaming){frame=0;if(window.UIPage)window.UIPage.paintAnswer(txt,ans,streaming,md,mountUi,desk);else txt.textContent=ans;scroll()}"
     "ctl=('AbortController' in window)?new AbortController():null;"
     "stepNo=0;stStep.textContent='0';setState('运行中','run');timerRun();"
     "inspRows=0;inspList.textContent='等待第一个事件…';inspSub.textContent=sid||'';"
@@ -630,8 +633,8 @@ const char kScript[] =
     "skillPick.hidden=skillPick.options.length<2;"
     "skillPick.onchange=function(){if(!this.value)return;"
     "q.value='请加载技能 '+this.value+'。'+q.value;this.selectedIndex=0;q.focus()};"
-    "q.addEventListener('keydown',function(e){"
-    "if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();f.requestSubmit()}});"
+    "var composing=false;q.addEventListener('compositionstart',function(){composing=true});q.addEventListener('compositionend',function(){composing=false});q.addEventListener('keydown',function(e){"
+    "if(e.key==='Enter'&&!e.shiftKey&&!composing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();btn.click()}});"
     "Array.prototype.forEach.call(document.querySelectorAll('.chip'),function(c){"
     "c.addEventListener('click',function(){q.value=c.textContent;q.focus()})});"
     "fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json()})"
@@ -651,7 +654,7 @@ const char kScript[] =
     "es.addEventListener('restart',function(){refreshState(true)});"
     "}else{setInterval(function(){refreshState(false)},3000)}"
     "if(!document.documentElement.dataset.embedded)q.focus()})();</script></div></main></div></div>"
-    "<script src=\"/shell.js?v=2\"></script></body></html>";
+    "<script src=\"/shell.js?v=3\"></script></body></html>";
 
 }  // namespace
 

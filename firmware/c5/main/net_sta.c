@@ -298,6 +298,13 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
     if (err != ESP_OK) return err;
+    // Same regulatory domain as the S3. Without it the scan only reports the
+    // channels the default domain knows, so the 5 GHz channel a venue uses can
+    // be missing from the list the portal shows.
+    err = esp_wifi_set_country_code("CN", true);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "country code CN refused: %s", esp_err_to_name(err));
+    }
 
     esp_event_handler_instance_t inst;
     err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL,

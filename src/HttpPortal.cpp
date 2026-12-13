@@ -1,7 +1,6 @@
 #include "HttpPortal.h"
 
 #include "ImageStore.h"
-#include "Ota.h"
 
 #include <esp_heap_caps.h>
 #include <string.h>
@@ -126,7 +125,7 @@ constexpr uint32_t kKeepAliveIdleMs = 200;
 // The first request on a fresh socket waits longer: the browser has opened the
 // connection and is still composing the request, and dropping it there costs a
 // retry. Only the reuse wait is short.
-constexpr uint32_t kFirstRequestIdleMs = 1200;
+constexpr uint32_t kFirstRequestIdleMs = 3000;
 // Browsers open six connections to a host. Anything past this is a client that
 // stopped talking, and recycling the socket is cheaper than trusting it.
 constexpr uint16_t kMaxRequestsPerConn = 16;
@@ -134,38 +133,30 @@ constexpr uint16_t kMaxRequestsPerConn = 16;
 void sendResponseData(WiFiClient& client, int code, const char* reason, const char* contentType,
                       const char* data, size_t total, const char* extraHeader = nullptr) {
   if (code >= 500) gError = true;
-  client.printf("HTTP/1.1 %d %s\r\n", code, reason);
-  client.print("Server: esp32-trace\r\n");
-  client.printf("Content-Type: %s\r\n", contentType);
-  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(total));
-  // 2026-12-08: 板子不再写浏览器缓存。任何路由都可以在 extraHeader 里自己写
-  // Cache-Control（目前没人写），否则一律 no-store。
-  const bool ownCache = extraHeader != nullptr && strstr(extraHeader, "Cache-Control") != nullptr;
-  if (!ownCache) client.print("Cache-Control: no-store\r\n");
-  // 浏览器猜类型是有代价的：一个被当成 HTML 解析的文本文件就是一段 XSS。
-  // 我们每个响应都显式写了 Content-Type，所以直接禁止嗅探。
-  client.print("X-Content-Type-Options: nosniff\r\n");
-  // 门户页面不允许被别的站点框起来（点劫持）。/a/ 与 /p/ 由应用沙箱的 CSP
-  // 自己管 framing，这里不管，否则工作台里的预览 iframe 会被自己挡住。
-  if (strstr(contentType, "text/html") != nullptr && strncmp(contentType, "text/html", 9) == 0 &&
-      extraHeader != nullptr && strstr(extraHeader, "Content-Security-Policy") == nullptr) {
-    client.print("X-Frame-Options: SAMEORIGIN\r\n");
-  }
-  if (gKeepAlive) {
-    client.print("Connection: keep-alive\r\n");
-    client.print("Keep-Alive: timeout=5\r\n");
-  } else {
-    client.print("Connection: close\r\n");
-  }
-  if (extraHeader != nullptr && extraHeader[0] != '\0') client.print(extraHeader);
-  client.print("\r\n");
+  // Send the fixed header in one write. Separate small writes each cost an
+  // SDIO round trip when TCP_NODELAY is on.
+  const bool ownCache = extraHeader && strstr(extraHeader, "Cache-Control:");
+  const bool frameGuard = !strncmp(contentType, "text/html", 9) && extraHeader &&
+                          !strstr(extraHeader, "Content-Security-Policy");
+  client.printf("HTTP/1.1 %d %s\r\nServer: esp32-trace\r\nContent-Type: %s\r\n"
+                "Content-Length: %u\r\n%sX-Content-Type-Options: nosniff\r\n%s%s%s\r\n",
+                code, reason, contentType, static_cast<unsigned>(total),
+                ownCache ? "" : "Cache-Control: no-store\r\n",
+                frameGuard ? "X-Frame-Options: SAMEORIGIN\r\n" : "",
+                gKeepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n" : "Connection: close\r\n",
+                extraHeader ? extraHeader : "");
 
   // Pages here are a few KB: write in chunks and survive short writes, otherwise
   // a slow client truncates the body and the page renders half-done.
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   size_t sent = 0;
-  const uint32_t deadline = millis() + 6000;
-  while (sent < total && client.connected() && static_cast<int32_t>(millis() - deadline) < 0) {
+  // The compressed OpenUI runtime is ~900 KiB. Give a progressing download
+  // more time, while retaining the normal deadline for stalled clients.
+  const bool largeScript = total > 256 * 1024 && strncmp(contentType, "application/javascript", sizeof("application/javascript") - 1) == 0;
+  const uint32_t started = millis();
+  uint32_t progress = started;
+  while (sent < total && client.connected() && millis() - started < (largeScript ? 30000u : 6000u) &&
+         millis() - progress < 6000u) {
     const size_t chunk = (total - sent) > 1024 ? 1024 : (total - sent);
     const size_t written = client.write(bytes + sent, chunk);
     if (written == 0) {
@@ -173,6 +164,7 @@ void sendResponseData(WiFiClient& client, int code, const char* reason, const ch
       continue;
     }
     sent += written;
+    progress = millis();
   }
   client.flush();
   // A truncated body desynchronises the next request on the same socket, so a
@@ -389,77 +381,6 @@ void drainBody(WiFiClient& client, size_t remaining, uint32_t budgetMs) {
   }
 }
 
-// Firmware is ~1.2 MB, so it is never buffered: the bytes go straight from the
-// socket into the idle OTA slot as they arrive.
-void handleOtaUpload(WiFiClient& client, const char* request, size_t got) {
-  const String declared = headerValue(request, "Content-Length");
-  const size_t want = declared.isEmpty() ? 0 : static_cast<size_t>(declared.toInt());
-  if (want == 0) {
-    sendResponse(client, 400, "Bad Request", "application/json",
-                 F("{\"ok\":false,\"message\":\"没有 Content-Length，不知道固件多大\"}"));
-    client.stop();
-    return;
-  }
-  if (!Ota::begin(want)) {
-    sendResponse(client, 400, "Bad Request", "application/json",
-                 F("{\"ok\":false,\"message\":\"这个固件写不进去（比空槽大，或者 OTA 分区没准备好）\"}"));
-    client.stop();
-    return;
-  }
-
-  uint8_t buf[2048];
-  size_t have = 0;
-  bool ok = true;
-  // Whatever of the body came in with the headers is already in `request`.
-  const char* sep = strstr(request, "\r\n\r\n");
-  if (sep != nullptr) {
-    const size_t start = static_cast<size_t>(sep - request) + 4;
-    size_t fill = 0;
-    for (size_t i = start; i < got && have < want; ++i) buf[fill++] = static_cast<uint8_t>(request[i]);
-    if (fill > 0) {
-      ok = Ota::writeChunk(buf, fill);
-      have += fill;
-    }
-  }
-  const uint32_t deadline = millis() + OTA_TIMEOUT_MS;
-  while (ok && have < want) {
-    if (static_cast<int32_t>(millis() - deadline) >= 0) {
-      ok = false;
-      break;
-    }
-    const int n = client.read(buf, sizeof(buf));
-    if (n <= 0) {
-      if (!client.connected() && !client.available()) break;
-      vTaskDelay(pdMS_TO_TICKS(2));
-      continue;
-    }
-    if (!Ota::writeChunk(buf, static_cast<size_t>(n))) {
-      ok = false;
-      break;
-    }
-    have += static_cast<size_t>(n);
-  }
-
-  String err;
-  if (!ok || have != want || !Ota::finish(err)) {
-    Ota::abort();
-    sendResponse(client, 400, "Bad Request", "application/json",
-                 String(F("{\"ok\":false,\"message\":\"固件没写完：")) +
-                     (err.isEmpty() ? String(have) + F(" / ") + String(want) + F(" 字节") : err) +
-                     F("\"}"));
-    client.stop();
-    return;
-  }
-  Serial.printf("[ota] firmware accepted (%u B), rebooting\n", static_cast<unsigned>(have));
-  sendResponse(client, 200, "OK", "application/json",
-               String(F("{\"ok\":true,\"bytes\":")) + String(have) +
-                   F(",\"message\":\"写好了，板子重启进新固件\"}"));
-  client.flush();
-  client.stop();
-  delay(600);
-  ESP.restart();
-}
-
 // A picture is not a form: /api/image posts the raw JPEG, so it is read straight
 // into a PSRAM buffer instead of the 4 KB String the other endpoints get.
 void handleImageUpload(WiFiClient& client, const char* request, size_t got) {
@@ -606,30 +527,45 @@ void HttpPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
 }
 
 void HttpPortal::poll() {
+  // A browser can preconnect several sockets while the C5 is still waiting
+  // for the first request. Wait for bytes concurrently on a bounded set.
+  struct Pending {
+    WiFiClient socket;
+    uint32_t accepted;
+  };
+  static Pending slots[6];
+  static unsigned next = 0;
+  Pending* vacant = nullptr;
+  const uint32_t now = millis();
+  for (unsigned n = 0; n < 6; ++n) {
+    const unsigned i = (next + n) % 6;
+    auto& p = slots[i];
+    if (p.socket.fd() >= 0) {
+      if (p.socket.available()) {
+        next = (i + 1) % 6;
+        WiFiClient client = p.socket;
+        p.socket.stop();  // release the slot's shared handle before dispatch
+        serve(client);
+        return;
+      }
+      if (!p.socket.connected() || now - p.accepted >= kFirstRequestIdleMs) {
+#if LOCAL_HTTP_DIAG
+        Serial.printf("[http] idle close after %lu ms\n", static_cast<unsigned long>(now - p.accepted));
+#endif
+        p.socket.stop();
+      }
+    }
+    if (!vacant && p.socket.fd() < 0) vacant = &p;
+  }
+  if (!vacant) return;
   WiFiClient client = server_.available();
   if (!client) return;
-  // One line per accepted connection: with the listener possibly pinned to the
-  // wrong netif (see begin()) this is the cheapest proof that a browser reached
-  // the board at all.
-  Serial.printf("[http] accept %s\n", client.remoteIP().toString().c_str());
-  // 浏览器会先开几个「预连接」socket 再发请求，其中一部分永远不发。首请求
-  // 那 1200 ms 的等待是给"请求头还在路上"留的余量，可它对空 socket 一样
-  // 生效：六个预连接就把这条唯一的 HTTP 任务堵住七秒，2026-12-11 的手机
-  // 巡检正是这么报出 `session check never answered (6 tries over ~12 s)`。
-  // 空 socket 只给它 100 ms —— 局域网里真请求的 RTT 是几毫秒，预连接则一个
-  // 字节都不会来。100 ms 也是量出来的：经 C5 转发时 `GET /api/healthz` 单独
-  // 128 ms，前面排六个空 socket 就变成 1,710 ms，六倍 400 ms 全耗在轮流等。
-  if (!client.available()) {
-    const uint32_t started = millis();
-    while (millis() - started < 100 && !client.available() && client.connected()) {
-      delay(5);
-    }
-    if (!client.available()) {
-      client.stop();
-      return;
-    }
+  if (client.available()) {
+    serve(client);
+  } else {
+    vacant->accepted = millis();
+    vacant->socket = client;
   }
-  serve(client);
 }
 
 void HttpPortal::stats(http_stats_t* out) const {
@@ -674,6 +610,10 @@ void HttpPortal::serve(WiFiClient& client, const uint8_t* preload, size_t preloa
     // quiet past the idle window): the connection has no more use.
     if (!answered_) break;
 
+#if LOCAL_HTTP_DIAG
+    Serial.printf("[http] served in %lu ms heap=%u\n",
+                  static_cast<unsigned long>(millis() - started), ESP.getFreeHeap());
+#endif
     http_stats_record(&stats_, static_cast<uint32_t>(millis() - started), gError, reused);
     if (!keepAlive_ || !client.connected()) break;
     reused = true;
@@ -735,14 +675,16 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     // A body that did not fit in the request buffer is still coming off the
     // socket, and whatever it leaves behind would sit in front of the next
     // request line. Those connections close; the handlers that stream a large
-    // body (OTA, image, cloud save) do their own reading anyway.
+    // body (image, cloud save) do their own reading anyway.
     const String declaredLen = headerValue(request, "Content-Length");
     const size_t bodyWant = declaredLen.isEmpty() ? 0 : static_cast<size_t>(declaredLen.toInt());
     const char* hdrEnd = strstr(request, "\r\n\r\n");
     const size_t buffered =
         hdrEnd ? static_cast<size_t>(hdrEnd - request) + 4 : static_cast<size_t>(length);
     const bool bodyBuffered = bodyWant == 0 || (buffered + bodyWant <= static_cast<size_t>(length));
-    gKeepAlive = clientWants && bodyBuffered;
+    // C5 terminates the LAN socket separately. Don't advertise a 5 s reuse
+    // window when the single S3 worker can only wait 200 ms.
+    gKeepAlive = clientWants && bodyBuffered && !isC5UplinkClient(client);
   }
 
   // Absolute-form target (proxy style) carries the host itself.
@@ -764,7 +706,7 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
 
   // ---------------------------------------------------------------- who is asking
   // The gate sits here, before every handler, because the raw-body handlers
-  // below (OTA, image upload, cloud save) stream straight off the socket and a
+  // below (image upload, cloud save) stream straight off the socket and a
   // check inside route() would leave them open. Two states matter: no account
   // exists yet (the device is unconfigured and only the create-admin form is
   // reachable), and an account exists (everything needs a session).
@@ -845,14 +787,10 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
     UserService::setCurrentToken(cookieToken);
   }
 
-  // Raw-body upload: no form parsing, no String, straight into PSRAM.
-  if (path == "/api/ota") {
-    if (strcmp(method, "POST") == 0) {
-      handleOtaUpload(client, request, static_cast<size_t>(length));
-    } else {
-      sendResponse(client, 200, "OK", "application/json", Ota::statusJson(),
-                   "Cache-Control: no-store\r\n");
-    }
+  if (path == "/api/ota" || path == "/api/ota/pull") {
+    gKeepAlive = false;  // An older client may already be streaming a firmware body.
+    sendResponse(client, 410, "Gone", "application/json",
+                 F(R"({"ok":false,"message":"单固件分区，请通过 USB 更新"})"));
     return true;
   }
   if (path == "/api/image" && strcmp(method, "POST") == 0) {
@@ -901,7 +839,7 @@ bool HttpPortal::serveOne(WiFiClient& client, const uint8_t* preload, size_t pre
   if (hostColon > 0) relayHost = relayHost.substring(0, hostColon);
   relayHost.trim();
 
-#if CAPTURE_PASS_THROUGH
+#if CAPTURE_PASS_THROUGH && !LOCAL_HTTP_DIAG
   // Captive-portal probes stay local even when they are aimed at a real host:
   // answering them is what pops the "sign in to network" sheet on a phone.
   const bool passThrough = !isC5UplinkClient(client) && !isProbe(path) &&

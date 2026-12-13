@@ -101,7 +101,6 @@ const char kTemplate[] = R"HTML(<!doctype html>
   <a href="/agent"><b>Agent</b><span>工具调用面板：状态、抓包、发布网页</span><em>/agent</em></a>
   <a href="/p"><b>网页列表</b><span>agent 用 page_write 发布过的页面</span><em>/p</em></a>
 <a href="/cloud"><b>网页仓库</b><span>存在服务器上的页面，断电不丢，可拉下来改完传回去</span><em>/cloud</em></a>
-  <a href="/ota"><b>固件更新</b><span>传一个 .bin，或者让板子自己去仓库拉</span><em>/ota</em></a>
   <a href="/play"><b>街机厅</b><span>几个小游戏直接烧在固件里，断网也能玩</span><em>/play</em></a>
   @@WEB_CARD@@
   <a href="/setup"><b>配置</b><span>就是当前这一页</span><em>/setup</em></a>

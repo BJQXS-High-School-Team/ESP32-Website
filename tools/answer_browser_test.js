@@ -3,6 +3,11 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const read = name => fs.readFileSync(name, 'utf8');
+const pad=!!process.env.PAD_TEST;
+const kit=read('src/UiKit.cpp');
+const css=kit.split('R"CSS(')[1].split(')CSS"')[0];
+const head=(pad?'<style>'+css+'div[style*="row-gap"]{row-gap:0!important}</style>':'')+
+  kit.split('R"PAD(')[1].split(')PAD"')[0];
 const ui = read('src/UiRuntime.cpp').split('R"JS(')[1].split(')JS";')[0];
 const packed = read('vendor/temml/temml.inc').match(/\\x[\da-f]{2}/g);
 const tex = require('node:zlib').gunzipSync(Buffer.from(packed.map(v=>parseInt(v.slice(2),16))));
@@ -14,13 +19,67 @@ function html(name) {
     page += body.split('\n').map(l=>l.trim().replace(/;$/,'')).filter(l=>l.startsWith('"'))
       .map(l=>JSON.parse(l.endsWith('"')?l:l+'"')).join('')+'</body></html>';
   }
-  return page.replace('@@SKILLS@@',"<option value='intelligent-ui'>智能界面</option>").replace(/@@\w+@@/g,'');
+  return page.replace('@@NAMEMAX@@','24').replace('@@TEXTMAX@@','512').replace('@@UIHEAD@@',head).replace('@@SKILLS@@',"<option value='intelligent-ui'>智能界面</option>").replace(/@@\w+@@/g,'');
 }
 (async()=>{
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH});
   try {
+    if(pad){
+      const page=await browser.newPage({viewport:{width:960,height:600},deviceScaleFactor:2});
+      const errors=[];
+      let sends=0;
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.addInitScript(()=>{
+        delete Element.prototype.replaceChildren;
+        delete HTMLFormElement.prototype.requestSubmit;
+        Object.defineProperty(window,'localStorage',{get(){throw Error('denied')}});
+      });
+      await page.route('**/*',route=>{
+        const path=new URL(route.request().url()).pathname;
+        if(path==='/knowledge'||path==='/chat')return route.fulfill({contentType:'text/html; charset=utf-8',
+          body:html(path==='/chat'?'Chat':'Knowledge')});
+        if(path==='/api/chat'){sends++;return route.fulfill({json:{ok:true}});}
+        if(path.startsWith('/api/chat/'))return route.fulfill({json:{
+          messages:Array.from({length:40},(_,i)=>({id:i+1,name:'A',text:'消息'+i,ago:1}))}});
+        if(path.startsWith('/api/kb'))return route.fulfill({json:{ok:true,docs:[{id:'pad',title:'资料一',bytes:9,chunks:1}]}});
+        return route.fulfill({contentType:'text/javascript',body:''});
+      });
+      await page.goto('http://board.test/knowledge');
+      await page.waitForSelector('#kbItems .kb-doc',{timeout:3000});
+      assert.equal(await page.locator('#kbItems strong').innerText(),'资料一');
+      assert.ok(await page.evaluate(()=>document.documentElement.classList.contains('pad-gap')));
+      await page.setViewportSize({width:834,height:360});
+      await page.goto('http://board.test/chat');
+      await page.waitForSelector('.bubble',{timeout:3000});
+      assert.ok(await page.locator('#log').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollTop>0));
+      await page.fill('#text','你好');
+      await page.press('#text','Enter');
+      await page.waitForFunction(()=>!document.getElementById('text').value,null,{timeout:3000});
+      assert.equal(sends,1);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      console.log('Knowledge and Chat OK');
+    }
     for (const name of ['Ai','Agent']) {
-      const page = await browser.newPage({viewport:{width:360,height:800}});
+      const page = await browser.newPage(pad?{viewport:{width:960,height:600},deviceScaleFactor:2}:{viewport:{width:360,height:800}});
+      if(pad)await page.addInitScript(()=>{
+        delete Element.prototype.replaceChildren;
+        delete HTMLFormElement.prototype.requestSubmit;
+        Object.defineProperty(navigator,'clipboard',{get(){throw Error('denied')}});
+        if(window!==top){
+          delete window.BigInt;
+          // Playwright itself requires globalThis in every evaluated frame.
+          delete window.queueMicrotask;
+          delete Object.fromEntries;
+          delete Object.hasOwn;
+          delete Array.prototype.toSorted;
+          delete Array.prototype.flat;
+          delete Array.prototype.flatMap;
+        }
+      });
+      // Regression: a Markdown-escaped self-test with $n on the root line.
+      const selfTest=read('tests/fixtures/openui-selftest.openui').trim();
+      let upstreamTurn=false,failFirstBundle=true,bundleRequests=0;
       const errors=[];
       page.on('pageerror',e=>errors.push(e.message));
       let loads=0,request;
@@ -28,6 +87,13 @@ function html(name) {
       const template=html(name);
       await page.route('**/*',route=>{
         const path=new URL(route.request().url()).pathname;
+        if(path==='/openui.js')bundleRequests++;
+        if(path==='/openui.js'&&failFirstBundle){
+          failFirstBundle=false;
+          return route.fulfill({status:503,body:'busy'});
+        }
+        if(['/openui.js','/copilot.js'].includes(path))return route.fulfill({
+          contentType:'application/javascript',body:require('node:zlib').gunzipSync(fs.readFileSync('vendor/intelligent-ui'+path+'.gz'))});
         if(path==='/ui.js')return route.fulfill({contentType:'text/javascript',body:ui});
         if(path==='/temml-0.14.1.js'){loads++;return route.fulfill({contentType:'text/javascript',body:tex});}
         if(path==='/'+name.toLowerCase())return route.fulfill({contentType:'text/html; charset=utf-8',body:template});
@@ -37,7 +103,7 @@ function html(name) {
         if(path==='/api/workspace/file')return route.fulfill({json:{text:new URL(route.request().url()).searchParams.get('path')==='AGENTS.md'?'项目使用深色主题':'只使用本地图标'}});
         if(path==='/api/ai'||path==='/api/agent'){
           request=route.request().postDataJSON();
-          const chunks=['流式 $a^2$\n\n```ui\n{"v":','1,"root":{"t":"callout","p":{"text":"面板完成"}}}\n```'];
+          const chunks=upstreamTurn?[selfTest.slice(0,-7),selfTest.slice(-7)]:['流式 $a^2$\n\n```ui\n{"v":','1,"root":{"t":"callout","p":{"text":"面板完成"}}}\n```'];
           const data=[{t:'sess',d:'demo-session'}].concat(chunks.map(d=>({t:'text',d}))).concat({t:'end'});
           if(name==='Agent')data.splice(1,0,
             {t:'tool',d:'skill_load({"skill":"ui"}) -> {"ok":true,"id":"intelligent-ui","name":"智能界面","body":"'+ 'x'.repeat(600)},
@@ -113,21 +179,37 @@ function html(name) {
       await box.evaluate(e=>e.remove());
       await page.locator('#deskOpen').click();
       await dialog.getByText('科学计算器').click();
-      assert.equal(await dialog.locator('.uir-metric b').innerText(),'5');
-      await dialog.locator('input').fill('2^3^2 + sin(pi/2)');
-      assert.equal(await dialog.locator('.uir-metric b').innerText(),'513');
-      await dialog.locator('input').fill('1/0');
-      assert.equal(await dialog.locator('.warn').count(),1);
-      await dialog.locator('input').fill('window.alert(1)');
-      assert.equal(await dialog.locator('.warn').count(),1);
+      const demo=dialog.frameLocator('iframe.uir-native');
+      await demo.getByText('5',{exact:true}).waitFor();
+      await demo.locator('input').fill('2^3^2 + sin(pi/2)');
+      assert.equal(await demo.locator('output').innerText(),'513');
+      for(const bad of ['1/0','window.alert(1)']){
+        await demo.locator('input').fill(bad);
+        await demo.locator('.warn').waitFor();
+      }
       await dialog.getByText('关闭').click();
       await page.locator('#deskOpen').click();
       await dialog.getByText('函数绘图').click();
-      assert.equal(await dialog.locator('svg path').count(),2);
-      const curve=dialog.locator('svg path').first();
+      const curve=demo.locator('svg path').first();
       const prior=await curve.getAttribute('d');
-      await dialog.locator('input[type=range]').press('ArrowLeft');
+      assert.equal(await demo.locator('svg path').count(),2);
+      await demo.locator('input[type=range]').press('ArrowLeft');
       assert.notEqual(await curve.getAttribute('d'),prior);
+      await dialog.getByText('关闭').click();
+      await page.locator('#deskOpen').click();
+      await dialog.getByText('电平对比').click();
+      await dialog.getByText(/渲染器加载失败.*503/).waitFor();
+      await dialog.getByText('重新加载',{exact:true}).click();
+      await demo.getByText('异常',{exact:true}).waitFor();
+      await demo.getByText('正常',{exact:true}).waitFor();
+      assert.equal(await demo.locator('svg line').count(),23);
+      if(process.env.UI_PREVIEW&&name==='Ai'){
+        await page.setViewportSize({width:1120,height:820});
+        await demo.locator('svg').last().waitFor();
+        await page.waitForTimeout(450);
+        await dialog.locator('iframe').screenshot({path:process.env.UI_PREVIEW});
+        await page.setViewportSize({width:360,height:800});
+      }
       await dialog.getByText('关闭').click();
       await page.locator('#deskOpen').click();
       await dialog.getByText('记忆',{exact:true}).click();
@@ -143,6 +225,14 @@ function html(name) {
       await dialog.getByText('关闭').click();
       const input=page.locator(name==='Ai'?'#text':'#q');
       await input.fill('测试流式回答');
+      if(pad){
+        await page.setViewportSize({width:834,height:360});
+        await input.dispatchEvent('compositionstart');
+        await input.dispatchEvent('keydown',{key:'Enter'});
+        await input.dispatchEvent('compositionend');
+        await input.dispatchEvent('keydown',{key:'Enter',keyCode:229});
+        assert.equal(await input.inputValue(),'测试流式回答');
+      }
       await input.press('Enter');
       await page.waitForSelector('.uir-callout',{timeout:3500});
       assert.equal(await page.locator('.uir-callout').innerText(),'面板完成');
@@ -158,6 +248,8 @@ function html(name) {
       assert.equal(request.workspaceOwner,'tester');
       for(const part of ['项目使用深色主题','只使用本地图标','简洁说明','整理资料','[x] 确认需求','[ ] 设计布局'])assert.ok(request.workspaceContext.includes(part),part);
       assert.equal(request.prompt,'测试流式回答');
+      assert.equal(bundleRequests,2); // initial simulated failure + one retry
+      bundleRequests=0; // Playwright routing disables HTTP caching across reloads
       await page.reload();
       await page.locator('#deskOpen').click();
       await dialog.getByText('学习计划',{exact:true}).click();
@@ -170,6 +262,110 @@ function html(name) {
       assert.equal(await dialog.locator('textarea').inputValue(),'简洁说明');
       await dialog.getByText('清空',{exact:true}).click();
       assert.equal(await dialog.locator('textarea').inputValue(),'');
+      assert.deepEqual(errors,[]);
+      await dialog.getByText('关闭').click();
+      const kit=read('src/UiKit.cpp').split('R"CSS(')[1].split(')CSS";')[0];
+      await page.addStyleTag({content:kit});
+      await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+      upstreamTurn=true;
+      await input.fill('生成原生面板');
+      await input.press('Enter');
+      const chat=page.frameLocator('iframe.uir-native');
+      await chat.getByText('平方 = 9').waitFor();
+      const fill=(frame,selector)=>frame.locator(selector).first().evaluate(el=>getComputedStyle(el).fill);
+      const canvas=frame=>frame.locator('body > div').first().evaluate(el=>getComputedStyle(el).backgroundColor);
+      assert.equal(await canvas(chat),name==='Ai'?'rgb(17, 26, 32)':'rgb(23, 35, 43)');
+      assert.equal(await fill(chat,'svg text'),'rgb(234, 243, 244)');
+      assert.equal(await fill(chat,'.openui-line-chart-svg text'),'rgb(167, 186, 194)');
+      await page.evaluate(name=>{
+        const host=document.createElement('section');
+        host.id='upstream';host.style.cssText='position:fixed;inset:0;overflow:auto;background:var(--bg);z-index:10000';
+        document.body.appendChild(host);
+        window[name+'Markdown'](host,'root = Col([Text("值 " + $n),Button("增加",@Set($n,$n+1)),Button("追问",@ToAssistant("解释一下"))])\n$n = 3');
+      },name);
+      const native=page.frameLocator('#upstream iframe.uir-native');
+      await native.getByText('值 3').waitFor();
+      await native.getByText('增加').click();
+      await native.getByText('值 4').waitFor();
+      await native.getByText('追问').click();
+      await page.locator('#upstream .md-pending button').waitFor();
+      await page.locator('#upstream').getByText('独立预览').click();
+      await demo.getByText('值 4').waitFor();
+      assert.equal(await canvas(demo),'rgb(23, 35, 43)');
+      await dialog.getByText('关闭').click();
+      async function display(source){
+        await page.evaluate(({name,source})=>{
+          const host=document.querySelector('#upstream');
+          host.replaceChildren();
+          window[name+'Markdown'](host,source);
+        },{name,source});
+      }
+      await display('自检\n```openui\n'+selfTest+'\n```\n结束');
+      await native.getByText('平方 = 9').waitFor();
+      await native.getByText('当前 n = 3').waitFor();
+      await native.locator('svg[aria-label="Line chart"] path').first().waitFor({state:'attached'});
+      const circle=native.locator('svg[aria-label="Svg 随 n 联动"] circle');
+      assert.equal(await circle.getAttribute('cx'),'40');
+      await native.getByText('加一').click();
+      await native.getByText('平方 = 16').waitFor();
+      assert.equal(await circle.getAttribute('cx'),'50');
+      await native.getByText('减一').click();
+      await native.getByText('平方 = 9').waitFor();
+      await native.getByText('归零').click();
+      await native.getByText('平方 = 0').waitFor();
+      await native.locator('input[type=range]').press('ArrowRight');
+      await native.getByText('当前 n = 1').waitFor();
+      await page.evaluate(()=>document.documentElement.dataset.theme='light');
+      await native.locator('html[data-theme=light]').waitFor();
+      assert.equal(await canvas(native),'rgb(237, 243, 242)');
+      assert.equal(await fill(native,'svg text'),'rgb(23, 48, 55)');
+      assert.equal(await fill(native,'.openui-line-chart-svg text'),'rgb(70, 95, 101)');
+      await page.evaluate(()=>document.documentElement.dataset.theme='auto');
+      await page.emulateMedia({colorScheme:'dark'});
+      await native.locator('html[data-theme=dark]').waitFor();
+      assert.equal(await canvas(native),'rgb(17, 26, 32)');
+      await native.getByText('当前 n = 1').waitFor();
+      assert.equal(await circle.getAttribute('cx'),'20');
+      assert.equal(await page.locator('#upstream .md-pending').isVisible(),false);
+      // Start the iframe before the last token, then preserve both its identity
+      // and its local state as the remainder of the answer streams in.
+      const mixed='说明\n```openui\nroot = Col([Text("计数 " + $n),Button("递增",@Set($n,$n+1))])\n$n = 7\n```\n';
+      const paint=(text,streaming)=>page.evaluate(({text,streaming})=>{
+        const host=document.querySelector('#upstream');
+        const mount=(el,body,partial)=>UIPage.mount(el,body,{streaming:partial});
+        UIPage.paintAnswer(host,text,streaming,(v,p)=>UIPage.markdown(v,mount,p),mount);
+      },{text,streaming});
+      await paint(mixed,true);
+      const first=await page.locator('#upstream iframe').elementHandle();
+      assert.match(await first.getAttribute('src'),/^blob:/);
+      await native.getByText('计数 7').waitFor();
+      assert.equal(await native.locator('body').evaluate(()=>{try{return !!parent.document;}catch{return false;}}),false);
+      await native.getByText('递增').click();
+      await native.getByText('计数 8').waitFor();
+      await paint(mixed+'内容',true);
+      await paint(mixed+'内容结束',false);
+      assert.equal(await first.evaluate(el=>el.isConnected),true);
+      await native.getByText('计数 8').waitFor();
+      await page.locator('#upstream').getByText('内容结束').waitFor();
+      await display('root = Col([Code("const count = 7;", "javascript")])');
+      await native.locator('.openui-intelligent-code-pre code').waitFor();
+      assert.match(await native.locator('pre').first().innerText(),/const count = 7/);
+      assert.equal(bundleRequests,1); // all panels in this document share the runtime
+      await display('root = Col([NoSuchComponent("bad")])');
+      await page.locator('#upstream .md-pending').getByText(/声明错误.*NoSuchComponent/).waitFor();
+      await page.evaluate(name=>{
+        const src=JSON.stringify({html:['<button id="test">检查</button>'],jsExpressions:['document.querySelector("button").textContent="运行成功"']});
+        const host=document.querySelector('#upstream');host.replaceChildren();window[name+'Markdown'](host,'示例\n```open-generative-ui\n'+src+'\n```');
+      },name);
+      await native.getByText('运行成功').waitFor();
+      const ckBody=native.locator('body');
+      await native.locator('html[data-portal-theme=dark]').waitFor();
+      assert.equal(await ckBody.evaluate(e=>getComputedStyle(e).color),'rgb(232, 230, 222)');
+      await page.evaluate(()=>document.documentElement.dataset.theme='light');
+      await page.locator('#upstream iframe.uir-native[style*="color-scheme: light"]').waitFor();
+      await native.locator('html[data-portal-theme=light]').waitFor();
+      assert.equal(await ckBody.evaluate(e=>getComputedStyle(e).color),'rgb(26, 26, 26)');
+      assert.equal(await native.locator('#test').evaluate(()=>{try{return !!parent.document;}catch{return false;}}),false);
       assert.deepEqual(errors,[]);
       console.log(name,'OK');
       await page.close();

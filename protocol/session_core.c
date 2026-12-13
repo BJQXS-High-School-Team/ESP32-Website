@@ -305,7 +305,11 @@ size_t session_keep_len(const char* text, size_t len, size_t budget) {
   size_t fence = 0;
   bool found = false;
   for (size_t i = 0; i + 5 <= keep; ++i) {
-    if (memcmp(text + i, "```ui", 5) == 0) {
+    if (memcmp(text + i, "```ui", 5) == 0 ||
+        (i + 9 <= keep && memcmp(text + i, "```openui", 9) == 0) ||
+        (i + 21 <= keep && memcmp(text + i, "```open-generative-ui", 21) == 0) ||
+        (i + 13 <= keep && memcmp(text + i, "```copilotkit", 13) == 0) ||
+        (i + 6 <= keep && memcmp(text + i, "```svg", 6) == 0)) {
       fence = i;
       found = true;
     }

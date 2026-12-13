@@ -34,8 +34,8 @@ select:focus,.btn:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px 
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .btn{white-space:nowrap}
 main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
-.hero{margin:clamp(12px,6dvh,68px) auto 14px;text-align:center;max-width:560px}
-.hero h2{margin:0 0 8px;font-size:clamp(22px,3vw,34px);letter-spacing:-.035em}
+.hero{margin:6vh auto 14px;margin:clamp(12px,6dvh,68px) auto 14px;text-align:center;max-width:560px}
+.hero h2{margin:0 0 8px;font-size:24px;font-size:clamp(22px,3vw,34px);letter-spacing:-.035em}
 .hero p{margin:0;color:var(--dim);font-size:13px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:16px}
 .chip{border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-size:13px;
@@ -126,7 +126,7 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
   color:var(--dim);text-align:center;text-wrap:pretty}
 /* 会话抽屉：板子上存着的对话。它是固定定位的，因为它盖住正文而不是挤走正文——
    手机上少一列比让两个区域一起变窄要好用。 */
-.drawer{position:fixed;inset:0 auto 0 0;width:min(340px,88vw);z-index:20;display:flex;
+.drawer{position:fixed;top:0;bottom:0;left:0;right:auto;width:340px;max-width:88vw;z-index:20;display:flex;
   flex-direction:column;background:var(--panel-2);border-right:1px solid var(--line);
   box-shadow:0 0 40px rgba(0,0,0,.55)}
 .drawer[hidden]{display:none}
@@ -152,13 +152,20 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 input[type=checkbox],input[type=radio]{width:24px;height:24px;min-width:24px;padding:0;margin:0}select{min-height:26px}.ap{width:100%;max-width:940px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
 .ap #aiMain{min-width:0}
 .ap .toolbar select{min-height:36px}
-html[data-embedded] .ap{min-height:calc(100dvh - 48px)}
+html[data-embedded] .ap{min-height:calc(100vh - 48px);min-height:calc(100dvh - 48px)}
 html[data-embedded] .ap #aiMain{flex:1}
-@media(max-width:640px){html[data-embedded] .ap{min-height:calc(100dvh - 44px)}}
+@media(max-width:640px){html[data-embedded] .ap{min-height:calc(100vh - 44px);min-height:calc(100dvh - 44px)}}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;
   border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
 .tb-title{display:flex;flex-direction:column;gap:2px;margin-right:auto;min-width:150px}
 .tb-title h2{margin:0;font-size:15px;font-weight:600;letter-spacing:.01em}
+html.pad-gap .think summary > *:not(:last-child),html.pad-gap .composer > *:not(:last-child),html.pad-gap .drawer-head > *:not(:last-child),html.pad-gap .srow .m > *:not(:last-child){margin-right:8px}
+html.pad-gap .turn > *:not(:last-child){margin-right:12px}
+html.pad-gap .toggle > *:not(:last-child),html.pad-gap .pics > *:not(:last-child),html.pad-gap .srow .acts > *:not(:last-child){margin-right:6px}
+html.pad-gap #aiMain > .turn:not(:last-child){margin-bottom:14px}
+html.pad-gap .ap > *:not(:last-child){margin-bottom:14px}
+html.pad-gap .slist > *:not(:last-child){margin-bottom:6px}
+html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
 </style>
 </head>
 <body>
@@ -391,8 +398,8 @@ html[data-embedded] .ap #aiMain{flex:1}
   // a button in an answer that does nothing is worse than a bullet list.
   // The plumbing lives in /ui.js (`UIPage.mount`), shared with /agent: one copy
   // per page is how the two pages drifted apart in the first place.
-  function mountUi(box,body){
-    return window.UIPage.mount(box,body,{session:sessionId||sid||'',send:sendText});
+  function mountUi(box,body,streaming){
+    return window.UIPage.mount(box,body,{streaming:streaming,session:sessionId||sid||'',send:sendText});
   }
 
   function sendText(text){
@@ -408,7 +415,7 @@ html[data-embedded] .ap #aiMain{flex:1}
     function paintAnswer(streaming){
       frame=0;
       var follow=atBottom();
-      answer.replaceChildren(render(buffer,streaming));
+      if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,mountUi,desk);else answer.textContent=buffer;
       if(follow)window.scrollTo(0,document.body.scrollHeight);
     }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
@@ -641,8 +648,8 @@ html[data-embedded] .ap #aiMain{flex:1}
   });
   document.getElementById('sessClose').addEventListener('click',function(){ drawer.hidden=true; });
   sessQ.addEventListener('input',function(){ loadSessions(); });
-  field.addEventListener('keydown',function(e){
-    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}
+  var composing=false;field.addEventListener('compositionstart',function(){composing=true});field.addEventListener('compositionend',function(){composing=false});field.addEventListener('keydown',function(e){
+    if(e.key==='Enter'&&!e.shiftKey&&!composing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}
   });
   field.addEventListener('input',function(){
     field.style.height='auto';
@@ -715,7 +722,7 @@ html[data-embedded] .ap #aiMain{flex:1}
 })();
 </script>
 </main></div></div>
-<script src="/shell.js?v=2"></script>
+<script src="/shell.js?v=3"></script>
 </body></html>
 )HTML";
 

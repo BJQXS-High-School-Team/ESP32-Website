@@ -120,7 +120,7 @@
 
 ### 3.1 入口
 
-`POST /api/ai`，`AiServer::stream()`（`src/AiServer.cpp:234`）。接受 JSON 或表单，字段：`prompt`、`model`、`provider`、`tools`、`image`、`session`、`history`（`src/AiServer.cpp:240-273`）。`tools=1` 走 `AgentLoop::run(..., fetchOnly=true, ...)`（只带 `fetch_url`），`tools=0` 走 `AiClient::stream()`（`src/AiServer.cpp:357-379`）。两条路都先 `SessionStore::appendTurn("user")`、再 `captureBegin()`、跑完 `runEnd()`。
+`POST /api/ai`，`AiServer::stream()`（`src/AiServer.cpp:234`）。接受 JSON 或表单，字段：`prompt`、`model`、`provider`、`tools`、`image`、`session`、`history`。板子给每一轮都钉上 `AI_CHAT_PINNED_SKILL`（默认 `intelligent-ui`），不用页面选：`AgentLoop::run(..., skillId)` 把该技能正文接在这轮 system prompt 后面（`src/AiServer.cpp:240-273`）。`tools=1` 走 `AgentLoop::run(..., fetchOnly=true, ...)`（只带 `fetch_url`），`tools=0` 走 `AiClient::stream()`（`src/AiServer.cpp:357-379`）。两条路都先 `SessionStore::appendTurn("user")`、再 `captureBegin()`、跑完 `runEnd()`。
 
 拒绝顺序是固定的，每一条都是 400/503 + 一句中文（`src/AiServer.cpp:275-307`）：`prompt` 空 → 400；WiFi 未连 → 503；`chatEnabled` 假 → 503（文案里点名 `AI_OFFICIAL_CHAT 0`）；`ready` 假（key < 16 字符）→ 503；`freeHeap < AI_MIN_FREE_HEAP` → 503。
 

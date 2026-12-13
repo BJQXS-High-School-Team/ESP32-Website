@@ -168,42 +168,6 @@ void sendEvent(StreamSink& sink, const char* type, const String& data) {
   sink.print(frame);
 }
 
-// Takes a run ticket, telling the browser how long the line is while it waits.
-// WAIT_AGAIN means the queue wait ran out, WAIT_GONE that the browser left while
-// standing in line (nothing left to answer).
-enum Ticket { TICKET_OK, TICKET_AGAIN, TICKET_GONE };
-
-Ticket takeTicket(StreamSink& sink) {
-  uint32_t waited = 0;
-  while (!AiClient::runBeginWait(1500)) {
-    if (!sink.alive()) return TICKET_GONE;
-    waited += 1500;
-    if (waited > AI_QUEUE_WAIT_MS) return TICKET_AGAIN;
-    // Position comes from the scheduler, so it counts down monotonically: a
-    // browser must never see its place in line get worse while it waits.
-    const int place = AiClient::runQueuePosition();
-    sendEvent(sink, "queue",
-              place > 0 ? String("前面还有 ") + String(place - 1) + " 个对话在跑，排队中（已等 " +
-                              String(waited / 1000) + " s）"
-                        : String("排在队首，正在等一个空闲的模型连接（已等 ") +
-                              String(waited / 1000) + " s）");
-  }
-  return TICKET_OK;
-}
-
-// Queue bookkeeping shared by both endpoints.
-bool beginOrExplain(StreamSink& sink) {
-  const Ticket ticket = takeTicket(sink);
-  if (ticket == TICKET_OK) return true;
-  if (ticket == TICKET_AGAIN) {
-    sendEvent(sink, "err",
-              "排队太久（前面还有 " + String(AiClient::runQueueDepth()) +
-                  " 个对话在跑），等一会儿再发");
-    sendEvent(sink, "end", "");
-  }
-  return false;
-}
-
 // Gives the account's run slot back at scope exit. The slot was reserved by the
 // HTTP layer before this task existed (see HttpPortal's /api/ai gate), so the
 // task's only job is to return it — on EVERY exit, including the refusals below.
@@ -319,21 +283,10 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
               F("{\"ok\":false,\"message\":\"还没有 API key：打开 /setup 粘贴一个\"}"));
     return;
   }
-  if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
-    // Say the three numbers, not "内存不足": the conversation already lives in
-    // PSRAM, so the only thing this floor protects is the TLS handshake, which
-    // cannot be moved out of internal RAM.
-    String why;
-    why.reserve(200);
-    why += F("内部堆只剩 ");
-    why += String(static_cast<unsigned>(ESP.getFreeHeap() / 1024));
-    why += F(" KB（这轮至少要 ");
-    why += String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024));
-    why += F(" KB 给任务栈和 lwIP，TLS 缓冲已经在 PSRAM 里），PSRAM 还有 ");
-    why += String(static_cast<unsigned>(Psram::freeBytes() / 1024));
-    why += F(" KB —— 对话正文本来就在 PSRAM 里，卡住的是内部堆：关掉一个标签页或等一下再试");
+  const String low = AiClient::admissionError(AI_AGENT_MIN_FREE_HEAP);
+  if (low.length()) {
     sendPlain(sink, 503, "Service Unavailable",
-              String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(why) + F("\"}"));
+              String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(low) + F("\"}"));
     return;
   }
 
@@ -348,7 +301,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   ChunkSink chunks(sink);
   // The quota was checked and the slot reserved before this task was spawned, so
   // all that is left here is to give it back however this function ends.
-  if (!beginOrExplain(chunks)) {
+  if (!AiClient::beginOrExplain(chunks, sendEvent)) {
     chunks.finish();
     return;
   }

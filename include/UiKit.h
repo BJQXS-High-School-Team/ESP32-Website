@@ -20,6 +20,8 @@ size_t scriptLength();
 
 // `@@UIHEAD@@` 的内容：在 <head> 里先把 data-theme 定下来，避免刷新时闪一下白。
 String head();
+// 只写视口与主题初始化。桌面直接把公共 CSS 写进 HTML。
+String themeHead();
 void icon(String& out, const char* name);
 
 // `@@SHELL@@` 的内容：侧栏 + 顶栏 + <main> 的开头。页面自己负责收尾

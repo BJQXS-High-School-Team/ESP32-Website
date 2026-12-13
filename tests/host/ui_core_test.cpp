@@ -112,6 +112,11 @@ void test_components() {
   checkEq(ui_component_lookup("CodeBlock", 9), UI_CODEBLOCK, "lookup codeblock");
   checkEq(ui_component_lookup("DATEPICKER", 10), UI_DATEPICKER, "lookup upper");
   checkEq(ui_component_lookup("Chart", 5), UI_CHART, "lookup chart");
+  // Models shorten "column"; the alias has to resolve, or the validator drops a
+  // document the renderer would have drawn.
+  checkEq(ui_component_lookup("col", 3), UI_COLUMN, "lookup col alias");
+  checkEq(ui_component_lookup("cols", 4), UI_COLUMN, "lookup cols alias");
+  checkEq(ui_component_lookup("stack", 5), UI_COLUMN, "lookup stack alias");
   checkEq(ui_component_lookup("math", 4), UI_MATH, "lookup math");
   checkEq(ui_component_lookup("cards", 5), -1, "lookup plural refused");
   checkEq(ui_component_lookup("car", 3), -1, "lookup prefix refused");

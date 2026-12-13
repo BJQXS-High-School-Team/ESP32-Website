@@ -240,8 +240,7 @@ void setup() {
 
   // Storage comes up before anything that would want to persist something.
   // A dead partition is not fatal: the board serves the portal and reports the
-  // filesystem as unavailable, which is recoverable by an OTA that reformats,
-  // whereas refusing to boot is not.
+  // filesystem as unavailable. Preserve it for offline recovery.
   if (!StorageService::instance().begin(&gLog)) {
     Serial.println("[storage] littlefs unavailable - running without persistence");
   }
@@ -330,8 +329,9 @@ void setup() {
   UpstreamRouter::instance().begin(&C5Link::instance(), &c5netifInstance(), &gLog);
 
   // ------------------------------ services ---------------------------------
-  gDns.begin(&gLog);
   gHttp.begin(&gLog, &gNet, String(AP_SSID));
+#if !LOCAL_HTTP_DIAG
+  gDns.begin(&gLog);
   if (CAPTURE_TLS_PORTAL) {
     if (!gTls.begin(&gLog, &gNet, String(AP_SSID))) {
       Serial.println("[tls] portal unavailable, SNI sniffing only");
@@ -339,6 +339,7 @@ void setup() {
   }
   gSniffer.begin(&gLog, &gHttp, &gTls);
   RelayGateway::begin(&gLog);
+#endif
   // Sampling starts after the radio and the TLS portal exist, because the
   // monitor reads both every second. A failure here leaves /monitor empty and
   // changes nothing else.
@@ -346,10 +347,12 @@ void setup() {
     Serial.println("[monitor] sampler unavailable - /monitor will stay empty");
   }
 
+#if !LOCAL_HTTP_DIAG
   xTaskCreatePinnedToCore(taskDns, "dns", 6144, nullptr, 4, nullptr, 0);
+  xTaskCreatePinnedToCore(taskTls, "tls", 20480, nullptr, 3, nullptr, 0);
+#endif
   // The HTTP task also runs the /api/ai TLS client, so it needs mbedtls' stack.
   xTaskCreatePinnedToCore(taskHttp, "http", 20480, nullptr, 3, nullptr, 0);
-  xTaskCreatePinnedToCore(taskTls, "tls", 20480, nullptr, 3, nullptr, 0);
   // 8192, not 6144: this task also drains the C5 link, and once the link came
   // up the poll depth through the SDIO backend outgrew a 6 KB stack (the board
   // reset every minute or so with no panic message, which is what a stack
@@ -364,7 +367,7 @@ void setup() {
 }
 
 void loop() {
-  // An OTA answer is already on the wire by the time this fires.
+  // Allow the NVS restore response to reach the browser before rebooting.
   if (Ota::rebootDue()) {
     Serial.println("[ota] rebooting into the freshly written slot");
     vTaskDelay(pdMS_TO_TICKS(200));

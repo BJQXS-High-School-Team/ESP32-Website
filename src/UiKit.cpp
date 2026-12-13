@@ -63,9 +63,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
 /* ------------------------------------------------------------ app shell */
-.shell{display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);min-height:100dvh}
+.shell{display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);min-height:100vh;min-height:100dvh}
 .side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;
-  position:sticky;top:0;height:100dvh;overflow:hidden}
+  position:sticky;top:0;height:100vh;height:100dvh;overflow:hidden}
 .side-inner{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--s-3);
   height:100%;overflow-y:auto;scrollbar-width:thin}
 .brand{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-1) var(--s-1)}
@@ -107,7 +107,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .crumb strong{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .crumb .sep{color:var(--faint)}
 .top-actions{display:flex;align-items:center;gap:var(--s-2);margin-left:auto}
-.main{width:100%;max-width:var(--main-max);padding:var(--s-5);flex:1;min-width:0;margin-inline:auto}
+.main{width:100%;max-width:var(--main-max);padding:var(--s-5);flex:1;min-width:0;margin-left:auto;margin-right:auto}
 .main.wide{max-width:none}
 
 /* ------------------------------------------------------------ page header */
@@ -206,11 +206,11 @@ input[type="checkbox"],input[type="radio"]{width:18px;height:18px;min-width:18px
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(12px);
   background:var(--surface);border:1px solid var(--line);color:var(--text);padding:10px 16px;
   border-radius:var(--r);box-shadow:var(--shadow);font-size:var(--fs-sm);z-index:80;
-  opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;max-width:min(92vw,520px)}
+  opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;max-width:520px;max-width:min(92vw,520px)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.bad{border-color:color-mix(in srgb,var(--bad) 50%,var(--line));color:var(--bad)}
 
-.drawer-backdrop{position:fixed;inset:0;background:rgba(6,8,11,.55);z-index:40;display:none}
+.drawer-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(6,8,11,.55);z-index:40;display:none}
 body[data-drawer="open"] .drawer-backdrop{display:block}
 
 /* ------------------------------------------------------------ responsive */
@@ -251,11 +251,21 @@ html[data-embedded] .shell{display:block}
 html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top,
 html[data-embedded] .shell>.body>.main>.page-head{display:none}
 html[data-embedded] .shell>.body>.main{max-width:none}
-html[data-embedded] .agwrap{height:calc(100dvh - 48px);min-height:0}
+html[data-embedded] .agwrap{height:calc(100vh - 48px);height:calc(100dvh - 48px);min-height:0}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important}
+}
+html.pad-gap .brand > *:not(:last-child),html.pad-gap .top > *:not(:last-child),html.pad-gap .top-actions > *:not(:last-child),html.pad-gap .page-head .acts > *:not(:last-child),html.pad-gap .row > *:not(:last-child),html.pad-gap .btn > *:not(:last-child),html.pad-gap .crumb > *:not(:last-child),html.pad-gap .card-h > *:not(:last-child),html.pad-gap .new > *:not(:last-child),html.pad-gap .kb .kb-search > *:not(:last-child),html.pad-gap .wf .acts > *:not(:last-child),html.pad-gap #mon .k > *:not(:last-child),html.pad-gap #cl .cfrow > *:not(:last-child),html.pad-gap #cl .ops > *:not(:last-child),html.pad-gap .bar > *:not(:last-child),html.pad-gap .wrap .f > *:not(:last-child),html.pad-gap .ver > *:not(:last-child),html.pad-gap .toolbar > *:not(:last-child),html.pad-gap .chips > *:not(:last-child){margin-right:8px}
+html.pad-gap .brand-link > *:not(:last-child),html.pad-gap .nav-link > *:not(:last-child),html.pad-gap .page-head > *:not(:last-child),html.pad-gap .skill > *:not(:last-child),html.pad-gap .app .head > *:not(:last-child),html.pad-gap .wf .head > *:not(:last-child){margin-right:10px}
+html.pad-gap .badge > *:not(:last-child),html.pad-gap .dev > *:not(:last-child),html.pad-gap .chip > *:not(:last-child),html.pad-gap .tabs > *:not(:last-child),html.pad-gap label.chk > *:not(:last-child){margin-right:6px}
+html.pad-gap .side-inner > *:not(:last-child),html.pad-gap .stack > *:not(:last-child),html.pad-gap .nav > *:not(:last-child),html.pad-gap #cl > *:not(:last-child),html.pad-gap .otawrap > *:not(:last-child){margin-bottom:12px}
+html.pad-gap .field > *:not(:last-child),html.pad-gap .empty > *:not(:last-child),html.pad-gap ol.audit > *:not(:last-child){margin-bottom:6px}
+html.pad-gap .nav-group > *:not(:last-child),html.pad-gap .kpi > *:not(:last-child),html.pad-gap .files > *:not(:last-child){margin-bottom:2px}
+@supports not (color:color-mix(in srgb,red,blue)){
+  .btn.danger,.badge.ok,.badge.warn,.badge.bad,.badge.accent,.toast.bad{border-color:currentColor}
+  :focus{outline:2px solid var(--accent);outline-offset:2px}
 }
 )CSS";
 
@@ -322,14 +332,18 @@ function init(){
 
 // 侧栏底部那一个状态点：一次 /api/status，之后页面可见时每 60 s 一次。
 // 详细指标在 /monitor，这里只要"在线 / 掉线 / 内存紧"三种。
-var last=0, pending=false;
+var last=0, pending=false, misses=0, retry;
 function paint(){
   var dev=document.getElementById('dev'), txt=document.getElementById('devTxt');
   if(!dev||!txt||pending) return;
   var peer=document.getElementById('devicePeer');
+  clearTimeout(retry);
   pending=true;
-  fetch('/api/status',{cache:'no-store'}).then(function(r){
-    if(r.status===401||r.status===403){
+  var controller=new AbortController();
+  var timeout=setTimeout(function(){controller.abort();},10000);
+  fetch('/api/status?brief=1',{cache:'no-store',signal:controller.signal}).then(function(r){
+    if(r.status===401||r.status===403||r.redirected){
+      misses=0;
       dev.dataset.state='bad'; txt.textContent='未登录';
       if(peer)peer.textContent='ESP32-C5 状态未知';
       return null;
@@ -338,7 +352,7 @@ function paint(){
     return r.json();
   }).then(function(st){
     if(!st) return;
-    last=Date.now();
+    misses=0;last=Date.now();
     var free=(st.heap&&st.heap.free)||0, min=(st.heap&&st.heap.min)||0;
     var tight=free>0&&free<16*1024;
     dev.dataset.state=tight?'warn':'ok';
@@ -346,10 +360,12 @@ function paint(){
     dev.title='空闲 '+free+' B，历史最低 '+min+' B';
     if(peer)peer.textContent=st.c5link&&st.c5link.ready?'ESP32-C5 已连接':'ESP32-C5 未连接';
   }).catch(function(){
-    dev.dataset.state='bad';
-    txt.textContent = last ? '失去连接' : '无法连接';
+    misses++;
+    dev.dataset.state=misses<3?'warn':'bad';
+    txt.textContent=misses<3?'正在重连…':(last?'失去连接':'无法连接');
+    retry=setTimeout(tick,Math.min(15000,1000*Math.pow(2,Math.min(misses-1,4))));
     if(peer)peer.textContent='ESP32-C5 状态未知';
-  }).then(function(){pending=false;});
+  }).then(function(){clearTimeout(timeout);pending=false;});
 }
 function tick(){ if(!document.hidden) paint(); }
 function start(){
@@ -405,7 +421,6 @@ const NavItem kAdmin[] = {
     {"/accounts", "账户", "user", true},
     {"/backup", "存储与同步", "db", true},
     {"/monitor", "系统监控", "pulse", false},
-    {"/ota", "固件更新", "download", true},
 };
 
 const NavGroup kGroups[] = {
@@ -468,19 +483,45 @@ const char* script() { return kScript; }
 size_t scriptLength() { return sizeof(kScript) - 1; }
 void icon(String& out, const char* name) { appendIcon(out, name); }
 
-String head() {
+String themeHead() {
   // 视口与主题都写在这里：套壳的页面不必各写一份（2026-12-11 之前 /cloud 的
   // head 是它自己拼的，换成壳之后漏了 viewport，手机视口巡检当场报
   // `[] no <meta name=viewport>`）。
   return String(F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                  R"PAD(<script>
+(function(){
+  if(!Element.prototype.replaceChildren)Element.prototype.replaceChildren=function(){
+    var frag=document.createDocumentFragment();
+    for(var i=0;i<arguments.length;i++){
+      var n=arguments[i];
+      frag.appendChild(n&&n.nodeType?n:document.createTextNode(String(n)));
+    }
+    while(this.firstChild)this.removeChild(this.firstChild);
+    this.appendChild(frag);
+  };
+  // CSS.supports("gap") also matches browsers with grid-only gap.
+  var root=document.documentElement,p=document.createElement('div');
+  p.style.cssText='position:absolute;visibility:hidden;display:flex;flex-direction:column;row-gap:1px';
+  p.appendChild(document.createElement('div'));
+  p.appendChild(document.createElement('div'));
+  root.appendChild(p);
+  if(p.scrollHeight!==1)root.classList.add('pad-gap');
+  root.removeChild(p);
+})();
+</script>)PAD"
                   "<script>try{var t=localStorage.getItem('ui-theme');"
                   "if(t)document.documentElement.dataset.theme=t;"
                   "var s=localStorage.getItem('ui-side');if(s)document.documentElement.dataset.side=s;}"
                   "catch(e){}if(!document.documentElement.dataset.theme)"
                   "document.documentElement.dataset.theme='dark';"
                   "try{if(window.frameElement&&window.frameElement.hasAttribute('data-desktop-app'))"
-                  "document.documentElement.dataset.embedded='true'}catch(e){}</script>"
-                  "<link rel=\"stylesheet\" href=\"/ui.css?v=2\">"));
+                  "document.documentElement.dataset.embedded='true'}catch(e){}</script>"));
+}
+
+String head() {
+  String out = themeHead();
+  out += F("<link rel=\"stylesheet\" href=\"/ui.css?v=3\">");
+  return out;
 }
 
 String shell(const String& active, const String& title, const String& subtitle, const String& actions) {

@@ -47,7 +47,7 @@
 
 ## 工具清单
 
-模型看到的 36 个工具按 `kTools[]` 的顺序（`src/AgentTools.cpp:44-155`；`ota_status`/`ota_pull` 与末尾五条 `file_search`/`app_preview`/`workspace_snapshot`/`workspace_rollback`/`app_unpublish` 都是 2026-12-09 补登记的，见「诚实的缺口」）。名字、参数名与大小写全部逐字照抄；`additionalProperties` 在每一份 schema 里都是 `false`。执行顺序与权限检查见 `run()`（`src/AgentTools.cpp:1471-1681`）。除非另注明，「门」指 `harness_core` 的角色掩码：管理员全部可用，其它账号（含未知角色）是「全表减去 `admin_only_mask()` 的 11 项」（`protocol/harness_core.c:22-46`）。
+当前单固件布局撤下了 `ota_status` 和 `ota_pull`，保留历史编号。可用工具以 `src/AgentTools.cpp` 的 `kTools[]` 为准。
 
 ### `device_status`
 - 参数：无（`src/AgentTools.cpp:45-46`）。
@@ -113,6 +113,11 @@
 - 副作用：无（管理员可在 /skills 编辑正文，覆盖内容保存在 LittleFS）。门：普通用户可用。
 
 ### `ui_render`
+
+当前模型传入 `{}` 获取 OpenUI Lang 的组件、函数和动作参数表。模型将程序直接写入最终回答，浏览器用上游解析器渲染。见 [Intelligent UI](UI-SCHEMA.md)。工具不执行程序。
+
+以下为旧版 v1 客户端的校验接口，仅用于兼容。
+
 - 参数：`document`——**嵌套 object，不是转义字符串**（`src/AgentTools.cpp:85-90`），用 `valueSpan()` 从原始参数里切出来，validator 走的就是客户端将收到的那些字节（`:1003-1044`）。
 - 成功：`{"ok":true,"schema":1,"nodes":N,"depth":N,"bytes":N,"hint":"把这段 JSON 原样放进回答的 ui 代码块，客户端会渲染它"}`，**不回显文档**（`:1064-1074`）。
 - 失败：`{"ok":false,"error":"<ui_error_name>","message":"<中文原因>","markdown":"<≈等价 Markdown，≤6 KB>","hint":"按 message 改一次再调；或者直接把 markdown 字段当作回答，别再重试同一个文档"}`，串口打 `[agent] ui_render refused: %s (%s)`（`:1077-1091`）。缺 `document` 回 `{"error":"需要一个 document 对象：{\"v\":1,\"root\":{...}}"}`。

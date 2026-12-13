@@ -74,6 +74,11 @@ int ui_component_lookup(const char* name, size_t len) {
   for (int i = 0; i < UI_COMPONENT_COUNT; ++i) {
     if (name_eq(name, len, kComps[i].name)) return i;
   }
+  // Models shorten "column" to "col" (or "cols", "stack"). Folding it here
+  // keeps the validator and the renderer agreeing about the same document:
+  // the runtime maps the same three spellings before it looks up its kinds.
+  if (name_eq(name, len, "col") || name_eq(name, len, "cols") || name_eq(name, len, "stack"))
+    return ui_component_lookup("column", 6);
   return -1;
 }
 

@@ -11,7 +11,6 @@
 #include "Cloud.h"
 #include "Config.h"
 #include "NetManager.h"
-#include "Ota.h"
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
@@ -140,11 +139,8 @@ const ToolSpec kTools[] = {
     // validator walks the same bytes the client will receive, so there is no
     // unescape step that could change what was validated.
     {"ui_render",
-     "Validate a declarative UI document before you show it. Schema v1: {v:1, title:..., root:{t:..., props:{}, children:[], when:...}}. "
-     "Aliases: type=t, p=props, c=children. Use p.bind with a lowercase state name and value as default for switch, slider or stepper; gauge reads the same bind. Also callout and divider. A node may carry when, a condition on the client's state (state.<name> or state.<name>.<field>, compared with == != < > <= >= to a string, number, true or false, joined by && or || at most seven times); the node is hidden when the condition is false. "
-     "On success, put the SAME document in your answer inside a fenced ui code block and the client renders it. "
-     "On failure the result carries a Chinese reason plus an equivalent Markdown: answer with that Markdown instead of retrying the same document.",
-     R"({"type":"object","properties":{"document":{"type":"object","description":"schema v1 document: {v:1, title, root}"}},"required":["document"],"additionalProperties":false})"},
+     "List OpenUI Lang positional signatures. Call with {}. Write the program in the final answer.",
+     R"({"type":"object","properties":{},"additionalProperties":false})"},
     // Phase 5.3: the workspace. A page published with page_write is one flat
     // document; an app is a folder of files that can be edited one at a time and
     // served from /a/<project>/<path>. The agent needs both: a scratch page for a
@@ -183,15 +179,6 @@ const ToolSpec kTools[] = {
      {"workflow_create",
       "Schedule a prompt to run unattended and publish its answer as a page. trigger is manual, every (with every = minutes) or daily (with at = minutes after local midnight). Tell the user the page it writes.",
       R"({"type":"object","properties":{"name":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"trigger":{"type":"string"},"every":{"type":"integer"},"at":{"type":"integer"}},"required":["name","prompt"],"additionalProperties":false})"},
-    // The two handlers below were written first and the table row was forgotten,
-    // so the model could never see them (and, because the permission gate looks
-    // names up in this catalog, they also escaped the gate). Both are admin-only.
-    {"ota_status",
-     "Report the running slot, its version, both slot sizes and which slot an update would write. Call this before updating and quote the version you saw.",
-     R"({"type":"object","properties":{},"additionalProperties":false})"},
-    {"ota_pull",
-     "Ask the relay host for the newest firmware, check its sha256, write it into the other slot and boot into it. The board reboots about 2.5 s after a successful write, so say so before calling it, and only call it with confirm=true when the user asked for the update.",
-     R"({"type":"object","properties":{"confirm":{"type":"boolean","description":"must be true: a successful write reboots the board"}},"required":["confirm"],"additionalProperties":false})"},
     // GOAL.md 的「应用工具」那一节列过这五个名字，但表里从来没有它们：模型看不
     // 到就等于不存在。前两个只读，普通账号也有；后三个动存储或让站点下线，只有
     // 管理员能调（见 protocol/harness_core.c 的 admin_only_mask）。
@@ -1207,6 +1194,60 @@ bool valueSpan(const char* json, size_t len, const char* quotedKey, size_t* off,
 }
 
 void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
+  // Compact reference from Thesys src/generated/system-prompt.txt (MIT).
+  // Existing v1 clients can still submit documents for validation below.
+  size_t i = 0;
+  while (i < argsLen && isspace(static_cast<unsigned char>(args[i]))) ++i;
+  if (i < argsLen && args[i++] == '{') {
+    while (i < argsLen && isspace(static_cast<unsigned char>(args[i]))) ++i;
+    if (i < argsLen && args[i] == '}') {
+      out += F("{\"openui\":\""
+               "Col(children,gap?,align?) Row(children,gap?,align?,justify?,wrap?) Box(children?,direction?,gap?,padding?,background?,radius?,border?,width?,height?,flex?,align?,justify?,wrap?)"
+               " Grid(children,columns?,minChildWidth?,gap?) Card(children,variant?,gap?,padding?) Carousel(children,itemWidth?,gap?)"
+               " Popover(trigger,content) Divider() Spacer()"
+               " Title(text,size?,color?) Text(text,size?,color?,weight?,italic?,lineThrough?,tabularNums?,maxLines?) Caption(text,color?)"
+               " Label(text) Badge(text,color?,icon?) Link(text,url)"
+               " List(items,marker?,timeline?) ListItem(title,description?,marker?,children?) Markdown(text)"
+               " Quote(text,cite?) Code(code,language?) Math(tex,inline?)"
+               " Button(label,action?,variant?,color?,size?,icon?,disabled?,block?) IconButton(icon,action?,label?,variant?) Pressable(children,action?,selected?,padding?,background?,radius?)"
+               " Input(value,label?,type?,placeholder?,rules?) TextArea(value,label?,placeholder?,rows?,rules?) Select(value,options,label?,placeholder?,rules?)"
+               " SegmentedControl(value,options,block?) Slider(value,min,max,step?,label?,unit?,marks?) Checkbox(checked,label,lineThrough?,rules?)"
+               " RadioGroup(value,options,label?,variant?,rules?) DatePicker(value,label?,min?,max?,rules?) Timer(seconds,label?)"
+               " Form(children) Image(src,alt,aspectRatio?,radius?,fit?) Icon(name,size?,color?)"
+               " Table(columns,rows) Chart(type,data,x?,series?,format?,stacked?,height?) YouTube(video,title?)"
+               " Flashcard(front,back,hint?) Celebration(when) Svg(children,viewBox,label?,width?,height?)"
+               " G(children,transform?,opacity?) Circle(cx,cy,r,fill?,stroke?,strokeWidth?,opacity?) Ellipse(cx,cy,rx,ry,fill?,stroke?,strokeWidth?,opacity?)"
+               " Rect(x,y,width,height,fill?,stroke?,strokeWidth?,opacity?,rx?) Line(x1,y1,x2,y2,stroke?,strokeWidth?,opacity?) Path(d,fill?,stroke?,strokeWidth?,opacity?)"
+               " Polyline(points,fill?,stroke?,strokeWidth?,opacity?) Polygon(points,fill?,stroke?,strokeWidth?,opacity?) SvgText(text,x,y,size?,fill?,anchor?,weight?)"
+               " HtmlView(html,height?,title?) SearchImage(query,aspectRatio?,radius?,fit?) @Count(array)"
+               " @First(array) @Last(array) @Sum(numbers)"
+               " @Avg(numbers) @Min(numbers) @Max(numbers)"
+               " @Sort(array,field,direction?) @Filter(array,field,operator,value) @Round(number,decimals?)"
+               " @Abs(number) @Floor(number) @Ceil(number)"
+               " @Each(array,varName,template) @Append(list,item) @Prepend(list,item)"
+               " @Concat(list,more) @Remove(list,field,value) @RemoveAt(list,index)"
+               " @Update(list,field,value,setField,setValue) @Toggle(list,item) @Includes(list,item)"
+               " @Find(list,field,value) @IndexOf(list,item) @Take(list,n)"
+               " @Slice(list,start,end?) @Unique(list) @Reverse(list)"
+               " @Range(start,end,step?) @Pick(list) @Shuffle(list)"
+               " @Flatten(list) @Chunk(list,size) @Pow(base,exponent)"
+               " @Sqrt(number) @Random(min,max,integer?) @Clamp(number,min,max)"
+               " @Percent(part,total) @Lerp(a,b,t) @Allocate(total,weights,decimals?)"
+               " @Payment(principal,rate,periods) @Convert(value,from,to) @Format(value,kind?,decimals?,currency?)"
+               " @Join(list,sep?,field?) @Plural(n,word,plural?) @Pad(value,length,char?)"
+               " @Upper(text) @Lower(text) @Trim(text)"
+               " @Capitalize(text) @Split(text,sep?) @Replace(text,find,replacement)"
+               " @Duration(seconds,style?) @Default(value?,fallback) @MixColor(from,to,t)"
+               " @Now() @Today() @FormatDate(date,style?)"
+               " @AddDays(date,days) @AddMonths(date,months) @DaysBetween(from,to)"
+               " @MonthsBetween(from,to) @StartOf(date,unit) @GroupBy(rows,key,field?,agg?)"
+               " @Pivot(rows,rowKey,colKey,field?,agg?) @Top(rows,field,n,direction?) @Between(rows,field,min?,max?)"
+               " @Bucket(rows,dateField,unit,field?,agg?) @Cumulative(rows,field) @MovingAvg(rows,field,window)"
+               " @Change(current,previous) @Histogram(values,bins,min?,max?) @Stats(values)"
+               "\",\"actions\":\"@Set($var,value) @Reset($var) @ToAssistant(message,context?) @CopyToClipboard(text)\"}");
+      return;
+    }
+  }
   size_t off = 0;
   size_t span = 0;
   if (!valueSpan(args, argsLen, "\"document\"", &off, &span)) {
@@ -1340,7 +1381,8 @@ const char* catalog() {
     }
     built += F("\",\"parameters\":");
     // Even at level 3 the model needs the literal "id" field to load a skill.
-    if (AI_AGENT_CATALOG_COMPACT && strcmp(kTools[i].name, "skill_load") != 0) {
+    if (AI_AGENT_CATALOG_COMPACT && strcmp(kTools[i].name, "skill_load") != 0 &&
+        strcmp(kTools[i].name, "ui_render") != 0) {
       // Level 2 also blanks the parameter list of the tools whose schema is
       // long. Every byte here is paid for twice: once in the request body the
       // board can barely push, and once in the pbufs that body eats (the heap
@@ -2034,39 +2076,6 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
       PsramJson::escapeAppend(out, src, take);
       if (take < len) out += F("...truncated");
       out += F("\"}");
-    }
-  } else if (nameIs(name, nameLen, "ota_status")) {
-    out += F("{\"ok\":true,\"ota\":");
-    out += Ota::statusJson();
-    out += F("}");
-  } else if (nameIs(name, nameLen, "ota_pull")) {
-    if (!argBool(args, argsLen, "\"confirm\"")) {
-      out += F("{\"ok\":false,\"error\":\"set confirm=true; an update reboots the board\"}");
-    } else {
-      String version, url, sha, err;
-      size_t bytes = 0;
-      if (!Cloud::fwLatest(version, url, sha, bytes, err)) {
-        out += F("{\"ok\":false,\"error\":\"");
-        PsramJson::escapeAppend(out, err.c_str(), err.length());
-        out += F("\"}");
-      } else {
-        size_t written = 0;
-        const bool ok = Ota::pullUrl(url, sha, err, written);
-        String ignored;
-        const String note = ok ? String("installed, rebooting") : err;
-        Cloud::fwReport(version, ok, ok ? String("ok ") + String(static_cast<unsigned>(written)) + F(" B") : err,
-                        ignored);
-        out += F("{\"ok\":");
-        out += ok ? F("true") : F("false");
-        out += F(",\"version\":\"");
-        PsramJson::escapeAppend(out, version.c_str(), version.length());
-        out += F("\",\"bytes\":");
-        out += String(static_cast<unsigned>(written));
-        out += F(",\"message\":\"");
-        PsramJson::escapeAppend(out, note.c_str(), note.length());
-        out += F("\"}");
-        if (ok) Ota::scheduleReboot(2500);
-      }
     }
   } else if (nameIs(name, nameLen, "page_upload")) {
     PsramString pageName;

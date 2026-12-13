@@ -1,0 +1,55 @@
+/* SearchImage, the app's own photo. Everything else is styled by @openuidev/intelligent-ui-library;
+   a Row lays a photo beside text out with the library's own media-row rule. */
+[class*="iui-"] { font-variation-settings: normal; }
+
+.iui-image { position: relative; display: grid; place-items: center; width: 100%; min-width: 0; overflow: hidden; background: var(--iui-photo-empty); }
+.iui-image:not(.is-loaded)::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--iui-canvas) 55%, transparent) 50%, transparent 70%) 0 0 / 220% 100%; animation: iui-shimmer 1.4s linear infinite; }
+.iui-image:has(.iui-image-empty)::before { display: none; }
+@keyframes iui-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+.iui-image > img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s ease; }
+.iui-image.is-contain > img { object-fit: contain; }
+.iui-image.is-loaded > img { opacity: 1; }
+.iui-image-empty { width: 26px; height: 26px; color: var(--iui-photo-empty-icon); }
+
+@media (prefers-reduced-motion: reduce) {
+  .iui-image > img { transition: none; }
+  .iui-image::before { animation: none; }
+}
+
+html.pad-gap .openui-intelligent-row > *:not(:last-child) { margin-right: 8px; }
+html.pad-gap .openui-intelligent-col > *:not(:last-child),
+html.pad-gap .openui-intelligent-card > *:not(:last-child) { margin-bottom: 10px; }
+@supports not (color: color-mix(in srgb, red, blue)) {
+  html body [data-theme] {
+    --iui-surface: rgba(128,128,128,.08);
+    --iui-hover: rgba(128,128,128,.12);
+    --iui-pressed: rgba(128,128,128,.18);
+    --iui-border: rgba(128,128,128,.32);
+    --iui-border-strong: rgba(128,128,128,.5);
+    --iui-range-track: var(--iui-border);
+    --iui-info-soft: var(--iui-surface);
+    --iui-badge-neutral-soft: var(--iui-surface);
+    --openui-intelligent-surface-strong: var(--iui-pressed);
+    --openui-intelligent-ink-hover: var(--iui-ink);
+    --openui-intelligent-glass: var(--iui-canvas);
+    --openui-intelligent-glass-hover: var(--iui-canvas);
+    --openui-intelligent-surface: var(--iui-surface);
+    --openui-intelligent-hover: var(--iui-hover);
+    --openui-intelligent-pressed: var(--iui-pressed);
+    --openui-intelligent-border: var(--iui-border);
+    --openui-intelligent-border-strong: var(--iui-border-strong);
+    --openui-intelligent-range-track: var(--iui-range-track);
+    --openui-intelligent-info-soft: var(--iui-info-soft);
+    --openui-intelligent-badge-neutral-soft: var(--iui-badge-neutral-soft);
+    --openui-intelligent-success: var(--iui-success);
+    --openui-intelligent-success-soft: var(--iui-success-soft);
+    --openui-intelligent-warning: var(--iui-warning);
+    --openui-intelligent-warning-soft: var(--iui-warning-soft);
+    --openui-intelligent-danger: var(--iui-danger);
+    --openui-intelligent-danger-soft: var(--iui-danger-soft);
+  }
+  .preview-root .openui-intelligent-card {
+    background: var(--iui-surface); border: 1px solid var(--iui-border); color: var(--iui-ink);
+  }
+  .preview-root :focus { outline: 2px solid var(--iui-ink); }
+}

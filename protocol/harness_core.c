@@ -38,12 +38,6 @@ static harness_mask_t admin_only_mask(void) {
                           // Creating a schedule lets the model act when nobody is
                           // looking; listing one only says when that will happen.
                           ((harness_mask_t)1u << HARNESS_TOOL_WORKFLOW_CREATE) |
-                          // Flashing firmware from a chat message: reading the
-                          // slot layout is harmless, writing it reboots the board
-                          // and can leave it on a different version. Both are
-                          // admin, so nobody has to reason about which half.
-                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
-                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
                           // 快照会分配 flash、回滚会改写一个项目的全部文件、下线会
                           // 把一个已经发出去的地址变成 404——三个都和 file_write 同级。
                           ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_SNAPSHOT) |
@@ -59,7 +53,6 @@ harness_mask_t harness_confirm_mask(void) {
                           ((harness_mask_t)1u << HARNESS_TOOL_LOG_CLEAR) |
                           ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_REMOVE) |
                           ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_ROLLBACK) |
-                          ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
                           ((harness_mask_t)1u << HARNESS_TOOL_APP_UNPUBLISH));
 }
 
@@ -69,7 +62,10 @@ bool harness_needs_confirm(int tool) {
 }
 
 harness_mask_t harness_mask_all(void) {
-  return (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u);
+  // Preserve historical tool IDs without exposing the retired update tools.
+  const harness_mask_t retired = ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
+                                 ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL);
+  return (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u) & ~retired;
 }
 
 harness_mask_t harness_default_mask(int role) {
@@ -88,7 +84,7 @@ bool harness_role_allows(int role, harness_tool_t tool) {
 
 bool harness_allowed(harness_mask_t mask, harness_tool_t tool) {
   if (tool < 0 || tool >= HARNESS_TOOL_COUNT) return false;
-  return (mask & ((harness_mask_t)1u << (unsigned)tool)) != 0u;
+  return (mask & harness_mask_all() & ((harness_mask_t)1u << (unsigned)tool)) != 0u;
 }
 
 const char* harness_tool_name(harness_tool_t tool) {
@@ -110,6 +106,7 @@ int harness_tool_from_name(const char* name, size_t len) {
 size_t harness_mask_names(harness_mask_t mask, char* out, size_t cap) {
   size_t used = 0;
   unsigned i;
+  mask &= harness_mask_all();
   if (out == NULL || cap == 0u) return 0;
   out[0] = '\0';
   for (i = 0; i < HARNESS_TOOL_COUNT; ++i) {

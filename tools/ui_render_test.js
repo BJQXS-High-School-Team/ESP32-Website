@@ -153,6 +153,7 @@ const cases = [
   ['card', { t: 'card', props: { title: '概览' }, children: [{ t: 'text', props: { text: '正文' } }] }],
   ['row', { t: 'row', children: [{ t: 'text', props: { text: 'a' } }, { t: 'text', props: { text: 'b' } }] }],
   ['column', { t: 'column', children: [{ t: 'text', props: { text: 'a' } }] }],
+  ['col', { t: 'col', children: [{ t: 'text', props: { text: '别名' } }] }],
   ['grid', { t: 'grid', props: { cols: 3 }, children: [{ t: 'text', props: { text: 'a' } }] }],
   ['tabs', { t: 'tabs', props: { tabs: ['一', '二'] }, children: [
     { t: 'text', props: { text: 'pane1' } }, { t: 'text', props: { text: 'pane2' } }] }],

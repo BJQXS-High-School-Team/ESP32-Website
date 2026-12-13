@@ -30,7 +30,6 @@ const App kApps[] = {
     {"/backup", "存储与备份", "db", "coral", true, false, true},
     {"/config", "设备设置", "config", "mint", true, false, false},
     {"/accounts", "账户管理", "user", "violet", true, false, true},
-    {"/ota", "固件更新", "download", "blue", true, false, false},
 };
 
 const char kFrameCss[] = R"CSS(<style>
@@ -45,7 +44,7 @@ html[data-theme="light"] .desktop{
   --paper:#e0eeed;--wire:#b5cfce;--wall:#e8f0ee;--glow:#d0e5e2;--canvas-ink:#49747a;
   --mint:#125e54;--blue:#304f8c;--violet:#61478b;--amber:#74501c;--coral:#894640}}
 .desk-bar{height:var(--bar);flex:none;display:flex;align-items:center;justify-content:space-between;
-  gap:12px;padding:0 clamp(16px,3.4vw,52px);background:var(--side);border-bottom:1px solid var(--line)}
+  gap:12px;padding:0 3.4vw;padding:0 clamp(16px,3.4vw,52px);background:var(--side);border-bottom:1px solid var(--line)}
 .desk-brand,.desk-tray{display:flex;align-items:center;gap:12px;min-width:0}
 .desk-brand{color:var(--text);font-weight:650;text-decoration:none;white-space:nowrap}
 .desk-brand:hover{text-decoration:none}
@@ -54,27 +53,27 @@ html[data-theme="light"] .desktop{
 .desk-tray .icon-btn{width:44px;height:44px}
 .desk-tray .icon-btn svg{width:19px;height:19px}
 .desk-stage{flex:1;position:relative;isolation:isolate;display:grid;align-items:center;min-width:0;
-  padding:38px clamp(24px,8vw,132px);background:radial-gradient(ellipse at 76% 41%,var(--glow),transparent 55%)}
-.desk-wall{position:absolute;inset:0;overflow:hidden;z-index:-1;pointer-events:none;color:var(--wire);
+  padding:38px 8vw;padding:38px clamp(24px,8vw,132px);background:radial-gradient(ellipse at 76% 41%,var(--glow),transparent 55%)}
+.desk-wall{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;z-index:-1;pointer-events:none;color:var(--wire);
   background-image:linear-gradient(to right,var(--wire) 1px,transparent 1px),
     linear-gradient(to bottom,var(--wire) 1px,transparent 1px);
   background-size:44px 44px;background-position:50%;opacity:.30;
   mask-image:linear-gradient(to right,transparent 14%,#000 70%)}
-.desk-orbit{position:absolute;top:49%;right:clamp(12px,9vw,152px);width:min(37vw,540px);
-  aspect-ratio:1;transform:translateY(-50%);color:var(--canvas-ink);display:grid;place-items:center;
+.desk-orbit{position:absolute;top:49%;right:9vw;right:clamp(12px,9vw,152px);width:37vw;max-width:540px;
+  height:37vw;max-height:540px;transform:translateY(-50%);color:var(--canvas-ink);display:grid;place-items:center;
   border:1px solid var(--wire);border-radius:50%;z-index:-1;pointer-events:none}
 .desk-orbit:before,.desk-orbit:after,.desk-orbit>span:before{content:"";position:absolute;border-radius:50%;
-  inset:10%;border:1px solid var(--wire)}
-.desk-orbit:after{inset:22%;border-style:dashed}
-.desk-orbit>span{width:34%;aspect-ratio:1;display:grid;place-items:center;border:1px solid var(--wire);
+  top:10%;right:10%;bottom:10%;left:10%;border:1px solid var(--wire)}
+.desk-orbit:after{top:22%;right:22%;bottom:22%;left:22%;border-style:dashed}
+.desk-orbit>span{width:34%;height:34%;display:grid;place-items:center;border:1px solid var(--wire);
   border-radius:24%;background:var(--paper);box-shadow:0 0 0 14px var(--wall);transform:rotate(-16deg)}
-.desk-orbit>span:before{inset:7%;border-radius:19%}
+.desk-orbit>span:before{top:7%;right:7%;bottom:7%;left:7%;border-radius:19%}
 .desk-orbit svg{width:50%;transform:rotate(16deg)}
 .desk-axis{position:absolute;right:0;top:50%;width:100%;height:1px;background:var(--wire);z-index:-1}
 .desk-axis.vert{transform:rotate(90deg)}
-.desk-content{width:min(100%,570px)}
+.desk-content{width:100%;max-width:570px}
 .desk-heading{margin-bottom:24px}
-.desk-heading h1{font-size:clamp(34px,4vw,64px);line-height:1.12;letter-spacing:-.055em;font-weight:690}
+.desk-heading h1{font-size:4vw;font-size:clamp(34px,4vw,64px);line-height:1.12;letter-spacing:-.055em;font-weight:690}
 .desk-heading p{margin:11px 0 0;color:var(--dim);font-size:15px}
 .desk-prompt{display:flex;align-items:center;gap:8px;width:100%;padding:7px;border:1px solid var(--line);
   background:var(--side);border-radius:12px}
@@ -91,17 +90,17 @@ html[data-theme="light"] .desktop{
 .desk-app:hover{background:var(--surface);border-color:var(--line);text-decoration:none}
 .desk-app .app-symbol{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:9px;
   color:var(--app-color,var(--accent));background:var(--surface-2);
-  border:1px solid color-mix(in srgb,var(--app-color,var(--accent)) 30%,var(--line))}
+  border:1px solid var(--line);border:1px solid color-mix(in srgb,var(--app-color,var(--accent)) 30%,var(--line))}
 .app-symbol svg{width:22px;height:22px}
 .desk-app[data-color=mint]{--app-color:var(--mint)} .desk-app[data-color=blue]{--app-color:var(--blue)}
 .desk-app[data-color=violet]{--app-color:var(--violet)} .desk-app[data-color=amber]{--app-color:var(--amber)}
 .desk-app[data-color=coral]{--app-color:var(--coral)}
 .desk-shortcuts .desk-app{flex-direction:column;gap:8px;text-align:center;justify-content:center;
-  padding:12px 4px;min-height:89px;background:color-mix(in srgb,var(--side) 72%,transparent);border-color:var(--line)}
+  padding:12px 4px;min-height:89px;background:var(--side);background:color-mix(in srgb,var(--side) 72%,transparent);border-color:var(--line)}
 .desk-shortcuts .desk-app:hover{background:var(--surface-2);border-color:var(--canvas-ink)}
 .desk-shortcuts .app-symbol{width:39px;height:39px}
 .desk-foot{z-index:2;display:flex;justify-content:space-between;align-items:center;gap:10px;
-  padding:8px clamp(16px,3.4vw,52px) calc(8px + env(safe-area-inset-bottom));
+  padding:8px 3.4vw calc(8px + env(safe-area-inset-bottom));padding:8px clamp(16px,3.4vw,52px) calc(8px + env(safe-area-inset-bottom));
   background:var(--side);border-top:1px solid var(--line);position:sticky;bottom:0}
 .desk-dock{display:flex;align-items:center;gap:6px;min-width:0}
 .desk-dock details{flex:none}
@@ -109,8 +108,8 @@ html[data-theme="light"] .desktop{
 .desk-dock summary::-webkit-details-marker{display:none}
 .desk-dock summary svg{width:18px;height:18px}
 .desk-dock details[open] summary{background:var(--surface-2);color:var(--accent);border-color:var(--line)}
-.desk-menu{position:absolute;left:clamp(12px,3.4vw,52px);bottom:calc(100% + 9px);width:min(440px,calc(100vw - 24px));
-  max-height:min(520px,calc(100dvh - 138px));overflow:auto;overscroll-behavior:contain;padding:16px;
+.desk-menu{position:absolute;left:3.4vw;left:clamp(12px,3.4vw,52px);bottom:calc(100% + 9px);width:440px;max-width:calc(100vw - 24px);
+  max-height:calc(100vh - 138px);max-height:min(520px,calc(100dvh - 138px));overflow:auto;overscroll-behavior:contain;padding:16px;
   background:var(--side);border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 42px #0004}
 .desk-menu-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .desk-menu h2{font-size:16px}
@@ -124,12 +123,12 @@ html[data-theme="light"] .desktop{
 .desk-task[aria-pressed=true]{background:var(--surface-2);color:var(--accent);border-color:var(--line)}
 .desk-task[aria-pressed=true]:after{width:16px;background:var(--accent)}
 .desk-device{font:12px var(--mono);color:var(--faint);white-space:nowrap}
-.desk-layer{position:absolute;inset:0;pointer-events:none}
+.desk-layer{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none}
 .desk-window{position:absolute;display:flex;flex-direction:column;left:var(--x,5%);top:var(--y,14px);
   width:90%;height:calc(100% - 32px);min-width:0;pointer-events:auto;overflow:hidden;
   border:1px solid var(--line);border-radius:12px;background:var(--bg);box-shadow:0 16px 48px #0005}
 .desk-window.front{border-color:var(--canvas-ink)}
-.desk-window.max{inset:0;width:100%;height:100%;border-radius:0}
+.desk-window.max{top:0;right:0;bottom:0;left:0;width:100%;height:100%;border-radius:0}
 .desk-window[hidden]{display:none}
 .desk-winbar{display:flex;align-items:center;min-height:44px;flex:none;background:var(--side);
   color:var(--dim);gap:8px;padding-left:12px;border-bottom:1px solid var(--line)}
@@ -145,7 +144,7 @@ html[data-theme="light"] .desktop{
 .desk-notice:empty{display:none}
 @media(max-width:900px){
   .desk-orbit{right:6%;top:40%}
-  .desk-stage{padding-inline:clamp(18px,5vw,60px)}
+  .desk-stage{padding-left:5vw;padding-right:5vw;padding-inline:clamp(18px,5vw,60px)}
 }
 @media(max-width:640px){
   .desk-tray{gap:4px}.desk-tray .dev{font-size:11px}.desk-tray #clock{display:none}
@@ -155,12 +154,23 @@ html[data-theme="light"] .desktop{
   .desk-heading h1{font-size:36px}
   .desk-heading p{font-size:13px}
   .desk-shortcuts{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .desk-window{inset:0;width:100%;height:100%;border-radius:0}
+  .desk-window{top:0;right:0;bottom:0;left:0;width:100%;height:100%;border-radius:0}
   .desk-window:not(.front),.desk-winbar [data-action=max]{display:none}
   .desk-winbar{gap:3px}
   .desk-winbar .win-caption{cursor:auto;touch-action:auto}
   .desk-foot{padding-inline:12px;gap:6px}
   .desk-device{font-size:11px}
+}
+html.pad-gap .desk-brand > *:not(:last-child),html.pad-gap .desk-tray > *:not(:last-child){margin-right:12px}
+html.pad-gap .desk-prompt > *:not(:last-child),html.pad-gap .desk-winbar > *:not(:last-child),html.pad-gap .win-caption > *:not(:last-child),html.pad-gap .desk-menu-apps .desk-app > *:not(:last-child),html.pad-gap .desk-foot > *:not(:last-child){margin-right:8px}
+html.pad-gap .desk-dock > *:not(:last-child),html.pad-gap .desk-running > *:not(:last-child){margin-right:6px}
+html.pad-gap .desk-shortcuts .desk-app > *:not(:last-child){margin-bottom:8px}
+@media(max-width:450px){html.pad-gap .desk-device{display:none}}
+@media(min-width:721px) and (max-height:640px){
+  .desk-stage{padding:12px 5vw}
+  .desk-heading{margin-bottom:10px}
+  .desk-label{margin:12px 0 6px}
+  .desk-shortcuts .desk-app{padding:6px 4px;min-height:72px}
 }
 @media(max-width:450px){.desk-foot:has(.desk-task[data-open]) .desk-device{display:none}}
 @media(max-width:360px){.desk-foot .desk-device{display:none}}
@@ -469,10 +479,16 @@ void appendApp(String& out, const App& app) {
 
 String DesktopPage::html(bool admin) {
   String out;
-  out.reserve(sizeof(kFrameCss) + sizeof(kDesktop) + sizeof(kDesktopScript) + (admin ? 11000 : 6500));
+  out.reserve(UiKit::cssLength() + sizeof(kFrameCss) + sizeof(kDesktop) +
+              sizeof(kDesktopScript) + (admin ? 11000 : 6500));
   out = F("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
           "<title>ESP32 工作空间</title><link rel=\"icon\" href=\"/favicon.svg\">");
-  out += UiKit::head();
+  // Keep the desktop readable even when a second HTTP request fails. Append
+  // directly from flash without building a second stylesheet in RAM.
+  out += UiKit::themeHead();
+  out += F("<style>");
+  out.concat(UiKit::css(), UiKit::cssLength());
+  out += F("</style>");
   out += kFrameCss;
   out += kDesktop;
   String chip, apps, pinned, catalog;
@@ -487,7 +503,7 @@ String DesktopPage::html(bool admin) {
   out.replace("@@APPS@@", apps);
   out.replace("@@PINNED@@", pinned);
   out.replace("@@CATALOG@@", catalog);
-  out += F("<script src=\"/shell.js?v=2\"></script>");
+  out += F("<script src=\"/shell.js?v=3\"></script>");
   out += kDesktopScript;
   out += F("</body></html>");
   return out;

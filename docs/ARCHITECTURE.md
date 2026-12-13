@@ -166,21 +166,19 @@ data: {"t":"text","v":"…","run":"r-42"}
 - `PROTO_MSG_DATA 0x30` 的载荷在 v1 里已定义为 `proto_data_hdr_t`（9 B）+ 分片字节，见 §3.7；§3.4 早期版本设想的 `DATA_FRAG 0x31` 已并入它，不再单独存在。
 - 版本不匹配时：HELLO 交换 `min_ver/max_ver`，取交集；交集为空则两端都进 `DEGRADED`（只保活，不做数据转发），**不自动升级**（GOAL §21：协议兼容路径确认前不得自动执行会让两端失联的更新）。
 
-### 3.5 Flash 分区（已落地：`partitions_ota.csv`）
-下表就是每次烧写实际生效的那张表（`partitions_ota.csv:31-38`，两份 `.pio/build/*/partitions.bin` 解码后逐项一致）：
-| 名称 | 类型 | 偏移 | 大小 | 说明 |
-|---|---|---|---|---|
-| nvs | data/nvs | 0x9000 | 0x4000 (16 K) | 配置、密钥引用 |
-| phy_init | data/phy | 0xd000 | 0x1000 (4 K) | RF 校准 |
-| otadata | data/ota | 0xe000 | 0x2000 (8 K) | 记「下次从哪个槽启动」 |
-| app0 | app/ota_0 | 0x20000 | 0x400000 (4 M) | 当前约 2.4 M，余量一倍多 |
-| app1 | app/ota_1 | 0x420000 | 0x400000 (4 M) | 同上 |
-| littlefs | data/spiffs | 0x820000 | 0x700000 (7 M) | 会话、工作区、skills、检查点、日志、C5 镜像 |
-| coredump | data/coredump | 0xf20000 | 0x60000 (384 K) | |
-| （未分配） | — | 0x10000 | 0x10000 (64 K) | `otadata` 与 `app0` 之间，与 ESP-IDF 默认 16 MB 表一致 |
-| （未分配） | — | 0xf80000 | 0x80000 (512 K) | 表尾到 16 MB 之间，没有任何分区在用它 |
+### 3.5 Flash 分区
 
-对齐检查：app 分区均 64 KB 对齐；最后一行的表尾停在 `0xf80000`，总量 `0x1000000` = 16 MB，多出来的 512 KB 没有分区声明（不是「预留」，只是没分配）。**不照抄 GOAL §13.2 的"约 4+4+7+1"，而是给出可烧的具体值**。落地后的 `partitions_ota.csv` 就是两个 **4 MiB** app 槽（`app0 0x20000`、`app1 0x420000`，各 `0x400000`）+ `littlefs 0x820000/7 MiB` + `coredump 0xf20000/384 KiB`；固件现在约 2.4 MB，余量一倍多。"缩到 3 MB 槽"这个提案不再有意义——分区表只能离线写，为省 1 MiB 换一次 USB 烧录不划算（`docs/FLASH-AND-OTA.md` §1）。
+S3 各环境共用 `partitions_factory.csv`，共 16 MiB。
+
+| 名称 | 类型 | 偏移 | 大小 |
+|---|---|---|---|
+| nvs | data/nvs | 0x9000 | 16 KiB |
+| phy_init | data/phy | 0xd000 | 4 KiB |
+| factory | app/factory | 0x20000 | 4 MiB |
+| littlefs | data/spiffs | 0x420000 | 11.5 MiB |
+| coredump | data/coredump | 0xfa0000 | 384 KiB |
+
+应用起点保持 64 KiB 对齐。0xe000 到 0x20000 保留给烧录工具兼容。LittleFS 由工作区、会话、知识库等共享。单分区仅支持 USB 烧录，旧双槽板须先[离线迁移](docs/FLASH-AND-OTA.md)。
 
 ### 3.6 SDIO 链路的实现（1.3 落地，这一节记录的是代码，不是计划）
 

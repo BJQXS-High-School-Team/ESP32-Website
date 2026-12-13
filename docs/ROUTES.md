@@ -34,13 +34,14 @@
 | `/backup` | 导出整机备份、上传并预演恢复、确认恢复 | 管理员 |
 | `/cloud`、`/cloud/edit?name=`、`/cloud/load?name=`、`/cloud/save` | 板载网页仓库：书架、编辑器（`edit`，从云端或 PSRAM 取原文）、载入（`load`，落地到 `/p/<名字>` 后 302）、保存（`save` 收表单 POST）。名字为空时 `edit` 302 回 `/cloud` | 登录 |
 | `/play` | 街机厅（遗留演示） | 登录 |
-| `/ota` | 在线升级（上传固件写到空闲 OTA 槽） | 管理员 |
+| `/ota` | 在线升级已停用（410） | 管理员 |
 | `/web`、`/web/r` | 站内代理/重写（遗留） | 登录 |
 | `/p/<名字>` | 已发布的页面（工作流结果、云端书架） | 登录 |
 | `/a/<项目>/<文件>` | 应用沙箱（CSP `sandbox`），`?draft=1` 取草稿 | 公开（草稿仅管理员） |
 | `/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.js` | CA 证书、图标（`.ico` 与 `.svg` 各一份）、UI 运行时脚本 | 公开 / 登录 |
 | `/ui.css` | 共享主题、应用壳与组件样式 | 公开 |
 | `/shell.js` | 侧栏、抽屉、主题切换与设备状态 | 登录 |
+| `/openui.js`、`/copilot.js`、`/temml-0.14.1.js` | 预构建的第三方脚本束（gzip，直接由 flash 发出）：`openui`/`copilot` 来自 `vendor/intelligent-ui`，`temml` 负责公式排版 | 公开 |
 
 ## API
 
@@ -137,7 +138,7 @@
 | `/api/clear`、`/api/wipe` | POST | 清日志 / 擦存储（管理员） |
 | `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
 | `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | POST | 上游地址（`{"provider","url"}`）、连通性探测（`{"provider"}`）、API key（`{"key"}`，上限 200 字节）。三个都是 **POST only**，GET 回 405（管理员） |
-| `/api/ota`、`/api/ota/pull` | POST | 上传固件 / 从上游拉固件 |
+| `/api/ota`、`/api/ota/pull` | POST | 已停用（410），请使用 USB |
 | `/api/c5/probe` | GET | `?mode=high|low|float|pulse|reset|climb|climb4|trace|pinmap|opwalk`：总线电平 + SDIO 建链 / 复位脉冲 / 逐级测速 / 引脚扫描（管理员）。链路已起时 409（`float`/`release`/`reset`/`climb`/`climb4` 例外——它们本来就要动链路） |
 | `/api/net/routes` | GET / POST / PUT | 出口规则表：`{"host":"deepseek.com","egress":"c5"}` 增加或改写，`{"host":…,"clear":1}` 删一条；GET 看现状（`uplink.usable/addr` + 规则清单 + 每张 netif 的地址/默认标记）。域名后缀匹配，最多 8 条，存 flash 对象 `uroute`（管理员） |
 | `/api/net/route` | GET | `?ip=1.1.1.1`：在 tcpip 线程里问 lwIP"这个目的地址会走哪个 netif"，回 `{"ok":true,"ip":…,"netif":"c5"|"st"|"lo"|null}`（管理员） |

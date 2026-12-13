@@ -1,4 +1,4 @@
-# Partition table for both envs (16 MB flash).
+# Historical A/B layout for backup identification only. See partitions_factory.csv.
 #
 # Layout follows GOAL.md 13.2: two OTA app slots of 4 MiB each, a 7 MiB
 # LittleFS area, and ~1 MiB of system partitions.

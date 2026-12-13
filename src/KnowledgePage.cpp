@@ -59,7 +59,7 @@ const char kKnowledge[] = R"HTML(<!doctype html>
   </section>
 </div>
 </main></div></div>
-<script src="/shell.js?v=2"></script>
+<script src="/shell.js?v=3"></script>
 <script>
 (function(){
   'use strict';

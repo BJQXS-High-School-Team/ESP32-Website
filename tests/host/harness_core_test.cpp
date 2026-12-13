@@ -29,8 +29,10 @@ static void checkTrue(bool value, const char* what) { checkEq(value ? 1 : 0, 1, 
 
 static void test_masks() {
   checkEq(HARNESS_TOOL_COUNT, 36, "tool count");
-  checkTrue(harness_mask_all() == (((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u),
-            "one bit per tool");
+  const harness_mask_t retired = ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
+                                 ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL);
+  checkTrue(harness_mask_all() == ((((harness_mask_t)1u << HARNESS_TOOL_COUNT) - 1u) & ~retired),
+            "retired OTA bits stay reserved");
 
   const harness_mask_t admin = harness_default_mask(HARNESS_ROLE_ADMIN);
   const harness_mask_t user = harness_default_mask(HARNESS_ROLE_USER);
@@ -51,8 +53,6 @@ static void test_masks() {
                        // Flashing the board from a chat message: reading the slot
                        // layout is harmless, writing it reboots, but the two are
                        // one decision, so both bits sit here.
-                       ((harness_mask_t)1u << HARNESS_TOOL_OTA_STATUS) |
-                       ((harness_mask_t)1u << HARNESS_TOOL_OTA_PULL) |
                        // 快照分配 flash、回滚覆盖工作区全部文件、下线让公开地址变 404：
                        // 三个都和 file_write 一样改变存储的内容。
                        ((harness_mask_t)1u << HARNESS_TOOL_WORKSPACE_SNAPSHOT) |
@@ -82,9 +82,9 @@ static void test_masks() {
   checkTrue(!harness_allowed(user, HARNESS_TOOL_WORKFLOW_CREATE),
             "user may not create a schedule");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_KB_ADD), "user may not add a document");
-  // 固件：两个 handler 早就写好了，名字却不在目录里 —— 既看不见，也绕过了权限门。
-  checkTrue(harness_allowed(admin, HARNESS_TOOL_OTA_STATUS), "admin may read the slot layout");
-  checkTrue(harness_allowed(admin, HARNESS_TOOL_OTA_PULL), "admin may update the firmware");
+  // Keep names for historical checkpoints only.
+  checkTrue(!harness_allowed(admin, HARNESS_TOOL_OTA_STATUS), "no slot status");
+  checkTrue(!harness_allowed(admin, HARNESS_TOOL_OTA_PULL), "no OTA pulls");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_OTA_STATUS), "user may not read the slot layout");
   checkTrue(!harness_allowed(user, HARNESS_TOOL_OTA_PULL), "user may not update the firmware");
   checkStr(harness_tool_name(HARNESS_TOOL_OTA_PULL), "ota_pull", "the name the model sees");
@@ -155,6 +155,7 @@ static void test_names() {
   // here only ever proves that somebody updated the number.
   size_t expected = 0;
   for (int i = 0; i < HARNESS_TOOL_COUNT; ++i) {
+    if (!harness_allowed(harness_mask_all(), (harness_tool_t)i)) continue;
     expected += std::strlen(harness_tool_name((harness_tool_t)i)) + (i > 0 ? 1u : 0u);
   }
   checkEq((long)harness_mask_names(harness_mask_all(), buffer, sizeof(buffer)), (long)expected,
@@ -412,7 +413,7 @@ static void test_confirm() {
 
   const int expected[] = {HARNESS_TOOL_PAGE_REMOVE, HARNESS_TOOL_LOG_CLEAR,
                           HARNESS_TOOL_WORKSPACE_REMOVE,
-                          HARNESS_TOOL_WORKSPACE_ROLLBACK, HARNESS_TOOL_OTA_PULL,
+                          HARNESS_TOOL_WORKSPACE_ROLLBACK,
                           HARNESS_TOOL_APP_UNPUBLISH};
   const int n = static_cast<int>(sizeof(expected) / sizeof(expected[0]));
   harness_mask_t marked = 0;

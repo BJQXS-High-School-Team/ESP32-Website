@@ -119,6 +119,8 @@ STATIC_STEPS = [
      [PY, '-X', 'utf8', 'tools/config_doc_check.py']),
     ('pageroutes', '页面脚本里每个 /api/ 路径都有路由在服务',
      [PY, '-X', 'utf8', 'tools/page_route_check.py']),
+    ('uirc', '智能界面：深/浅两套配色下正文、占位符与控件边缘的对比度（要 Chrome，没有就 skip）',
+     [PY, '-X', 'utf8', 'tools/uir_contrast_check.py']),
 ]
 
 
@@ -184,18 +186,21 @@ def main():
     results = []
     for name, what, cmd in steps:
         # The previous step may have taken the uplink down on purpose (c5reset),
-        # and the door can come back somewhere else -- so ask both.
-        before = time.time()
-        live = await_board()
-        if live is None:
-            print('\n(no door answered for 120 s; running this step anyway)')
-            live = BOARD
-        elif live != os.environ.get('ESP32_HOST'):
-            print('\n(door is %s now; switching from %s)' % (live, os.environ.get('ESP32_HOST')))
-        os.environ['ESP32_HOST'] = live
-        waited = time.time() - before
-        if waited >= 2.0:
-            print('(waited %.1f s for the board to answer again)' % waited)
+        # and the door can come back somewhere else -- so ask both. Static
+        # steps never touch the board: waiting two minutes apiece for a door
+        # that is not there only turns a 20 s check into an 18 min one.
+        if not args.static:
+            before = time.time()
+            live = await_board()
+            if live is None:
+                print('\n(no door answered for 120 s; running this step anyway)')
+                live = BOARD
+            elif live != os.environ.get('ESP32_HOST'):
+                print('\n(door is %s now; switching from %s)' % (live, os.environ.get('ESP32_HOST')))
+            os.environ['ESP32_HOST'] = live
+            waited = time.time() - before
+            if waited >= 2.0:
+                print('(waited %.1f s for the board to answer again)' % waited)
         print('\n== %s — %s' % (name, what))
         started = time.time()
         try:

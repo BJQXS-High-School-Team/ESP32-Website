@@ -86,8 +86,7 @@ pio device monitor -b 115200
 `tools/c5_flash.py` 会问 Windows 要 CH340 的端口号，也可以用 `ESP32_C5_PORT` 指定。
 - 自动进下载模式失败时：按住 **BOOT** → 点一下 **RST** → 松开 BOOT，再执行 `pio run -t upload`。
 - **`esp32-s3-napt` 那套**把 `Serial` 重定向到原生 USB CDC（`ARDUINO_USB_CDC_ON_BOOT=1`），`src/main.cpp:177` 留了 1.2 s 等枚举，避免开机日志丢失；`esp32-s3-n16r8` 不重定向（见上一条，它走 CH343）。
-- 分区用 `partitions_ota.csv`：`otadata 0xe000`、`app0 0x20000/0x400000`、`app1 0x420000/0x400000`（A/B 两个 4 MiB app 槽）、`littlefs 0x820000/0x700000`、`coredump 0xf20000/0x60000`。当前固件约 2.4 MB（`esp32-s3-n16r8`，占 4 MiB 槽的 57% 左右）、NAPT 版约 2.2 MB（52% 左右）——具体数字以每次 `pio run` 末尾那两行为准，这里只说明余量还有一倍多。**从 `huge_app.csv` 换过来的板子必须走一次 USB 烧录**（分区表只能离线写），之后就能用 `/ota` 在线升。
-- 两块板子的固件不是同一份：`esp32-s3-napt` 的固件只认 `env=napt` 的包，`esp32-s3-n16r8` 的只认 `env=n16r8`（`OTA_FW_ENV` 按编译宏自动选），仓库那边两个 env 各存一个 `.bin`。
+- S3 使用 `partitions_factory.csv`，单个 4 MiB 固件分区，工作区与会话等共享 11.5 MiB LittleFS。仅通过 USB 更新。**旧双槽板首次升级请先做[备份和迁移](docs/FLASH-AND-OTA.md)，直接上传不会搬移旧数据。**
 
 ### 两套编译环境：`esp32-s3-n16r8`（默认）与 `esp32-s3-napt`
 
@@ -118,7 +117,7 @@ pio run -e esp32-s3-napt -t upload --upload-port COM5   # 带 NAT 的版本
 
 ## 4. 三分钟演示流程
 
-1. **上电**，浏览器打开 `http://www.iflytek.com/` 看板，四个统计块（DNS / TLS / HTTP / DOT）与最新事件列表就在页面上。
+1. **上电**后，在浏览器地址栏输入板子的实际局域网 IP，访问根路径 / 打开桌面，访问 /dashboard 查看统计看板。学习机请参阅 [Pad 兼容说明](docs/PAD-COMPATIBILITY.md)。
 2. **连热点**：`IFLYTEK-DEMO` / 密码 `iflytek123`（2.4 GHz，最多 4 台）。
    - 热点 DHCP 下发的 DNS 就是 `192.168.4.1`，连上即生效；个别设备不认，手工把 DNS 设成 `192.168.4.1`。
 3. **在被测设备上打开** `https://www.iflytek.com`：
@@ -173,9 +172,6 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 | `/api/agent/pause` | `POST` JSON `{"on":true}` / `{"on":false}`：在下一步之前挂住 / 继续（正在生成的那段会先收完） |
 | `/api/agent/state` | 共享会话 JSON：`{"running","paused","step","prompt","live","messages":[{role,content}]}`。agent 页刷新后从这里把历史画回来，另一个客户端也能看到「板子正在跑什么、跑到第几步」 |
 | `/api/agent/reset` | `POST`：清空板子上那份共享会话（页面上「清空」按钮走这里），所有客户端下次轮询就空了 |
-| `/ota` | **固件更新页**：显示当前槽 / 版本 / 下一个槽，直接拖一个 `.bin` 传上去，或者让板子去仓库拉（`POST /api/ota/pull`） |
-| `/api/ota` | `GET` 返回 `{"running":"app0","version":…,"slot_bytes":3145728,"next_slot":"app1","next_bytes":…}`；`POST` 原始 `firmware.bin` 字节 → 写进另一个 OTA 槽并重启（`A/B`，失败还能回旧槽） |
-| `/api/ota/pull` | `POST`：从 `esp32.zuoqirun.top` 的 `/api/fw/latest?env=napt` 问最新固件，比对 sha256，下载写槽，再把结果 `POST /api/fw/result` 报回去 |
 | `/api/duel/join` | `POST`：`{"ok":true,"player":1|2|0,"players":N,"seq":N,"state":{...}}`。两台手机各调一次，先来的当 P1、第二台 P2、再多的当观众（0）；一分钟没动静的玩家自动让位 |
 | `/api/duel/state` | `POST` `{"p":1,"taps":37,"win":0}`（可带 `"reset":true` 清空整局）：**只合并发送方那一侧**，所以两台手机同时写也不会互相覆盖；`GET ?since=N` 拿全量，`N` 已经是最新就回 `{"same":true}` |
 | `/play` | **街机厅**：十四个小游戏直接烧在固件里，断网也能玩（`/play/neon-drift`、`/play/pulse-grid`、`/play/gravity-well`、`/play/crypt-run`、`/play/neon-break`、`/play/pipe-works`、`/play/stack-tower`、`/play/block-fall`、`/play/lantern-run`、`/play/orbital-siege`、`/play/arcade`，外加四个联机的） |
@@ -230,7 +226,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 
 ### 板子自己能不能上网？
 
-- 射频是 **AP + STA 并存**（单 2.4 GHz 分时），所以在配置页里存好路由器之后，**板子自身**可以联网：NTP 对时、AI 对话、以后做 OTA 都能用，热点与门户照旧工作；
+- 射频是 **AP + STA 并存**（单 2.4 GHz 分时），所以在配置页里存好路由器之后，**板子自身**可以联网：NTP 对时、AI 对话 都能用，热点与门户照旧工作；
 - **AP 下的客户端能不能借板子上网，取决于编的是哪个 env**：
   - `esp32-s3-n16r8`（默认）：不能。Arduino-ESP32 官方预编译库没开 `CONFIG_LWIP_IP_FORWARD`（`liblwip.a` 里导不出 NAPT 符号），这种情况下放行走用户态中继；
   - `esp32-s3-napt`：能。lwIP 从源码编译，NAPT 打开后 `192.168.4.0/24` 直接被 NAT 到 STA 侧，客户端按真实 IP 上网，板子不再逐条搬字节；
@@ -347,8 +343,6 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   | `log_clear` | 清空捕获日志，必须带 `confirm=true` |
   | `web_search` | 走 DeepSeek 的搜索接口（`api.deepseek.com/v1/tools/search`）找页面：回 `title`/`url`/`summary`/`site_name`/`date`，`count` 1–8 |
   | `fetch_url` | 用板子自己的上行 `GET` 一个 http(s) 地址，去标签后返回正文（默认 3 KB，最多 6 KB） |
-  | `ota_status` | 报当前槽、版本、槽大小、下一个槽——升级前先看这个 |
-  | `ota_pull` | 让板子自己去仓库问最新固件、比对 sha256、下载写槽并重启（必须 `confirm=true`）；成功后 2.5 s 重启 |
 
 - **挂网页**：`page_write` 把 HTML 存进 PSRAM（8 槽、单页 48 KB、总计 512 KB），`PortalRoutes`
   直接以 `text/html` 回吐，不落 flash、不动分区；**同一次调用还会 `PUT` 到中继主机**，
@@ -358,11 +352,7 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
   一句「把 hello 页面改成深色卡片」→ `page_read`（从服务器拉回 20 B 的旧页）→ `page_write`
   覆盖 → 服务器上变成 1036 B；`page_list` 现在还会带出 `cloud` 数组与 `cloud_only` 计数
   （192.168.1.58 上实测 `cloud_only=4`），所以断电重启后 agent 自己就想得起来「上一轮做过哪些页面」。
-- **刷 flash**：当前**不做**。`Update.h` / `esp_https_ota` 需要 `otadata` + 两个 app 分区，
-  而现在 `partitions_napt.csv` 只有单个 `factory`；要开得重排分区（`nvs` → `otadata` →
-  `ota_0` / `ota_1` 各 4 MiB → `littlefs` → `coredump`），并打开
-  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 让起不来的镜像自动回滚。这一步必须靠 USB 烧一次
-  才能生效，所以留到下一轮做。
+- 固件更新只走 USB，Agent 无固件写入工具。
 - **联网**：`fetch_url` 让 agent 真的能读外面的网页——它在板子上发一个 `GET`（https 走
   `WiFiClientSecure`、不校验证书），把 `<script>/<style>` 和所有标签去掉后只留正文，所以模型
   看到的是「Example Domain\nThis domain is for use in illustrative examples…」这种纯文本。
@@ -445,43 +435,9 @@ V2.0 的板子没有屏幕，所有可视化都在客户端浏览器里。原来
 - 板子这边的上限是 `CLOUD_MAX_BYTES`（96 KB）：一次 TLS 抓取都在这块 SRAM 里跑，
   再大就得先想清楚内存。
 
-### 在线升级：`/ota`（A/B 两个槽，升坏了还能回旧槽）
+### USB 固件更新
 
-板子的 app 分区被切成 `app0` 和 `app1` 两个 4 MiB 槽（`partitions_ota.csv`）。`Update`
-永远写**当前没在跑的那个**槽，写完重启由 bootloader 切过去——所以升级过程中拔电，
-下次开机还是旧固件。
-
-| 做法 | 怎么用 | 前提 |
-| --- | --- | --- |
-| 直接传 `.bin` | 打开 `/ota` 拖一个 `firmware.bin`，或者 `curl --data-binary @firmware.bin http://192.168.4.1/api/ota` | 板子只要活着就行，不需要外网 |
-| 从仓库拉 | `/ota` 点「从仓库拉」→ `POST /api/ota/pull` | 板子连着上游；仓库那边有 `env` 对应的包 |
-| 让 agent 自己干 | 对 `/agent` 说「看看仓库里有没有新固件，有就升」→ 它调 `ota_status` / `ota_pull` | 同上，`ota_pull` 要求 `confirm: true` |
-
-- 传完写进槽、`Update.end(true)` 校验通过才重启；`pull` 那一路还会比对
-  `sha256`（服务器给的长度和哈希都对上才写）。
-- 板子这边一次只有 4 MiB 槽、`firmware.bin` 现在约 2.4 MB，够用；`/api/ota` 会告诉你
-  `slot_bytes` 和 `next_slot`。
-- **怎么知道跑的是哪一版**：`/api/ota` 的 `version` 来自镜像头（`git describe`），`build` 来自
-  `include/BuildStamp.h`——那是个生成文件，`tools/gen_build_stamp.py` 在每次编译前把它写成
-  `2026-12-02 23:21:26` 这种真实时间（`esp_app_desc_t` 和 `__DATE__` 在增量编译下都会停在
-  第一次链接的时刻，别信它们）。所以两块板子 OTA 之后，`/api/ota` 里的 `running` 槽和
-  `build` 行一定跟着一起变。
-- 从旧分区表（`huge_app.csv`）过来必须先用 USB 烧一次，把分区表写进去。
-- 实测：`POST /api/ota/pull` 板子自己去仓库拉 1204672 B，**160 s** 下完、sha256 对上、
-  写槽、重启进 `app1`（`uptime` 归零即换槽成功）。
-- 云端那份还需要 `/api/fw/latest?env=napt`、`/api/fw/publish`、`/api/fw/latest`（`POST` 提升
-  / 回退指针）、`/api/fw/list`、`/api/fw/result` 几个端点（中继主机那边的 `esp32-pages` 服务）；
-  没有它们时 `/ota` 的「从仓库拉」会回「仓库里还没有这个环境的固件」。
-- 发布新固件用 `tools/publish_fw.py`（编译留在本地，服务器只做版本库 + latest 指针）：
-  ```powershell
-  python tools\publish_fw.py                     # 两个 env 都编、都传
-  python tools\publish_fw.py --env napt          # 只编传 NAPT 那一个
-  python tools\publish_fw.py --no-build          # 只传现成的 image
-  python tools\publish_fw.py --env napt --promote-only 20261202-89be7f2-napt
-  ```
-  它传的是 `.pio/build/<env>/firmware.bin`（app 镜像，约 1.3 MB），不是 8 MB 的整片 dump；
-  超过 4 MiB 槽会被脚本和 `Update.begin()` 双重拒绝。版本号默认 `<日期>-<git 短哈希>-<env>`，
-  key 从 `include/Secrets.h` 的 `SECRET_BOARD_KEY` 读（或 `ESP32_BOARD_KEY` 环境变量）。
+当前 S3 固件已取消 OTA。使用相同分区表的板子可以直接通过 USB 更新固件。旧 A/B 板先按[迁移流程](docs/FLASH-AND-OTA.md)处理 LittleFS。
 
 ### 多个人一起用：第二条请求排队
 
@@ -627,7 +583,7 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
   每来一个连接就 `tcp_connect()` 到 `10.7.0.2:80`，两个方向对拷字节（`firmware/c5/main/port_forward.c`）。
   热点还在，但只有热点、没有入站映射的年代过去了：同一张 Wi-Fi 下的手机打开
   `http://192.168.1.63/` 就是这块板子。
-- 时钟（SNTP）、DNS 转发的上游、OTA、云端同步、AI 出站，全部经 C5 出去；日志里能看到
+- 时钟（SNTP）、DNS 转发的上游、云端同步、AI 出站，全部经 C5 出去；日志里能看到
   `[sta] ntp configured through the C5 uplink`。
 - 现在是**默认开**（`UPLINK_VIA_C5 1`）：入站和出站都通了。出站是 C5 的 NAPT
   （`ip_napt_enable_netif` 打在它的私网接口上，`CONFIG_LWIP_IP_FORWARD`/`IPV4_NAPT` 必须开），
@@ -703,9 +659,6 @@ S3 自己**不进 `WIFI_AP_STA`，只要 `WIFI_AP`**，射频只服务自己的�
 | `AI_AGENT_MIN_FREE_HEAP` | 24000 | agent 循环的内存门槛（内部堆；TLS 缓冲已在 PSRAM，所以与对话侧同档） |
 | `AI_AGENT_CONTEXT_BYTES` | 512 KB | 一轮 agent 的 transcript 上限，全在 PSRAM 里；到顶就自己收尾，不再接着烧 token |
 | `PAGE_SLOTS` / `PAGE_MAX_BYTES` / `PAGE_POOL_BYTES` | 8 / 48 KB / 512 KB | agent 发布页面的槽位、单页上限、总池子 |
-| `OTA_TIMEOUT_MS` / `OTA_IDLE_MS` | 900000 / 25000 | 一次上传或一次仓库下载的总预算与「多久没新字节算断线」。经 EdgeOne 实测 1.2 MB 要 160 s（约 7.5 KB/s），旧的 120 s 总预算会把下载掐在一半 |
-| `OTA_FW_PATH` | `/api/fw/latest` | 仓库里「最新固件」的查询路径，`?env=` 由编译宏决定 |
-| `OTA_FW_ENV` | `napt` / `n16r8` | 自动按 `IFLYTEK_IDF_APP` 选：两个 env 的固件不能混装 |
 | `WEB_PROXY_MAX_BYTES` | 24 KB | 一页改写后交回去的 markup 上限，超了截断并在浮动条标注 |
 | `WEB_PROXY_MAX_SOURCE_BYTES` | 320 KB | 为了找到正文最多读多少原始 markup（大站的 `<head>` 可能上百 KB） |
 | `WEB_PROXY_MAX_TAIL` | 64 KB | 从 `<body>` 起取多少字节进改写；够数就提前收工 |
@@ -832,7 +785,7 @@ docs/ai-page.png        AI 对话效果图（真机 1100×1000，真实模型回
 tests/host/             ClientHello 解析器的 PC 端单元测试（g++）
 ```
 
-任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0；core 1 上是 Arduino 的 `loop()`（只做 OTA 重启闸门与空闲 tick，V2.0 起没有 UI 与触摸了）。`/api/ai` 与 `/api/agent` 各自在独立任务里跑（队列上限 180 s，见 §12），所以请求跑着的时候别的面板页面照样能开。
+任务划分：`dns`（6 KB 栈）、`http`（16 KB）、`tls`（20 KB）、`net`（6 KB，轮询上游状态）固定在 core 0；core 1 上是 Arduino 的 `loop()`（只做延迟重启闸门与空闲 tick，V2.0 起没有 UI 与触摸了）。`/api/ai` 与 `/api/agent` 各自在独立任务里跑（队列上限 180 s，见 §12），所以请求跑着的时候别的面板页面照样能开。
 
 ## 10. 重新生成证书
 

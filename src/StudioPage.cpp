@@ -30,7 +30,7 @@ button:disabled{opacity:.45;cursor:default}
 .f span{overflow-wrap:anywhere}
 .wrap .f.on{background:var(--surface-2);color:var(--accent);border-color:var(--accent)}
 .f em{color:var(--dim);font-style:normal;font-size:11px}
-textarea{width:100%;min-height:clamp(220px,43dvh,520px);background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:12px;font:13px/1.55 var(--mono);resize:vertical}
+textarea{width:100%;min-height:220px;min-height:43vh;min-height:clamp(220px,43dvh,520px);background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:12px;font:13px/1.55 var(--mono);resize:vertical}
 .ver{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:13px}
 .ver:first-child{border-top:0}
 .ver .id{font-family:var(--mono);color:var(--dim);font-size:12px}
@@ -394,7 +394,7 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 })();
 </script>
 </main></div></div>
-<script src="/shell.js?v=2"></script>
+<script src="/shell.js?v=3"></script>
 </body></html>)PAGE";
 
 }  // namespace

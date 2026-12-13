@@ -137,15 +137,12 @@ static void appendErrName(String& out, int code) {
 }
 static const Rung kSdioLadder[] = {
 #if defined(C5_SDIO_PCB) && C5_SDIO_PCB
-    // 40 MHz first, on probation. The finished PCB is short traces with real
-    // pull-ups, which is exactly what the dupont-wire pair never had - so the
-    // old "40 MHz never survives a re-enumeration" measurement (wrong pin map,
-    // 2026-12-07/08) has to be retaken on hardware that can actually do it.
-    // The rung is gated by the same Function-1 probe as every other one (write
-    // into the tx ring + read the 0x44 token counter), so a clock that only
-    // enumerates does not get accepted. If 40 MHz then dies young twice,
-    // poll() sets high_speed_vetoed_ and the rest of the boot starts at 20 MHz.
-    {40000, 4}, {20000, 4}, {10000, 4}, {4000, 4}, {1000, 4},
+    // This PCB enumerates at 40 MHz but lost the link under actual HTTP
+    // traffic after 25 s. Boot at 20 MHz instead of resetting the C5 mid-page.
+#if defined(C5_SDIO_TRY_40MHZ) && C5_SDIO_TRY_40MHZ
+    {40000, 4},
+#endif
+    {20000, 4}, {10000, 4}, {4000, 4}, {1000, 4},
 #endif
     // 1-bit only, and that is a measurement rather than caution. probe?mode=climb4
     // (2026-12-08) separates the two directions on the same bus:
@@ -1574,6 +1571,11 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
             if (ev->payload_len >= sizeof(proto_sta_state_t)) {
                 memcpy(&sta_state_, ev->payload, sizeof(sta_state_));
                 sta_state_seen_ = true;
+#if LOCAL_HTTP_DIAG
+                Serial.printf("[c5] phase=%u ch=%u rssi=%d heap=%u largest=%u\n",
+                              sta_state_.state, sta_state_.channel, sta_state_.rssi,
+                              ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+#endif
             }
             break;
         case C5LINK_EV_IPINFO:
@@ -1613,6 +1615,13 @@ void C5Link::handleEvent(const c5link_event_t* ev) {
                                                                    : sizeof(line) - 1;
                 memcpy(line, ev->payload, n);
                 line[n] = '\0';
+#if LOCAL_HTTP_DIAG
+                // Only the numeric disconnection cause, never the raw remote log.
+                if (const char* cause = strstr(line, "disconnected, reason ")) {
+                    Serial.printf("[c5] wifi disconnect reason=%d\n",
+                                  atoi(cause + sizeof("disconnected, reason ") - 1));
+                }
+#endif
                 log_->add(CAP_HTTP, String("c5"), String("sdio"), 0, String(line), 0);
             }
             break;

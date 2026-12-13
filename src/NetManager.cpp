@@ -417,6 +417,19 @@ void NetManager::begin() {
     WiFi.setAutoReconnect(true);
   }
 
+  // The country code is set once the driver is up (WiFi.mode runs
+  // esp_wifi_init) and before startAp(): it fixes the legal channel list, the TX
+  // power table and the Country IE in the beacons.
+  {
+    const esp_err_t cc = esp_wifi_set_country_code(WIFI_COUNTRY_CODE, true);
+    if (cc == ESP_OK) {
+      Serial.printf("[wifi] country code %s (ieee80211d on)\n", WIFI_COUNTRY_CODE);
+    } else {
+      Serial.printf("[wifi] country code %s refused: %s\n", WIFI_COUNTRY_CODE,
+                    esp_err_to_name(cc));
+    }
+  }
+
   loadApPrefs();
   if (apOffWanted_ && uplinkReadyStrict()) {
     // The setting wins, but only because there is somewhere else to go.

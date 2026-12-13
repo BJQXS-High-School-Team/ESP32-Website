@@ -30,23 +30,18 @@ namespace AiClient {
 bool modelAllowed(const String& model);
 String defaultModel();
 
-// Up to AI_MAX_RUNS AI runs at once, one ticket each: every run has its own TLS
-// client and its own session slot, so two browsers can talk to the board without
-// one getting a 503. Beyond that the request is parked in a queue (parked, not
-// refused) and the heap floor decides when it may start. /api/ai and /api/agent
-// both take a ticket before spawning their task.
+// Each stream checks the heap after its task starts and before opening SSE.
+// A queued stream holds one ticket until admission, cancellation or timeout.
 //
 // The policy behind these calls now lives in protocol/sched_core.{h,c} so it can
 // be tested on a PC: FIFO by queue time, a slot AND a memory floor are both
 // required for admission, runs have a wall-clock budget, and a session that
 // timed out serves a doubling retry delay before it may queue again.
 //
-// runBeginWait() keeps its old signature for the two call sites that already
-// speak the ticket protocol, but it now polls the scheduler instead of spinning
-// on a counter: it returns true once admitted, false on timeout or when this
-// session is serving a retry delay.
+// One FIFO ticket per request, including all progress notifications.
 bool runBegin();
-bool runBeginWait(uint32_t ms);
+bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, const String&));
+String admissionError(uint32_t floor);
 void runEnd();
 bool runBusy();
 int runCount();

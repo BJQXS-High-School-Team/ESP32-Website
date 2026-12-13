@@ -164,42 +164,6 @@ void sendEvent(StreamSink& sink, const char* type, const String& data) {
   sink.print(frame);
 }
 
-// Takes a run ticket, telling the browser how long the line is while it waits.
-// WAIT_AGAIN means the queue wait ran out, WAIT_GONE that the browser left while
-// standing in line (nothing left to answer).
-enum Ticket { TICKET_OK, TICKET_AGAIN, TICKET_GONE };
-
-Ticket takeTicket(StreamSink& sink) {
-  uint32_t waited = 0;
-  while (!AiClient::runBeginWait(1500)) {
-    if (!sink.alive()) return TICKET_GONE;
-    waited += 1500;
-    if (waited > AI_QUEUE_WAIT_MS) return TICKET_AGAIN;
-    // Position comes from the scheduler, so it counts down monotonically: a
-    // browser must never see its place in line get worse while it waits.
-    const int place = AiClient::runQueuePosition();
-    sendEvent(sink, "queue",
-              place > 0 ? String("前面还有 ") + String(place - 1) + " 个对话在跑，排队中（已等 " +
-                              String(waited / 1000) + " s）"
-                        : String("排在队首，正在等一个空闲的模型连接（已等 ") +
-                              String(waited / 1000) + " s）");
-  }
-  return TICKET_OK;
-}
-
-// Queue bookkeeping shared by both endpoints.
-bool beginOrExplain(StreamSink& sink) {
-  const Ticket ticket = takeTicket(sink);
-  if (ticket == TICKET_OK) return true;
-  if (ticket == TICKET_AGAIN) {
-    sendEvent(sink, "err",
-              "排队太久（前面还有 " + String(AiClient::runQueueDepth()) +
-                  " 个对话在跑），等一会儿再发");
-    sendEvent(sink, "end", "");
-  }
-  return false;
-}
-
 // Gives the account's run slot back at scope exit. The slot was reserved by the
 // HTTP layer before this task existed (see HttpPortal's /api/ai gate), so the
 // task's only job is to return it — on EVERY exit, including the four refusals
@@ -232,6 +196,7 @@ void taskBody(void* arg) {
 namespace AiServer {
 
 void stream(StreamSink& sink, const String& method, const String& body, NetManager* net) {
+  RunQuota quotaGuard;
   if (!method.equalsIgnoreCase("POST")) {
     sendPlain(sink, 405, "Method Not Allowed", F("{\"ok\":false,\"message\":\"POST only\"}"));
     return;
@@ -255,6 +220,9 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // kill somebody else's run. It never shares a transcript (see
   // AgentLoop::run); the id is only used to address the stop request.
   String session;
+  // /ai always carries the interface skill (see AI_CHAT_PINNED_SKILL): the fence it
+  // teaches is what turns "给我一个看板" into a panel instead of a paragraph.
+  const String skill(AI_CHAT_PINNED_SKILL);
   AiClient::jsonString(body, "\"session\"", session);
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
@@ -309,9 +277,10 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   const uint32_t freeHeap = ESP.getFreeHeap();
   const uint32_t minHeap = ESP.getMinFreeHeap();
   Serial.printf("[ai] heap free=%u min=%u\n", freeHeap, minHeap);
-  if (freeHeap < AI_MIN_FREE_HEAP) {
+  const String low = AiClient::admissionError(AI_MIN_FREE_HEAP);
+  if (low.length()) {
     sendPlain(sink, 503, "Service Unavailable",
-              F("{\"ok\":false,\"message\":\"内存不足，请稍后重试\"}"));
+              String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(low) + F("\"}"));
     return;
   }
 
@@ -326,7 +295,6 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // The quota was checked and the slot reserved before this task was spawned, so
   // all that is left here is to give it back however this function ends.
   ChunkSink chunks(sink);
-  RunQuota quotaGuard;
 
   // ---- the device owns the thread now (Phase 3.2) ----
   // Before this, the page sent its whole transcript back on every turn: the
@@ -366,29 +334,20 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   SessionStore::appendReference(history, workspaceContext);
   workspaceContext = String();
   if (!AI_CHAT_TOOLS) tools = false;  // 编译期关掉 /ai 的联网抓取（页面上那个勾还在，只是不生效）
-  if (tools) {
-    // 联网抓取：模型可以先抓一页再回答。循环发的还是同一套 SSE，
-    // 所以页面不需要第二条代码路径。
-    Serial.printf("[ai] provider=%s model=%s tools=1\n", provider.id, model.c_str());
-    if (!beginOrExplain(chunks)) {
+  Serial.printf("[ai] provider=%s model=%s tools=%d\n", provider.id, model.c_str(), tools ? 1 : 0);
+  if (!AiClient::beginOrExplain(chunks, sendEvent)) {
     chunks.finish();
     return;
   }
   if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
   AiClient::captureBegin();
-  AgentLoop::run(provider, prompt, model, chunks, true, history, image, session);
-  AiClient::runEnd();
+  if (tools) {
+    AgentLoop::run(provider, prompt, model, chunks, true, history, image, session,
+                   INT32_MIN, nullptr, skill);
   } else {
-    Serial.printf("[ai] provider=%s model=%s tools=0\n", provider.id, model.c_str());
-    if (!beginOrExplain(chunks)) {
-      chunks.finish();
-      return;
-    }
-    if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
-    AiClient::captureBegin();
     AiClient::stream(provider, prompt, model, chunks, image, history);
-    AiClient::runEnd();
   }
+  AiClient::runEnd();
   // The answer is saved whatever the outcome: a stream that died halfway is
   // still what the user saw, and a transcript that silently omits it would make
   // the next turn answer a question that is not there.

@@ -579,7 +579,8 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
-         const String& sessionId, int asUser, HarnessStore::Resume* resume) {
+         const String& sessionId, int asUser, HarnessStore::Resume* resume,
+         const String& skillId) {
   // One control block per run, on this run's own stack: stopping or pausing a
   // session must not touch the other client's stream.
   RunCtx ctx;
@@ -684,6 +685,16 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     if (skillBlock.length() > 0) {
       messages += F("\\n\\n");
       PsramJson::escapeAppend(messages, skillBlock.c_str(), skillBlock.length());
+    }
+    // A page can pin one skill to this turn (/ai's picker). Its body is what teaches
+    // the model the upstream UI syntax; the whole catalog stays out of a chat
+    // turn, which has no room for it.
+    if (skillId.length() > 0) {
+      const String pinned = SkillService::bodyJson(skillId, 2048);
+      if (pinned.length() > 0) {
+        messages += F("\\n\\n");
+        PsramJson::escapeAppend(messages, pinned.c_str(), pinned.length());
+      }
     }
     messages += F("\"}");
     // Earlier turns the page handed back, verbatim and already in role/content

@@ -236,15 +236,12 @@ namespace {
 // keeps that pairing honest: a task that forgets to release blocks only itself,
 // and a ticket can never be released by a task that never took it.
 //
-// The admission hook is the memory floor. AI_RUN_MIN_HEAP is deliberately far
-// below one handshake's peak: the waiter already owns a ~12 KB task stack inside
-// that same largest block, so a higher floor deadlocks (the waiter's own stack
-// keeps the door shut).
+// The request task already owns its stack when the admission hook runs.
 struct TaskTicket {
   void* task;
   uint16_t ticket;
 };
-constexpr size_t kTaskTickets = 4;
+constexpr size_t kTaskTickets = SCHED_MAX_TICKETS;
 TaskTicket gTaskTickets[kTaskTickets] = {};
 
 sched_t gSched;
@@ -264,9 +261,8 @@ bool gSchedReady = false;
 bool heapAdmit(void*, size_t want) {
   const uint32_t largest = ESP.getMaxAllocHeap();
   const uint32_t freeHeap = ESP.getFreeHeap();
-  constexpr uint32_t kOwnStack = 12288;  // 排队者自己的任务栈(AI_TASK_STACK+余量)
-  const uint32_t need = want + kOwnStack;
-  const bool ok = largest >= 12288 && freeHeap >= need;
+  const uint32_t need = want + AI_RUN_RESERVE;
+  const bool ok = largest >= AI_RUN_RESERVE && freeHeap >= need;
   if (!ok) {
     static uint32_t lastPrint = 0;
     const uint32_t now = millis();
@@ -357,43 +353,63 @@ bool runBegin() {
   return false;
 }
 
-// Waits up to `ms` for the scheduler to admit this task. Returns true once the
-// ticket is RUNNING. While waiting it keeps ticking the scheduler, which is what
-// promotes other waiters and reaps runs that blew their budget.
-bool runBeginWait(uint32_t ms) {
+String admissionError(uint32_t floor) {
+  const unsigned need = floor > AI_RUN_REQUIRED ? floor : AI_RUN_REQUIRED;
+  const unsigned free = ESP.getFreeHeap(), largest = ESP.getMaxAllocHeap();
+  if (free >= need && largest >= AI_RUN_RESERVE) return String();
+  char reason[176];
+  snprintf(reason, sizeof(reason), "内部堆可用 %u B，需 %u B；最大连续块 %u B，需 %u B",
+           free, need, largest, static_cast<unsigned>(AI_RUN_RESERVE));
+  return String(reason);
+}
+
+bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, const String&)) {
   ensureSched();
-  if (takeTicketHandle() != 0) {
-    // Already holding a ticket on this task: report the current verdict instead
-    // of taking a second place in line.
-    return sched_running(&gSched, takeTicketHandle());
-  }
-
-  const uint32_t deadline = millis() + ms;
+  const uint32_t start = millis();
+  sched_tick(&gSched, start);
   uint16_t ticket = 0;
-  sched_take_t got = sched_take(&gSched, "", millis(), &ticket);
-  if (got == SCHED_TAKE_INVALID) return false;
-  if (got == SCHED_TAKE_FULL) return false;
-  if (ticket != 0) rememberTicket(ticket);
-  if (got == SCHED_TAKE_OK) {
-    publishSched("start");
-    return true;
+  const auto got = sched_take(&gSched, "", start, &ticket);
+  if (!ticket) {
+    event(sink, "err", got == SCHED_TAKE_FULL ? "等待队列已满，请稍后重试" : "暂时无法排队，请稍后重试");
+    event(sink, "end", "");
+    return false;
   }
-
-  publishSched("queue");
-
-  for (;;) {
-    if (static_cast<int32_t>(millis() - deadline) >= 0) break;
-    vTaskDelay(pdMS_TO_TICKS(250));
-    sched_tick(&gSched, millis());
+  if (got == SCHED_TAKE_WAITING) publishSched("queue");
+  uint32_t last = start - 1500u;
+  String error;
+  while (sink.alive()) {
+    const uint32_t now = millis(), elapsed = now - start;
+    sched_tick(&gSched, now);
     if (sched_running(&gSched, ticket)) {
+      rememberTicket(ticket);
       publishSched("start");
       return true;
     }
-    if (sched_state(&gSched, ticket) == SCHED_UNUSED) break;
+    if (sched_state(&gSched, ticket) != SCHED_WAITING) {
+      error = "排队已结束，请重新发送";
+      break;
+    }
+    if (elapsed >= AI_QUEUE_WAIT_MS) {
+      error = String("排队超过 ") + String(AI_QUEUE_WAIT_MS / 1000) + " 秒，请稍后重试";
+      break;
+    }
+    if (now - last >= 1500) {
+      last = now;
+      const int position = sched_position(&gSched, ticket);
+      String msg = String("排队第 ") + String(position) + " 位，已等 " + String(elapsed / 1000) + " 秒。";
+      const String low = admissionError(AI_RUN_REQUIRED);
+      if (low.length()) msg += low;
+      else msg += String("运行中 ") + String(sched_running_count(&gSched)) + " 个请求";
+      event(sink, "queue", msg);
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
   }
-
   sched_release(&gSched, ticket, SCHED_REASON_CANCELLED, millis());
-  forgetTicket();
+  publishSched("cancel");
+  if (error.length() && sink.alive()) {
+    event(sink, "err", error);
+    event(sink, "end", "");
+  }
   return false;
 }
 

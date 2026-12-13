@@ -36,6 +36,11 @@
 #define AP_SSID_PREFIX "IFLYTEK-DEMO-"
 #define AP_PASSWORD "iflytek123"     // 8+ chars; set "" for an open AP
 #define AP_CHANNEL 6                 // only the first boot: afterwards the MAC picks 1/6/11
+// Regulatory domain. CN allows 1-13 on 2.4 GHz and 36-64 / 149-165 on 5 GHz,
+// which is what these boards are allowed to radiate here. Both chips apply it
+// at bring-up; the C5 needs it before its first scan, otherwise the scan only
+// reports the channels the default (world) domain knows about.
+#define WIFI_COUNTRY_CODE "CN"
 #define AP_MAX_STA 4
 #define AP_IP_A 192
 #define AP_IP_B 168
@@ -299,14 +304,15 @@
 #define AI_MAX_TOKENS 0
 #define AI_INTERACTIVE_HINTS \
   "用户要求规划时用 ```plan 围栏逐行列出最多12步，格式 - [ ] 任务，完成项写 - [x]。" \
-  "交互计算用 ui 面板：input/slider 的 p.bind=\"a\"，metric 的 p.calc=\"state.a*2\"；" \
-  "chart 的 p.fn=\"sin(x);state.a*x\"，可设 xmin/xmax；p.type=pie/multi/scatter 时 series 分别如 2,3 或 1,2;2,4 或 1:2,3:5。"
+  "交互、绘图用 OpenUI Lang，直接输出程序或放入 ```openui 围栏。每行一个赋值，$变量另起一行，乘号 * 不转义，双引号，组件按位置传参，例：\n" \
+  "root = Col([Slider($n,0,10,1,\"数量\"),Text(\"结果 \" + $n*2)])\n$n = 3\n" \
+  "画图用 Svg([Line(0,10,90,10,\"#169b55\",2),SvgText(\"A\",45,30,12,\"ink\",\"middle\")],\"0 0 100 40\",\"示意图\")。" \
+  "复杂自定义界面可用 CopilotKit ```open-generative-ui 围栏，内容为 JSON，html 是字符串数组，css、jsFunctions 为字符串，jsExpressions 为字符串数组。无外部脚本、无板端权限。"
 #define AI_SYSTEM_PROMPT                                                       \
   AI_INTERACTIVE_HINTS \
   "你是 IFLYTEK TRACE 的板载助手，跑在 ESP32-S3（240 MHz、8 MB PSRAM）上，答案会显示在" \
   "浏览器里（板子本身没有屏幕）。请用简体中文回答，简洁、具体，除非用户另有要求，"       \
-  "不要超过 200 字。公式用 $...$ 或 $$...$$。需要交互时输出带 ui 标记的代码围栏，内容是 JSON " \
-  "{v:1,title,root:{t,p,c}}，t 是组件名，p 是属性，c 是子节点。支持 card/column/stepper/switch/gauge，p.bind 同名联动。"
+  "不要超过 200 字。公式用 $...$ 或 $$...$$。"
 
 #define AI_READ_TIMEOUT_MS 12000   // per read from the provider (idle gap)
 #define AI_TOTAL_TIMEOUT_MS 75000  // hard cap for the whole upstream call
@@ -323,14 +329,15 @@
 // transcript slot, so switching devices keeps the thread of the conversation.
 #define AI_SESSION_SLOTS 4
 // Admit another run only when the internal heap can still feed a TLS handshake.
-// Keep this well below one handshake's need: the queued request itself already
-// owns a 12 KB task stack inside that same largest block, so a 40 KB floor would
-// deadlock (the waiter's own stack keeps the door shut).
+// Both the initial check and the scheduler include AI_RUN_RESERVE on top of
+// this floor. The in-flight limit is separate because TLS already owns memory.
 #define AI_RUN_MIN_HEAP 24576
 // 12 KB -> 10 KB：握手要的是内部堆里的连续块，任务栈整块占着它。10 KB 是
 // 实测能跑完 mbedTLS 握手与一整个 SSE 回合的下限（6 KB 会 stack overflow，
 // 报的是 `A stack overflow in task aiagent has been detected`）。
 #define AI_TASK_STACK 10240
+#define AI_RUN_RESERVE (AI_TASK_STACK + 2048u)
+#define AI_RUN_REQUIRED (AI_RUN_MIN_HEAP + AI_RUN_RESERVE)
 // 52 KB 这条线是 mbedTLS 只用内部堆的时候定的（一次握手要 in 16 KB + out 4 KB
 // 的连续块）。从 include/TlsMem.h 起记录缓冲改从 PSRAM 拿，这条线不再需要为
 // TLS 预留；它现在只为请求正文（最多 AI_CHAT_BODY_MAX）和 lwIP 留位置。
@@ -360,13 +367,11 @@
   "用户问的东西你拿不准、或者需要最新的网页内容时，调用 fetch_url 去抓一页（一个"        \
   "问题最多抓三次，每次 max_chars 用 6000 就够），拿到结果再回答。抓不到就说抓不到，"     \
   "不要编造链接和数字。"                                                           \
-  "要展示能点、能调的东西（看板、仪表盘、参数对比、带开关的设置面板）时，可以在回答里用"  \
-  "```ui 围栏放一份声明式界面 JSON（{v:1,title,root:{t,props,children}}），聊天页会直接"  \
-  "渲染成界面。顶层只认 v / title / root 三个键（多一个 version 之类会被忽略，别加）；"  \
-  "围栏里放裸文档，不要套 {\"document\":{...}} 那层工具参数外壳。不确定时用 Markdown。"  \
-  "纯解释、纯观点的问题不要用，用 Markdown 就行。"                                    \
-  "公式用 $...$ 或 $$...$$。UI 可简写 p=props、c=children，支持 switch、stepper、gauge、callout、divider。" \
-  "控件 p.bind 是小写状态名，value 是初值，gauge 同名绑定联动。回答用简体中文，先给结论。"
+  "纯解释用 Markdown。公式用 $...$ 或 $$...$$。回答用简体中文，先给结论。"
+// /ai pins this skill to every chat turn: a person asking for a dashboard in words
+// should not have to pick it first, and the picker listed skills nobody switches
+// mid-conversation. /agent still picks per run from the whole catalogue.
+#define AI_CHAT_PINNED_SKILL "intelligent-ui"
 
 // ---------------------------- in-board agent loop ---------------------------
 // The model decides, the board acts: every round trip carries the tool catalog
@@ -444,10 +449,7 @@
 // re-sent on every step of the loop.
 #define AI_AGENT_HISTORY_TURNS 24
 #define AI_AGENT_HISTORY_BYTES (56 * 1024)  // 0 = no transcript cap (PSRAM is 8 MB)
-// 45 KB 这条线也是 mbedTLS 只用内部堆的年代定的。TlsMem 把记录缓冲搬到 PSRAM
-// 之后，内部堆只需要装 10 KB 任务栈、lwIP 的 pbuf 和 JSON 解析的临时量，
-// 24 KB 与对话侧的 AI_RUN_MIN_HEAP 同档；再高就会在 39 KB 这种"其实能跑"
-// 的状态下把 agent 拒掉（实测过一次 39 KB 被拒，PSRAM 还有 8 MB）。
+// In-flight floor only. Before admission the scheduler also requires AI_RUN_RESERVE.
 #define AI_AGENT_MIN_FREE_HEAP 24000
 // 3.4 待确认操作：一个会删东西的调用在等屏幕前的人点头时，最多等这么久。
 // 一分钟是取舍：页面每 2 秒拉一次状态，人手点一下通常不到 10 秒；再长下去，
@@ -455,7 +457,7 @@
 // 而等着的人只会看到一切都卡住了。
 #define AI_AGENT_CONFIRM_WAIT_MS 60000
 // A run that is already streaming holds ~38 KB of heap for its handshake, and a
-// second request that only parks in the queue still costs a 12 KB task. Below
+// second request waiting in the queue still occupies its own task stack. Below
 // this much free heap the second stream is refused with a sentence instead of
 // parked: on 2026-12-06 parking it drove the board to 17.9 KB free and the http
 // task died with a smashed return address.

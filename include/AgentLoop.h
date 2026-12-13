@@ -32,7 +32,7 @@ namespace AgentLoop {
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
          bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN,
-         HarnessStore::Resume* resume = nullptr);
+         HarnessStore::Resume* resume = nullptr, const String& skillId = String());
 
 // 3.4 待确认操作: a run that reaches a tool which changes stored bytes (delete a
 // project or a published page, wipe the log, take a site offline, flash the

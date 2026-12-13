@@ -367,6 +367,10 @@ static void test_keep_len(void) {
   }
   CHECK(fence > 0);
   CHECK_EQ(session_keep_len(two, twoLen, twoLen - 3), fence);
+  const char* native = "text\n```openui\nroot = Col([])\n```";
+  const char* activity = "text\n```open-generative-ui\n{}\n```";
+  CHECK_EQ(session_keep_len(native, strlen(native), strlen(native) - 2), 5);
+  CHECK_EQ(session_keep_len(activity, strlen(activity), strlen(activity) - 2), 5);
 }
 
 static void test_trim_transcript(void) {

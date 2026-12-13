@@ -99,12 +99,7 @@ typedef enum {
   // same permission as reading the list.
   HARNESS_TOOL_WORKFLOW_CREATE = 27,
   HARNESS_TOOL_WORKFLOW_LIST = 28,
-  // Firmware lives here too. Both handlers existed before these two names did,
-  // reachable by nobody: a tool the model cannot see is a tool that never runs,
-  // and a handler with no table row also escapes the permission gate below
-  // (harness_tool_from_name() answers -1 for an unknown name, and -1 is skipped
-  // on purpose). Updating the board is an admin act, so both bits are in
-  // admin_only_mask(), and ota_pull still demands confirm=true.
+  // Retired on single-app devices. Keep the bit positions for old records.
   HARNESS_TOOL_OTA_STATUS = 29,
   HARNESS_TOOL_OTA_PULL = 30,
   // GOAL.md「应用工具」那一节列了十二个名字，这里补上还缺的五个（2026-12-09）。
