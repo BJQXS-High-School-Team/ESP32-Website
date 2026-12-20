@@ -1,16 +1,15 @@
+#include "native_io.h"
 #include "AgentTools.h"
 
 #include "PsramString.h"
 
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
 
 #include "AiClient.h"
 #include "AiProvider.h"
 #include "CaptureLog.h"
 #include "Cloud.h"
 #include "Config.h"
-#include "NetManager.h"
+#include "C5Link.h"
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "PsramJson.h"
@@ -32,7 +31,7 @@ NetManager* gNet = nullptr;
 // The all-ones mask means "no policy installed", which is what the tools' own unit tests
 // and any caller that has not thought about accounts should get: refusing every
 // tool whenever nobody set a mask would break them silently.
-harness_mask_t gAllowMask = ~static_cast<harness_mask_t>(0u);
+thread_local harness_mask_t gAllowMask = ~static_cast<harness_mask_t>(0u);
 
 // One entry per callable tool. The schema text is spliced into the catalog
 // verbatim, so the model sees exactly what the dispatcher enforces.
@@ -248,6 +247,7 @@ bool argBool(const char* args, size_t len, const char* quotedKey) {
   return text.startsWith("true") || text.startsWith("1");
 }
 
+void appendJsonNumber(PsramString& out, uint32_t value) { out += String(value).c_str(); }
 void appendJsonNumber(PsramString& out, int value) {
   char buf[16];
   snprintf(buf, sizeof(buf), "%d", value);
@@ -262,19 +262,38 @@ void appendJsonNumber(PsramString& out, size_t value) {
 
 void toolStatus(PsramString& out) {
   out += F("{\"free_heap\":");
-  appendJsonNumber(out, ESP.getFreeHeap());
+  appendJsonNumber(out, heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
   out += F(",\"min_heap\":");
-  appendJsonNumber(out, ESP.getMinFreeHeap());
+  appendJsonNumber(out, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
   out += F(",\"free_psram\":");
   appendJsonNumber(out, static_cast<size_t>(Psram::freeBytes()));
   out += F(",\"uptime_s\":");
   appendJsonNumber(out, static_cast<size_t>(millis() / 1000));
+  const auto u = gNet ? gNet->uplink(false) : NetManager::Uplink{};
+  out += F(",\"max_block\":");
+  appendJsonNumber(out, heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+  out += F(",\"total_psram\":");
+  appendJsonNumber(out, heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
   out += F(",\"sta\":\"");
-  out += gNet != nullptr ? gNet->staStateText() : String("n/a");
-  out += F("\",\"rssi\":");
-  appendJsonNumber(out, gNet != nullptr ? gNet->staRssi() : 0);
+  out += u.connected ? "connected" : (gNet ? gNet->staStateText() : "n/a");
+  out += F("\",\"uplink\":\"");
+  out += u.source();
+  out += F("\",\"ip\":\"");
+  if (u.connected) out += u.ip;
+  out += F("\",\"band_ghz\":\"");
+  out += u.band();
+  out += F("\",\"channel\":");
+  if (u.channel) appendJsonNumber(out, int(u.channel)); else out += "null";
+  out += F(",\"rssi\":");
+  if (u.hasSignal()) appendJsonNumber(out, u.rssi); else out += "null";
+  out += F(",\"c5_ready\":");
+  out += u.ready ? "true" : "false";
+  uint32_t remoteFree = 0;
+  out += F(",\"c5_free_heap\":");
+  if ((remoteFree=u.heap)!=0) appendJsonNumber(out, remoteFree);
+  else out += "null";
   out += F(",\"ap_clients\":");
-  appendJsonNumber(out, WiFi.softAPgetStationNum());
+  appendJsonNumber(out, stationCount());
   if (gLog != nullptr) {
     const CaptureStats stats = gLog->stats();
     out += F(",\"captures\":{\"dns\":");
@@ -375,7 +394,7 @@ void replaceInPlace(PsramString& text, const char* needle, const char* replaceme
 }
 
 void foldSiteLinks(PsramString& html) {
-  const String ip = WiFi.softAPIP().toString();
+  const String ip = "192.168.4.1";
   if (ip.length() == 0) return;
   const String tlsFrom = "https://" + ip;
   const String bareFrom = "//" + ip;
@@ -494,109 +513,7 @@ void toolPageRemove(const char* args, size_t argsLen, PsramString& out) {
   out += '}';
 }
 
-// Text of the first `<openTag ...>text</...>` in the markup, bounded by `cap`.
-// Used when a page turns out to be a JS shell: the <title> is at least real.
-bool grabTagText(const PsramString& html, const char* openTag, PsramString& dst, size_t cap) {
-  const char* base = html.c_str();
-  const size_t n = html.length();
-  const size_t openLen = strlen(openTag);
-  for (size_t i = 0; i + openLen <= n; ++i) {
-    if (memcmp(base + i, openTag, openLen) != 0) continue;
-    size_t j = i + openLen;
-    while (j < n && base[j] != '>') ++j;
-    if (j >= n) return false;
-    ++j;
-    const size_t start = j;
-    while (j < n && base[j] != '<') ++j;
-    if (j <= start) return false;
-    for (size_t q = start; q < j && dst.length() < cap; ++q) dst += base[q];
-    return dst.length() > 0;
-  }
-  return false;
-}
-
-// Crude but cheap: drop <script>/<style> blocks, then all tags, then squeeze
-// whitespace. Enough for reading headlines, not for parsing tables. `cap` is
-// the caller's byte budget for the text, so a 1 MB page stops being walked as
-// soon as the answer is long enough.
-void stripHtml(const char* html, size_t len, PsramString& out, size_t cap) {
-  const size_t n = len;
-  size_t i = 0;
-  bool pendingSpace = false;
-  out.clear();
-
-  auto flushSpace = [&out]() {
-    const size_t last = out.length();
-    if (last == 0) return;
-    const char previous = out[last - 1];
-    if (previous == ' ' || previous == '\n') return;
-    out += ' ';
-  };
-
-  while (i < n && out.length() < cap) {
-    if (html[i] == '<') {
-      const char* close = static_cast<const char*>(memchr(html + i, '>', n - i));
-      if (close == nullptr) break;
-      const size_t end = static_cast<size_t>(close - html);
-      // Tag name, lowercased into a small local buffer (they are short).
-      char tag[12] = {0};
-      size_t t = 0;
-      size_t k = i + 1;
-      while (k < end && t + 1 < sizeof(tag)) {
-        const char c = html[k];
-        // Any of these ends the name: attributes, self-closing slash, or a
-        // newline inside the tag (`<style\n>` showed up on a real page and made
-        // the whole CSS block leak into the text).
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '>' || c == '/') break;
-        tag[t++] = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        ++k;
-      }
-      const bool isStyle = strncmp(tag, "style", 5) == 0;
-      const bool isScript = strncmp(tag, "script", 6) == 0;
-      if (isStyle || isScript) {
-        char needle[16];
-        snprintf(needle, sizeof(needle), "</%s", isStyle ? "style" : "script");
-        const size_t needleLen = strlen(needle);
-        size_t stop = n;
-        for (size_t s = end; s + needleLen <= n; ++s) {
-          if (memcmp(html + s, needle, needleLen) == 0) {
-            stop = s;
-            break;
-          }
-        }
-        size_t after = stop >= n ? n : stop + needleLen;
-        const char* gt = after < n ? static_cast<const char*>(memchr(html + after, '>', n - after)) : nullptr;
-        i = gt == nullptr ? n : static_cast<size_t>(gt - html) + 1;
-        flushSpace();
-        continue;
-      }
-      if (strncmp(tag, "br", 2) == 0 || strncmp(tag, "p", 1) == 0) {
-        out += '\n';
-      }
-      i = end + 1;
-      continue;
-    }
-    const char c = html[i++];
-    if (c == ' ' || c == '\t' || c == '\r') {
-      pendingSpace = true;
-      continue;
-    }
-    if (c == '\n') {
-      out += '\n';
-      pendingSpace = false;
-      continue;
-    }
-    if (pendingSpace) {
-      flushSpace();
-      pendingSpace = false;
-    }
-    out += c;
-  }
-  out.truncate(cap);
-}
-
-// One CRLF/LF terminated line from the upstream socket. False on timeout.
-bool readHeadLine(WiFiClient& client, String& line, uint32_t deadline) {
+bool readHeadLine(TlsStream& client, String& line, uint32_t deadline) {
   line = "";
   while (static_cast<int32_t>(millis() - deadline) < 0) {
     if (!client.available()) {
@@ -616,7 +533,7 @@ bool readHeadLine(WiFiClient& client, String& line, uint32_t deadline) {
 }
 
 // Copies `count` payload bytes, then the caller eats the trailing CRLF.
-bool readHeadBytes(WiFiClient& client, size_t count, PsramString& body, size_t cap,
+bool readHeadBytes(TlsStream& client, size_t count, PsramString& body, size_t cap,
                    uint32_t deadline) {
   size_t got = 0;
   while (got < count && body.length() < cap) {
@@ -627,7 +544,7 @@ bool readHeadBytes(WiFiClient& client, size_t count, PsramString& body, size_t c
       continue;
     }
     char buf[512];
-    const size_t want = min(min(sizeof(buf), count - got), cap - body.length());
+    const size_t want = std::min(std::min(sizeof(buf), count - got), cap - body.length());
     const int n = client.read(reinterpret_cast<uint8_t*>(buf), want);
     if (n <= 0) continue;
     if (!body.append(buf, static_cast<size_t>(n))) return false;
@@ -640,7 +557,7 @@ bool readHeadBytes(WiFiClient& client, size_t count, PsramString& body, size_t c
 // body so a huge page cannot swallow the PSRAM budget in one call. Chunked
 // framing is decoded here: leaving the hex size lines in the text made every
 // modern page (example.com included) start with garbage like "241".
-void readHttpResponse(WiFiClient& client, int& status, PsramString& body, uint32_t budgetMs,
+void readHttpResponse(TlsStream& client, int& status, PsramString& body, uint32_t budgetMs,
                       size_t cap) {
   const uint32_t deadline = millis() + budgetMs;
   bool chunked = false;
@@ -665,7 +582,7 @@ void readHttpResponse(WiFiClient& client, int& status, PsramString& body, uint32
         continue;
       }
       char buf[512];
-      const size_t want = min(sizeof(buf), cap - body.length());
+      const size_t want = std::min(sizeof(buf), cap - body.length());
       const int n = client.read(reinterpret_cast<uint8_t*>(buf), want);
       if (n <= 0) continue;
       if (!body.append(buf, static_cast<size_t>(n))) break;
@@ -702,13 +619,13 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
   if (count < 1) count = 1;
   if (count > SEARCH_COUNT_MAX) count = SEARCH_COUNT_MAX;
 
-  const AiProvider::Info& official = AiProvider::find("deepseek");
+  const auto official = AiProvider::find("deepseek");
   const String key = AiProvider::key(official);
   if (key.length() < 16) {
     out += F("{\"error\":\"no DeepSeek key on the board, cannot search\"}");
     return;
   }
-  if (WiFi.status() != WL_CONNECTED) {
+  if (!gNet || !gNet->uplinkUp()) {
     out += F("{\"error\":\"the board has no uplink right now\"}");
     return;
   }
@@ -722,10 +639,10 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
   payload += F(",\"need_content\":false}");
 
   const uint32_t started = millis();
-  WiFiClientSecure client;
-  client.setInsecure();
+  TlsStream client;
+
   client.setTimeout((SEARCH_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
-  client.setHandshakeTimeout(15);
+
   if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
     out += F("{\"error\":\"connect to api.deepseek.com failed\"}");
     return;
@@ -737,7 +654,7 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
                 SEARCH_PATH, SEARCH_HOST, key.c_str(),
                 static_cast<unsigned>(payload.length()));
   client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-  client.flush();
+
 
   int status = 0;
   PsramString body;
@@ -801,7 +718,7 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
     out += F("\"}");
   }
   out += F("]}");
-  Serial.printf("[agent] web_search \"%s\" -> %u results in %u ms\n", query.c_str(),
+  deviceTrace("[agent] web_search \"%s\" -> %u results in %u ms\n", query.c_str(),
                 static_cast<unsigned>(found), static_cast<unsigned>(millis() - started));
 }
 
@@ -813,13 +730,13 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
 // any refusal so the caller can fetch the page itself instead - a missing key or
 // a 404 from the service must not become "the agent cannot read the web".
 bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& why) {
-  const AiProvider::Info& official = AiProvider::find("deepseek");
+  const auto official = AiProvider::find("deepseek");
   const String key = AiProvider::key(official);
   if (key.length() < 16) {
     why = F("no key");
     return false;
   }
-  if (WiFi.status() != WL_CONNECTED) {
+  if (!gNet || !gNet->uplinkUp()) {
     why = F("no uplink");
     return false;
   }
@@ -833,14 +750,14 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
   PsramJson::escapeAppend(payload, url.c_str(), url.length());
   payload += F("\"}");
 
-  WiFiClientSecure client;
-  client.setInsecure();
+  TlsStream client;
+
   client.setTimeout((FETCH_API_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
-  client.setHandshakeTimeout(15);
+
   const uint32_t dialStart = millis();
   if (!client.connect(SEARCH_HOST, SEARCH_PORT)) {
     why = F("connect failed");
-    Serial.printf("[agent] fetch api dial %s failed after %u ms\n", SEARCH_HOST,
+    deviceTrace("[agent] fetch api dial %s failed after %u ms\n", SEARCH_HOST,
                   static_cast<unsigned>(millis() - dialStart));
     return false;
   }
@@ -851,14 +768,14 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
                 FETCH_API_PATH, SEARCH_HOST, key.c_str(),
                 static_cast<unsigned>(payload.length()));
   client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-  client.flush();
+
 
   int status = 0;
   PsramString body;
   body.reserve(FETCH_API_BODY_MAX / 4);
   readHttpResponse(client, status, body, FETCH_API_TIMEOUT_MS, FETCH_API_BODY_MAX);
   client.stop();
-  Serial.printf("[agent] fetch api answered %d in %u B at %u ms\n", status,
+  deviceTrace("[agent] fetch api answered %d in %u B at %u ms\n", status,
                 static_cast<unsigned>(body.length()),
                 static_cast<unsigned>(millis() - dialStart));
 
@@ -866,7 +783,7 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
     // 402 is a balance problem and 404 means the service found no正文; both are
     // worth telling the operator apart from "the network is down" in the log.
     why = String(F("http ")) + status;
-    Serial.printf("[agent] fetch api %s -> %d (%u B body)\n", url.c_str(), status,
+    deviceTrace("[agent] fetch api %s -> %d (%u B body)\n", url.c_str(), status,
                   static_cast<unsigned>(body.length()));
     return false;
   }
@@ -885,14 +802,14 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
     if (body.append("\"}", 2)) {
       parsed = PsramJson::stringValue(body.c_str(), body.length(), "\"content\"", content);
       if (parsed) {
-        Serial.printf("[agent] fetch api response was cut at the %u B cap, kept the prefix\n",
+        deviceTrace("[agent] fetch api response was cut at the %u B cap, kept the prefix\n",
                       static_cast<unsigned>(FETCH_API_BODY_MAX));
       }
     }
   }
   if (!parsed || content.length() < 16) {
     why = F("no content");
-    Serial.printf("[agent] fetch api %s -> unreadable body (%u B)\n", url.c_str(),
+    deviceTrace("[agent] fetch api %s -> unreadable body (%u B)\n", url.c_str(),
                   static_cast<unsigned>(body.length()));
     return false;
   }
@@ -916,7 +833,7 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
   } else {
     text.append(content.c_str(), content.length());
   }
-  Serial.printf("[agent] fetch api %s -> %u B markdown (body %u B)\n", url.c_str(),
+  deviceTrace("[agent] fetch api %s -> %u B markdown (body %u B)\n", url.c_str(),
                 static_cast<unsigned>(text.length()), static_cast<unsigned>(body.length()));
   return true;
 }
@@ -955,11 +872,11 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
   const String hostPort = cut < 0 ? rest : rest.substring(0, cut);
   String path = cut < 0 ? String("/") : rest.substring(cut);
   String host = hostPort;
-  uint16_t port = secure ? 443 : 80;
+
   const int colon = hostPort.indexOf(':');
   if (colon > 0) {
     host = hostPort.substring(0, colon);
-    port = static_cast<uint16_t>(hostPort.substring(colon + 1).toInt());
+
   }
   if (host.length() == 0) {
     out += F("{\"error\":\"no host in url\"}");
@@ -967,8 +884,8 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
   }
   String lower = host;
   lower.toLowerCase();
-  const String apIp = WiFi.softAPIP().toString();
-  const String staIp = WiFi.localIP().toString();
+  const String apIp = "192.168.4.1";
+  const String staIp = "10.7.0.2";
   if (lower == "localhost" || lower == "127.0.0.1" || host == apIp ||
       (staIp != "0.0.0.0" && host == staIp)) {
     out += F("{\"error\":\"refusing to fetch the board itself\"}");
@@ -993,60 +910,7 @@ void toolFetch(const char* args, size_t argsLen, PsramString& out) {
   // transcript even though the text arrived.
   int status = fromApi ? 200 : 0;
 
-  if (!fromApi) {
-    Serial.printf("[agent] fetch %s falling back to the board (%s)\n", full.c_str(),
-                  apiWhy.c_str());
-    // 24 KB of text is worth ~120 KB of markup; stop reading there.
-    const size_t bodyCap = static_cast<size_t>(AI_AGENT_FETCH_MAX) * 5;
-    PsramString body;
-    body.reserve(bodyCap / 4);
-    if (secure) {
-      WiFiClientSecure client;
-      client.setInsecure();
-      client.setTimeout((AI_AGENT_FETCH_MS + 999) / 1000);  // seconds, not ms
-      client.setHandshakeTimeout(15);
-      if (!client.connect(host.c_str(), port)) {
-        out += F("{\"error\":\"connect failed\"}");
-        return;
-      }
-      client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
-                    "Accept: text/html,application/json,text/plain\r\n"
-                    "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-                    path.c_str(), host.c_str());
-      client.flush();
-      readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
-      client.stop();
-    } else {
-      WiFiClient client;
-      client.setTimeout((AI_AGENT_FETCH_MS + 999) / 1000);  // seconds, not ms
-      if (!client.connect(host.c_str(), port)) {
-        out += F("{\"error\":\"connect failed\"}");
-        return;
-      }
-      client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ESP32-TRACE/1.0\r\n"
-                    "Accept: text/html,application/json,text/plain\r\n"
-                    "Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-                    path.c_str(), host.c_str());
-      client.flush();
-      readHttpResponse(client, status, body, AI_AGENT_FETCH_MS, bodyCap);
-      client.stop();
-    }
-
-    stripHtml(body.c_str(), body.length(), text, static_cast<size_t>(maxChars));
-    // A JS-rendered shell strips down to nothing. Say so, and keep the <title> so
-    // the model still learns what the page was.
-    if (text.length() < 40) {
-      PsramString title;
-      grabTagText(body, "<title", title, 200);
-      text.clear();
-      text += F("(HTML 里没有可读正文，页面由 JS 渲染)");
-      if (title.length() > 0) {
-        text += F(" 标题：");
-        text += title;
-      }
-    }
-  }
-
+  if(!fromApi){out+=F("{\"error\":\"网页读取服务不可用\"}");return;}
   const size_t originalChars = text.length();
 
   out += F("{\"status\":");
@@ -1331,14 +1195,14 @@ void toolUiRender(const char* args, size_t argsLen, PsramString& out) {
     if (n > 0) PsramJson::escapeAppend(out, markdown.c_str(), n);
   }
   out += F("\",\"hint\":\"按 message 改一次再调；或者直接把 markdown 字段当作回答，别再重试同一个文档\"}");
-  Serial.printf("[agent] ui_render refused: %s (%s)\n", ui_error_name(err), why);
+  deviceTrace("[agent] ui_render refused: %s (%s)\n", ui_error_name(err), why);
 }
 
 void clampToolResult(PsramString& out) {
   if (out.length() <= AI_AGENT_TOOL_MAX) return;
   out.truncate(AI_AGENT_TOOL_MAX - 20);
   out += F("...truncated\"}");
-  Serial.printf("[agent] tool result clamped to %u B\n", static_cast<unsigned>(out.length()));
+  deviceTrace("[agent] tool result clamped to %u B\n", static_cast<unsigned>(out.length()));
 }
 
 }  // namespace
@@ -1346,31 +1210,21 @@ void clampToolResult(PsramString& out) {
 void begin(CaptureLog* log, NetManager* net) {
   gLog = log;
   gNet = net;
-  Serial.printf("[agent] %u tools: %s\n", static_cast<unsigned>(sizeof(kTools) / sizeof(kTools[0])),
+  deviceTrace("[agent] %u tools: %s\n", static_cast<unsigned>(sizeof(kTools) / sizeof(kTools[0])),
                 names().c_str());
 }
 
-PsramString& catalogCache() {
-  static PsramString built;
-  return built;
-}
-
-PsramString& fetchCache() {
-  static PsramString built;
-  return built;
-}
-
-const char* catalog() {
-  // Assembled on first use and cached in PSRAM/flash-backed String; the model
-  // sees a normal OpenAI "tools" array.
-  // 工具表是 5 KB 级的常量文本，缓存要放在 PSRAM：它活在整个进程里，而
-  // 内部堆是 mbedTLS 握手唯一的落脚处（`SSL - Memory allocation failed`）。
-  PsramString& built = catalogCache();
-  if (built.length() > 0) return built.c_str();
-  built.reserve(2400);
+// The catalog is local to one run: no stale permissions or cross-task
+// cache invalidation. Only include tools the dispatcher will accept.
+bool catalog(PsramString& built) {
+  if (!built.reserve(16384)) return false;
+  bool first=true;
   built += '[';
   for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); ++i) {
-    if (i > 0) built += ',';
+    const int index=harness_tool_from_name(kTools[i].name,strlen(kTools[i].name));
+    if (index<0 || !harness_allowed(gAllowMask,static_cast<harness_tool_t>(index))) continue;
+    if (!first) built += ',';
+    first=false;
     built += F("{\"type\":\"function\",\"function\":{\"name\":\"");
     built += kTools[i].name;
     built += F("\",\"description\":\"");
@@ -1380,59 +1234,36 @@ const char* catalog() {
       built += kTools[i].summary;
     }
     built += F("\",\"parameters\":");
-    // Even at level 3 the model needs the literal "id" field to load a skill.
-    if (AI_AGENT_CATALOG_COMPACT && strcmp(kTools[i].name, "skill_load") != 0 &&
-        strcmp(kTools[i].name, "ui_render") != 0) {
-      // Level 2 also blanks the parameter list of the tools whose schema is
-      // long. Every byte here is paid for twice: once in the request body the
-      // board can barely push, and once in the pbufs that body eats (the heap
-      // dipped to 1,552 B mid-write with a 10 KB body, which is what starved
-      // lwIP and took the portal down). The model still sees the tool name and
-      // its one-line purpose; the handlers answer a missing argument with a
-      // sentence that says what to pass, so a call without a schema is
-      // recoverable rather than fatal.
-      String compact = kTools[i].schema;
+    if (AI_AGENT_CATALOG_COMPACT) {
+      // Start empty: appending to an already populated schema emitted two
+      // adjacent JSON objects. Keep names, types and required parameters.
+      String compact;
       appendWithoutDescriptions(compact, kTools[i].schema, strlen(kTools[i].schema));
-      if (AI_AGENT_CATALOG_COMPACT >= 3 ||
-          (AI_AGENT_CATALOG_COMPACT >= 2 && compact.length() > 90)) {
-        built += F("{\"type\":\"object\",\"properties\":{}}");
-      } else {
-        built += compact;
-      }
+      built += compact;
     } else {
       built += kTools[i].schema;
     }
     built += F("}}");
   }
   built += ']';
-  return built.c_str();
+  return !first;
 }
 
-void releaseCatalog() {
-  // 两个缓存都是按需重建的：拨 TLS 之前把它们还掉，握完手下一轮再拼。
-  // 5 KB 听起来不多，但 mbedTLS 要的是最大连续块里的一块，正好差这一点。
-  // PsramString 没有 reset()/swap()：clear() 只把 length 归零、缓冲还留着。
-  // 这里不需要真的把 6 KB 还给 PSRAM（它在 PSRAM 里不占内部堆），只要让
-  // catalog() 下次重建即可 —— 真正的收益来自缓存本身不再落在内部堆上。
-  catalogCache().clear();
-  fetchCache().clear();
-}
-
-const char* catalogFetchOnly() {
+bool catalogFetchOnly(PsramString& built) {
   // Read-only tools only: the chat page must not publish pages, wipe the log or
   // poke the screen by asking nicely. Searching and fetching are the exceptions
   // because "让我查一下" is the whole point of /ai's 联网抓取 switch.
   // 工具表是 5 KB 级的常量文本，缓存要放在 PSRAM：它活在整个进程里，而
   // 内部堆是 mbedTLS 握手唯一的落脚处（`SSL - Memory allocation failed`）。
-  PsramString& built = fetchCache();
-  if (built.length() > 0) return built.c_str();
-  built.reserve(1500);
+  if (!built.reserve(2048)) return false;
   built += '[';
   bool first = true;
   for (size_t i = 0; i < sizeof(kTools) / sizeof(kTools[0]); ++i) {
     const bool wanted = nameIs(kTools[i].name, strlen(kTools[i].name), "web_search") ||
                         nameIs(kTools[i].name, strlen(kTools[i].name), "fetch_url");
-    if (!wanted) continue;
+    const int index = harness_tool_from_name(kTools[i].name, strlen(kTools[i].name));
+    if (!wanted || index < 0 ||
+        !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) continue;
     if (!first) built += ',';
     first = false;
     built += F("{\"type\":\"function\",\"function\":{\"name\":\"");
@@ -1444,7 +1275,7 @@ const char* catalogFetchOnly() {
     built += F("}}");
   }
   built += ']';
-  return built.c_str();
+  return !first;
 }
 
 // ---------------------------------------------------------- workspace tools
@@ -2027,7 +1858,7 @@ void run(const char* name, size_t nameLen, const char* args, size_t argsLen, Psr
   // arrive with no check at all.
   if (gAllowMask != ~static_cast<harness_mask_t>(0u)) {
     const int index = harness_tool_from_name(name, nameLen);
-    if (index >= 0 && !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) {
+    if (index < 0 || !harness_allowed(gAllowMask, static_cast<harness_tool_t>(index))) {
       out += F("{\"error\":\"tool not permitted for this account");
       out += F("\",\"tool\":\"");
       out.append(name, nameLen);
@@ -2215,4 +2046,10 @@ String names() {
   return out;
 }
 
+bool readArticle(const String& url,PsramString& text,String& err){
+  if(!url.startsWith("https://") || url.length()>1024 || strpbrk(url.c_str(),"\r\n\t @")){
+    err="请提供公开的 HTTPS 网址";return false;
+  }
+  return fetchViaApi(url,AI_AGENT_FETCH_MAX,text,err);
+}
 }  // namespace AgentTools

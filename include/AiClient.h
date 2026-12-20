@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "AiProvider.h"
 
@@ -9,6 +9,7 @@
 class StreamSink {
  public:
   virtual ~StreamSink() {}
+  virtual void start(int,const char*,const char*) {}
   virtual size_t write(const uint8_t* data, size_t len) = 0;
 
   // False once the browser has gone away. The agent loop asks between deltas so
@@ -42,6 +43,7 @@ String defaultModel();
 bool runBegin();
 bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, const String&));
 String admissionError(uint32_t floor);
+uint32_t queuedHeapFloor();
 void runEnd();
 bool runBusy();
 int runCount();
@@ -63,7 +65,7 @@ bool jsonString(const String& blob, const char* key, String& out);
 // historyJson is the browser's own transcript: a JSON array of {role,content}
 // objects it sends back with every question so /ai can hold a real conversation.
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage = false, const String& historyJson = String());
+            StreamSink& sink, bool useImage = false, const String& historyJson = String(), bool openUi = true);
 
 // --- the answer as it is being streamed (Phase 3.2) ---
 // The device keeps the transcript now, so somebody has to hold the answer until

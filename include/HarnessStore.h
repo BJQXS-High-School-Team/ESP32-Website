@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 #include "PsramString.h"
 #include "auth_core.h"
 
@@ -33,7 +33,7 @@ bool persistent();
 // step, end of a run. Cheap (one value, a few hundred bytes) and never fatal.
 void noteStart(int user, const String& session, const String& prompt);
 void noteStep(int user, int step, const char* lastTool);
-void noteEnd(int user, bool ok);
+void noteEnd(int user, bool ok, bool interrupted=false);
 
 struct Resume {
   String prompt;
@@ -42,6 +42,7 @@ struct Resume {
   uint32_t completedStep = 0;
   uint32_t lastToolSignature = 0;
   bool hasToolSignature = false;
+  bool inspectOnly = false, markdownOnly = false;
   char ownerSalt[AUTH_SALT_HEX + 1] = {};
   PsramString messages;
 };

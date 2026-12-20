@@ -16,14 +16,10 @@ PROTO_STATIC_ASSERT(PROTO_MAX_FRAME == 1034, "PROTO_MAX_FRAME drifted");
 uint16_t proto_crc16(const uint8_t* data, size_t len) {
     uint16_t crc = 0xFFFF;
     for (size_t i = 0; i < len; ++i) {
-        crc ^= (uint16_t)data[i] << 8;
-        for (int bit = 0; bit < 8; ++bit) {
-            if (crc & 0x8000) {
-                crc = (uint16_t)((crc << 1) ^ 0x1021);
-            } else {
-                crc = (uint16_t)(crc << 1);
-            }
-        }
+        // Fold a full byte of CCITT-FALSE (0x1021) without a lookup table.
+        uint8_t x = (uint8_t)((crc >> 8) ^ data[i]);
+        x ^= x >> 4;
+        crc = (uint16_t)((crc << 8) ^ (x << 12) ^ (x << 5) ^ x);
     }
     return crc;
 }
@@ -37,23 +33,23 @@ uint16_t proto_read_u16(const uint8_t* p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
 
-size_t proto_encode(uint8_t* out, size_t out_cap, uint8_t type, uint16_t seq, const void* payload,
-                    size_t payload_len) {
-    if (payload_len > PROTO_MAX_PAYLOAD) return 0;
-    const size_t total = PROTO_HEADER_LEN + payload_len + PROTO_CRC_LEN;
-    if (total > out_cap) return 0;
-
-    proto_write_u16(out + 0, PROTO_MAGIC);
-    out[2] = PROTO_VERSION;
-    out[3] = type;
-    proto_write_u16(out + 4, seq);
-    proto_write_u16(out + 6, (uint16_t)payload_len);
-    if (payload_len && payload) {
-        memcpy(out + PROTO_HEADER_LEN, payload, payload_len);
-    }
-    const uint16_t crc = proto_crc16(out, PROTO_HEADER_LEN + payload_len);
-    proto_write_u16(out + PROTO_HEADER_LEN + payload_len, crc);
+size_t proto_encodev(uint8_t* out,size_t out_cap,uint8_t type,uint16_t seq,
+                     const void* first,size_t first_len,const void* second,size_t second_len) {
+    if(first_len>PROTO_MAX_PAYLOAD || second_len>PROTO_MAX_PAYLOAD-first_len ||
+       (first_len && !first) || (second_len && !second) || !out) return 0;
+    const size_t payload_len=first_len+second_len;
+    const size_t total=PROTO_HEADER_LEN+payload_len+PROTO_CRC_LEN;
+    if(total>out_cap) return 0;
+    proto_write_u16(out,PROTO_MAGIC); out[2]=PROTO_VERSION; out[3]=type;
+    proto_write_u16(out+4,seq); proto_write_u16(out+6,(uint16_t)payload_len);
+    if(first_len) memcpy(out+PROTO_HEADER_LEN,first,first_len);
+    if(second_len) memcpy(out+PROTO_HEADER_LEN+first_len,second,second_len);
+    proto_write_u16(out+PROTO_HEADER_LEN+payload_len,proto_crc16(out,PROTO_HEADER_LEN+payload_len));
     return total;
+}
+size_t proto_encode(uint8_t* out,size_t out_cap,uint8_t type,uint16_t seq,
+                    const void* payload,size_t payload_len) {
+    return proto_encodev(out,out_cap,type,seq,payload,payload_len,NULL,0);
 }
 
 bool proto_decode(const uint8_t* frame, size_t len, uint8_t* type, uint16_t* seq,

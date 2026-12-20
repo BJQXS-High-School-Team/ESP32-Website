@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // Browser console for the in-board agent: one prompt box, one transcript, and a
 // card per tool call so you can see exactly what the model asked the board to

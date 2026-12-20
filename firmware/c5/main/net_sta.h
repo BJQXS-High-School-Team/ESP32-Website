@@ -32,8 +32,8 @@ typedef struct {
 esp_err_t net_sta_init(sta_event_cb_t on_change);
 
 // Blocking scan; each visible AP is handed to `sink` in scan order. Returns the
-// number of entries reported.
-int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void* ctx);
+// number of entries delivered, or a negative esp_err_t on failure.
+int net_sta_scan(esp_err_t (*sink)(const proto_scan_entry_t* entry, void* ctx), void* ctx);
 
 // Starts association. Credentials are copied, so the caller's buffers are free
 // immediately. Returns ESP_ERR_INVALID_ARG on a bad SSID length.
@@ -54,15 +54,6 @@ void net_sta_state(proto_sta_state_t* out);
 void net_sta_ipinfo(proto_ipinfo_t* out);
 
 void net_sta_counters(net_counters_t* out);
-
-// Registers the uplink sink. The callback runs in the Wi-Fi task context, so it
-// must not block: hand the frame off and return. `frame` is the driver's RX
-// buffer and is only valid for the duration of the call - copy what you keep.
-//
-// Passing NULL unregisters, which the shutdown path does before tearing the
-// radio down.
-typedef void (*net_sta_rx_cb_t)(const uint8_t* frame, size_t len);
-void net_sta_set_rx_cb(net_sta_rx_cb_t cb);
 
 #ifdef __cplusplus
 }

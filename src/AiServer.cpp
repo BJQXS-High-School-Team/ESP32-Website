@@ -1,7 +1,9 @@
+#include "native_io.h"
 #include "AiServer.h"
+#include <utility>
+#include <new>
 
 #include "UserService.h"
-#include <WiFi.h>
 
 #include "AgentLoop.h"
 #include "PortalPages.h"
@@ -9,7 +11,6 @@
 #include "AiProvider.h"
 #include "PsramJson.h"
 #include "Config.h"
-#include "NetManager.h"
 #include "PortalRoutes.h"
 #include "SessionStore.h"
 
@@ -71,88 +72,10 @@ bool jsonFlag(const String& body, const char* quotedKey) {
   return c == 't' || c == 'T' || c == '1';
 }
 
-void sendPlain(StreamSink& sink, int code, const char* reason, const String& body) {
-  String head;
-  head.reserve(180);
-  head += F("HTTP/1.1 ");
-  head += String(code);
-  head += ' ';
-  head += reason;
-  head += F("\r\nServer: esp32-trace\r\nContent-Type: application/json; charset=utf-8\r\n");
-  head += F("Content-Length: ");
-  head += String(body.length());
-  head += F("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
-  head += body;
-  sink.print(head);
+void sendPlain(StreamSink& sink,int code,const char* reason,const String& body){
+  sink.start(code,reason,"application/json");sink.print(body);
 }
 
-// Wraps every write in HTTP/1.1 chunked framing so the browser can render
-// tokens before the answer is finished.
-class ChunkSink : public StreamSink {
- public:
-  explicit ChunkSink(StreamSink& inner) : inner_(inner) {}
-
-  size_t write(const uint8_t* data, size_t len) override {
-    if (len == 0) return 0;
-    char head[12];
-    const int n = snprintf(head, sizeof(head), "%x\r\n", static_cast<unsigned>(len));
-    inner_.write(reinterpret_cast<const uint8_t*>(head), static_cast<size_t>(n));
-    inner_.write(data, len);
-    inner_.write(reinterpret_cast<const uint8_t*>("\r\n"), 2);
-    return len;
-  }
-
-  void finish() { inner_.write(reinterpret_cast<const uint8_t*>("0\r\n\r\n"), 5); }
-
-  bool alive() const override { return inner_.alive(); }
-
- private:
-  StreamSink& inner_;
-};
-
-// Same story as AgentServer: the answer streams from its own task so the portal
-// can still serve /api/agent/stop (the /ai page has a stop button too).
-struct Job {
-  WiFiClient* client;
-  String method;
-  String body;
-  NetManager* net;
-  // Identity of the account that asked; carried onto the run task below.
-  int user;
-  String token;
-};
-
-class ClientSink : public StreamSink {
- public:
-  explicit ClientSink(WiFiClient& client) : client_(client) {}
-
-  size_t write(const uint8_t* data, size_t len) override {
-    size_t sent = 0;
-    const uint32_t deadline = millis() + 8000;
-    while (sent < len) {
-      if (!client_.connected()) break;
-      const size_t n = client_.write(data + sent, len - sent);
-      if (n == 0) {
-        if (static_cast<int32_t>(millis() - deadline) > 0) break;
-        vTaskDelay(pdMS_TO_TICKS(2));
-        continue;
-      }
-      sent += n;
-    }
-    return sent;
-  }
-
-  bool alive() const override { return client_.connected(); }
-
- private:
-  WiFiClient& client_;
-};
-
-
-// The board can only hold one TLS conversation worth of heap, so a second client
-// waits its turn instead of getting a 503. While it waits it still sees the
-// stream: this frame tells the page that it is in line, and the browser keeps
-// the connection open because bytes are flowing.
 void sendEvent(StreamSink& sink, const char* type, const String& data) {
   String frame;
   frame.reserve(data.length() + 40);
@@ -176,20 +99,6 @@ struct RunQuota {
   RunQuota(const RunQuota&) = delete;
   RunQuota& operator=(const RunQuota&) = delete;
 };
-
-void taskBody(void* arg) {
-  Job* job = static_cast<Job*>(arg);
-  // The run happens on this task, so the account that asked has to be carried
-  // onto it: beginRun/endRun/chargeRun all read the identity from the task.
-  UserService::setCurrentUser(job->user);
-  UserService::setCurrentToken(job->token);
-  ClientSink sink(*job->client);
-  AiServer::stream(sink, job->method, job->body, job->net);
-  job->client->stop();
-  delete job->client;
-  delete job;
-  vTaskDelete(nullptr);
-}
 
 }  // namespace
 
@@ -220,9 +129,8 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   // kill somebody else's run. It never shares a transcript (see
   // AgentLoop::run); the id is only used to address the stop request.
   String session;
-  // /ai always carries the interface skill (see AI_CHAT_PINNED_SKILL): the fence it
-  // teaches is what turns "给我一个看板" into a panel instead of a paragraph.
-  const String skill(AI_CHAT_PINNED_SKILL);
+  const bool openUi = !jsonFlag(body, "\"markdownOnly\"");
+  const String skill(openUi ? AI_CHAT_PINNED_SKILL : "");
   AiClient::jsonString(body, "\"session\"", session);
   if (body.startsWith("{")) {
     if (!AiClient::jsonString(body, "\"prompt\"", prompt)) prompt = "";
@@ -274,9 +182,9 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     return;
   }
 
-  const uint32_t freeHeap = ESP.getFreeHeap();
-  const uint32_t minHeap = ESP.getMinFreeHeap();
-  Serial.printf("[ai] heap free=%u min=%u\n", freeHeap, minHeap);
+  const uint32_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  const uint32_t minHeap = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  deviceTrace("[ai] heap free=%u min=%u\n", freeHeap, minHeap);
   const String low = AiClient::admissionError(AI_MIN_FREE_HEAP);
   if (low.length()) {
     sendPlain(sink, 503, "Service Unavailable",
@@ -284,17 +192,8 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     return;
   }
 
-  String head;
-  head.reserve(240);
-  head += F("HTTP/1.1 200 OK\r\nServer: esp32-trace\r\n");
-  head += F("Content-Type: text/event-stream; charset=utf-8\r\n");
-  head += F("Cache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n");
-  head += F("Transfer-Encoding: chunked\r\n\r\n");
-  sink.print(head);
-
-  // The quota was checked and the slot reserved before this task was spawned, so
-  // all that is left here is to give it back however this function ends.
-  ChunkSink chunks(sink);
+  sink.start(200,"OK","text/event-stream; charset=utf-8");
+  StreamSink& chunks=sink;
 
   // ---- the device owns the thread now (Phase 3.2) ----
   // Before this, the page sent its whole transcript back on every turn: the
@@ -313,7 +212,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
       if (SessionStore::create(user, String(), &fresh, why, sizeof(why))) {
         sessionId = fresh;
       } else {
-        Serial.printf("[sess] create failed: %s\n", why);
+        deviceTrace("[sess] create failed: %s\n", why);
       }
     }
   }
@@ -324,7 +223,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     // transcript is the history, which is what removes the re-upload.
     if (history.length() == 0) history = SessionStore::historyJson(user, sessionId, SESS_HISTORY_TURNS);
   } else if (user < 0) {
-    Serial.println("[sess] no account on this request - the page keeps its own transcript");
+    deviceTrace("[sess] no account on this request - the page keeps its own transcript");
   }
 
   // Told before the first token: the page needs the id to store, and a thread
@@ -333,44 +232,31 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
 
   SessionStore::appendReference(history, workspaceContext);
   workspaceContext = String();
+  if (UserService::role(user) != AUTH_ROLE_ADMIN) image = tools = false;
   if (!AI_CHAT_TOOLS) tools = false;  // 编译期关掉 /ai 的联网抓取（页面上那个勾还在，只是不生效）
-  Serial.printf("[ai] provider=%s model=%s tools=%d\n", provider.id, model.c_str(), tools ? 1 : 0);
+  deviceTrace("[ai] provider=%s model=%s tools=%d\n", provider.id, model.c_str(), tools ? 1 : 0);
   if (!AiClient::beginOrExplain(chunks, sendEvent)) {
-    chunks.finish();
+
     return;
   }
   if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
   AiClient::captureBegin();
   if (tools) {
     AgentLoop::run(provider, prompt, model, chunks, true, history, image, session,
-                   INT32_MIN, nullptr, skill);
+                   INT32_MIN, nullptr, skill, openUi);
   } else {
-    AiClient::stream(provider, prompt, model, chunks, image, history);
+    AiClient::stream(provider, prompt, model, chunks, image, history, openUi);
   }
-  AiClient::runEnd();
+
   // The answer is saved whatever the outcome: a stream that died halfway is
   // still what the user saw, and a transcript that silently omits it would make
   // the next turn answer a question that is not there.
   const String answer = AiClient::captureTake();
+  AiClient::runEnd();
   if (sessionId.length() > 0 && answer.length() > 0) {
     SessionStore::appendTurn(user, sessionId, "assistant", answer, 0);
   }
-  chunks.finish();
+
 }
 
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
-                 int user, const String& token) {
-  if (client == nullptr) return false;
-  // Same as the agent: the ticket is taken after the headers, inside the task,
-  // so the waiting browser gets queue frames instead of a bare 503.
-
-  Job* job = new Job{client, method, body, net, user, token};
-  if (xTaskCreatePinnedToCore(taskBody, "aichat", AI_TASK_STACK, job, 1, nullptr, 1) != pdPASS) {
-    delete job->client;
-    delete job;
-    return false;
-  }
-  return true;
 }
-
-}  // namespace AiServer

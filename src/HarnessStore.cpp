@@ -28,7 +28,7 @@ struct ResumeHeader {
   uint32_t promptBytes;
   uint32_t completedStep;
   uint32_t lastToolSignature;
-  uint8_t hasToolSignature;
+  uint8_t flags; // v1 bit 0: signature; preserve restrictions across resume
   char session[HARNESS_ID_LEN];
   char salt[AUTH_SALT_HEX + 1];
   char provider[24];
@@ -189,12 +189,12 @@ void noteStep(int user, int step, const char* lastTool) {
   save(user);
 }
 
-void noteEnd(int user, bool ok) {
+void noteEnd(int user, bool ok, bool interrupted) {
   if (user < 0 || user >= AUTH_MAX_USERS) return;
   ensureLoaded();
   harness_checkpoint_t& cp = gCheckpoints[user];
   if (!cp.used) return;
-  cp.state = ok ? HARNESS_DONE : HARNESS_FAILED;
+  cp.state = ok ? HARNESS_DONE : (interrupted ? HARNESS_INTERRUPTED : HARNESS_FAILED);
   cp.saved_s = epochSeconds();
   save(user);
 }
@@ -227,7 +227,7 @@ bool saveResume(int user, const Resume& state, const PsramString& messages) {
   header.promptBytes = state.prompt.length();
   header.completedStep = state.completedStep;
   header.lastToolSignature = state.lastToolSignature;
-  header.hasToolSignature = state.hasToolSignature;
+  header.flags = (state.hasToolSignature ? 1 : 0) | (state.inspectOnly ? 2 : 0) | (state.markdownOnly ? 4 : 0);
   PsramString record;
   if (!record.reserve(sizeof(header) + messages.length() + state.prompt.length()) ||
       !record.append(reinterpret_cast<const char*>(&header), sizeof(header)) ||
@@ -262,7 +262,9 @@ bool loadResume(int user, const String& session, Resume& state) {
   state.model = header.model;
   state.completedStep = header.completedStep;
   state.lastToolSignature = header.lastToolSignature;
-  state.hasToolSignature = header.hasToolSignature != 0;
+  state.hasToolSignature = header.flags & 1;
+  state.inspectOnly = header.flags & 2;
+  state.markdownOnly = header.flags & 4;
   memmove(messages.mutableData(), messages.data() + sizeof(header) + header.promptBytes, header.bytes);
   messages.setLength(header.bytes);
   return !state.prompt.isEmpty() && !state.provider.isEmpty() && !state.model.isEmpty();

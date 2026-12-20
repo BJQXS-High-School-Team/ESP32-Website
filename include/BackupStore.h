@@ -10,7 +10,7 @@
 //    结果是"多了一些没人指着的正文"，而不是"索引指向不存在的正文"。
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "PsramString.h"
 #include "backup_core.h"

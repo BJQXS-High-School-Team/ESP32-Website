@@ -24,6 +24,7 @@ ROUTE_FILES = ['src/PortalRoutes.cpp', 'src/TlsPortal.cpp', 'src/HttpPortal.cpp'
 # 普通账号（登录后）就能写的路由。每条都要有理由：这不是豁免名单，是记录
 # "这里为什么可以不给管理员门"。
 PUBLIC_WRITES = {
+    '/api/music/cache': '热点共享单曲槽，仅接受已验证账号刚解析的曲目 ID，下载地址由板端确定，只写 PSRAM',
     '/api/logout': '删掉/标记自己的会话；没有别人的会话可以碰',
     '/api/chat': '共享聊天室：POST 追加一条 {name,text}，按账号扣配额；清屏见 /api/chat/clear',
     '/api/chat/clear': '共享聊天室的清屏。它不改 flash、不碰别人的账号数据，'
@@ -34,14 +35,12 @@ PUBLIC_WRITES = {
                   '槽位是全机共享的一小块 PSRAM，页面只按 img1..img4 操作，删到的顶多是别人没发出去的临时图',
     '/api/duel/state': '联机小游戏的房间状态：设计上就是登录后人人可写（同一房间里轮流走子）',
     '/api/duel/blob': '同上，牌桌/棋盘那份整体状态；revision 检查防的是"没看到的一步被撤掉"',
+    '/api/apps': '共享应用工作台：登录成员都能创建、发布和管理应用；管理页不再只对管理员开放',
+    '/api/apps/errors': '成员可以查看应用错误；只有 /api/apps/error 留给应用令牌专用，不能混为一谈',
 }
 
-# 靠分支内的检查拦住管理员的路由（不在 adminOnlyPath() 里，因为同一个前缀下
-# 还有一条给应用令牌用的 /api/apps/error）。
-INLINE_ADMIN = {
-    '/api/apps': '分支内 currentUser()<0 → 401、role()!=ADMIN → 403（见下一条）',
-    '/api/apps/errors': '同一个分支：应用令牌那条 /api/apps/error 先返回，其余都过 401/403 双闸',
-}
+# 靠分支内的检查拦住管理员的路由。共享应用工作台开放后，这里已经没有条目。
+INLINE_ADMIN = {}
 
 # 被服务的路径：`path == "/x"`、`path.startsWith("/x")`，TlsPortal 用 `route`。
 EXPR = re.compile(

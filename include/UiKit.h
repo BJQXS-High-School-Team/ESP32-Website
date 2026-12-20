@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // 统一的外观：一份 CSS、一段壳层脚本、一套由固件生成出来的导航。
 //
@@ -28,7 +28,8 @@ void icon(String& out, const char* name);
 // （`</main></div></div>` 与 `/shell.js`），这样每页的正文都不用改结构。
 //
 // `active` 是 / 开头的路径（用于 aria-current 与面包屑），`title` 是页面名，
-// `subtitle` 放在标题下面一行；`actions` 是顶栏右侧的按钮 HTML（可以为空）。
-String shell(const String& active, const String& title, const String& subtitle, const String& actions);
+// 只出现在顶栏面包屑里（正文不再渲染页头大标题和说明文字）；
+// `actions` 是顶栏右侧的按钮 HTML（可以为空）。
+String shell(const String& active, const String& title, const String& actions);
 
 }  // namespace UiKit

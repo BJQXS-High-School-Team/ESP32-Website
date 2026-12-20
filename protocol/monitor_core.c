@@ -88,9 +88,9 @@ uint16_t monitor_backlog(const monitor_t* mon) {
   return mon->head;
 }
 
-uint32_t monitor_field(const monitor_sample_t* s, monitor_field_t field) {
+int64_t monitor_field(const monitor_sample_t* s, monitor_field_t field) {
   if (s == NULL || field < 0 || field >= MON_FIELD_COUNT) {
-    return (uint32_t)MONITOR_UNKNOWN;
+    return MONITOR_UNKNOWN;
   }
   if (field >= MON_TOK_IN) {
     switch (field) {
@@ -101,10 +101,10 @@ uint32_t monitor_field(const monitor_sample_t* s, monitor_field_t field) {
       case MON_UPTIME_S:
         return s->uptime_s;
       default:
-        return (uint32_t)MONITOR_UNKNOWN;
+        return MONITOR_UNKNOWN;
     }
   }
-  return (uint32_t)(int32_t)s->v[field];
+  return s->v[field];
 }
 
 void monitor_field_set(monitor_sample_t* s, monitor_field_t field, int32_t value) {
@@ -168,7 +168,8 @@ size_t monitor_series(const monitor_t* mon, monitor_field_t field, int32_t* out,
     if (!monitor_at(mon, back, &s)) {
       break;
     }
-    out[i] = (int32_t)monitor_field(&s, field);
+    const int64_t value = monitor_field(&s, field);
+    out[i] = value > INT32_MAX ? INT32_MAX : (int32_t)value;
   }
   return total;
 }
@@ -190,7 +191,8 @@ size_t monitor_range(const monitor_t* mon, monitor_field_t field, int32_t* out_m
     // An enumerator that is wider than int32 (the token counters) is clamped
     // here rather than in the caller: the ring only holds 60 of them and the
     // page shows a range, not an exact lifetime total.
-    int32_t value = (int32_t)monitor_field(&s, field);
+    const int64_t raw = monitor_field(&s, field);
+    int32_t value = raw > INT32_MAX ? INT32_MAX : (int32_t)raw;
     if (value == MONITOR_UNKNOWN) {
       continue;
     }

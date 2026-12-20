@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "AiClient.h"
 #include "AiProvider.h"
@@ -32,7 +32,8 @@ namespace AgentLoop {
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
          bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN,
-         HarnessStore::Resume* resume = nullptr, const String& skillId = String());
+         HarnessStore::Resume* resume = nullptr, const String& skillId = String(),
+         bool openUi = true, bool inspectOnly = false);
 
 // 3.4 待确认操作: a run that reaches a tool which changes stored bytes (delete a
 // project or a published page, wipe the log, take a site offline, flash the
@@ -40,20 +41,20 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 // and posts the answer back here; the run then either runs the call or hands the
 // model a refusal it has to work around. `allow` is ignored when nothing is
 // waiting for that session - the caller answers 409 rather than pretending.
-bool decideConfirmation(const String& sessionId, bool allow);
+bool decideConfirmation(const String& sessionId, bool allow, int ownerUser);
 // What is on screen waiting for an answer (empty when nothing is): the page
 // re-learns the card from /api/agent/state after a reload, so a run is never
 // waiting for a click nobody can see.
-String confirmationWait(const String& sessionId);
+String confirmationWait(const String& sessionId, int ownerUser);
 
 // Control surface, reachable while a run is streaming because the run lives in
 // its own task and the portal stays free to serve /api/agent/stop. With several
 // clients each run has its own flags: pass the session id the page sent, or an
 // empty string to stop / pause whatever is running.
-void requestStop(const String& sessionId = String());
-void requestPause(const String& sessionId, bool paused);
-void requestPause(bool paused);
-bool paused(const String& sessionId = String());
+void requestStop(const String& sessionId, int ownerUser);
+void requestPause(const String& sessionId, bool paused, int ownerUser);
+
+bool paused(const String& sessionId, int ownerUser);
 bool running();
 bool running(const String& sessionId);
 // True when the last run ended because the browser hung up instead of finishing.

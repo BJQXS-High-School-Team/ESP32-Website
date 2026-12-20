@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "EventBus.h"
 
 #include <freertos/semphr.h>
@@ -10,7 +11,7 @@ namespace EventBus {
 
 namespace {
 
-eventbus_t gBus;
+EXT_RAM_BSS_ATTR eventbus_t gBus;
 SemaphoreHandle_t gMutex = nullptr;
 SemaphoreHandle_t gWork = nullptr;   // counting: one give per publish
 bool gReady = false;

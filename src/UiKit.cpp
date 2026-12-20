@@ -110,12 +110,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .main{width:100%;max-width:var(--main-max);padding:var(--s-5);flex:1;min-width:0;margin-left:auto;margin-right:auto}
 .main.wide{max-width:none}
 
-/* ------------------------------------------------------------ page header */
-.page-head{display:flex;align-items:flex-start;gap:var(--s-3);flex-wrap:wrap;margin-bottom:var(--s-4)}
-.page-head .titles{min-width:0}
-.page-sub{margin:4px 0 0;color:var(--dim);font-size:var(--fs-sm)}
-.page-head .acts{margin-left:auto;display:flex;gap:var(--s-2);flex-wrap:wrap}
-
 /* ------------------------------------------------------------ components */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;
   padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--surface);
@@ -231,7 +225,6 @@ body[data-drawer="open"] .drawer-backdrop{display:block}
   .top{padding:6px var(--s-3);min-height:52px}
   .main{padding:var(--s-3) var(--s-3) var(--s-6)}
   .grid,.grid.two{grid-template-columns:minmax(0,1fr)}
-  .page-head .acts{margin-left:0;width:100%}
   .toast{left:12px;right:12px;transform:none;bottom:12px;max-width:none}
   .toast.show{transform:none}
 }
@@ -248,8 +241,7 @@ html[data-side="collapsed"] .nav-link{justify-content:center;padding:0}
 html[data-side="collapsed"] .side-foot{flex-direction:column;gap:6px}
 @media (max-width:1024px){ html[data-side="collapsed"] .shell{grid-template-columns:minmax(0,1fr)} }
 html[data-embedded] .shell{display:block}
-html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top,
-html[data-embedded] .shell>.body>.main>.page-head{display:none}
+html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top{display:none}
 html[data-embedded] .shell>.body>.main{max-width:none}
 html[data-embedded] .agwrap{height:calc(100vh - 48px);height:calc(100dvh - 48px);min-height:0}
 
@@ -257,8 +249,8 @@ html[data-embedded] .agwrap{height:calc(100vh - 48px);height:calc(100dvh - 48px)
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important}
 }
-html.pad-gap .brand > *:not(:last-child),html.pad-gap .top > *:not(:last-child),html.pad-gap .top-actions > *:not(:last-child),html.pad-gap .page-head .acts > *:not(:last-child),html.pad-gap .row > *:not(:last-child),html.pad-gap .btn > *:not(:last-child),html.pad-gap .crumb > *:not(:last-child),html.pad-gap .card-h > *:not(:last-child),html.pad-gap .new > *:not(:last-child),html.pad-gap .kb .kb-search > *:not(:last-child),html.pad-gap .wf .acts > *:not(:last-child),html.pad-gap #mon .k > *:not(:last-child),html.pad-gap #cl .cfrow > *:not(:last-child),html.pad-gap #cl .ops > *:not(:last-child),html.pad-gap .bar > *:not(:last-child),html.pad-gap .wrap .f > *:not(:last-child),html.pad-gap .ver > *:not(:last-child),html.pad-gap .toolbar > *:not(:last-child),html.pad-gap .chips > *:not(:last-child){margin-right:8px}
-html.pad-gap .brand-link > *:not(:last-child),html.pad-gap .nav-link > *:not(:last-child),html.pad-gap .page-head > *:not(:last-child),html.pad-gap .skill > *:not(:last-child),html.pad-gap .app .head > *:not(:last-child),html.pad-gap .wf .head > *:not(:last-child){margin-right:10px}
+html.pad-gap .brand > *:not(:last-child),html.pad-gap .top > *:not(:last-child),html.pad-gap .top-actions > *:not(:last-child),html.pad-gap .row > *:not(:last-child),html.pad-gap .btn > *:not(:last-child),html.pad-gap .crumb > *:not(:last-child),html.pad-gap .card-h > *:not(:last-child),html.pad-gap .new > *:not(:last-child),html.pad-gap .kb .kb-search > *:not(:last-child),html.pad-gap .wf .acts > *:not(:last-child),html.pad-gap #mon .k > *:not(:last-child),html.pad-gap #cl .cfrow > *:not(:last-child),html.pad-gap #cl .ops > *:not(:last-child),html.pad-gap .bar > *:not(:last-child),html.pad-gap .wrap .f > *:not(:last-child),html.pad-gap .ver > *:not(:last-child),html.pad-gap .toolbar > *:not(:last-child),html.pad-gap .chips > *:not(:last-child){margin-right:8px}
+html.pad-gap .brand-link > *:not(:last-child),html.pad-gap .nav-link > *:not(:last-child),html.pad-gap .skill > *:not(:last-child),html.pad-gap .app .head > *:not(:last-child),html.pad-gap .wf .head > *:not(:last-child){margin-right:10px}
 html.pad-gap .badge > *:not(:last-child),html.pad-gap .dev > *:not(:last-child),html.pad-gap .chip > *:not(:last-child),html.pad-gap .tabs > *:not(:last-child),html.pad-gap label.chk > *:not(:last-child){margin-right:6px}
 html.pad-gap .side-inner > *:not(:last-child),html.pad-gap .stack > *:not(:last-child),html.pad-gap .nav > *:not(:last-child),html.pad-gap #cl > *:not(:last-child),html.pad-gap .otawrap > *:not(:last-child){margin-bottom:12px}
 html.pad-gap .field > *:not(:last-child),html.pad-gap .empty > *:not(:last-child),html.pad-gap ol.audit > *:not(:last-child){margin-bottom:6px}
@@ -402,17 +394,18 @@ const NavItem kWorkbench[] = {
     {"/", "桌面", "home", false},
     {"/ai", "AI 对话", "ai", false},
     {"/agent", "Agent", "agent", false},
-    {"/studio", "应用创作", "studio", true},
+    {"/studio", "应用创作", "studio", false},
     {"/workflows", "任务中心", "tasks", true},
 };
 const NavItem kLibrary[] = {
     {"/knowledge", "知识库", "book", true},
     {"/p", "网页", "page", false},
     {"/skills", "Skills", "skill", true},
-    {"/apps", "应用库", "apps", true},
+    {"/apps", "应用库", "apps", false},
     {"/cloud", "云端仓库", "cloud", false},
 };
 const NavItem kLocal[] = {
+    {"/music", "音乐", "music", false},
     {"/chat", "聊天室", "room", false},
     {"/play", "街机厅", "play", false},
 };
@@ -445,6 +438,7 @@ const char* iconPath(const char* name) {
   if (!strcmp(name, "cloud")) return "M7 18h10a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1.4A3.8 3.8 0 0 0 7 18z";
   if (!strcmp(name, "room")) return "M9 11a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z M4 19c0-2.6 2.2-4.2 5-4.2s5 1.6 5 4.2 M16 11a2 2 0 1 0 0-4 M15 19c0-2 1-3.4 3-3.4 1.8 0 3 1.2 3 3.4";
   if (!strcmp(name, "play")) return "M7 10h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8z M9.5 14h.01 M14.5 14h.01 M12 12.2v3.6";
+  if (!strcmp(name, "music")) return "M9 18V6l9-2v11 M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0z M18 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0z";
   if (!strcmp(name, "config")) return "M5 7h9 M18 7h1 M5 12h3 M12 12h7 M5 17h7 M16 17h3 M14 5v4 M8 10v4 M12 15v4";
   if (!strcmp(name, "user")) return "M12 11a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z M5 20c0-3.2 3.1-5.3 7-5.3s7 2.1 7 5.3";
   if (!strcmp(name, "db")) return "M12 4c4 0 7 1.3 7 3s-3 3-7 3-7-1.3-7-3 3-3 7-3z M5 7v10c0 1.7 3 3 7 3s7-1.3 7-3V7";
@@ -524,7 +518,7 @@ String head() {
   return out;
 }
 
-String shell(const String& active, const String& title, const String& subtitle, const String& actions) {
+String shell(const String& active, const String& title, const String& actions) {
   const int user = UserService::currentUser();
   const bool admin = user >= 0 && UserService::role(user) == AUTH_ROLE_ADMIN;
   String out;
@@ -591,18 +585,6 @@ String shell(const String& active, const String& title, const String& subtitle, 
   }
   out += F("<a class=\"btn ghost sm\" href=\"/api/logout\">退出</a></div>\n</header>\n<main class=\"main\" "
            "id=\"main\">\n");
-
-  if (title.length() > 0) {
-    out += F("<div class=\"page-head\"><div class=\"titles\"><h1>");
-    out += title;
-    out += F("</h1>");
-    if (subtitle.length() > 0) {
-      out += F("<p class=\"page-sub\">");
-      out += subtitle;
-      out += F("</p>");
-    }
-    out += F("</div></div>\n");
-  }
   return out;
 }
 

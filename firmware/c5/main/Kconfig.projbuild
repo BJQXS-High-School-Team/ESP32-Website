@@ -1,0 +1,22 @@
+menu "C5 SDIO transport"
+
+config C5_SDIO_RX_BUFFER_SIZE
+    int "Bytes per RX DMA descriptor (multiple of 4)"
+    range 128 4092
+    default 2048
+    help
+        There are 16 descriptors. A complete 1560-byte packed Ethernet frame
+        fits in one 2048-byte buffer, instead of four 512-byte descriptors.
+        2048 costs 24 KiB more DMA SRAM than 512. Test both on the same board;
+        the host reads the size from capability registers, not a fixed constant.
+        The source checks four-byte alignment at compile time.
+
+config C5_SDIO_TX_STREAM
+    bool "Expose queued TX descriptors as a continuous byte stream"
+    default n
+    help
+        Lets the host read multiple queued Ethernet packets per transaction.
+        Requires the stream-safe S3 receiver (sdio_stream_feed). Disable for
+        A/B testing or rollback to the original one-packet-per-transfer mode.
+
+endmenu

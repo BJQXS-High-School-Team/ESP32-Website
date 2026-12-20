@@ -12,7 +12,7 @@
 // and a serial console to come back.
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "Config.h"
 #include "storage_core.h"

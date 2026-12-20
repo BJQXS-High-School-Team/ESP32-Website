@@ -3,111 +3,78 @@
 #include "ChatStore.h"
 #include "Config.h"
 #include "PortalPages.h"
+#include "UiKit.h"
 
 namespace {
 
 const char kChatTemplate[] = R"HTML(<!doctype html>
-<html lang="zh"><head>
+<html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0f14">
-<title>LAN CHAT · IFLYTEK TRACE</title>
+<title>聊天室 · IFLYTEK TRACE</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+@@UIHEAD@@
 <style>
-:root{
-  color-scheme:dark;
-  --bg:#0b0f14; --card:#121821; --card-2:#0f151d; --line:#212c3a;
-  --text:#e6edf6; --dim:#8698ad; --accent:#4fc3f7; --amber:#ffb74d;
-  --mine:#1d3a5c; --theirs:#161f2b;
-}
-*{box-sizing:border-box}
-html,body{height:100%}
-body{
-  margin:0; background:
-    radial-gradient(1100px 620px at 12% -12%, #14293d 0%, transparent 62%),
-    radial-gradient(800px 520px at 88% 108%, #1a2130 0%, transparent 60%),
-    var(--bg);
-  color:var(--text);
-  font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
-  display:flex; justify-content:center;
-}
-.app{width:100%; max-width:720px; height:100vh;height:100dvh; display:flex; flex-direction:column;
-  border-left:1px solid rgba(255,255,255,.04); border-right:1px solid rgba(255,255,255,.04)}
-header{padding:14px 16px 10px; display:flex; align-items:center;
-  border-bottom:1px solid var(--line); background:rgba(11,15,20,.82); backdrop-filter:blur(12px)}
-.logo{width:36px;height:36px;border-radius:11px;flex:0 0 auto;
-  background:linear-gradient(135deg,#2f6bff,#4dd6c1); display:grid;place-items:center;
-  font-weight:700;font-size:13px;color:#04121f;letter-spacing:.5px}
-.titles{min-width:0;flex:1}
-h1{margin:0;font-size:15px;letter-spacing:.14em;text-transform:uppercase;font-weight:650}
-.sub{margin:2px 0 0;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tools{display:flex;align-items:center;flex:0 0 auto;min-width:0}
-.pill{border:1px solid var(--line);background:var(--card);color:var(--dim);
-  font-size:12px;padding:6px 10px;border-radius:999px;cursor:pointer;text-decoration:none;
-  display:inline-flex;align-items:center;white-space:nowrap;transition:border-color .15s,color .15s}
-.pill:hover{border-color:#33506e;color:var(--text)}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px currentColor}
-.dot.ok{background:#4ade80}
-.dot.bad{background:#ef5350}
-.log{flex:1;overflow-y:auto;padding:16px 14px 6px;display:flex;flex-direction:column;
-  scrollbar-width:thin;scrollbar-color:#2a3746 transparent}
-.log::-webkit-scrollbar{width:8px}
-.log::-webkit-scrollbar-thumb{background:#243040;border-radius:8px}
-.msg{display:flex;flex-direction:column;max-width:86%;align-items:flex-start}
-.msg.mine{align-self:flex-end;align-items:flex-end}
-.who{font-size:11px;color:var(--dim);letter-spacing:.02em}
-.bubble{padding:9px 13px;border-radius:14px;background:var(--theirs);border:1px solid var(--line);
-  white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;box-shadow:0 1px 0 rgba(255,255,255,.02)}
-.msg.mine .bubble{background:var(--mine);border-color:#2b527f}
-.msg.mine .who{color:#7fb2e0}
-.empty{margin:auto;text-align:center;color:var(--dim);font-size:13px;line-height:1.9;padding:0 20px}
-.empty b{display:block;color:var(--text);font-size:16px;letter-spacing:.04em;margin-bottom:6px}
-.jump{position:sticky;bottom:8px;align-self:center;border:1px solid var(--line);background:#182231;
-  color:var(--text);font-size:12px;padding:6px 12px;border-radius:999px;cursor:pointer;display:none}
-.jump.show{display:block}
-form{display:flex;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
-  border-top:1px solid var(--line);background:rgba(11,15,20,.9);backdrop-filter:blur(12px)}
-textarea{flex:1;min-width:0;resize:none;min-height:44px;max-height:132px;padding:11px 13px;border-radius:13px;
-  border:1px solid var(--line);background:var(--card-2);color:var(--text);font:inherit;line-height:1.5;outline:none}
-textarea:focus{border-color:#3a6d99;box-shadow:0 0 0 3px rgba(79,195,247,.12)}
-button.send{border:0;border-radius:13px;padding:0 18px;min-width:74px;font:inherit;font-weight:600;
-  background:linear-gradient(135deg,#2f6bff,#4dd6c1);color:#04121f;cursor:pointer;transition:filter .15s,transform .1s}
-button.send:hover{filter:brightness(1.08)}
-button.send:active{transform:translateY(1px)}
-button.send:disabled{opacity:.5;cursor:not-allowed;filter:none}
-.hint{font-size:11px;color:#5d6d81;text-align:center;padding:0 0 8px}
-a.inline{color:var(--accent);text-decoration:none}
-a.inline:hover{text-decoration:underline}
+.chat-room{width:100%;max-width:920px;height:calc(100dvh - 104px);min-height:420px;margin:0 auto;
+  display:flex;flex-direction:column;overflow:hidden;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.chat-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);padding:var(--s-3) var(--s-4);
+  border-bottom:1px solid var(--line);background:var(--surface)}
+.chat-title{display:flex;flex-direction:column;gap:2px;min-width:0;margin-right:auto}
+.chat-sub{font-size:var(--fs-xs);color:var(--dim);line-height:1.5}
+.chat-tools{display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}
+.chat-log{flex:1;min-height:0;overflow-y:auto;padding:var(--s-4);display:flex;flex-direction:column;
+  gap:10px;background:var(--bg);scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.chat-log::-webkit-scrollbar{width:8px}
+.chat-log::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px}
+.chat-log .msg{display:flex;flex-direction:column;max-width:86%;align-items:flex-start;gap:4px}
+.chat-log .msg.mine{align-self:flex-end;align-items:flex-end}
+.chat-log .who{font-size:11px;color:var(--dim);letter-spacing:.02em}
+.chat-log .bubble{padding:9px 13px;border-radius:var(--r-lg);background:var(--surface);
+  border:1px solid var(--line);color:var(--text);white-space:pre-wrap;word-break:break-word;
+  overflow-wrap:anywhere;box-shadow:var(--shadow)}
+.chat-log .msg.mine .bubble{background:var(--accent);border-color:transparent;color:var(--accent-ink)}
+.chat-log .empty{display:block;margin:auto;text-align:center;color:var(--dim);
+  font-size:var(--fs-sm);line-height:1.9;padding:0 20px}
+.chat-log .empty b{display:block;color:var(--text);font-size:var(--fs);font-weight:650;
+  letter-spacing:.04em;margin-bottom:6px}
+.chat-log .jump{position:sticky;bottom:4px;align-self:center;border:1px solid var(--line);
+  background:var(--surface-2);color:var(--text);font-size:var(--fs-xs);padding:6px 12px;
+  border-radius:var(--r-pill);cursor:pointer;display:none}
+.chat-log .jump.show{display:inline-flex}
+.chat-form{display:flex;align-items:flex-end;gap:var(--s-2);padding:10px 12px;
+  border-top:1px solid var(--line);background:var(--surface)}
+.chat-form textarea{flex:1;min-width:0;resize:none;min-height:44px;max-height:132px;padding:10px 13px;
+  border-radius:var(--r);border:1px solid var(--line);background:var(--bg);color:var(--text);
+  font:var(--fs)/1.5 var(--font);outline:none}
+.chat-form textarea:focus{border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.chat-form .send{min-width:76px;min-height:44px}
+.chat-hint{font-size:11px;color:var(--dim);text-align:center;padding:0 12px 9px;background:var(--surface)}
+.chat-state{display:inline-flex;align-items:center;gap:6px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--warn);display:inline-block}
+.dot.ok{background:var(--ok)}
+.dot.bad{background:var(--bad)}
 @media(max-width:560px){
-  .sub{display:none}
-  .app{border:0}
-  header{padding:12px 12px 9px}
-
-  .pill{padding:6px 9px;font-size:11px}
-  #boardLink{display:none}
-  button.send{min-width:64px;padding:0 14px}
+  .chat-room{height:calc(100dvh - 52px - 24px);min-height:360px;border-radius:0;border-left:0;border-right:0}
+  .chat-bar{padding:10px 12px}
+  .chat-form{padding:8px 10px;gap:6px}
+  .chat-form .send{min-width:64px;padding:0 12px}
+  .chat-hint{padding-bottom:6px}
 }
-header > *:not(:last-child),.tools > *:not(:last-child),form > *:not(:last-child){margin-right:8px}
-.pill > *:not(:last-child){margin-right:6px}
-.log > *:not(:last-child){margin-bottom:10px}
-.msg > *:not(:last-child){margin-bottom:4px}
 </style>
 </head>
 <body>
-<div class="app">
-  <header>
-    <div class="logo">TR</div>
-    <div class="titles">
-      <h1>LAN CHAT</h1>
-      <p class="sub">热点 @@SSID@@ · 板载聊天室 · @@KEEP@@</p>
+@@SHELL@@
+<section class="chat-room" aria-label="公共聊天室">
+  <div class="chat-bar">
+    <div class="chat-title"><span class="chat-sub">热点 @@SSID@@ · 板载聊天室 · @@KEEP@@</span></div>
+    <div class="chat-tools">
+      <button class="btn ghost sm" id="whoami" type="button" title="点击改昵称">@@NICK@@</button>
+      <a class="btn ghost sm" href="/ai">AI 对话</a>
     </div>
-    <div class="tools">
-      <button class="pill" id="whoami" title="点击改昵称">@@NICK@@</button>
-      <a class="pill" href="/ai">AI 对话</a>
-      <a class="pill" href="/" id="boardLink">看板</a>
-    </div>
-  </header>
-  <div class="log" id="log">
+  </div>
+  <div class="chat-log" id="log">
     <div class="empty" id="empty">
       <b>这里还没有人说话</b>
       同一个热点下的设备都能看到这些消息。<br>
@@ -115,12 +82,13 @@ header > *:not(:last-child),.tools > *:not(:last-child),form > *:not(:last-child
     </div>
     <button class="jump" id="jump">有新消息 ↓</button>
   </div>
-  <form id="form" autocomplete="off">
+  <form class="chat-form" id="form" autocomplete="off">
     <textarea id="text" rows="1" maxlength="@@TEXTMAX@@" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
-    <button class="send" id="send" type="submit">发送</button>
+    <button class="btn primary send" id="send" type="submit">发送</button>
   </form>
-  <div class="hint"><span id="state"><span class="dot" id="dot"></span> 正在连接…</span></div>
-</div>
+  <div class="chat-hint"><span class="chat-state" id="state"><span class="dot" id="dot"></span> 正在连接…</span></div>
+</section>
+</main></div></div>
 <script>
 (function(){
   var log=document.getElementById('log'), empty=document.getElementById('empty'),
@@ -270,6 +238,7 @@ header > *:not(:last-child),.tools > *:not(:last-child),form > *:not(:last-child
   field.focus();
 })();
 </script>
+<script src="/shell.js"></script>
 </body></html>
 )HTML";
 
@@ -301,6 +270,8 @@ String ChatPage::html(const String& apIp, const String& apSsid, size_t clients) 
   page.replace("@@NAMEMAX@@", String(CHAT_NAME_MAX));
   page.replace("@@NICK@@", "游客");
   page.replace("@@IP@@", apIp);
+  page.replace("@@UIHEAD@@", UiKit::head());
+  page.replace("@@SHELL@@", UiKit::shell("/chat", "聊天室", ""));
   (void)clients;
   return page;
 }

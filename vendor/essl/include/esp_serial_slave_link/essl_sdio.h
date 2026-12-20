@@ -46,6 +46,13 @@ esp_err_t essl_sdio_init_dev(essl_handle_t *out_handle, const essl_sdio_config_t
  */
 esp_err_t essl_sdio_deinit_dev(essl_handle_t handle);
 
+/** Send DATA while leaving reserve DMA buffers for control traffic.
+ * Uses the same cached credit counter as essl_send_packet; refreshes only when
+ * credits are insufficient. ESP_ERR_NOT_FOUND guarantees no write occurred.
+ */
+esp_err_t essl_sdio_send_packet_reserved(essl_handle_t handle, const void *start,
+                                         size_t length, uint32_t reserve);
+
 //Please call `essl_` functions without `sdio` instead of calling these functions directly.
 /** @cond */
 /**

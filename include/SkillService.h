@@ -10,7 +10,7 @@
 #ifndef SKILLSERVICE_H
 #define SKILLSERVICE_H
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "CaptureLog.h"
 

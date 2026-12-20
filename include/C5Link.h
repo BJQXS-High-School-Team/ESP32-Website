@@ -17,10 +17,12 @@
 // Callers (NetManager, the monitor page, the Phase 1.4 IP netif) see events and
 // send commands; they never touch an SDMMC register, which is what GOAL.md §4.4
 // requires.
-#include <Arduino.h>
+#include "NativeText.h"
+#include <atomic>
 
 #include "c5link_core.h"
 #include "proto_codec.h"
+#include "sdio_transport.h"
 
 class CaptureLog;
 
@@ -98,18 +100,16 @@ class C5Link {
   void quiet(bool on);
   void end();
 
+  // Caller holds linkMutex, as for the other link snapshots. Time includes
+  // driver/scheduler overhead, NOT just physical wire occupancy.
+  struct IoStats {
+    uint32_t rx_calls=0, rx_empty=0, tx_calls=0, tx_busy=0;
+    uint64_t rx_bytes=0, tx_bytes=0, rx_us=0, tx_us=0;
+  };
+  IoStats ioStats() const { return io_; }
+  bool peerStream() const { return peer_stream_; }
   bool started() const { return started_; }
   BeginResult lastResult() const { return last_result_; }
-  // Bring-up probe: put the reset line in `mode` ("high", "low", "float" or
-  // "pulse"), then run ONE card init at 1 MHz on a single data line and report what
-  // answered. Answers the only question the bus cannot answer about itself - whether
-  // the coprocessor is running - without a meter on the bench. Never call it while
-  // the link is up.
-  // holdMs / waitMs: 0 表示用默认的 kResetHoldMs / kBootWaitMs。给它们一个
-  // 出口，是为了在不重刷固件的前提下复现"人手拔电重插"（从机卡住时要按得住）。
-  // from/count 只给 pinmap 用：一次请求测不完 120 组，剩下的用 next 接着测。
-  String probe(const String& mode, uint32_t holdMs = 0, uint32_t waitMs = 0, int from = 0,
-               int count = 0, const String& pinList = String(), int d0Pin = 10);
   c5link_state_t state() const { return c5link_state(&core_); }
   const char* stateName() const { return c5link_state_name(state()); }
   // started_ 也算进来：没有主机控制器就没有链路，状态机里残留的 READY 不算数。
@@ -132,6 +132,12 @@ class C5Link {
   // fragment header plus its bytes - and must fit one frame; fragmenting a
   // packet is C5Netif's job, because it is the layer that knows the MTU.
   bool sendData(const uint8_t* payload, size_t len);
+  enum class BatchResult { Sent, Busy, Failed };
+  BatchResult sendDataBatch(const uint8_t* data,size_t len);
+  bool batchEnabled() const { return batch_limit_ >= SDIO_DATA_PACKET_MAX; }
+  size_t batchLimit() const { return batch_limit_; }
+  uint16_t peerRxBuffer() const { return peer_rx_buffer_; }
+  bool receivePending() const { return receive_pending_; }
   // Downlink hook: the core emits C5LINK_EV_DATA and the packet is handed to
   // this callback. Return false to drop it (counted as a drop).
   using IpSink = bool (*)(const uint8_t* packet, size_t len);
@@ -140,6 +146,7 @@ class C5Link {
   // Latest snapshots. The C5 answers asynchronously, so these return whatever
   // arrived last plus a flag saying whether anything ever did.
   bool staState(proto_sta_state_t* out) const;
+  bool remoteHeap(uint32_t* bytes) const;
   bool ipInfo(proto_ipinfo_t* out) const;
   bool remoteStats(proto_link_stats_t* out) const;
 
@@ -151,6 +158,9 @@ class C5Link {
   int scanEntries(proto_scan_entry_t* out, int max) const;
   uint32_t scanAtMs() const { return scan_at_ms_; }
   const char* scanState() const;
+  uint16_t scanSeq() const { return scan_seq_; }
+  bool scanPartial() const { return scan_partial_; }
+  uint8_t scanError() const { return scan_error_; }
   int scanCount() const { return scan_count_; }
   void localStats(proto_link_stats_t* out) const { c5link_counters(&core_, out); }
   uint8_t peerVersion() const { return core_.peer_version; }
@@ -166,6 +176,7 @@ class C5Link {
 
   // A deliberate reconnect (the user changed the uplink): renegotiate from
   // scratch without counting it as a link failure.
+  void retrySoon(){next_retry_ms_=nowMs();}
   void restart() { c5link_restart(&core_, nowMs()); }
 
   // --- plumbing for the static callbacks -------------------------------------
@@ -185,7 +196,7 @@ class C5Link {
   bool started_ = false;
   // 计数而不是布尔：SyncStore::exportBundle 里还会调 scanLocked()，内层退出时
   // 不能把外层的静默一起撤掉（2026-12-08 实测外层导出因此被重新打断）。
-  int quiet_depth_ = 0;
+  std::atomic<int> quiet_depth_{0};
     // The controller is not free just because the link is down: a probe that
     // failed half way still holds it, and sdmmc_host_init() then answers
     // ESP_ERR_INVALID_STATE forever. Everything that takes the host must be
@@ -199,6 +210,12 @@ class C5Link {
   // every translation unit that only wants to ask "is the uplink up?".
   void* essl_ = nullptr;
   void* card_ = nullptr;
+  IoStats io_{};
+  bool peer_stream_ = false;
+  sdio_stream_t rx_stream_{};
+  size_t batch_limit_ = 0;
+  uint16_t peer_rx_buffer_ = C5_SDIO_RECV_BUF;
+  bool receive_pending_ = false;
   uint32_t resets_ = 0;
   uint32_t downlink_dropped_ = 0;
   uint32_t next_retry_ms_ = 0;
@@ -228,8 +245,11 @@ class C5Link {
   int logged_result_ = -1;
   uint32_t quiet_retries_ = 0;
 
+  uint32_t remote_heap_bytes_ = 0;
+  uint32_t remote_heap_ms_ = 0;
   bool sta_state_seen_ = false;
   bool ipinfo_seen_ = false;
+  uint32_t lease_seen_ms_ = 0;
   // Lease poll cadence. The C5 never volunteers one: only CMD_IPINFO makes it
   // answer, and until it does, the portal has no way to recognise http://<lease>/.
   uint32_t ipinfo_ms_ = 0;
@@ -245,6 +265,8 @@ class C5Link {
   uint32_t scan_started_ms_ = 0;
   uint16_t scan_seq_ = 0;
   bool scan_ack_seen_ = false;
+  uint8_t scan_error_ = 0;
+  bool scan_partial_ = false;
 
   void logLine(const char* fmt, ...);
   // climb=true 时不接受第一级成功：每过一级就拆掉重来，爬到第一级失败为止，

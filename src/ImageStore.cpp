@@ -1,3 +1,4 @@
+#include "native_io.h"
 #include "ImageStore.h"
 
 #include <esp_heap_caps.h>
@@ -152,7 +153,7 @@ bool put(const uint8_t* data, size_t len, const char* mime, String& id, String& 
   (void)mime;
   gIds[slot] = String(F("img")) + String(static_cast<unsigned>(slot + 1));
   id = gIds[slot];
-  Serial.printf("[image] stored %u B %s as %s (%u/%u slots)\n", static_cast<unsigned>(len),
+  deviceTrace("[image] stored %u B %s as %s (%u/%u slots)\n", static_cast<unsigned>(len),
                 gSlots[slot].mime, id.c_str(), static_cast<unsigned>(count()),
                 static_cast<unsigned>(IMAGE_MAX_COUNT));
   return true;
@@ -163,7 +164,7 @@ bool drop(const String& id) {
   if (slot >= IMAGE_MAX_COUNT || gSlots[slot].len == 0) return false;
   release(gSlots[slot]);
   gIds[slot] = "";
-  Serial.printf("[image] dropped %s (%u left)\n", id.c_str(), static_cast<unsigned>(count()));
+  deviceTrace("[image] dropped %s (%u left)\n", id.c_str(), static_cast<unsigned>(count()));
   return true;
 }
 

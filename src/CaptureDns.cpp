@@ -1,12 +1,10 @@
 #include "CaptureDns.h"
 
-#include <WiFi.h>
+#include "WiFi.h"
 #include <ctype.h>
 #include <string.h>
 
 #include "Config.h"
-#include "AppMode.h"
-#include "NetBinding.h"
 
 namespace {
 
@@ -18,27 +16,49 @@ void write16(uint8_t* p, uint16_t value) {
 }
 
 // 模式只决定一件事：还劫不劫持 www.iflytek.com 这一族名字。
-// 能不能转发不再由模式决定 —— 板子永远把其它域名交给上游解析器。
-//
-// 以前非 NAPT 编译时这里是"通配应答"：每个域名都回 AP 地址，于是连上这块
-// 板子的手机打开任何站点都落在门户上，看起来像"所有网络请求都被板子吃了"。
-// 现在的规则是用户要的规则：除了 www.iflytek.com 一律按实解析。
-bool hijackHosts() { return !AppMode::lan(); }
+// The native build always runs the capture profile. LAN-only mode was removed
+// with AppMode; ordinary names are forwarded, only the portal host is answered
+// locally.
+bool hijackHosts() { return true; }
+
+// 其它名字能不能"按实解析"，取决于这块板子的 lwIP 能不能把 AP 客户端发往真实
+// IP 的包送出 c5 netif（见 Config.h 的 CAPTURE_NAPT）：
+//   * CAPTURE_NAPT=1（esp32-s3-pcb / esp32-s3-napt，lwIP 由 IDF 源码编出）：
+//     S3 的 lwIP 带 IP_FORWARD+NAPT，AP 客户端的包经 AP 网卡 NAPT 后送出 c5
+//     netif，劫持模式只答 www.iflytek.com，其余转上游拿真实地址。
+//   * CAPTURE_NAPT=0（esp32-s3-n16r8 / esp32-s3-pcb-1bit 等预编译 Arduino lwIP 构建）：没开 IP_FORWARD，
+//     客户端拿到真实 IP 后 SYN 仍先到板子，然后被 lwIP 静默丢弃（连 RST 都没有）。
+//     所以劫持模式必须通配应答：任何名字都答成 AP 地址，让客户端把 HTTP Host /
+//     TLS SNI 带到板子上，由用户态中继（RelayGateway）经 C5 放行。
+bool forwardsUpstream() {
+#if CAPTURE_NAPT
+  return true;
+#else
+  // This native profile always has S3 NAPT; keep a safe fallback for a build
+  // where it is disabled. There is no LAN-only mode in this fork.
+  return false;
+#endif
+}
 
 }  // namespace
 
-void DnsServer::begin(CaptureLog* log) {
+bool DnsServer::begin(CaptureLog* log) {
   log_ = log;
-  // Same netif-pin as the HTTP portal: an AP client's first packet is a DNS
-  // query to 192.168.4.1:53, so this socket must be created on the AP netif.
-  netPinDefaultToAp();
-  udp_.begin(DNS_PORT);
-  if (hijackHosts()) {
-    Serial.printf("[dns] %s: only www.iflytek.com -> %s, everything else upstream on udp/%u\n",
-                  AppMode::name(), WiFi.softAPIP().toString().c_str(), DNS_PORT);
-  } else {
-    Serial.printf("[dns] %s: no hijacking, every query goes upstream\n", AppMode::name());
+  if (!udp_.begin(DNS_PORT)) {
+    Serial.printf("[dns] cannot bind udp/%u\n", DNS_PORT);
+    return false;
   }
+  fwdReady_ = fwd_.begin(DNS_FORWARD_PORT);
+  if (!hijackHosts()) {
+    Serial.printf("[dns] no hijacking, every query goes upstream\n");
+  } else if (forwardsUpstream()) {
+    Serial.printf("[dns] only www.iflytek.com -> %s, everything else upstream on udp/%u\n",
+                  WiFi.softAPIP().toString().c_str(), DNS_PORT);
+  } else {
+    Serial.printf("[dns] wildcard A -> %s (this build has no lwIP forward), others relayed via udp/%u\n",
+                  WiFi.softAPIP().toString().c_str(), DNS_PORT);
+  }
+  return true;
 }
 
 void DnsServer::poll() {
@@ -68,9 +88,9 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
   const size_t questionEnd = offset + 4;
   if (questionEnd > length) return;
 
-  // Only the iflytek name is ours to answer; every other name is a real world
-  // name and goes to the upstream resolver verbatim (see the top of this file).
-  const bool oursToAnswer = hijackHosts() && isHijackHost(qname);
+  // 劫持模式下：能转发的构建只答 iflytek 这个名字；不能转发的构建所有名字都
+  // 由本机通配应答，否则客户端拿到真实 IP 后包会被 lwIP 丢掉（见 forwardsUpstream）。
+  const bool oursToAnswer = hijackHosts() && (isHijackHost(qname) || !forwardsUpstream());
   if (!oursToAnswer) {
     size_t outLength = 0;
     if (forward(packet, length, outLength)) {

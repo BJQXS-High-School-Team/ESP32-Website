@@ -101,7 +101,8 @@ uint16_t monitor_count(const monitor_t* mon);
 bool monitor_at(const monitor_t* mon, uint16_t back, monitor_sample_t* out);
 uint16_t monitor_backlog(const monitor_t* mon);
 
-uint32_t monitor_field(const monitor_sample_t* s, monitor_field_t field);
+// Signed result preserves negative readings and the full uint32 counter range.
+int64_t monitor_field(const monitor_sample_t* s, monitor_field_t field);
 void monitor_field_set(monitor_sample_t* s, monitor_field_t field, int32_t value);
 const char* monitor_field_name(monitor_field_t field);
 const char* monitor_field_unit(monitor_field_t field);

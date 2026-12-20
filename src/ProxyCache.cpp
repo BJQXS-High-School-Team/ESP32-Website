@@ -1,8 +1,10 @@
+#include <esp_attr.h>
 #include "ProxyCache.h"
 
 #include <esp_heap_caps.h>
 
 #include "Config.h"
+#include <mutex>
 
 namespace {
 
@@ -16,10 +18,11 @@ struct Entry {
   bool pinned = false;
 };
 
-Entry gEntries[WEB_PROXY_CACHE_MAX_ENTRIES];
+EXT_RAM_BSS_ATTR Entry gEntries[WEB_PROXY_CACHE_MAX_ENTRIES];
 size_t gCount = 0;
 size_t gBytes = 0;
 uint32_t gClock = 0;
+std::mutex gCacheMutex;
 
 void release(Entry& e) {
   if (e.data != nullptr) {
@@ -55,6 +58,7 @@ int find(const String& key) {
 
 bool ProxyCache::store(const String& key, char* data, size_t len, const String& type,
                        bool gzip) {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
   if (data == nullptr || len == 0 || len > WEB_PROXY_CACHE_ITEM) {
     if (data != nullptr) free(data);
     return false;
@@ -103,33 +107,51 @@ bool ProxyCache::store(const String& key, char* data, size_t len, const String& 
 }
 
 bool ProxyCache::lookup(const String& key, Hit& hit) {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
   const int i = find(key);
   if (i < 0) return false;
   Entry& e = gEntries[i];
   e.stamp = ++gClock;
-  hit.data = e.data;
+  char* copy = nullptr;
+  if (e.len != 0) {
+    copy = static_cast<char*>(heap_caps_malloc(e.len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (copy == nullptr) copy = static_cast<char*>(malloc(e.len));
+  }
+  if (e.len != 0 && copy == nullptr) return false;
+  if (copy != nullptr) memcpy(copy, e.data, e.len);
+  free(hit.data);
+  hit.data = copy;
   hit.len = e.len;
-  hit.type = e.type.c_str();
+  hit.type = e.type;
   hit.gzip = e.gzip;
   return true;
 }
 
 void ProxyCache::pin(const String& key) {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
   const int i = find(key);
   if (i >= 0) gEntries[i].pinned = true;
 }
 
 void ProxyCache::unpin(const String& key) {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
   const int i = find(key);
   if (i >= 0) gEntries[i].pinned = false;
 }
 
 void ProxyCache::clear() {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
   for (size_t i = 0; i < gCount; ++i) release(gEntries[i]);
   gCount = 0;
   gBytes = 0;
 }
 
-size_t ProxyCache::usedBytes() { return gBytes; }
+size_t ProxyCache::usedBytes() {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
+  return gBytes;
+}
 
-size_t ProxyCache::entryCount() { return gCount; }
+size_t ProxyCache::entryCount() {
+  std::lock_guard<std::mutex> lock(gCacheMutex);
+  return gCount;
+}

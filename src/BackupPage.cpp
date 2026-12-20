@@ -358,7 +358,7 @@ String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/backup", "备份", "导出/导入整份板内存储", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/backup", "备份", ""));
   return page;
 }
 

@@ -190,7 +190,7 @@ void context_plan(const context_limits_t* limits, const context_msg_t* msgs, siz
              (unsigned)running, (unsigned)budget);
   } else {
     snprintf(out->note, sizeof(out->note),
-             "压缩 %u 条工具结果、丢弃 %u 条早期消息（%u → %u 字节）",
+             "压缩 %u 条，移除 %u 条（%u → %u 字节）",
              (unsigned)clipped, (unsigned)dropped, (unsigned)total, (unsigned)running);
   }
 }

@@ -3,7 +3,6 @@
 #include <string.h>
 
 #include "Config.h"
-#include "NetBinding.h"
 #include "PortalPages.h"
 #include "RelayGateway.h"
 #include "TlsHello.h"
@@ -48,35 +47,44 @@ bool ipLiteral(const char* text) {
 
 }  // namespace
 
-void TlsSniffer::begin(CaptureLog* log, HttpPortal* http, TlsPortal* portal) {
+void TlsSniffer::begin(CaptureLog* log, HttpPortal* http, TlsPortal* portal, bool allowTlsSniff) {
   log_ = log;
   http_ = http;
   portal_ = portal;
 
-  // A browser that types https://192.168.4.1 hits the 443 listener; it needs the
-  // same AP-netif pin as the HTTP portal (include/NetBinding.h).
-  netPinDefaultToAp();
-  tlsServer_.begin();
-  tlsServer_.setNoDelay(true);
+  // A browser that types https://www.iflytek.com hits the 443 listener. When
+  // the provisioned native HTTPS portal owns 443, DoT sniffing can still run.
+  bool tlsOk = false;
+  // Do not even bind :443 when the native HTTPS server owns it.
+  if (allowTlsSniff) tlsOk = tlsServer_.begin();
+  if (tlsOk) tlsServer_.setNoDelay(true);
+  else Serial.printf("[tls] cannot listen on tcp/%u\n", TLS_PORT);
+  tlsEnabled_ = tlsOk;
 #if CAPTURE_DOT_SNIFF
-  dotServer_.begin();
-  dotServer_.setNoDelay(true);
+  bool dotOk = dotServer_.begin();
+  if (dotOk) dotServer_.setNoDelay(true);
+  else Serial.printf("[tls] cannot listen on tcp/%u\n", DOT_PORT);
+  dotEnabled_ = dotOk;
+#else
+  bool dotOk = false;
+  dotEnabled_ = false;
 #endif
-  Serial.printf("[tls] sniffer on tcp/%u and tcp/%u\n", TLS_PORT, DOT_PORT);
+  if (tlsOk || dotOk) Serial.printf("[tls] sniffer started (tcp/%u %s, tcp/%u %s)\n",
+                                    TLS_PORT, tlsOk ? "on" : "off", DOT_PORT, dotOk ? "on" : "off");
 }
 
 void TlsSniffer::poll() {
-  WiFiClient client = tlsServer_.available();
-  if (client) {
-    handle(client, TLS_PORT);
-    return;
+  if (tlsEnabled_) {
+    WiFiClient client = tlsServer_.available();
+    if (client) {
+      handle(client, TLS_PORT);
+      return;
+    }
   }
 #if CAPTURE_DOT_SNIFF
-  client = dotServer_.available();
-  if (client) {
-    handle(client, DOT_PORT);
-    return;
-  }
+  if (!dotEnabled_) return;
+  WiFiClient client = dotServer_.available();
+  if (client) handle(client, DOT_PORT);
 #endif
 }
 
@@ -120,11 +128,10 @@ void TlsSniffer::handle(WiFiClient& client, uint16_t port) {
 
   // Cleartext HTTP that landed on the TLS port (captive-portal probes do this).
   if (recordType == 'G' || recordType == 'P' || recordType == 'H' || recordType == 'D') {
-    if (http_ != nullptr) {
-      http_->serve(client, buffer_, total);
-    } else {
-      client.stop();
-    }
+    // The native build has no Arduino HttpPortal. Plain HTTP is served by
+    // esp_http_server on :80; a cleartext request arriving on :443 is closed
+    // after its frame has been captured by the TLS listener below.
+    client.stop();
     return;
   }
 

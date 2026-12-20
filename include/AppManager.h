@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "CaptureLog.h"
 #include "appmgr_core.h"

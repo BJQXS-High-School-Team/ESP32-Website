@@ -1,6 +1,6 @@
+#include "native_io.h"
 #include "AiKey.h"
 
-#include <Preferences.h>
 
 #include "Config.h"
 
@@ -35,7 +35,7 @@ String trimCopy(const String& text) {
 }  // namespace
 
 String AiKey::load() {
-  Preferences prefs;
+  NvsStrings prefs;
   if (prefs.begin(kNamespace, true)) {
     const String stored = prefs.getString(kField, "");
     prefs.end();
@@ -46,12 +46,11 @@ String AiKey::load() {
 
 bool AiKey::save(const String& key) {
   const String clean = trimCopy(key);
-  Preferences prefs;
+  NvsStrings prefs;
   if (!prefs.begin(kNamespace, false)) return false;
   bool ok = false;
   if (clean.length() == 0) {
-    prefs.remove(kField);
-    ok = true;
+    ok = prefs.remove(kField);
   } else if (clean.length() <= 200) {
     ok = prefs.putString(kField, clean) > 0;
   }
@@ -60,7 +59,7 @@ bool AiKey::save(const String& key) {
 }
 
 void AiKey::clear() {
-  Preferences prefs;
+  NvsStrings prefs;
   if (!prefs.begin(kNamespace, false)) return;
   prefs.remove(kField);
   prefs.end();
@@ -78,7 +77,7 @@ String AiKey::masked() {
 }
 
 const char* AiKey::source() {
-  Preferences prefs;
+  NvsStrings prefs;
   if (prefs.begin(kNamespace, true)) {
     const String stored = prefs.getString(kField, "");
     prefs.end();

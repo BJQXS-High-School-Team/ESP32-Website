@@ -1,6 +1,9 @@
 #include "TlsHello.h"
 
 #include <mbedtls/md5.h>
+#if __has_include(<mbedtls/version.h>)
+#include <mbedtls/version.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -35,9 +38,15 @@ void md5Hex(const char* input, char* out, size_t outCap) {
   unsigned char digest[16];
   mbedtls_md5_context ctx;
   mbedtls_md5_init(&ctx);
+#if defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR >= 3
+  mbedtls_md5_starts(&ctx);
+  mbedtls_md5_update(&ctx, reinterpret_cast<const unsigned char*>(input), strlen(input));
+  mbedtls_md5_finish(&ctx, digest);
+#else
   mbedtls_md5_starts_ret(&ctx);
   mbedtls_md5_update_ret(&ctx, reinterpret_cast<const unsigned char*>(input), strlen(input));
   mbedtls_md5_finish_ret(&ctx, digest);
+#endif
   mbedtls_md5_free(&ctx);
 
   if (outCap < 33) {

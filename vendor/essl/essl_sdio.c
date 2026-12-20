@@ -268,20 +268,22 @@ esp_err_t essl_sdio_wait_for_ready(void *arg, uint32_t wait_ms)
     return ESP_OK;
 }
 
-esp_err_t essl_sdio_send_packet(void *arg, const void *start, size_t length, uint32_t wait_ms)
+static esp_err_t send_packet_reserved(void *arg, const void *start, size_t length, uint32_t wait_ms, uint32_t reserve)
 {
     essl_sdio_context_t *ctx = arg;
     uint16_t buffer_size = ctx->buffer_size;
+    if (!start || !length || !buffer_size || length > ESSL_CMD53_END_ADDR || reserve >= TX_BUFFER_MAX) return ESP_ERR_INVALID_ARG;
     int buffer_used = (length + buffer_size - 1) / buffer_size;
+    const uint32_t required = (uint32_t)buffer_used + reserve;
     esp_err_t err;
 
-    if (essl_sdio_get_tx_buffer_num(arg) < buffer_used) {
+    if (essl_sdio_get_tx_buffer_num(arg) < required) {
         //slave has no enough buffer, try update for once
         esp_err_t err = essl_sdio_update_tx_buffer_num(arg, wait_ms);
         if (err != ESP_OK) {
             return err;
         }
-        if (essl_sdio_get_tx_buffer_num(arg) < buffer_used) {
+        if (essl_sdio_get_tx_buffer_num(arg) < required) {
             ESP_LOGV(TAG, "buffer is not enough: %d, %d required.", ctx->tx_sent_buffers_latest, ctx->tx_sent_buffers + buffer_used);
             return ESP_ERR_NOT_FOUND;
         }
@@ -316,6 +318,18 @@ esp_err_t essl_sdio_send_packet(void *arg, const void *start, size_t length, uin
 
     ctx->tx_sent_buffers += buffer_used;
     return ESP_OK;
+}
+
+esp_err_t essl_sdio_send_packet(void *arg, const void *start, size_t length, uint32_t wait_ms)
+{
+    return send_packet_reserved(arg, start, length, wait_ms, 0);
+}
+
+esp_err_t essl_sdio_send_packet_reserved(essl_handle_t handle, const void *start,
+                                        size_t length, uint32_t reserve)
+{
+    if (!handle || handle->send_packet != essl_sdio_send_packet) return ESP_ERR_INVALID_ARG;
+    return send_packet_reserved(handle->args, start, length, 0, reserve);
 }
 
 esp_err_t essl_sdio_get_packet(void *arg, void *out_data, size_t size, uint32_t wait_ms)

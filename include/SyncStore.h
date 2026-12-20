@@ -18,7 +18,7 @@
 #ifndef SYNCSTORE_H
 #define SYNCSTORE_H
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "PsramString.h"
 #include "sync_core.h"

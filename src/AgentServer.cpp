@@ -1,7 +1,9 @@
+#include "native_io.h"
 #include "AgentServer.h"
+#include <utility>
+#include <new>
 
 #include "UserService.h"
-#include <WiFi.h>
 
 #include "AgentLoop.h"
 #include "AgentSession.h"
@@ -10,7 +12,6 @@
 #include "AiProvider.h"
 #include "Config.h"
 #include "HarnessStore.h"
-#include "NetManager.h"
 #include "PortalRoutes.h"
 #include "PsramJson.h"
 #include "PsramString.h"
@@ -76,87 +77,10 @@ bool jsonFlag(const String& blob, const char* quotedKey) {
   return false;
 }
 
-void sendPlain(StreamSink& sink, int code, const char* reason, const String& body) {
-  String head;
-  head.reserve(180);
-  head += F("HTTP/1.1 ");
-  head += String(code);
-  head += ' ';
-  head += reason;
-  head += F("\r\nServer: esp32-trace\r\nContent-Type: application/json; charset=utf-8\r\n");
-  head += F("Content-Length: ");
-  head += String(body.length());
-  head += F("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
-  head += body;
-  sink.print(head);
+void sendPlain(StreamSink& sink,int code,const char* reason,const String& body){
+  sink.start(code,reason,"application/json");sink.print(body);
 }
 
-// Chunked framing so tool events and answer text show up while the loop runs.
-class ChunkSink : public StreamSink {
- public:
-  explicit ChunkSink(StreamSink& inner) : inner_(inner) {}
-
-  size_t write(const uint8_t* data, size_t len) override {
-    if (len == 0) return 0;
-    char head[12];
-    const int n = snprintf(head, sizeof(head), "%x\r\n", static_cast<unsigned>(len));
-    inner_.write(reinterpret_cast<const uint8_t*>(head), static_cast<size_t>(n));
-    inner_.write(data, len);
-    inner_.write(reinterpret_cast<const uint8_t*>("\r\n"), 2);
-    return len;
-  }
-
-  bool alive() const override { return inner_.alive(); }
-
-  void finish() { inner_.write(reinterpret_cast<const uint8_t*>("0\r\n\r\n"), 5); }
-
- private:
-  StreamSink& inner_;
-};
-
-// The run happens in its own task, so the portal keeps accepting connections and
-// /api/agent/stop can be served while the model is still talking.
-struct Job {
-  WiFiClient* client;
-  String method;
-  String body;
-  NetManager* net;
-  // Identity of the account that asked; carried onto the run task below.
-  int user;
-  String token;
-};
-
-class ClientSink : public StreamSink {
- public:
-  explicit ClientSink(WiFiClient& client) : client_(client) {}
-
-  size_t write(const uint8_t* data, size_t len) override {
-    size_t sent = 0;
-    const uint32_t deadline = millis() + 8000;
-    while (sent < len) {
-      if (!client_.connected()) break;
-      const size_t n = client_.write(data + sent, len - sent);
-      if (n == 0) {
-        if (static_cast<int32_t>(millis() - deadline) > 0) break;
-        vTaskDelay(pdMS_TO_TICKS(2));
-        continue;
-      }
-      sent += n;
-    }
-    return sent;
-  }
-
-  bool alive() const override { return client_.connected(); }
-
- private:
-  WiFiClient& client_;
-};
-
-
-// The board can only hold one TLS conversation worth of heap, so a second client
-// waits its turn instead of getting a 503. While it waits it still sees the
-// stream: this frame tells the page that it is in line, and the browser keeps
-// the connection open because bytes are flowing.
 void sendEvent(StreamSink& sink, const char* type, const String& data) {
   String frame;
   frame.reserve(data.length() + 40);
@@ -180,20 +104,6 @@ struct RunQuota {
   RunQuota(const RunQuota&) = delete;
   RunQuota& operator=(const RunQuota&) = delete;
 };
-
-void taskBody(void* arg) {
-  Job* job = static_cast<Job*>(arg);
-  // The run happens on this task, so the account that asked has to be carried
-  // onto it: beginRun/endRun/chargeRun all read the identity from the task.
-  UserService::setCurrentUser(job->user);
-  UserService::setCurrentToken(job->token);
-  ClientSink sink(*job->client);
-  AgentServer::stream(sink, job->method, job->body, job->net);
-  job->client->stop();
-  delete job->client;
-  delete job;
-  vTaskDelete(nullptr);
-}
 
 }  // namespace
 
@@ -220,6 +130,8 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   String history;
   bool image = false;
   bool resumeRequested = false;
+  bool openUi = true, inspectOnly = false;
+  String skill;
   HarnessStore::Resume resume;
   // Which conversation this client is looking at. The page invents an id and
   // keeps it in sessionStorage, so two tabs (or a phone and a laptop) get two
@@ -231,6 +143,10 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     if (!AiClient::jsonString(body, "\"model\"", model)) model = "";
     if (!AiClient::jsonString(body, "\"provider\"", providerId)) providerId = "";
     image = jsonFlag(body, "\"image\"");
+    openUi = !jsonFlag(body, "\"markdownOnly\"");
+    inspectOnly = jsonFlag(body, "\"inspectOnly\"");
+    AiClient::jsonString(body, "\"skill\"", skill);
+    if (!openUi && skill=="intelligent-ui") skill="";
     resumeRequested = jsonFlag(body, "\"resume\"");
     // The transcript travels as a JSON array; keep it as raw text (it is already
     // in {role,content} shape) and let the loop splice the tail of it in.
@@ -258,14 +174,14 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     return;
   }
   // The request text is as big as the page's history (14 KB in the report that
-  // triggered this), it lives in the internal heap, and everything needed from
+  // triggered this), it is a temporary buffer, and everything needed from
   // it has just been copied out. Holding it through the run is what made the
   // gate below refuse with 43,884 B free while PSRAM had megabytes idle.
   if (body.length() >= 1024) {
     const unsigned freed = static_cast<unsigned>(body.length());
     body = String();
-    Serial.printf("[agent] released %u B of request text, heap=%u\n", freed,
-                  static_cast<unsigned>(ESP.getFreeHeap()));
+    deviceTrace("[agent] released %u B of request text, heap=%u\n", freed,
+                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
   }
   if (net == nullptr || !net->uplinkUp()) {
     sendPlain(sink, 503, "Service Unavailable",
@@ -290,19 +206,12 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     return;
   }
 
-  String head;
-  head.reserve(240);
-  head += F("HTTP/1.1 200 OK\r\nServer: esp32-trace\r\n");
-  head += F("Content-Type: text/event-stream; charset=utf-8\r\n");
-  head += F("Cache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n");
-  head += F("Transfer-Encoding: chunked\r\n\r\n");
-  sink.print(head);
-
-  ChunkSink chunks(sink);
+  sink.start(200,"OK","text/event-stream; charset=utf-8");
+  StreamSink& chunks=sink;
   // The quota was checked and the slot reserved before this task was spawned, so
   // all that is left here is to give it back however this function ends.
   if (!AiClient::beginOrExplain(chunks, sendEvent)) {
-    chunks.finish();
+
     return;
   }
   // The board owns this conversation now. The page stopped echoing its transcript
@@ -318,7 +227,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
       if (SessionStore::create(user, String(), &fresh, why, sizeof(why))) {
         sessionId = fresh;
       } else {
-        Serial.printf("[agent] session create failed: %s\n", why);
+        deviceTrace("[agent] session create failed: %s\n", why);
         sessionId = "";
       }
     }
@@ -339,30 +248,17 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   }
   if (!resumeRequested) SessionStore::appendReference(history, workspaceContext);
   workspaceContext = String();
-  AgentLoop::run(provider, prompt, model, chunks, false, history, image,
+  const bool completed = AgentLoop::run(provider, prompt, model, chunks, false, history, image,
                  sessionId.length() > 0 ? sessionId : session, INT32_MIN,
-                 resumeRequested ? &resume : nullptr);
-  AiClient::runEnd();
-  chunks.finish();
+                 resumeRequested ? &resume : nullptr, skill, openUi, inspectOnly);
+
+
   // After finish(): the stream is what the user waits on, the archive can follow.
-  if (user >= 0 && SessionStore::ready() && sessionId.length() > 0) {
-    const String answer = AgentSession::lastAnswer(sessionId);
+  if (completed && user >= 0 && SessionStore::ready() && sessionId.length() > 0) {
+    const String answer = AgentSession::lastAnswer(sessionId, user);
     if (answer.length() > 0) SessionStore::appendTurn(user, sessionId, "assistant", answer, 0);
   }
+  AiClient::runEnd();
 }
 
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
-                 int user, const String& token) {
-  if (client == nullptr) return false;
-  // The ticket is taken inside the task, after the SSE headers went out, so a
-  // waiting client watches the queue instead of staring at a spinner.
-
-  Job* job = new Job{client, method, body, net, user, token};
-  if (xTaskCreatePinnedToCore(taskBody, "aiagent", AI_TASK_STACK, job, 1, nullptr, 1) != pdPASS) {
-    delete job;
-    return false;
-  }
-  return true;
 }
-
-}  // namespace AgentServer

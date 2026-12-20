@@ -7,12 +7,12 @@
 #ifndef SYSTEMMONITOR_H
 #define SYSTEMMONITOR_H
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "monitor_core.h"
 
 class NetManager;
-class TlsPortal;
+
 
 namespace SystemMonitor {
 
@@ -21,12 +21,13 @@ namespace SystemMonitor {
 // on it. The radio and TLS portal are handed in because they are plain objects
 // owned by main.cpp, not singletons; passing nullptr just leaves those fields
 // unknown.
-bool begin(NetManager* net, TlsPortal* tls);
+bool begin(NetManager* net);
 void end();
 
 // Latest sample, or a zeroed one with every field unknown before the first tick.
 void latest(monitor_sample_t* out);
-const monitor_t* ring();
+// Consistent request-owned history; never expose the sampler's mutable ring.
+void snapshot(monitor_t* out);
 
 // Called by AiClient when a completion finishes. `ttft_ms` is the time to the
 // first text delta, `out_chars` the number of characters delivered. When the

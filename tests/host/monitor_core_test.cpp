@@ -6,10 +6,10 @@
 static int g_failures = 0;
 static int g_checks = 0;
 
-static void checkEq(long got, long want, const char* what) {
+static void checkEq(long long got, long long want, const char* what) {
   ++g_checks;
   if (got != want) {
-    std::printf("FAIL %s: got %ld want %ld\n", what, got, want);
+    std::printf("FAIL %s: got %lld want %lld\n", what, got, want);
     ++g_failures;
   }
 }
@@ -124,6 +124,19 @@ static void test_fields() {
   checkEq((long)monitor_field(&s, MON_MAX_BLOCK_KB), -32768, "low saturation");
 
   checkEq((long)monitor_field(NULL, MON_RSSI), (long)MONITOR_UNKNOWN, "null sample");
+
+  s.tok_in = UINT32_MAX;
+  checkEq(monitor_field(&s, MON_TOK_IN), 4294967295LL, "full unsigned counter survives");
+  monitor_t wide;
+  monitor_init(&wide, 0, 1000);
+  monitor_push(&wide, &s, 0);
+  int32_t value = 0, lo = 0, hi = 0, avg = 0;
+  checkEq(monitor_series(&wide, MON_TOK_IN, &value, 1), 1, "wide series length");
+  checkEq(value, INT32_MAX, "wide series saturates");
+  checkEq(monitor_range(&wide, MON_TOK_IN, &lo, &hi, &avg), 1, "wide range length");
+  checkEq(lo, INT32_MAX, "wide range minimum saturates");
+  checkEq(hi, INT32_MAX, "wide range maximum saturates");
+  checkEq(avg, INT32_MAX, "wide average saturates");
 
   // Every field needs a name and a unit slot, and no two may collide: the page
   // keys its DOM on the name.

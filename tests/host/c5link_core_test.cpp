@@ -31,6 +31,9 @@ struct Harness {
     std::vector<int> transitions;  // packed from*8+to
     int state_events = 0;
     int data_events = 0;
+    int station_events = 0;
+    int station_rssi = 0;
+    size_t station_bytes = 0;
     int log_events = 0;
     int ack_events = 0;
     c5link_state_t last_state = C5LINK_IDLE;
@@ -54,6 +57,14 @@ void fake_event(void* ctx, const c5link_event_t* ev) {
     auto* h = static_cast<Harness*>(ctx);
     ++h->state_events;
     switch (ev->type) {
+        case C5LINK_EV_STA_STATE: {
+            proto_sta_state_t sta{};
+            ++h->station_events;
+            h->station_bytes = ev->payload_len;
+            std::memcpy(&sta, ev->payload, sizeof(sta));
+            h->station_rssi = sta.rssi;
+            break;
+        }
         case C5LINK_EV_DATA: ++h->data_events; break;
         case C5LINK_EV_LOG: ++h->log_events; break;
         case C5LINK_EV_ACK: ++h->ack_events; break;
@@ -96,6 +107,29 @@ std::vector<uint8_t> padded_frame(uint8_t type, uint16_t seq, const void* payloa
 }
 
 // --- tests -----------------------------------------------------------------
+
+void test_station_snapshot() {
+    Harness h;
+    init_harness(h);
+    proto_sta_state_t st{};
+    st.state = PROTO_STA_PHASE_CONNECTED;
+    st.rssi = -69;
+    auto event = padded_frame(PROTO_MSG_EVT_STATE, 1, &st, sizeof(st));
+    CHECK(c5link_on_packet(&h.link, event.data(), event.size(), 10));
+    CHECK(h.station_events == 1 && h.station_rssi == -69);
+    auto old = padded_frame(PROTO_MSG_CMD_STATE, 2, &st, sizeof(st));
+    CHECK(c5link_on_packet(&h.link, old.data(), old.size(), 20));
+    CHECK(h.station_events == 2 && h.station_bytes == sizeof(st));
+    uint8_t extended[sizeof(st) + PROTO_STA_HEAP_BYTES] = {};
+    st.rssi = -58;
+    std::memcpy(extended, &st, sizeof(st));
+    auto fresh = padded_frame(PROTO_MSG_CMD_STATE, 3, extended, sizeof(extended));
+    CHECK(c5link_on_packet(&h.link, fresh.data(), fresh.size(), 30));
+    CHECK(h.station_events == 3 && h.station_rssi == -58 && h.station_bytes == sizeof(extended));
+    auto truncated = padded_frame(PROTO_MSG_CMD_STATE, 4, &st, sizeof(st)-1);
+    CHECK(c5link_on_packet(&h.link, truncated.data(), truncated.size(), 40));
+    CHECK(h.station_events == 3);
+}
 
 void test_handshake() {
     Harness h;
@@ -375,7 +409,9 @@ void test_commands_need_ready() {
     CHECK(!c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MAX + 1, 45));
     CHECK(!c5link_send_connect(&h.link, ssid, PROTO_SSID_MAX + 1, pass, 8, 45));
     CHECK(c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MIN, 50));
-    CHECK(c5link_send_connect(&h.link, ssid, 8, pass, PROTO_PASS_MAX, 55));
+    char max_pass[PROTO_PASS_MAX];
+    std::memset(max_pass,'p',sizeof max_pass);
+    CHECK(c5link_send_connect(&h.link, ssid, 8, max_pass, sizeof max_pass, 55));
     CHECK(c5link_send_connect(&h.link, ssid, 8, nullptr, 0, 60));  // open network
     CHECK(proto_decode(h.sent.back().data(), h.sent.back().size(), &type, &seq, &payload,
                        &payload_len));
@@ -491,6 +527,7 @@ void test_reset_notice_renegotiates() {
 }  // namespace
 
 int main() {
+    test_station_snapshot();
     test_handshake();
     test_version_mismatch_parks_degraded();
     test_probe_timeout_resets_and_backs_off();

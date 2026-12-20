@@ -229,8 +229,7 @@ String jsString(const String& in) {
 String html(const String& apIp, const String& me) {
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/accounts", "账号",
-                                          "谁在用这块板子、每天能花多少", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/accounts", "账号", ""));
   page.replace("@@ME@@", jsString(me));
   (void)apIp;  // kept in the signature: every page shows the address it was served from
   return page;

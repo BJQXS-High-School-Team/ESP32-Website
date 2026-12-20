@@ -1,13 +1,18 @@
 #include "WebProxy.h"
 
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include "WiFi.h"
+#include "WiFiClientSecure.h"
 #include <esp_heap_caps.h>
 
 #include "Config.h"
 #include "PortalPages.h"
 #include "Prefetch.h"
 #include "ProxyCache.h"
+#include "sta_egress.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include <netdb.h>
+#include <mutex>
 
 // The proxy is a translator, not a tunnel. The board fetches one resource on its
 // own uplink and hands it back in a shape the browser can use while it is only
@@ -32,8 +37,14 @@ enum Mode { kPage = 0, kRaw = 1, kText = 2 };
 // a browser that loaded https://www.iflytek.com/web should keep its links on
 // https, or the next hop is a mixed-content downgrade.
 bool gSecure = false;
+String gSiteHost;
+std::mutex gProxyMutex;
 
-String siteOrigin() { return gSecure ? String("https://" SITE_HOST) : String(SITE_ORIGIN); }
+String siteOrigin() {
+  if (gSecure) return String("https://") + (gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
+  if (strlen(SITE_ORIGIN) != 0) return String(SITE_ORIGIN);
+  return String("http://") + (gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
+}
 
 struct Url {
   bool tls = false;
@@ -139,7 +150,58 @@ bool isSelfHost(const String& host) {
   ap.toLowerCase();
   String sta = WiFi.localIP().toString();
   sta.toLowerCase();
-  return h == ap || h == sta;
+  if (h == ap || h == sta) return true;
+  // The optional second uplink has its own address. Refuse it too, or the
+  // proxy can recurse into a portal that reaches the same board through STA.
+  uint32_t second = 0;
+  if (staEgressReady(&second)) {
+    String viaSta = IPAddress(second).toString();
+    viaSta.toLowerCase();
+    if (h == viaSta) return true;
+  }
+  return false;
+}
+
+bool isBlockedIpv4(uint32_t hostOrder) {
+  const uint8_t a = static_cast<uint8_t>(hostOrder >> 24);
+  const uint16_t ab = static_cast<uint16_t>(hostOrder >> 16);
+  return a == 0 || a == 10 || a == 127 || a >= 224 ||
+         ab == 0xA9FE || (hostOrder & 0xFFF00000u) == 0xAC100000u ||
+         ab == 0xC0A8 || (hostOrder & 0xFFC00000u) == 0x64400000u ||
+         (hostOrder & 0xFFFE0000u) == 0xC6120000u || ab == 0xC000;
+}
+
+bool isBlockedHost(const String& host) {
+  if (isSelfHost(host)) return true;
+  String h = host;
+  h.trim();
+  h.toLowerCase();
+  if (h.isEmpty() || h.startsWith("[")) return true;
+
+  in_addr literal{};
+  if (inet_aton(h.c_str(), &literal) != 0) {
+    return isBlockedIpv4(ntohl(literal.s_addr));
+  }
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* result = nullptr;
+  if (getaddrinfo(h.c_str(), nullptr, &hints, &result) != 0 || result == nullptr) {
+    if (result != nullptr) freeaddrinfo(result);
+    return true;
+  }
+  bool blocked = false;
+  for (addrinfo* item = result; item != nullptr; item = item->ai_next) {
+    if (item->ai_family != AF_INET || item->ai_addr == nullptr) continue;
+    const auto* address = reinterpret_cast<const sockaddr_in*>(item->ai_addr);
+    if (isBlockedIpv4(ntohl(address->sin_addr.s_addr))) {
+      blocked = true;
+      break;
+    }
+  }
+  freeaddrinfo(result);
+  return blocked;
 }
 
 // Collapses ./ and ../ segments. A query stays on the last segment, which is
@@ -1406,24 +1468,6 @@ String chip(const char* label, const char* url) {
   return s;
 }
 
-// One staging slot per portal task: the bytes are handed to the portal through
-// Response.raw and stay valid until that portal asks for the next page.
-char* gStage[2] = {nullptr, nullptr};
-// A cache entry stays pinned while its bytes are on their way out; the next
-// request on the same portal unpins it.
-String gPinned[2];
-
-void stageRelease(int slot) {
-  if (gStage[slot] != nullptr) {
-    free(gStage[slot]);
-    gStage[slot] = nullptr;
-  }
-  if (gPinned[slot].length() > 0) {
-    ProxyCache::unpin(gPinned[slot]);
-    gPinned[slot] = "";
-  }
-}
-
 struct Busy {
   Busy() { Prefetch::setBusy(true); }
   ~Busy() { Prefetch::setBusy(false); }
@@ -1446,7 +1490,7 @@ bool fetchFollowing(Url& url, const String& method, const String& body, size_t l
     }
     const String next = joinUrl(url, out.location);
     Url hop;
-    if (!parseUrl(next, hop) || isSelfHost(hop.host)) {
+    if (!parseUrl(next, hop) || isBlockedHost(hop.host)) {
       err = String(F("重定向到了不能去的地方：")) + next;
       return false;
     }
@@ -1459,13 +1503,13 @@ bool fetchFollowing(Url& url, const String& method, const String& body, size_t l
 // browser will ask for these in a moment, and a hit costs nothing.
 void prefetchFetch(const String& absolute, int mode) {
   Url url;
-  if (!parseUrl(absolute, url) || isSelfHost(url.host)) return;
+  if (!parseUrl(absolute, url) || isBlockedHost(url.host)) return;
   if (WiFi.status() != WL_CONNECTED) return;
   if (ESP.getFreeHeap() < WEB_PROXY_MIN_FREE_HEAP) return;
   if (ProxyCache::usedBytes() >= WEB_PROXY_CACHE_BYTES) return;
   const String key = cacheKey(url, mode);
-  ProxyCache::Hit hit;
-  if (ProxyCache::lookup(key, hit)) return;
+      ProxyCache::Hit hit;
+      if (ProxyCache::lookup(key, hit)) return;
 
   Fetched fetched;
   String err;
@@ -1490,13 +1534,15 @@ void prefetchFetch(const String& absolute, int mode) {
     fetchedReset(fetched);
     return;
   }
-  char* data = static_cast<char*>(realloc(fetched.body.data, fetched.body.length));
-  if (data == nullptr) data = fetched.body.data;
+  // Keep the already-owned allocation instead of shrinking a PSRAM block with
+  // realloc: store() frees it on every failure path, and the extra capacity is
+  // reclaimed together with the single allocation.
+  char* data = fetched.body.data;
   fetched.body.data = nullptr;
   const bool stored =
       ProxyCache::store(key, data, fetched.body.length, fetched.contentType,
                         !fetched.encoding.isEmpty());
-  if (!stored) free(data);
+  (void)stored;  // store() consumes and frees `data` on both success and failure.
 }
 
 }  // namespace
@@ -1552,8 +1598,10 @@ void WebProxy::begin() {
 #endif
 }
 
-String WebProxy::page(bool secure) {
+String WebProxy::page(bool secure, const String& host) {
+  std::lock_guard<std::mutex> lock(gProxyMutex);
   gSecure = secure;
+  gSiteHost = host;
   const char* pre = secure ? "https" : "http";
   String html;
   html.reserve(5200);
@@ -1631,10 +1679,11 @@ String WebProxy::page(bool secure) {
 }
 
 void WebProxy::handle(const String& method, const String& path, const String& query,
-                      const String& body, bool secure, PortalRoutes::Response& out) {
+                      const String& body, bool secure, PortalRoutes::Response& out,
+                      const String& host) {
+  std::lock_guard<std::mutex> lock(gProxyMutex);
   gSecure = secure;
-  const int slot = secure ? 1 : 0;
-  stageRelease(slot);
+  gSiteHost = host;
   Busy busy;
   // A prefetch that is already talking to the uplink gets to finish first: its
   // handshake owns the largest free block right now, and starting a second one
@@ -1679,7 +1728,7 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
                   F("</code>，需要 <code>/https://</code> 或 <code>/http://</code> 开头。"));
     return;
   }
-  if (isSelfHost(url.host)) {
+  if (isBlockedHost(url.host)) {
     errorPage(out, 400, "Bad Request", F("不代理板子自己"),
               String(F("<code>")) + PortalPages::escape(url.host) +
                   F("</code> 就是这块板子，绕回去只会打转。"));
@@ -1710,16 +1759,14 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
     if (ProxyCache::lookup(key, hit)) {
       out.code = 200;
       out.reason = "OK";
-      out.contentType = (hit.type != nullptr && hit.type[0] != '\0')
-                            ? String(hit.type)
-                            : String("application/octet-stream");
-      out.raw = hit.data;
+      out.contentType = !hit.type.isEmpty() ? hit.type : String("application/octet-stream");
+      out.ownedRaw = hit.data;
+      hit.data = nullptr;
+      out.raw = out.ownedRaw;
       out.rawLen = hit.len;
       if (hit.gzip) addHeader(out.extraHeader, "Content-Encoding", "gzip");
       addHeader(out.extraHeader, "X-Proxy-Host", hostHeader(url));
       addHeader(out.extraHeader, "X-Cache", "hit");
-      ProxyCache::pin(key);
-      gPinned[slot] = key;
       return;
     }
   }
@@ -1796,8 +1843,8 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
       Out cssOut;
       rewriteCssInto(text, url, &cut, cssOut);
       const size_t cssBytes = cssOut.length();
-      gStage[slot] = cssOut.take();
-      out.raw = gStage[slot];
+      out.ownedRaw = cssOut.take();
+      out.raw = out.ownedRaw;
       out.rawLen = cssBytes;
     } else if (mode == kText) {
       out.contentType = "text/html; charset=utf-8";
@@ -1809,8 +1856,8 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
       Out page;
       rewriteHtml(text, url, mode, cut, resources, &resourceCount, page);
       const size_t bytes = page.length();
-      gStage[slot] = page.take();
-      out.raw = gStage[slot];
+      out.ownedRaw = page.take();
+      out.raw = out.ownedRaw;
       out.rawLen = bytes;
     }
     fetchedReset(fetched);
@@ -1826,31 +1873,29 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   // 板子里的 PSRAM 缓存留着：它省的是回源，不是浏览器的事。
   const bool cacheable = !fresh && !fetched.truncated && fetched.body.length >= 1024 &&
                          fetched.body.length <= WEB_PROXY_CACHE_ITEM;
+  bool cached = false;
   if (cacheable) {
-    char* takeover = static_cast<char*>(realloc(fetched.body.data, fetched.body.length));
-    if (takeover == nullptr) takeover = fetched.body.data;
-    fetched.body.data = nullptr;
-    // store() takes ownership of the bytes; on failure it has already freed them.
-    if (ProxyCache::store(key, takeover, fetched.body.length, out.contentType,
-                          !fetched.encoding.isEmpty())) {
-      ProxyCache::Hit hit;
-      if (ProxyCache::lookup(key, hit)) {
-        ProxyCache::pin(key);
-        gPinned[slot] = key;
-        out.raw = hit.data;
-        out.rawLen = hit.len;
-        addHeader(out.extraHeader, "X-Cache", "stored");
-        fetchedReset(fetched);
-        return;
-      }
+    // Make an independent cache copy and leave the fetched allocation for this
+    // response. The old store-then-lookup sequence sent a null pointer with a
+    // non-zero length if that second allocation failed; now an OOM simply
+    // degrades to an uncached response.
+    const size_t bytes = fetched.body.length;
+    char* cacheCopy = static_cast<char*>(
+        heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (cacheCopy == nullptr) cacheCopy = static_cast<char*>(malloc(bytes));
+    if (cacheCopy != nullptr) {
+      memcpy(cacheCopy, fetched.body.data, bytes);
+      // store() takes ownership of cacheCopy and frees it on every failure.
+      cached = ProxyCache::store(key, cacheCopy, bytes, out.contentType,
+                                 !fetched.encoding.isEmpty());
     }
   }
 
-  // Not worth caching: keep the bytes in this portal's staging slot.
-  gStage[slot] = fetched.body.data;
+  // Transfer the fetched allocation straight to this response.
+  out.ownedRaw = fetched.body.data;
   fetched.body.data = nullptr;
-  out.raw = gStage[slot];
+  out.raw = out.ownedRaw;
   out.rawLen = fetched.body.length;
-  addHeader(out.extraHeader, "X-Cache", "bypass");
+  addHeader(out.extraHeader, "X-Cache", cached ? "stored" : "bypass");
   fetchedReset(fetched);
 }

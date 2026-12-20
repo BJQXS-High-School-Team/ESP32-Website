@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // Tiny page registry for the in-board agent: the model can write an HTML page
 // and the board immediately serves it at /p/<name>.

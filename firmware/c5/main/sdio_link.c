@@ -12,10 +12,19 @@
 // against soc/sdio_slave_pins.h with a static assert.
 
 #include "sdio_link.h"
+#include "sdio_transport.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "sdkconfig.h"
+
+// A disabled Kconfig bool does not emit a CONFIG_* definition.  Keep the
+// source buildable in the packet-mode configuration instead of requiring a
+// generated sdkconfig.h entry for the false case.
+#ifndef CONFIG_C5_SDIO_TX_STREAM
+#define CONFIG_C5_SDIO_TX_STREAM 0
+#endif
 
 #include "driver/sdio_slave.h"
 #include "esp_attr.h"
@@ -46,16 +55,19 @@ _Static_assert(SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D1 == 7, "C5 SDIO D1 moved off GPI
 _Static_assert(SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D2 == 14, "C5 SDIO D2 moved off GPIO14");
 _Static_assert(SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D3 == 13, "C5 SDIO D3 moved off GPIO13");
 
-// 128-byte receive buffers, matching what the protocol carries for control
-// frames. A full 1 KB data frame simply spans several buffers, which the driver
-// reassembles through the ESP_ERR_NOT_FINISHED chain.
-#define LINK_RECV_BUF_SIZE  128
+// Keep a packed full-MTU Ethernet frame within one DMA RX descriptor.
+// The host negotiates this value; 512 remains available for same-board A/B.
+#ifndef C5_SDIO_RX_BUFFER_SIZE
+#define C5_SDIO_RX_BUFFER_SIZE CONFIG_C5_SDIO_RX_BUFFER_SIZE
+#endif
+#define LINK_RECV_BUF_SIZE C5_SDIO_RX_BUFFER_SIZE
+_Static_assert(LINK_RECV_BUF_SIZE >= 128 && LINK_RECV_BUF_SIZE <= 4092 && LINK_RECV_BUF_SIZE % 4 == 0, "SDIO RX DMA size");
 #define LINK_RECV_NUM       16
 #define LINK_SEND_QUEUE     12
 #define LINK_TX_SLOTS       16
 #define LINK_RX_QUEUE_LEN   24
 #define LINK_RX_TASK_STACK  4096
-#define LINK_RX_TASK_PRIO   9
+#define LINK_RX_TASK_PRIO   8
 
 // Every send buffer handed to the driver stays owned by it until the matching
 // sdio_slave_send_get_finished() call, so the pool has to be sized with the
@@ -68,7 +80,7 @@ _Static_assert(SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D3 == 13, "C5 SDIO D3 moved off GP
 // but the first landed on a misaligned address and the link stayed silent -
 // measured 2026-12-07 on the C5 UART: 30 identical refusals in 15 s.
 typedef struct {
-    uint8_t data[PROTO_MAX_FRAME] __attribute__((aligned(4)));
+    uint8_t data[SDIO_DATA_PACKET_MAX] __attribute__((aligned(4)));
     bool in_use;
 } __attribute__((aligned(4))) link_tx_slot_t;
 
@@ -80,7 +92,11 @@ static DMA_ATTR link_tx_slot_t s_tx_slots[LINK_TX_SLOTS];
 
 static QueueHandle_t s_rx_queue;
 static TaskHandle_t s_rx_task;
-static volatile bool s_host_ready;
+static atomic_bool s_host_ready;
+static atomic_bool s_syncing;
+static atomic_uint s_senders;
+static atomic_bool s_batch_enabled;
+static sdio_stream_t s_rx_stream;
 static link_counters_t s_counters;
 static portMUX_TYPE s_counters_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -116,25 +132,40 @@ void link_get_counters(link_counters_t* out) {
 }
 
 bool link_host_ready(void) { return s_host_ready; }
-void link_set_host_ready(bool ready) { s_host_ready = ready; }
+void link_set_host_ready(bool ready) {
+    // Only opt in after a new host explicitly acknowledges stream-safe framing.
+    atomic_store(&s_batch_enabled,ready &&
+        sdio_slave_read_reg(SDIO_HOST_BATCH_REG)==SDIO_HOST_BATCH_ENABLE);
+    atomic_store(&s_host_ready,ready);
+}
+bool link_batch_enabled(void) { return atomic_load(&s_batch_enabled); }
 
 QueueHandle_t link_rx_queue(void) { return s_rx_queue; }
 
 // --- transmit -------------------------------------------------------------
 
-static link_tx_slot_t* slot_acquire(void) {
-    for (int i = 0; i < LINK_TX_SLOTS; ++i) {
+static portMUX_TYPE s_slot_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static link_tx_slot_t* slot_acquire(bool control) {
+    link_tx_slot_t* result = NULL;
+    portENTER_CRITICAL(&s_slot_lock);
+    for (int i = 0; i < (control ? LINK_TX_SLOTS : LINK_TX_SLOTS-2); ++i) {
         if (!s_tx_slots[i].in_use) {
             s_tx_slots[i].in_use = true;
-            return &s_tx_slots[i];
+            result = &s_tx_slots[i];
+            break;
         }
     }
-    return NULL;
+    portEXIT_CRITICAL(&s_slot_lock);
+    return result;
 }
 
 static void slot_release(void* arg) {
     link_tx_slot_t* slot = (link_tx_slot_t*)arg;
-    if (slot) slot->in_use = false;
+    if (!slot) return;
+    portENTER_CRITICAL(&s_slot_lock);
+    slot->in_use = false;
+    portEXIT_CRITICAL(&s_slot_lock);
 }
 
 // Returns finished send slots to the pool. Called from the send path and from
@@ -145,6 +176,16 @@ static void reclaim_sent(void) {
         if (sdio_slave_send_get_finished(&arg, 0) != ESP_OK) return;
         slot_release(arg);
     }
+}
+
+// Count only calls inside the driver. Do not block the TCP/IP thread
+// behind a control sender waiting for a descriptor.
+static esp_err_t submit(link_tx_slot_t* slot, size_t bytes, TickType_t wait) {
+    atomic_fetch_add(&s_senders,1);
+    esp_err_t ret = atomic_load(&s_syncing) ? ESP_ERR_INVALID_STATE :
+                    sdio_slave_send_queue(slot->data, bytes, slot, wait);
+    atomic_fetch_sub(&s_senders,1);
+    return ret;
 }
 
 esp_err_t link_send_msg(uint8_t* scratch, size_t scratch_cap, uint8_t type, uint16_t seq,
@@ -158,7 +199,22 @@ esp_err_t link_send_msg(uint8_t* scratch, size_t scratch_cap, uint8_t type, uint
     const size_t frame_len = proto_encode(scratch, scratch_cap, type, seq, payload, payload_len);
     if (frame_len == 0) return ESP_ERR_INVALID_SIZE;
 
-    link_tx_slot_t* slot = slot_acquire();
+    // A full DMA pool used to skip the driver's queue timeout entirely.
+    // Bound the combined wait for a free slot and enqueue. Only the command
+    // dispatcher may sleep here, never the Wi-Fi RX or log forwarding path.
+    TickType_t wait = pdMS_TO_TICKS(wait_ms);
+    link_tx_slot_t* slot = slot_acquire(type != PROTO_MSG_DATA);
+    if (!slot && (type == PROTO_MSG_EVT_SCAN || type == PROTO_MSG_ACK)) {
+        const TickType_t start = xTaskGetTickCount();
+        const TickType_t limit = wait;
+        while (!slot && wait) {
+            vTaskDelay(1);
+            reclaim_sent();
+            slot = slot_acquire(type != PROTO_MSG_DATA);
+            const TickType_t elapsed = xTaskGetTickCount() - start;
+            wait = elapsed >= limit ? 0 : limit - elapsed;
+        }
+    }
     if (slot == NULL) {
         counters_bump(CNT_TX_DROPPED, 1);
         return ESP_ERR_NO_MEM;
@@ -168,8 +224,8 @@ esp_err_t link_send_msg(uint8_t* scratch, size_t scratch_cap, uint8_t type, uint
     // ESSL pads to a 4-byte boundary on its own, but a length that is already a
     // multiple of four keeps every transaction on the fast path.
     const size_t padded = (frame_len + 3u) & ~(size_t)3u;
-    const TickType_t wait = pdMS_TO_TICKS(wait_ms);
-    const esp_err_t err = sdio_slave_send_queue(slot->data, padded, slot, wait);
+    memset(slot->data + frame_len, 0, padded - frame_len);
+    const esp_err_t err = submit(slot, padded, wait);
     if (err != ESP_OK) {
         slot_release(slot);
         counters_bump(CNT_TX_DROPPED, 1);
@@ -182,94 +238,73 @@ esp_err_t link_send_msg(uint8_t* scratch, size_t scratch_cap, uint8_t type, uint
 
 // --- receive --------------------------------------------------------------
 
-// Assembles one host packet out of the buffer chain the driver returns and
-// pushes a validated frame to the dispatcher. Anything that fails validation is
-// counted and dropped; the link itself stays up.
-static void deliver_packet(sdio_slave_buf_handle_t* chain, int chain_len) {
-    static uint8_t s_asm[PROTO_MAX_FRAME + 4];
-    size_t total = 0;
-
-    for (int i = 0; i < chain_len; ++i) {
-        size_t len = 0;
-        uint8_t* ptr = sdio_slave_recv_get_buf(chain[i], &len);
-        if (ptr == NULL || len == 0) continue;
-        if (total + len > sizeof(s_asm)) {
-            counters_bump(CNT_BAD_FRAMES, 1);
-            total = 0;
-            break;
-        }
-        memcpy(s_asm + total, ptr, len);
-        total += len;
+// DMA descriptors are returned immediately after feeding the stream. No chain
+// has to remain reserved while the next part of a large host batch arrives.
+static bool deliver_frame(void* context,const uint8_t* data,size_t len) {
+    (void)context;
+    uint8_t type=0; uint16_t seq=0;
+    if(!proto_decode(data,len,&type,&seq,NULL,NULL)) {
+        counters_bump(CNT_BAD_FRAMES,1); return false;
     }
-    if (total == 0) return;
-
-    // The host pads to 4 bytes, so the transport length can exceed the frame
-    // length. proto_decode() insists on an exact match, hence the trailing pad
-    // is trimmed down to the length the header declares.
-    if (total >= PROTO_HEADER_LEN) {
-        const size_t declared = PROTO_HEADER_LEN + proto_read_u16(s_asm + 6) + PROTO_CRC_LEN;
-        if (declared <= total) total = declared;
-    }
-
-    uint8_t type = 0;
-    uint16_t seq = 0;
-    const uint8_t* payload = NULL;
-    size_t payload_len = 0;
-    if (!proto_decode(s_asm, total, &type, &seq, &payload, &payload_len)) {
-        counters_bump(CNT_BAD_FRAMES, 1);
-        return;
-    }
-
     link_frame_t frame;
-    frame.type = type;
-    frame.seq = seq;
-    frame.len = (uint16_t)total;
-    memcpy(frame.data, s_asm, total);
-
-    if (xQueueSend(s_rx_queue, &frame, 0) != pdTRUE) {
-        // The dispatcher is behind. Dropping here is better than blocking the
-        // SDIO path, but it must be visible in the stats.
-        counters_bump(CNT_RX_DROPPED, 1);
-        return;
-    }
-    counters_bump(CNT_RX_FRAMES, 1);
-    counters_bump(CNT_RX_BYTES, (uint32_t)total);
+    frame.type=type; frame.seq=seq; frame.len=(uint16_t)len;
+    memcpy(frame.data,data,len);
+    if(xQueueSend(s_rx_queue,&frame,0)!=pdTRUE) counters_bump(CNT_RX_DROPPED,1);
+    else { counters_bump(CNT_RX_FRAMES,1); counters_bump(CNT_RX_BYTES,(uint32_t)len); }
+    return true;
+}
+static void sync_host(void) {
+    atomic_store(&s_syncing,true);
+    link_set_host_ready(false);
+    while (atomic_load(&s_senders)) vTaskDelay(1);
+    sdio_slave_stop();
+    esp_err_t err = sdio_slave_reset();
+    reclaim_sent();
+    sdio_stream_reset(&s_rx_stream);
+    sdio_slave_write_reg(SDIO_HOST_BATCH_REG,0);
+    if (err==ESP_OK) err=sdio_slave_start();
+    atomic_store(&s_syncing,false);
+    sdio_slave_write_reg(SDIO_SYNC_REG,err==ESP_OK ? SDIO_SYNC_ACK : 0);
+    ESP_LOGI(TAG,"SDIO epoch: %s",esp_err_to_name(err));
 }
 
 static void link_rx_task(void* arg) {
     (void)arg;
-    sdio_slave_buf_handle_t chain[LINK_RECV_NUM];
-
-    for (;;) {
-        sdio_slave_buf_handle_t handle = NULL;
-        esp_err_t err = sdio_slave_recv_packet(&handle, pdMS_TO_TICKS(20));
-        if (err == ESP_ERR_TIMEOUT) {
-            reclaim_sent();
-            continue;
+    TickType_t last_yield=xTaskGetTickCount();
+    for(;;) {
+        if (sdio_slave_read_reg(SDIO_SYNC_REG)==SDIO_SYNC_REQUEST) sync_host();
+        sdio_slave_buf_handle_t handle=NULL;
+        esp_err_t err=sdio_slave_recv_packet(&handle,pdMS_TO_TICKS(20));
+        if(err==ESP_ERR_TIMEOUT) { reclaim_sent(); continue; }
+        if(err!=ESP_OK && err!=ESP_ERR_NOT_FINISHED) {
+            counters_bump(CNT_RX_DROPPED,1); sdio_stream_reset(&s_rx_stream); continue;
         }
-        if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED) {
-            counters_bump(CNT_RX_DROPPED, 1);
-            continue;
-        }
-
-        int chain_len = 0;
-        chain[chain_len++] = handle;
-        // Buffers that belong to the same host packet come back with
-        // ESP_ERR_NOT_FINISHED; the last one returns ESP_OK.
-        while (err == ESP_ERR_NOT_FINISHED && chain_len < LINK_RECV_NUM) {
-            err = sdio_slave_recv_packet(&handle, portMAX_DELAY);
-            if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED) break;
-            chain[chain_len++] = handle;
-        }
-
-        deliver_packet(chain, chain_len);
-
-        // Every buffer in the chain goes straight back to the driver: the frame
-        // was copied out, so nothing is kept.
-        for (int i = 0; i < chain_len; ++i) {
-            sdio_slave_recv_load_buf(chain[i]);
+        size_t len=0;
+        uint8_t* bytes=sdio_slave_recv_get_buf(handle,&len);
+        if(bytes && len) sdio_stream_feed(&s_rx_stream,bytes,len,deliver_frame,NULL);
+        if(sdio_slave_recv_load_buf(handle)!=ESP_OK) counters_bump(CNT_RX_DROPPED,1);
+        reclaim_sent();
+        // Return DMA ownership before yielding; permit idle/watchdog progress
+        // even when host traffic never lets the receive queue empty.
+        if(xTaskGetTickCount()-last_yield>=pdMS_TO_TICKS(20)) {
+            vTaskDelay(1); last_yield=xTaskGetTickCount();
         }
     }
+}
+
+// One complete Ethernet packet owns a DMA slot until the S3 reads both of its
+// existing protocol fragments. A busy queue can no longer send half a packet.
+esp_err_t link_send_ethernet(const uint8_t* frame,size_t len,uint16_t packet_id) {
+    if(!link_host_ready() || !link_batch_enabled()) return ESP_ERR_INVALID_STATE;
+    reclaim_sent();
+    link_tx_slot_t* slot=slot_acquire(false);
+    if(!slot) { counters_bump(CNT_TX_DROPPED,1); return ESP_ERR_NO_MEM; }
+    size_t n=sdio_pack_data(slot->data,sizeof slot->data,packet_id,frame,len);
+    if(!n) { slot_release(slot); return ESP_ERR_INVALID_SIZE; }
+    esp_err_t err=submit(slot,n,0);
+    if(err!=ESP_OK) { slot_release(slot); counters_bump(CNT_TX_DROPPED,1); return err; }
+    counters_bump(CNT_TX_FRAMES,1); counters_bump(CNT_TX_BYTES,(uint32_t)n);
+    return ESP_OK;
 }
 
 // --- init -----------------------------------------------------------------
@@ -287,7 +322,10 @@ esp_err_t link_init(void) {
     // failure like that is a sampling-edge mismatch, not a wiring fault: the same
     // wires carry our traffic perfectly in the other direction.
     .timing = SDIO_SLAVE_TIMING_NSEND_PSAMPLE,
-        .sending_mode = SDIO_SLAVE_SEND_PACKET,
+        // Packet mode advertises only one queued slot at a time. Stream mode
+        // allows the host to amortize CMD53/ISR overhead across an RX burst;
+        // protocol frame boundaries are recovered by sdio_stream_feed().
+        .sending_mode = CONFIG_C5_SDIO_TX_STREAM ? SDIO_SLAVE_SEND_STREAM : SDIO_SLAVE_SEND_PACKET,
         // Twice our own slot count on purpose. The driver pushes one entry per
         // finished buffer into a return queue of this depth, and the host does
         // occasionally abort a whole batch at once (it resets the card when the
@@ -334,6 +372,16 @@ esp_err_t link_init(void) {
     // starved by an interrupt storm.
     sdio_slave_set_host_intena(SDIO_SLAVE_HOSTINT_SEND_NEW_PACKET);
 
+    const sdio_caps_t caps={LINK_RECV_BUF_SIZE,LINK_RECV_NUM,
+        SDIO_FEATURE_BATCH | SDIO_FEATURE_RESYNC | (CONFIG_C5_SDIO_TX_STREAM ? SDIO_FEATURE_STREAM : 0)};
+    uint8_t capability[SDIO_CAPS_BYTES];
+    sdio_caps_encode(capability,&caps);
+    ESP_ERROR_CHECK(sdio_slave_write_reg(SDIO_HOST_BATCH_REG,0));
+    ESP_ERROR_CHECK(sdio_slave_write_reg(SDIO_SYNC_REG,0));
+    // Commit the magic last so a host never accepts a partially written record.
+    for(int i=SDIO_CAPS_BYTES-1;i>=0;--i)
+        ESP_ERROR_CHECK(sdio_slave_write_reg(SDIO_CAPS_REG+i,capability[i]));
+    sdio_stream_reset(&s_rx_stream);
     err = sdio_slave_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "sdio_slave_start failed: %s", esp_err_to_name(err));
@@ -348,10 +396,10 @@ esp_err_t link_init(void) {
     // The bus width is the host's call: the S3 climbs 1-bit first and only goes
     // to 4-bit when the wiring cooperates, so this line reports the pins it was
     // given and leaves the width to `c5link` on the host side.
-    ESP_LOGI(TAG, "slave up: CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d, rx_buf=%d x%d",
+    ESP_LOGI(TAG, "slave up: CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d, rx_buf=%d x%d, tx=%s",
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_CLK, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_CMD,
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D0, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D1,
              SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D2, SDIO_SLAVE_SLOT0_IOMUX_PIN_NUM_D3,
-             LINK_RECV_BUF_SIZE, LINK_RECV_NUM);
+             LINK_RECV_BUF_SIZE, LINK_RECV_NUM, CONFIG_C5_SDIO_TX_STREAM ? "stream" : "packet");
     return ESP_OK;
 }

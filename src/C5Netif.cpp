@@ -1,19 +1,14 @@
-// The S3 data plane netif. See include/C5Netif.h for the topology.
-//
-// One deviation from the textbook netif, and it is deliberate: the far side is
-// not ethernet, it is another SoC's station radio, so there is no ARP layer to
-// borrow and no neighbours to discover. That is why the interface is declared
-// as a "no ARP" netif (NETIF_FLAG_ETHARP is not set): an AP client's packet is
-// addressed to the C5's link-layer address over WiFi, and the C5 re-emits it
-// with its own station MAC. From lwIP's point of view this interface is a point
-// to point link with an MTU of 1500, which is exactly what it is.
-
+// Fixed point-to-point Ethernet frames over SDIO, no ARP resolution.
 #include "C5Netif.h"
 
 #include <string.h>
+#include <atomic>
+#include "esp_attr.h"
 
 #include "CaptureLog.h"
 #include "C5Link.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 extern "C" {
 #include "lwip/def.h"
@@ -28,42 +23,77 @@ extern "C" {
 
 namespace {
 
-// The queue between the SDIO poll task and lwIP. Frames go in whole, so a slot
-// costs the MTU plus its length - 6 slots is ~9 KB of PSRAM, and it exists so a
-// burst of downlink traffic does not have to be injected from inside the SDIO
-// pump (which would hold the link's own poll loop hostage).
-struct RxSlot {
-  uint16_t len;
-  uint8_t data[1518];
-};
-
+// Only pass ownership of a pbuf through the queue. Copying a full MTU
+// twice under the FreeRTOS queue lock penalizes even a 54-byte TCP ACK.
+std::atomic<TaskHandle_t> gPump{nullptr};
 QueueHandle_t gRxQueue = nullptr;
 TaskHandle_t gInputTask = nullptr;
 
-// The one contiguous frame buffer the transmit path builds. It lives here, not
-// on the caller's stack, because the caller is the lwIP tcpip thread (2.5 KB of
-// stack) and a full 1518-byte frame does not fit there with the rest of the call
-// chain. Only the tcpip thread ever runs netifOutput(), so one buffer is enough.
-uint8_t gTxFrame[1518];
+uint8_t* txFrame();
 // Same argument, one layer down: the fragment payload used to live on the
 // tcpip thread's stack (1024 B out of a 2560 B stack) and overflowed it the
 // first time a connection really went out the C5. Measured 2026-12-08.
 uint8_t gFragPayload[PROTO_MAX_PAYLOAD];
-inline uint8_t* txFrame() { return gTxFrame; }
+
 
 // Counters live here rather than in the object so the static trampolines can
-// reach them without a lookup. The instance owns the snapshot for /api/status.
-uint32_t gTxFrames = 0;
-uint32_t gRxFrames = 0;
-uint32_t gTxBytes = 0;
-uint32_t gRxBytes = 0;
-uint32_t gTxDropped = 0;
-uint32_t gRxDropped = 0;
+// reach them without a lookup. They are hit from the tcpip, input and link
+// tasks, so every update is atomic and stats() takes an independent snapshot
+// per field. A snapshot can straddle two instances of a concurrent transfer
+// (the reader records the time gap); it must never be used to infer loss from
+// that skew.
+inline void countAdd(std::atomic<uint32_t>& counter, uint32_t n = 1) {
+  counter.fetch_add(n, std::memory_order_relaxed);
+}
+
+inline uint32_t countLoad(const std::atomic<uint32_t>& counter) {
+  return counter.load(std::memory_order_relaxed);
+}
+
+std::atomic<uint32_t> gTxFrames{0};
+std::atomic<uint32_t> gRxFrames{0};
+std::atomic<uint32_t> gTxBytes{0};
+std::atomic<uint32_t> gRxBytes{0};
+std::atomic<uint32_t> gTxDropped{0};
+std::atomic<uint32_t> gRxDropped{0};
+std::atomic<uint32_t> gReasmOk{0};
+std::atomic<uint32_t> gReasmTimeout{0};
 
 // Set once lwIP is ready to have packets injected. Before that the queue is
 // dropped, because injecting into a netif that has not been brought up puts the
 // frame on a path that silently discards it anyway.
-volatile bool gCanInject = false;
+std::atomic<bool> gCanInject{false};
+
+// One entry in the RX queue. The pbuf travels between the link task and the
+// input task; the generation ties it to the session that received it. end()
+// bumps the generation, drains the queue, and the input task rejects any item
+// whose generation no longer matches. That keeps an old pbuf out of the next
+// session and gives every pbuf exactly one owner.
+struct RxItem {
+  struct pbuf* p;
+  uint32_t generation;
+};
+std::atomic<uint32_t> gRxGeneration{0};
+SemaphoreHandle_t gRxGate = nullptr;
+
+// Serializes receive-side state changes (begin/end/poll expiry) with
+// onFragment and the final generation check in inputTask. It is only held for
+// short operations; lwIP input is posted, not run, inside tcpip_input().
+class RxGateLock {
+ public:
+  explicit RxGateLock(SemaphoreHandle_t gate) : gate_(gate) {
+    if (gate_ != nullptr && xSemaphoreTake(gate_, portMAX_DELAY) != pdTRUE) gate_ = nullptr;
+  }
+  ~RxGateLock() {
+    if (gate_ != nullptr) xSemaphoreGive(gate_);
+  }
+  RxGateLock(const RxGateLock&) = delete;
+  RxGateLock& operator=(const RxGateLock&) = delete;
+  bool held() const { return gate_ != nullptr; }
+
+ private:
+  SemaphoreHandle_t gate_;
+};
 
 }  // namespace
 
@@ -116,19 +146,14 @@ err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* 
   static constexpr size_t kHdrLen = 14;
   const size_t total = kHdrLen + p->tot_len;
   if (total > 1518) {
-    ++gTxDropped;
+    countAdd(gTxDropped);
     return ERR_MEM;
   }
 
-  // A member buffer, not a stack buffer. This runs on the lwIP tcpip thread,
-  // whose stack is CONFIG_LWIP_TCPIP_TASK_STACK_SIZE = 2560 bytes on the
-  // Arduino 4.4.7 build: a 1518-byte frame there leaves ~1 KB for the whole
-  // call chain below it, and the overflow showed up as far away as
-  // "assert failed: xQueueSemaphoreTake (pxQueue->uxItemSize == 0)" inside
-  // pbuf_free, several frames deep in the SNTP/DNS path. One tcpip thread means
-  // one output at a time, so one buffer is enough; a heap allocation per packet
-  // would fragment a board that runs for weeks.
+  // lwIP serializes the producer. The current head is unpublished until
+  // output() has filled the metadata and advanced it with release ordering.
   uint8_t* frame = txFrame();
+  if (!frame) { countAdd(gTxDropped); return ERR_MEM; }
   // Broadcast, because this interface has no ARP and the header needs *some*
   // destination. Both choices were measured on 2026-12-08 and both failed to
   // reach a host on the same /24: an invented unicast (02:C5:00:00:00:02) and
@@ -155,13 +180,15 @@ err_t C5Netif::netifOutput(struct netif* nif, struct pbuf* p, const ip4_addr_t* 
 
   const u16_t copied = pbuf_copy_partial(p, frame + kHdrLen, p->tot_len, 0);
   if (copied != p->tot_len) {
-    ++gTxDropped;
+    countAdd(gTxDropped);
     return ERR_BUF;
   }
 
   C5Netif& self = c5netifInstance();
   if (!self.output(frame, total)) {
-    ++gTxDropped;
+    // output() owns the accounting for every refusal it makes (bad arguments
+    // and a full ring). Counting again here made one ring-full refusal look
+    // like two drops; a failure is attributed at exactly one layer.
     return ERR_IF;
   }
   return ERR_OK;
@@ -175,7 +202,7 @@ err_t C5Netif::linkOutput(struct netif* nif, struct pbuf* p) {
   // netif requires a non-null linkoutput even though a no-ARP interface never
   // calls it; reaching here means somebody added NETIF_FLAG_ETHARP and the
   // output path is now wrong.
-  ++gTxDropped;
+  countAdd(gTxDropped);
   return ERR_IF;
 }
 
@@ -188,15 +215,19 @@ bool txRingReady();
 }  // namespace
 
 bool C5Netif::begin(C5Link* link, CaptureLog* log) {
-  if (started_) return true;
+  if (started_.load(std::memory_order_acquire)) return true;
   if (link == nullptr) return false;
   link_ = link;
   log_ = log;
   proto_data_reasm_init(&reasm_);
 
   if (gRxQueue == nullptr) {
-    gRxQueue = xQueueCreate(kRxQueueDepth, sizeof(RxSlot));
+    gRxQueue = xQueueCreate(kRxQueueDepth, sizeof(RxItem));
     if (gRxQueue == nullptr) return false;
+  }
+  if (gRxGate == nullptr) {
+    gRxGate = xSemaphoreCreateMutex();
+    if (gRxGate == nullptr) return false;
   }
 
   // The netif itself has to live as long as lwIP's pointers do, so it is
@@ -207,47 +238,38 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   ip4_addr_t ip = {};
   ip4_addr_t mask = {};
   ip4_addr_t gw = {};
-  // The private side of the C5: it owns 10.7.0.1 and NATs us out of its 5 GHz
-  // station interface. A /30 leaves exactly one usable neighbour, which is the
-  // point - nothing else may ever be routed through this link except through
-  // UpstreamRouter's binding.
+  // Directly connected /30 for SDIO, independent of the upstream DHCP lease.
   IP4_ADDR(&ip, 10, 7, 0, 2);
   IP4_ADDR(&mask, 255, 255, 255, 252);
   IP4_ADDR(&gw, 10, 7, 0, 1);
 
-  struct netif* added = netif_add(nif, &ip, &mask, &gw, nullptr, netifInit, tcpip_input);
+  struct netif* added = nullptr;
+  LOCK_TCPIP_CORE();
+  added = netif_add(nif, &ip, &mask, &gw, nullptr, netifInit, tcpip_input);
+  if (added != nullptr) netif_set_up(added);
+  netif_set_default(nullptr);
+  UNLOCK_TCPIP_CORE();
   if (added == nullptr) {
     free(nif);
     return false;
   }
-  // With UPLINK_VIA_C5 the coprocessor IS the uplink: the S3 keeps its station
-  // down, so this netif has to be the default route, otherwise NTP, the DNS
-  // forwarder and every outbound socket have nowhere to go. Before that switch
-  // this was deliberately NOT the default - the board still had its own station
-  // and the C5 was one egress among several (see UpstreamRouter).
-  netif_set_up(added);
-  // Remembered, not assumed: this is the only place that knows what lwIP used
-  // before us. refreshRoute() swaps between the two when the lease comes or goes.
-  prev_default_ = netif_default;
-  if (UPLINK_VIA_C5) {
-    LOCK_TCPIP_CORE();
-    netif_set_default(added);
-    UNLOCK_TCPIP_CORE();
-    default_is_c5_ = true;
-  }
   netif_ = added;
-  // Publish the address the router binds to. It is fixed, not negotiated: the
-  // C5 hands us 10.7.0.1 as the next hop and translates whatever we send, so
-  // there is nothing to learn from the air any more.
-  setUplinkAddr(ip4_addr_get_u32(&ip), ip4_addr_get_u32(&mask), ip4_addr_get_u32(&gw));
+  // netif_add already installed the private address. Never queue a second
+  // address write that can outlive a failed initialization.
+  up_ip_ = ip4_addr_get_u32(&ip);
+  up_mask_ = ip4_addr_get_u32(&mask);
+  up_gw_ = ip4_addr_get_u32(&gw);
 
   if (gInputTask == nullptr) {
     // The input task exists because injecting from the SDIO poll task would put
     // lwIP's whole receive path (including any TCP wakeups) on the critical path
     // of the link's own housekeeping.
-    if (xTaskCreate(inputTask, "c5netif", 4096, this, 4, &gInputTask) != pdPASS) {
+    if (xTaskCreate(inputTask, "c5netif", 4096, this, 7, &gInputTask) != pdPASS) {
       gInputTask = nullptr;
+      LOCK_TCPIP_CORE();
+      netif_set_down(added);
       netif_remove(added);
+      UNLOCK_TCPIP_CORE();
       free(nif);
       netif_ = nullptr;
       return false;
@@ -255,15 +277,24 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
   }
 
   if (!txRingReady()) {
+    LOCK_TCPIP_CORE();
     netif_set_down(added);
     netif_remove(added);
+    UNLOCK_TCPIP_CORE();
     free(nif);
     netif_ = nullptr;
     return false;
   }
 
-  gCanInject = true;
-  started_ = true;
+  // A begin starts a new receive generation. It is published under the RX
+  // gate together with started_ so no fragment or input-task decision can
+  // straddle the transition.
+  {
+    RxGateLock lock(gRxGate);
+    gRxGeneration.fetch_add(1, std::memory_order_acq_rel);
+    started_.store(true, std::memory_order_release);
+    gCanInject.store(true, std::memory_order_release);
+  }
   if (log_ != nullptr) {
     log_->add(CAP_HTTP, String("c5"), String("netif"), 0,
               String("uplink netif up, mtu ") + String(kMtu), 0);
@@ -272,12 +303,31 @@ bool C5Netif::begin(C5Link* link, CaptureLog* log) {
 }
 
 void C5Netif::end() {
-  if (!started_) return;
-  gCanInject = false;
+  if (gRxGate == nullptr) return;
+  RxGateLock lock(gRxGate);
+  if (!started_.load(std::memory_order_acquire)) return;
+  // Stop accepting first, bump the generation so anything already in the
+  // input task's hands is rejected, then drain and free queued pbufs. The
+  // gate makes this transition indivisible with respect to onFragment and
+  // inputTask's final generation check.
+  gCanInject.store(false, std::memory_order_release);
+  gRxGeneration.fetch_add(1, std::memory_order_acq_rel);
+  started_.store(false, std::memory_order_release);
   if (netif_ != nullptr) {
+    LOCK_TCPIP_CORE();
+    netif_set_default(nullptr);
+    dns_setserver(0, nullptr);
+    dns_setserver(1, nullptr);
+    last_lease_ = dns_from_c5_ = dns_secondary_ = route_checked_ms_ = 0;
     netif_set_down(static_cast<struct netif*>(netif_));
+    UNLOCK_TCPIP_CORE();
   }
-  started_ = false;
+  if (gRxQueue != nullptr) {
+    RxItem item{};
+    while (xQueueReceive(gRxQueue, &item, 0) == pdTRUE) {
+      if (item.p != nullptr) pbuf_free(item.p);
+    }
+  }
 }
 
 // Sender side, part one: park the frame. output() runs on the tcpip thread and
@@ -286,12 +336,13 @@ void C5Netif::end() {
 // ring is full is deliberate: TCP retransmits, and holding the tcpip thread
 // while SDIO catches up is how the stack runs out of pbufs.
 namespace {
-// 2026-12-11: 6 slots of internal RAM could not absorb a TLS handshake. With the
-// C5 as the only uplink the counters read tx_frames 131 / tx_ring_full 73, i.e.
-// more than a third of the frames were dropped and retransmitted. The ring is
-// staging memory, not fast memory - PSRAM holds 24 slots for 36 KB and the only
-// cost is a memcpy in the tcpip thread.
+// A 64 KiB TCP send window can burst more than 44 full frames. Keep the
+// queue in PSRAM so concurrent web transfers do not consume DMA memory.
+#if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+constexpr size_t kTxSlots = 64;
+#else
 constexpr size_t kTxSlots = 24;
+#endif
 constexpr size_t kTxFrameMax = 1536;
 struct TxFrame {
   uint16_t len;
@@ -299,17 +350,25 @@ struct TxFrame {
   uint8_t data[kTxFrameMax];
 };
 TxFrame* gTxRing = nullptr;
-volatile uint8_t gTxHead = 0;  // written by the tcpip thread
-volatile uint8_t gTxTail = 0;  // written by the main loop
-uint32_t gTxQueued = 0;
-uint32_t gTxRingDropped = 0;
-uint32_t gTxSendFail = 0;
+std::atomic<uint8_t> gTxHead{0};  // written by the tcpip thread
+std::atomic<uint8_t> gTxTail{0};  // written by the main loop
+std::atomic<uint32_t> gTxQueued{0};
+std::atomic<uint32_t> gTxRingDropped{0};
+std::atomic<uint32_t> gTxSendFail{0};
+std::atomic<uint32_t> gTxBatches{0},gTxDeferred{0},gTxQueuePeak{0};
 
-// Staging memory, not fast memory: 24 slots cost 36 KB and nobody wants that out
-// of the internal heap the TLS handshake needs.
+uint8_t* txFrame() {
+  return gTxRing ? gTxRing[gTxHead.load(std::memory_order_relaxed)].data : nullptr;
+}
+
 bool txRingReady() {
   if (gTxRing != nullptr) return true;
   const size_t bytes = kTxSlots * sizeof(TxFrame);
+#if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+  EXT_RAM_BSS_ATTR static TxFrame slots[kTxSlots];
+  gTxRing = slots;
+  const char* where = "psram";
+#else
   gTxRing = static_cast<TxFrame*>(
       heap_caps_calloc(kTxSlots, sizeof(TxFrame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   const char* where = "psram";
@@ -319,7 +378,8 @@ bool txRingReady() {
     where = "internal";
   }
   if (gTxRing == nullptr) return false;
-  Serial.printf("[c5net] tx ring %u slots, %u B from %s\n", (unsigned)kTxSlots,
+#endif
+  printf("[c5net] tx ring %u slots, %u B from %s\n", (unsigned)kTxSlots,
                 (unsigned)bytes, where);
   return true;
 }
@@ -327,50 +387,97 @@ bool txRingReady() {
 
 bool C5Netif::output(const uint8_t* frame, size_t len) {
   if (gTxRing == nullptr || frame == nullptr || len == 0 || len > kTxFrameMax) {
-    ++gTxDropped;
+    countAdd(gTxDropped);
     return false;
   }
-  const uint8_t head = gTxHead;
+  const uint8_t head = gTxHead.load(std::memory_order_relaxed);
   const uint8_t next = (uint8_t)((head + 1) % kTxSlots);
-  if (next == gTxTail) {
-    ++gTxRingDropped;
-    ++gTxDropped;
+  if (next == gTxTail.load(std::memory_order_acquire)) {
+    // One ring-full refusal has one attribution: tx_ring_full records why,
+    // tx_dropped records the total. netifOutput() does not add another count
+    // when this returns false.
+    countAdd(gTxRingDropped);
+    countAdd(gTxDropped);
     return false;
   }
   TxFrame& slot = gTxRing[head];
   slot.len = (uint16_t)len;
   slot.packet_id = takePacketId();
-  memcpy(slot.data, frame, len);
-  gTxHead = next;
-  ++gTxQueued;
+  if (slot.data != frame) memcpy(slot.data, frame, len);
+  gTxHead.store(next, std::memory_order_release);
+  countAdd(gTxQueued);
+  const uint32_t depth=(next+kTxSlots-gTxTail.load(std::memory_order_acquire))%kTxSlots;
+  uint32_t peak=gTxQueuePeak.load(std::memory_order_relaxed);
+  while(depth>peak && !gTxQueuePeak.compare_exchange_weak(peak,depth,std::memory_order_relaxed)) {}
+  // The tcpip thread queues the frame, but only the net task touches ESSL.
+  if (TaskHandle_t task = gPump.load()) xTaskNotifyGive(task);
   return true;
 }
 
+bool C5Netif::txPending() const {
+  return gTxTail.load(std::memory_order_acquire)!=gTxHead.load(std::memory_order_acquire);
+}
+
 void C5Netif::drainTx() {
-  if (!started_) return;
+  if (!started_.load(std::memory_order_acquire)) return;
+  if(link_ && link_->ready() && link_->batchEnabled()) {
+    DMA_ATTR static uint8_t batch[SDIO_BATCH_MAX];
+    const uint32_t started=micros();
+    do {
+      uint8_t tail=gTxTail.load(std::memory_order_relaxed);
+      const uint8_t head=gTxHead.load(std::memory_order_acquire);
+      uint32_t frames=0,bytes=0;
+      size_t used=0;
+      while(tail!=head) {
+        const TxFrame& slot=gTxRing[tail];
+        size_t n=sdio_pack_data(batch+used,link_->batchLimit()-used,
+                                slot.packet_id,slot.data,slot.len);
+        if(!n) break;
+        used+=n; ++frames; bytes+=slot.len;
+        tail=(tail+1)%kTxSlots;
+      }
+      if(!used) return;
+      const auto result=link_->sendDataBatch(batch,used);
+      if(result==C5Link::BatchResult::Busy) {
+        // No CMD53 write happened. Keep every frame queued and service RX;
+        // the C5 receive task will replenish credits without a TCP retransmit.
+        countAdd(gTxDeferred); return;
+      }
+      if(result==C5Link::BatchResult::Sent) {
+        countAdd(gTxFrames,frames); countAdd(gTxBytes,bytes); countAdd(gTxBatches);
+      } else { countAdd(gTxDropped,frames); countAdd(gTxSendFail,frames); }
+      gTxTail.store(tail,std::memory_order_release);
+      if(result==C5Link::BatchResult::Failed) return;
+    } while(micros()-started<2000);
+    return;
+  }
   // A 1,500 B frame is three or four PROTO_MSG_DATA fragments, and each one is a
   // 5 ms CMD53 write at worst. Draining exactly one frame per poll therefore
   // cannot keep up with the tcpip thread: on 2026-12-11 the counters read
   // tx_frames 56 / tx_ring_full 38 / tx_send_fail 0 - every single drop was the
   // 6-slot ring filling up, and a ring-full drop costs a TCP retransmit. Spend a
   // short budget here instead, then hand the loop back so HTTP still runs.
-  constexpr uint32_t kDrainBudgetMs = 18;
-  const uint32_t start = static_cast<uint32_t>(millis());
+  constexpr uint32_t kDrainBudgetUs = 18000;
+  const uint32_t start = micros();
   for (;;) {
-    const uint8_t tail = gTxTail;
-    if (tail == gTxHead) return;
+    const uint8_t tail = gTxTail.load(std::memory_order_relaxed);
+    if (tail == gTxHead.load(std::memory_order_acquire)) return;
+    if (micros() - start >= kDrainBudgetUs) return;
     // While the link is down every write would fail and the frame would be lost
     // for good; leaving it in the ring lets the next poll try again (and a ring
     // that stays full is visible as tx_ring_full, not as a silent hole).
     if (link_ == nullptr || !link_->ready()) return;
     const TxFrame& slot = gTxRing[tail];
+    const uint32_t frameReserveUs=slot.len>PROTO_DATA_MAX_FRAG?10000:5000;
+    if(micros()-start+frameReserveUs>kDrainBudgetUs)return;
 
     struct Ctx {
       C5Netif* self;
       uint16_t packet_id;
       uint32_t sent;
       uint32_t dropped;
-    } ctx = {this, slot.packet_id, 0, 0};
+      uint32_t started;
+    } ctx = {this, slot.packet_id, 0, 0, start};
 
     const size_t frags = proto_data_fragment(
         ctx.packet_id, slot.data, slot.len,
@@ -385,8 +492,11 @@ void C5Netif::drainTx() {
           // twice more before giving up on the fragment.
           bool ok = false;
           for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+            // A CMD53 may wait 5 ms. Preserve the receive/heartbeat budget
+            // even when retries or the fragment ABORT callback run.
+            if (micros() - c->started > 13000) break;
             ok = c->self->sendFragmentPayload(payload, total);
-            if (!ok) delay(1);
+            if (!ok && attempt < 2 && micros() - c->started < 12000) delay(1);
           }
           if (!ok) {
             ++c->dropped;
@@ -398,24 +508,26 @@ void C5Netif::drainTx() {
         &ctx);
 
     if (frags == 0 || ctx.dropped > 0) {
-      ++gTxDropped;
-      ++gTxSendFail;
+      // One failed frame increments each counter once, regardless of how many
+      // fragments were retried or how many ABORT attempts were sent.
+      countAdd(gTxDropped);
+      countAdd(gTxSendFail);
       // One line a second: the counters in /api/status say "lots of drops" but
       // not why, and this is the only place that knows the fragment count.
       const uint32_t now = static_cast<uint32_t>(millis());
       static uint32_t s_last_ms = 0;
       if (now - s_last_ms >= 1000) {
         s_last_ms = now;
-        Serial.printf("[c5net] tx fail len=%u frags=%u sent=%lu dropped=%lu link=%d\n",
+        printf("[c5net] tx fail len=%u frags=%u sent=%lu dropped=%lu link=%d\n",
                       (unsigned)slot.len, (unsigned)frags, (unsigned long)ctx.sent,
                       (unsigned long)ctx.dropped, link_ != nullptr && link_->ready() ? 1 : 0);
       }
     } else {
-      ++gTxFrames;
-      gTxBytes += (uint32_t)slot.len;
+      countAdd(gTxFrames);
+      countAdd(gTxBytes, (uint32_t)slot.len);
     }
-    gTxTail = (uint8_t)((tail + 1) % kTxSlots);
-    if (static_cast<uint32_t>(millis()) - start >= kDrainBudgetMs) return;
+    gTxTail.store((uint8_t)((tail + 1) % kTxSlots), std::memory_order_release);
+    if (micros() - start >= kDrainBudgetUs) return;
   }
 }
 
@@ -423,127 +535,125 @@ void C5Netif::drainTx() {
 // payload is one fragment: header then bytes.
 bool C5Netif::onFragment(const uint8_t* payload, size_t len) {
   C5Netif& self = c5netifInstance();
-  if (!self.started_) return false;
+  if (gRxGate == nullptr) return false;
+  RxGateLock lock(gRxGate);
+  if (!lock.held()) return false;
+  if (!gCanInject.load(std::memory_order_acquire)) return false;
   if (payload == nullptr || len < PROTO_DATA_HDR_LEN) {
-    ++gRxDropped;
+    countAdd(gRxDropped);
     return false;
   }
+  // Capture the generation once. Every pbuf created from these fragments is
+  // tagged with the session that accepted them, never with a later session
+  // that happens to be active when the input task looks at the queue.
+  const uint32_t generation = gRxGeneration.load(std::memory_order_acquire);
 
   proto_data_hdr_t hdr;
   memcpy(&hdr, payload, PROTO_DATA_HDR_LEN);
 
   const uint8_t* frame = nullptr;
   size_t frameLen = 0;
+  // reasm_.dropped_timeout also moves when all reassembly slots are occupied;
+  // mirror that delta into the atomic snapshot source.
+  const uint32_t timeoutsBefore = self.reasm_.dropped_timeout;
   const bool complete = proto_data_reasm_feed(&self.reasm_, &hdr, payload + PROTO_DATA_HDR_LEN,
                                              len - PROTO_DATA_HDR_LEN,
                                              (uint32_t)millis(), &frame, &frameLen);
+  const uint32_t timeoutDelta = self.reasm_.dropped_timeout - timeoutsBefore;
+  if (timeoutDelta != 0) countAdd(gReasmTimeout, timeoutDelta);
   if (!complete) {
     // Not an error: most fragments are not the last one.
-    if (hdr.flags & PROTO_DATA_F_ABORT) ++gRxDropped;
+    if (hdr.flags & PROTO_DATA_F_ABORT) countAdd(gRxDropped);
     return true;
   }
+  countAdd(gReasmOk);
 
-  if (!gCanInject || gRxQueue == nullptr) {
-    ++gRxDropped;
+  if (!gCanInject.load(std::memory_order_acquire) || gRxQueue == nullptr) {
+    countAdd(gRxDropped);
     return false;
   }
 
-  RxSlot slot;
-  if (frameLen > sizeof(slot.data)) {
-    ++gRxDropped;
+  struct pbuf* p = pbuf_alloc(PBUF_RAW, frameLen, PBUF_POOL);
+  if (p == nullptr) {
+    countAdd(gRxDropped);
     return false;
   }
-  slot.len = (uint16_t)frameLen;
-  memcpy(slot.data, frame, frameLen);
-
-  if (xQueueSend(gRxQueue, &slot, 0) != pdTRUE) {
-    // Consumer is behind. Dropping is correct here: TCP retransmits, and
-    // blocking the SDIO pump to avoid the drop would stall the whole link.
-    ++gRxDropped;
+  if (pbuf_take(p, frame, frameLen) != ERR_OK) {
+    pbuf_free(p);
+    countAdd(gRxDropped);
+    return false;
+  }
+  RxItem item{p, generation};
+  if (xQueueSend(gRxQueue, &item, 0) != pdTRUE) {
+    pbuf_free(p);
+    countAdd(gRxDropped);
     return false;
   }
   return true;
 }
 
-// 谁承载流量谁提供解析器 —— 但只在**解析器是空的时候**才填。
-//
-// 2026-12-11 的两次实测把这件事钉住了：`UPLINK_VIA_C5 1` 时这块芯片没有任何
-// DHCP 租约，lwIP 的解析器一直是空的，每个域名都在 0.0 s 失败而直连 IP 好好的
-// （`/api/c5/fetch?url=http://223.5.5.5/` 0.2 s 成功，同一工具连域名空消息）；
-// 把 C5 租约里的解析器装进去就好了。反过来，DHCP 已经装好解析器时再去覆盖它，
-// 会把本来能用的东西弄坏 —— 所以判据是"空不空"，不是"谁在承载流量"。
-// 放在 #if 之外：这条逻辑和上行开关无关，C5 有租约就可以借它的解析器。
-void C5Netif::fillResolver() {
-  if (link_ == nullptr || !link_->ready()) return;
-  const ip_addr_t* existing = dns_getserver(0);
-  if (existing != nullptr && !ip_addr_isany(existing)) return;  // 已经有了，别动
+// Called by the sole SDIO pump under linkMutex. Apply a changed lease on this
+// poll, and only take the lwIP lock twice a second in steady state. The AP
+// subnet stays directly connected even when no default route exists.
+void C5Netif::refreshRoute() {
+  if (!netif_) return;
   proto_ipinfo_t info{};
-  if (!link_->ipInfo(&info) || info.ip == 0 || info.dns_primary == 0) return;
-  const uint32_t p = ntohl(info.dns_primary);
-  ip_addr_t primary;
-  IP_ADDR4(&primary, (p >> 24) & 0xFFu, (p >> 16) & 0xFFu, (p >> 8) & 0xFFu, p & 0xFFu);
-  dns_setserver(0, &primary);
-  Serial.printf("[c5net] resolver was empty, borrowed the C5's: %u.%u.%u.%u", 
-                (unsigned)((p >> 24) & 0xFFu), (unsigned)((p >> 16) & 0xFFu),
-                (unsigned)((p >> 8) & 0xFFu), (unsigned)(p & 0xFFu));
-  if (info.dns_secondary != 0) {
-    const uint32_t q = ntohl(info.dns_secondary);
-    ip_addr_t secondary;
-    IP_ADDR4(&secondary, (q >> 24) & 0xFFu, (q >> 16) & 0xFFu, (q >> 8) & 0xFFu, q & 0xFFu);
+  if (!link_ || !link_->ready() || !link_->ipInfo(&info) || !info.ip) info = {};
+  const uint32_t now = millis();
+  const bool changed = info.ip != last_lease_ || info.dns_primary != dns_from_c5_ ||
+                       info.dns_secondary != dns_secondary_;
+  if (!changed && route_checked_ms_ && now - route_checked_ms_ < 500) return;
+  auto* want = info.ip ? static_cast<struct netif*>(netif_) : nullptr;
+  LOCK_TCPIP_CORE();
+  if (netif_default != want) netif_set_default(want);
+  if (changed || !route_checked_ms_) {
+    ip_addr_t primary{}, secondary{};
+    ip_addr_set_ip4_u32(&primary, info.dns_primary);
+    ip_addr_set_ip4_u32(&secondary, info.dns_secondary);
+    dns_setserver(0, &primary);
     dns_setserver(1, &secondary);
-    Serial.printf(" / %u.%u.%u.%u", (unsigned)((q >> 24) & 0xFFu),
-                  (unsigned)((q >> 16) & 0xFFu), (unsigned)((q >> 8) & 0xFFu),
-                  (unsigned)(q & 0xFFu));
   }
-  Serial.println();
+  UNLOCK_TCPIP_CORE();
+  last_lease_ = info.ip;
   dns_from_c5_ = info.dns_primary;
+  dns_secondary_ = info.dns_secondary;
+    route_checked_ms_ = now;
 }
 
-void C5Netif::refreshRoute() {
-#if UPLINK_VIA_C5
-  if (netif_ == nullptr) return;
-  const uint32_t now = static_cast<uint32_t>(millis());
-  if (route_checked_ms_ != 0 && now - route_checked_ms_ < 500) return;
-  route_checked_ms_ = now == 0 ? 1 : now;
-  // A lease is the test, not "the SDIO link is up": the C5 keeps answering on
-  // SDIO long after its Wi-Fi association died, and that was the state which
-  // blackholed the board's own replies on 2026-12-10 (healthz and ping both
-  // timed out, only a reset helped).
+void C5Netif::claimDefaultRoute() {
+  if (!netif_ || !link_ || !link_->ready()) return;
   proto_ipinfo_t info{};
-  const bool up = link_ != nullptr && link_->ready() && link_->ipInfo(&info) && info.ip != 0;
-  // 解析器的空位由 fillResolver() 补上（它不受 UPLINK_VIA_C5 影响，见那个函数）。
-  // Compare against lwIP's own idea of the default, not against our last
-  // decision: esp_netif_start() on the AP calls netif_set_default() itself, and
-  // believing our own flag left the board routing 223.5.5.5 into an interface
-  // with no gateway (ERR_RTE, errno 113) while the C5 sat there with a lease.
-  struct netif* const c5 = static_cast<struct netif*>(netif_);
-  const bool is_c5 = netif_default == c5;
-  if (default_is_c5_ && !is_c5 && up) {
-    Serial.println("[c5net] default route was taken away, taking it back");
+  if (!link_->ipInfo(&info) || !info.ip) return;
+  auto* want = static_cast<struct netif*>(netif_);
+  LOCK_TCPIP_CORE();
+  if (netif_default != want) netif_set_default(want);
+  UNLOCK_TCPIP_CORE();
+}
+
+void C5Netif::waitForTraffic(uint32_t waitMs) {
+  if (!gPump.load()) gPump.store(xTaskGetCurrentTaskHandle());
+  // Even a continuously nonempty transmit queue must let the idle task run.
+  static uint32_t lastYield = 0;
+  if (millis() - lastYield >= 20) {
+    vTaskDelay(1);
+    lastYield = millis();
+    if (waitMs <= 1) return;
+    --waitMs;
   }
-  if (is_c5 != up) {
-    struct netif* want = up ? c5 : static_cast<struct netif*>(prev_default_);
-    if (want == nullptr) want = c5;
-    LOCK_TCPIP_CORE();
-    netif_set_default(want);
-    UNLOCK_TCPIP_CORE();
-    default_is_c5_ = up;
-    Serial.printf("[c5net] default route -> %s\n",
-                  up ? "the C5 (it has a lease)" : "this chip (the C5 has none)");
-  }
-#endif
+  ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
 }
 
 void C5Netif::poll() {
-  if (!started_) return;
+  if (!started_.load(std::memory_order_acquire)) return;
   // Half-assembled packets whose sender went silent hold slots forever
   // otherwise; one sweep per poll is cheap (8 slot timestamps).
-  const size_t expired = proto_data_reasm_expire(&reasm_, (uint32_t)millis());
-  if (expired > 0) {
-    stats_.reassembly_timeout += (uint32_t)expired;
+  if (gRxGate != nullptr) {
+    RxGateLock lock(gRxGate);
+    if (!lock.held() || !started_.load(std::memory_order_acquire)) return;
+    const size_t expired = proto_data_reasm_expire(&reasm_, (uint32_t)millis());
+    if (expired > 0) countAdd(gReasmTimeout, (uint32_t)expired);
   }
 
-  fillResolver();
   refreshRoute();
   drainTx();
 
@@ -552,60 +662,6 @@ void C5Netif::poll() {
   // for us (10.7.0.1) and NATs us out of its station interface, so adopting the
   // lease here would point our route at an address that is no longer ours: the
   // C5's own stack owns it.
-}
-
-void C5Netif::setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw) {
-  // The link to the C5 is an ordinary ethernet segment as far as lwIP is
-  // concerned: the C5 runs a netif of its own (10.7.0.1) that answers ARP and
-  // NATs us out of its station interface, so the mask and the gateway are kept
-  // as given. ip4_route() only treats a netif as "the way out" when it *is*
-  // netif_default, so a non-zero gateway here cannot swallow the board's own
-  // traffic; UpstreamRouter swaps the default for the duration of one request.
-  up_ip_ = ip;
-  up_mask_ = mask;
-  up_gw_ = gw;
-  if (netif_ == nullptr) return;
-  if (ip == applied_ip_ && mask == applied_mask_ && gw == applied_gw_) return;
-
-  // netif_set_addr belongs to the tcpip thread: it walks the interface list and
-  // can wake sockets. poll() runs on the link task, so the change is handed over
-  // instead of applied here.
-  struct Fix {
-    struct netif* nif;
-    ip4_addr_t ip;
-    ip4_addr_t mask;
-    ip4_addr_t gw;
-  };
-  auto* fix = static_cast<Fix*>(mem_malloc(sizeof(Fix)));
-  if (fix == nullptr) return;
-  fix->nif = static_cast<struct netif*>(netif_);
-  ip4_addr_set_u32(&fix->ip, ip);
-  ip4_addr_set_u32(&fix->mask, mask);
-  ip4_addr_set_u32(&fix->gw, gw);
-  applied_ip_ = ip;
-  applied_mask_ = mask;
-  applied_gw_ = gw;
-  if (tcpip_callback(
-          [](void* arg) {
-            auto* f = static_cast<Fix*>(arg);
-            netif_set_addr(f->nif, &f->ip, &f->mask, &f->gw);
-            mem_free(f);
-          },
-          fix) != ERR_OK) {
-    mem_free(fix);
-    applied_ip_ = 0;
-    applied_mask_ = 0;
-    applied_gw_ = 0;
-    return;
-  }
-  if (log_ != nullptr) {
-    const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip);
-    // Big-endian on the wire, so the first byte is the first octet.
-    log_->add(CAP_HTTP, String("c5"), String("netif"), 0,
-              String("uplink addr ") + String(b[0]) + "." + String(b[1]) + "." + String(b[2]) +
-                  "." + String(b[3]),
-              0);
-  }
 }
 
 bool C5Netif::uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const {
@@ -628,42 +684,50 @@ bool C5Netif::localAddr(uint32_t* addr) const {
 bool C5Netif::isDefaultRoute() const {
   if (netif_ == nullptr) return false;
   const struct netif* const nif = static_cast<const struct netif*>(netif_);
-  return netif_default == nif;
+  LOCK_TCPIP_CORE();
+  const bool selected = netif_default == nif;
+  UNLOCK_TCPIP_CORE();
+  return selected;
 }
 
 void C5Netif::inputTask(void* arg) {
   (void)arg;
-  RxSlot slot;
   for (;;) {
-    if (xQueueReceive(gRxQueue, &slot, portMAX_DELAY) != pdTRUE) continue;
-    if (!gCanInject) continue;
-
-    // lwIP input takes ownership of the pbuf, so this allocation has to succeed
-    // or the frame is gone. PBUF_RAW because there is no L2 layer to inspect -
-    // the frame already carries an ethernet header built by the C5.
-    struct pbuf* p = pbuf_alloc(PBUF_RAW, slot.len, PBUF_POOL);
-    if (p == nullptr) {
-      ++gRxDropped;
-      continue;
+    RxItem item{};
+    if (xQueueReceive(gRxQueue, &item, portMAX_DELAY) != pdTRUE) continue;
+    struct pbuf* p = item.p;
+    if (p == nullptr) continue;
+    bool delivered = false;
+    uint16_t len = 0;
+    {
+      RxGateLock lock(gRxGate);
+      const bool current =
+          lock.held() && gCanInject.load(std::memory_order_acquire) &&
+          item.generation == gRxGeneration.load(std::memory_order_acquire);
+      if (!current) {
+        // Either reception stopped, or a later session has started. Free the
+        // old pbuf right here; ownership never passes to lwIP.
+        pbuf_free(p);
+      } else {
+        len = p->tot_len;  // ownership transfers at nif->input()
+        C5Netif& self = c5netifInstance();
+        struct netif* nif = static_cast<struct netif*>(self.netif_);
+        // `input` is tcpip_input, not netif_input: it hands the frame to lwIP's
+        // tcpip thread instead of running the IP stack on this task. Calling
+        // netif_input here would mutate lwIP's state from a task the stack does
+        // not know about, and the corruption would surface later as a random crash.
+        if (nif == nullptr || nif->input == nullptr || nif->input(p, nif) != ERR_OK) {
+          pbuf_free(p);
+          countAdd(gRxDropped);
+        } else {
+          delivered = true;
+        }
+      }
     }
-    if (pbuf_take(p, slot.data, slot.len) != ERR_OK) {
-      pbuf_free(p);
-      ++gRxDropped;
-      continue;
+    if (delivered) {
+      countAdd(gRxFrames);
+      countAdd(gRxBytes, len);
     }
-    C5Netif& self = c5netifInstance();
-    struct netif* nif = static_cast<struct netif*>(self.netif_);
-    // `input` is tcpip_input, not netif_input: it hands the frame to lwIP's
-    // tcpip thread instead of running the IP stack on this task. Calling
-    // netif_input here would mutate lwIP's state from a task the stack does not
-    // know about, and the corruption would surface later as a random crash.
-    if (nif == nullptr || nif->input == nullptr || nif->input(p, nif) != ERR_OK) {
-      pbuf_free(p);
-      ++gRxDropped;
-      continue;
-    }
-    ++gRxFrames;
-    gRxBytes += slot.len;
   }
 }
 
@@ -680,17 +744,23 @@ uint16_t C5Netif::takePacketId() {
 
 void C5Netif::stats(Stats* out) const {
   if (out == nullptr) return;
-  // Folded at read time rather than updated live: the counters above are hit on
-  // several tasks and taking a lock on the packet path costs more than the
-  // slight skew in a status page nobody acts on within milliseconds.
-  out->tx_frames = gTxFrames;
-  out->rx_frames = gRxFrames;
-  out->tx_bytes = gTxBytes;
-  out->rx_bytes = gRxBytes;
-  out->tx_dropped = gTxDropped;
-  out->tx_ring_full = gTxRingDropped;
-  out->tx_send_fail = gTxSendFail;
-  out->rx_dropped = gRxDropped;
-  out->reassembly_ok = reasm_.packets_ok;
-  out->reassembly_timeout = reasm_.dropped_timeout;
+  // Each field is an independent atomic load. The snapshot is not a single
+  // cross-field instant: the caller must take a later sample at a quiescent
+  // point before checking an accounting equation, and must not infer loss
+  // from a concurrent sample that straddles two updates.
+  out->tx_frames = countLoad(gTxFrames);
+  out->rx_frames = countLoad(gRxFrames);
+  out->tx_bytes = countLoad(gTxBytes);
+  out->rx_bytes = countLoad(gRxBytes);
+  out->tx_dropped = countLoad(gTxDropped);
+  out->tx_ring_full = countLoad(gTxRingDropped);
+  out->tx_send_fail = countLoad(gTxSendFail);
+  out->rx_dropped = countLoad(gRxDropped);
+  out->reassembly_ok = countLoad(gReasmOk);
+  out->reassembly_timeout = countLoad(gReasmTimeout);
+  out->tx_batches=countLoad(gTxBatches);
+  out->tx_deferred=countLoad(gTxDeferred);
+  out->tx_queue_depth=(gTxHead.load(std::memory_order_acquire)+kTxSlots-
+                       gTxTail.load(std::memory_order_acquire))%kTxSlots;
+  out->tx_queue_peak=countLoad(gTxQueuePeak);
 }

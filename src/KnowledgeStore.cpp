@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "KnowledgeStore.h"
 
 #include <stdarg.h>
@@ -29,7 +30,7 @@ int gIndexUser = -1;
 
 // 检索时一次只读一块，所以这些缓冲是复用的。它们都在 .bss 里，
 // 不在栈上——4 KB 的栈数组在这块板子上就是一次崩溃。
-char gChunkBuf[KB_CHUNK_BYTES + 8];
+EXT_RAM_BSS_ATTR char gChunkBuf[KB_CHUNK_BYTES + 8];
 // tf 用 uint8 就够：一块 4 KB 的正文里同一个词出现超过 255 次，BM25 早就饱和了。
 uint8_t gTf[KB_MAX_CHUNKS][KB_TERMS_MAX];
 uint16_t gDl[KB_MAX_CHUNKS];

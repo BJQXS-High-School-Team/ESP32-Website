@@ -1,11 +1,12 @@
 #include "TlsPortal.h"
 
-#include <WiFi.h>
+#include "WiFi.h"
 #include <mbedtls/error.h>
 #include <string.h>
 
 #include "Config.h"
 #include "PortalCerts.h"
+#include "CapturePortal.h"
 #include "PortalRoutes.h"
 
 namespace {
@@ -59,7 +60,7 @@ bool TlsPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
     return false;
   }
   rc = mbedtls_pk_parse_key(&key_, reinterpret_cast<const unsigned char*>(PORTAL_KEY_PEM),
-                            strlen(PORTAL_KEY_PEM) + 1, nullptr, 0);
+                            strlen(PORTAL_KEY_PEM) + 1, nullptr, 0, nullptr, nullptr);
   if (rc != 0) {
     Serial.printf("[tls] key parse failed -0x%04x\n", static_cast<unsigned>(-rc));
     return false;
@@ -82,7 +83,7 @@ bool TlsPortal::begin(CaptureLog* log, NetManager* net, const String& ssid) {
 
   mbedtls_ssl_conf_rng(&conf_, mbedtls_ctr_drbg_random, &drbg_);
   mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_NONE);
-  mbedtls_ssl_conf_min_version(&conf_, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
+  mbedtls_ssl_conf_min_tls_version(&conf_, MBEDTLS_SSL_VERSION_TLS1_2);
   mbedtls_ssl_conf_session_tickets(&conf_, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
 
   static const char* kAlpn[] = {"http/1.1", nullptr};
@@ -293,10 +294,10 @@ void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const Strin
                        const String& host, const String& path, const String& query,
                        const String& agent, const String& body) {
   (void)client;
-  // /chat and /ai are plain-HTTP only; resolve() answers them with a redirect.
+  // The captured TLS origin has only the public proxy surface. It must never
+  // enter PortalRoutes, which serves accounts, files and the admin API.
   PortalRoutes::Response out;
-  PortalRoutes::resolve(method, path, query, host, agent, body, net_, log_,
-                        WiFi.softAPIP().toString(), ssid_, true, out);
+  CapturePortal::route(method, path, query, body, true, host, out);
 
   // 不写浏览器缓存：TLS 这一侧和明文那一侧同一条规矩，一律 no-store、不发
   // ETag、不答 304（以前按路由给 max-age 的那套已删）。

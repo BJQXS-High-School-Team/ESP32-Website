@@ -1,12 +1,11 @@
+#include "native_io.h"
 #include "AiClient.h"
 
 #include "ImageStore.h"
 #include "PsramJson.h"
 
-#include <WiFiClientSecure.h>
 
 #include "Config.h"
-#include "NetManager.h"
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "PortalPages.h"
@@ -26,7 +25,7 @@ namespace {
 // sat waiting for the remainder and the socket died without a status line. Loop
 // in 1 KB pieces (one TLS record, one lwIP send buffer) until every byte is
 // accepted or the deadline passes, and say how far it got when it does not.
-bool writeAllSliced(Client& client, const char* data, size_t total, uint32_t deadlineMs) {
+bool writeAllSliced(TlsStream& client, const char* data, size_t total, uint32_t deadlineMs) {
   size_t sent = 0;
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
@@ -39,7 +38,7 @@ bool writeAllSliced(Client& client, const char* data, size_t total, uint32_t dea
       continue;
     }
     if (millis() - started > deadlineMs) {
-      Serial.printf("[ai] short write %u/%u (connected=%d available=%d err=%d)\n",
+      deviceTrace("[ai] short write %u/%u (connected=%d available=%d err=%d)\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     client.connected() ? 1 : 0, client.available(),
                     static_cast<int>(client.getWriteError()));
@@ -170,7 +169,7 @@ bool scanJsonString(const String& blob, const char* key, String& out) {
 }
 
 // Reads one CRLF-terminated line; returns false on idle timeout / disconnect.
-bool readLine(Client& client, String& line, uint32_t idleMs) {
+bool readLine(TlsStream& client, String& line, uint32_t idleMs) {
   line = "";
   const uint32_t deadline = millis() + idleMs;
   while (true) {
@@ -181,7 +180,8 @@ bool readLine(Client& client, String& line, uint32_t idleMs) {
         if (line.endsWith("\r")) line.remove(line.length() - 1);
         return true;
       }
-      if (line.length() < 8192) line += static_cast<char>(c);
+      if (line.length() >= 8192) return false;
+      line += static_cast<char>(c);
       continue;
     }
     if (!client.connected()) return line.length() > 0;
@@ -195,7 +195,7 @@ bool readLine(Client& client, String& line, uint32_t idleMs) {
 // that as a dead client (our own C5 relay reclaims an answered connection after
 // 6 s of silence). An SSE comment frame - a line starting with ':' - is ignored
 // by EventSource and by this repository's own parsers, so the page never sees it.
-bool readLineLive(Client& client, String& line, uint32_t idleMs, StreamSink& sink,
+bool readLineLive(TlsStream& client, String& line, uint32_t idleMs, StreamSink& sink,
                   uint32_t& lastBeat) {
   line = "";
   const uint32_t deadline = millis() + idleMs;
@@ -207,7 +207,8 @@ bool readLineLive(Client& client, String& line, uint32_t idleMs, StreamSink& sin
         if (line.endsWith("\r")) line.remove(line.length() - 1);
         return true;
       }
-      if (line.length() < 8192) line += static_cast<char>(c);
+      if (line.length() >= 8192) return false;
+      line += static_cast<char>(c);
       continue;
     }
     if (!client.connected()) return line.length() > 0;
@@ -230,45 +231,34 @@ namespace AiClient {
 namespace {
 // The scheduler owns the policy; this file only knows how to talk to it.
 //
-// Tickets are per TASK, not per call, because the admission call and the release
-// call happen in different functions on the same FreeRTOS task (takeTicket() in
-// the request task, runEnd() at the end of the stream). Keying on the task handle
-// keeps that pairing honest: a task that forgets to release blocks only itself,
-// and a ticket can never be released by a task that never took it.
-//
-// The request task already owns its stack when the admission hook runs.
-struct TaskTicket {
-  void* task;
-  uint16_t ticket;
-};
-constexpr size_t kTaskTickets = SCHED_MAX_TICKETS;
-TaskTicket gTaskTickets[kTaskTickets] = {};
-
+std::mutex schedulerMutex;
+thread_local uint16_t taskTicket=0;
 sched_t gSched;
 bool gSchedReady = false;
 
-// 漏斗（sched_core 的 admit 回调）：什么时候允许一个排队者真正开跑。
-//
-// 原来只看 `ESP.getMaxAllocHeap() >= AI_RUN_MIN_HEAP`(24576)，而排队者**自己**
-// 就是那个把最大块变小的人：一个 /api/agent 请求带 10 KB 的栈，栈一大块地从内部
-// 堆上切走，最大连续块立刻掉到 20 KB 上下，于是回调永远说"不行"，队列空转、
-// 每个浏览器等满 60 秒拿到"排队太久"。2026-12-11 的现场：板子 free 57 KB、
-// 最大块 34 KB，一个请求排了 60 秒一次都没被放行。
-//
-// 所以两个数一起看：总空闲要够（把排队者自己的栈也算进去），同时还得有一块
-// 至少 12 KB 的连续内存给 TLS 记录层。12 KB 是 mbedTLS 一次收发的量级，比
-// 24 KB 的准入线小一半 —— 准入线本来也不是"一次分配"，是一次握手的峰值。
+// The stack is already allocated when the scheduler tests the ticket.
+struct RunBudget {
+  uint32_t freeBytes;
+  uint32_t block;
+};
+RunBudget runBudget(uint32_t floor) {
+  const bool external = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= AI_PSRAM_HEADROOM;
+  const uint32_t reserve = external ? AI_PSRAM_RUN_RESERVE : AI_RUN_RESERVE;
+  const uint32_t needed = AI_RUN_MIN_HEAP + reserve;
+  return {floor > needed ? floor : needed, external ? AI_PSRAM_MIN_BLOCK : AI_RUN_RESERVE};
+}
 bool heapAdmit(void*, size_t want) {
-  const uint32_t largest = ESP.getMaxAllocHeap();
-  const uint32_t freeHeap = ESP.getFreeHeap();
-  const uint32_t need = want + AI_RUN_RESERVE;
-  const bool ok = largest >= AI_RUN_RESERVE && freeHeap >= need;
+  const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  const uint32_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  const auto budget = runBudget(want);
+  const uint32_t need = budget.freeBytes;
+  const bool ok = largest >= budget.block && freeHeap >= need;
   if (!ok) {
     static uint32_t lastPrint = 0;
     const uint32_t now = millis();
     if (now - lastPrint > 1000) {
       lastPrint = now;
-      Serial.printf("[ai] admit refused: largest=%u free=%u need=%u\n", static_cast<unsigned>(largest),
+      deviceTrace("[ai] admit refused: largest=%u free=%u need=%u\n", static_cast<unsigned>(largest),
                     static_cast<unsigned>(freeHeap), static_cast<unsigned>(need));
     }
   }
@@ -281,51 +271,10 @@ void ensureSched() {
   gSchedReady = true;
 }
 
-void rememberTicket(uint16_t ticket) {
-  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
-  for (size_t i = 0; i < kTaskTickets; ++i) {
-    if (gTaskTickets[i].task == self) {
-      gTaskTickets[i].ticket = ticket;
-      return;
-    }
-  }
-  for (size_t i = 0; i < kTaskTickets; ++i) {
-    if (gTaskTickets[i].task == nullptr) {
-      gTaskTickets[i].task = self;
-      gTaskTickets[i].ticket = ticket;
-      return;
-    }
-  }
-  // More concurrent AI tasks than slots: the oldest entry is stale by definition,
-  // because a task that is still streaming cannot have been recycled this long.
-  for (size_t i = 0; i + 1 < kTaskTickets; ++i) gTaskTickets[i] = gTaskTickets[i + 1];
-  gTaskTickets[kTaskTickets - 1].task = self;
-  gTaskTickets[kTaskTickets - 1].ticket = ticket;
-}
+void rememberTicket(uint16_t ticket){taskTicket=ticket;}
+uint16_t takeTicketHandle(){return taskTicket;}
+void forgetTicket(){taskTicket=0;}
 
-uint16_t takeTicketHandle() {
-  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
-  for (size_t i = 0; i < kTaskTickets; ++i) {
-    if (gTaskTickets[i].task == self && gTaskTickets[i].ticket != 0) {
-      return gTaskTickets[i].ticket;
-    }
-  }
-  return 0;
-}
-
-void forgetTicket() {
-  void* self = reinterpret_cast<void*>(xTaskGetCurrentTaskHandle());
-  for (size_t i = 0; i < kTaskTickets; ++i) {
-    if (gTaskTickets[i].task == self) {
-      gTaskTickets[i].task = nullptr;
-      gTaskTickets[i].ticket = 0;
-      return;
-    }
-  }
-}
-
-// Announces a queue transition. `why` is a short tag the page may ignore; the
-// numbers are the payload that matters.
 void publishSched(const char* why) {
   if (!gSchedReady) return;
   char payload[80];
@@ -337,6 +286,7 @@ void publishSched(const char* why) {
 }  // namespace
 
 bool runBegin() {
+  std::lock_guard guard(schedulerMutex);
   ensureSched();
   uint16_t ticket = 0;
   const sched_take_t got = sched_take(&gSched, "", millis(), &ticket);
@@ -353,23 +303,31 @@ bool runBegin() {
   return false;
 }
 
+uint32_t queuedHeapFloor() {
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < AI_PSRAM_HEADROOM) return AI_STREAM_MIN_FREE_HEAP;
+  // A waiting task still needs its stack plus room for the active request.
+  return AI_TASK_STACK + AI_RUN_MIN_HEAP + AI_PSRAM_RUN_RESERVE + AI_AGENT_MIN_FREE_HEAP;
+}
+
 String admissionError(uint32_t floor) {
-  const unsigned need = floor > AI_RUN_REQUIRED ? floor : AI_RUN_REQUIRED;
-  const unsigned free = ESP.getFreeHeap(), largest = ESP.getMaxAllocHeap();
-  if (free >= need && largest >= AI_RUN_RESERVE) return String();
-  char reason[176];
-  snprintf(reason, sizeof(reason), "内部堆可用 %u B，需 %u B；最大连续块 %u B，需 %u B",
-           free, need, largest, static_cast<unsigned>(AI_RUN_RESERVE));
+  const auto budget = runBudget(floor);
+  const unsigned free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT), largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  if (free >= budget.freeBytes && largest >= budget.block) return String();
+  char reason[192];
+  snprintf(reason, sizeof(reason), "内部堆可用 %u B，需 %u B；最大连续块 %u B，需 %u B；PSRAM 可用 %u KB",
+           free, unsigned(budget.freeBytes), largest, unsigned(budget.block), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
   return String(reason);
 }
 
 bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, const String&)) {
+  std::unique_lock guard(schedulerMutex);
   ensureSched();
   const uint32_t start = millis();
   sched_tick(&gSched, start);
   uint16_t ticket = 0;
   const auto got = sched_take(&gSched, "", start, &ticket);
   if (!ticket) {
+    guard.unlock();
     event(sink, "err", got == SCHED_TAKE_FULL ? "等待队列已满，请稍后重试" : "暂时无法排队，请稍后重试");
     event(sink, "end", "");
     return false;
@@ -397,15 +355,16 @@ bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, co
       last = now;
       const int position = sched_position(&gSched, ticket);
       String msg = String("排队第 ") + String(position) + " 位，已等 " + String(elapsed / 1000) + " 秒。";
-      const String low = admissionError(AI_RUN_REQUIRED);
+      const String low = admissionError(AI_RUN_MIN_HEAP);
       if (low.length()) msg += low;
       else msg += String("运行中 ") + String(sched_running_count(&gSched)) + " 个请求";
-      event(sink, "queue", msg);
+      guard.unlock();event(sink,"queue",msg);guard.lock();
     }
-    vTaskDelay(pdMS_TO_TICKS(250));
+    guard.unlock();vTaskDelay(pdMS_TO_TICKS(250));guard.lock();
   }
   sched_release(&gSched, ticket, SCHED_REASON_CANCELLED, millis());
   publishSched("cancel");
+  guard.unlock();
   if (error.length() && sink.alive()) {
     event(sink, "err", error);
     event(sink, "end", "");
@@ -414,6 +373,7 @@ bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, co
 }
 
 void runEnd() {
+  std::lock_guard guard(schedulerMutex);
   // The account's run slot is NOT released here: the run task owns it through an
   // RAII guard (see AiServer/AgentServer's RunQuota), because this function is
   // only reached by a run that got far enough to take a scheduler ticket, while
@@ -432,12 +392,14 @@ void runEnd() {
 bool runBusy() { return runCount() > 0; }
 
 int runCount() {
+  std::lock_guard guard(schedulerMutex);
   if (!gSchedReady) return 0;
   sched_tick(&gSched, millis());
   return sched_running_count(&gSched);
 }
 
 int runQueuePosition() {
+  std::lock_guard guard(schedulerMutex);
   if (!gSchedReady) return 0;
   sched_tick(&gSched, millis());
   const uint16_t ticket = takeTicketHandle();
@@ -446,6 +408,7 @@ int runQueuePosition() {
 }
 
 int runQueueDepth() {
+  std::lock_guard guard(schedulerMutex);
   if (!gSchedReady) return 0;
   sched_tick(&gSched, millis());
   return sched_waiting(&gSched);
@@ -478,7 +441,7 @@ bool modelAllowed(const String& model) {
 }
 
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage, const String& historyJson) {
+            StreamSink& sink, bool useImage, const String& historyJson, bool openUi) {
   const String useModel = AiProvider::modelAllowed(provider, model)
                               ? model
                               : AiProvider::defaultModel(provider);
@@ -490,7 +453,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     emitEvent(sink, "end", "");
     return false;
   }
-  if (!gNet.uplinkUp()) {
+  if (!deviceNet.uplinkUp()) {
     emitEvent(sink, "err", "板子现在没有上行：STA 没连、C5 也没有租约，先去 /setup 或 /config");
     emitEvent(sink, "end", "");
     return false;
@@ -521,7 +484,8 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     payload += String(AI_MAX_TOKENS);
   }
   payload += F(",\"messages\":[{\"role\":\"system\",\"content\":\"");
-  PsramJson::escapeAppend(payload, AI_SYSTEM_PROMPT, strlen(AI_SYSTEM_PROMPT));
+  const char* system = openUi ? AI_SYSTEM_PROMPT : AI_MARKDOWN_HINTS "用简体中文回答，先给结论和必要依据。";
+  PsramJson::escapeAppend(payload, system, strlen(system));
   payload += F("\"}");
 
   // Earlier turns as the browser remembers them: keep the newest ones that still
@@ -569,16 +533,10 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   // The transport follows the URL: a base URL may be plain http (a gateway on
   // the LAN), and dialling TLS at a plain port fails with an mbedTLS error that
-  // says nothing about the actual mistake. Both types derive from Client, so the
+  // says nothing about the actual mistake. Both types derive from TlsStream, so the
   // request below is identical either way.
-  WiFiClientSecure secure;
-  WiFiClient plain;
-  Client* client = &plain;
-  if (endpoint.tls) {
-    secure.setInsecure();  // no RTC on the board, so no certificate validation
-    secure.setHandshakeTimeout(15);
-    client = &secure;
-  }
+  TlsStream streamTransport;
+  TlsStream* client=&streamTransport;
   client->setTimeout((AI_READ_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
 
   const uint32_t started = millis();
@@ -594,10 +552,10 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     uint32_t retryAfterMs = 0;
     bool hasRetryAfter = false;
 
-    if (!client->connect(endpoint.host.c_str(), endpoint.port)) {
+    if (!client->connect(endpoint.host.c_str(), endpoint.port, 15000, endpoint.tls)) {
       // Status 0 is the classification's word for "nothing came back".
       failure = provider_error_classify(0, nullptr, 0);
-      Serial.printf("[ai] connect %s:%u failed (attempt %d, %s)\n", endpoint.host.c_str(),
+      deviceTrace("[ai] connect %s:%u failed (attempt %d, %s)\n", endpoint.host.c_str(),
                     endpoint.port, attempt, provider_error_name(failure));
     } else {
       String head;
@@ -621,32 +579,41 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       const bool wrote =
           writeAllSliced(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) &&
           writeAllSliced(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS);
-      client->flush();
+
 
       if (!wrote) {
         // Nothing was read, so the request may or may not have been processed:
         // the classification is the same "nothing came back" the connect
         // failure uses, and the retry path below decides whether to try again.
         failure = provider_error_classify(0, nullptr, 0);
-        Serial.printf("[ai] could not send the request body (%u B) on attempt %d\n",
+        deviceTrace("[ai] could not send the request body (%u B) on attempt %d\n",
                       static_cast<unsigned>(payload.length()), attempt);
       } else if (!readLine(*client, line, AI_READ_TIMEOUT_MS)) {
         failure = provider_error_classify(0, nullptr, 0);
-        Serial.printf("[ai] no status line from %s (attempt %d)\n", endpoint.host.c_str(), attempt);
+        deviceTrace("[ai] no status line from %s (attempt %d)\n", endpoint.host.c_str(), attempt);
       } else {
         const int firstSpace = line.indexOf(' ');
         if (firstSpace > 0) status = line.substring(firstSpace + 1, firstSpace + 4).toInt();
 
-        // Headers. Retry-After is the only one worth keeping: a provider that
-        // says how long to wait knows better than our doubling does.
+        bool chunked = false, headersDone = false;
+        size_t headerBytes = 0;
         while (readLine(*client, line, AI_READ_TIMEOUT_MS)) {
-          if (line.length() == 0) break;
-          if (line.startsWith(F("Retry-After:"))) {
-            String value = line.substring(12);
-            value.trim();
+          headerBytes += line.length() + 2;
+          if (headerBytes > 8192) break;
+          if (line.isEmpty()) { headersDone = true; break; }
+          String lower = line; lower.toLowerCase();
+          if (lower.startsWith("retry-after:")) {
+            String value = line.substring(12); value.trim();
             hasRetryAfter = provider_retry_after_ms(value.c_str(), &retryAfterMs);
+          } else if (lower.startsWith("transfer-encoding:")) {
+            String value = lower.substring(18); value.trim();
+            if (value != "chunked") break;
+            chunked = true;
           }
         }
+        // A TLS record and an HTTP chunk may split at any byte of an SSE line.
+        // Decode before the line reader, including body bytes buffered with headers.
+        if (!headersDone || !client->beginBody(chunked)) status = 0;
 
         // Classify on the status first: a 401 or a 500 needs no body to be
         // understood, and only the ambiguous ones (429, 403, 400) are decided by
@@ -659,7 +626,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
           }
           detail.trim();
           failure = provider_error_classify(status, detail.c_str(), detail.length());
-          Serial.printf("[ai] provider %d (%s) attempt %d: %s\n", status,
+          deviceTrace("[ai] provider %d (%s) attempt %d: %s\n", status,
                         provider_error_name(failure), attempt, detail.c_str());
         }
         if (failure == PROV_OK) break;
@@ -686,7 +653,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
     const uint32_t waitMs =
         hasRetryAfter ? retryAfterMs : provider_backoff_ms(failure, attempt);
-    Serial.printf("[ai] %s: retrying in %u ms (attempt %d/%d)\n",
+    deviceTrace("[ai] %s: retrying in %u ms (attempt %d/%d)\n",
                   provider_error_name(failure), static_cast<unsigned>(waitMs), attempt,
                   PROV_RETRY_ATTEMPTS);
     retried = true;
@@ -694,7 +661,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   }
 
   if (retried) {
-    Serial.printf("[ai] recovered after retry (%s)\n", provider_error_name(failure));
+    deviceTrace("[ai] recovered after retry (%s)\n", provider_error_name(failure));
   }
 
   size_t emitted = 0;
@@ -716,7 +683,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     }
     if (!readLineLive(*client, line, AI_READ_TIMEOUT_MS, sink, lastBeat)) break;
     if (!sink.alive()) {
-      Serial.println("[ai] browser hung up, stopping");
+      deviceTrace("[ai] browser hung up, stopping");
       break;
     }
     if (line.length() == 0) continue;
@@ -775,7 +742,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   // tokens: the quota was set in characters and a run must be charged even when
   // the provider reports nothing (a retry, a gateway, a broken stream).
   UserService::chargeRun(static_cast<uint32_t>(emitted));
-  Serial.printf("[ai] %s %s %u bytes in %lums\n", sawDone ? "done" : "ended", useModel.c_str(),
+  deviceTrace("[ai] %s %s %u bytes in %lums\n", sawDone ? "done" : "ended", useModel.c_str(),
                 static_cast<unsigned>(emitted),
                 static_cast<unsigned long>(millis() - started));
   return sawDone;

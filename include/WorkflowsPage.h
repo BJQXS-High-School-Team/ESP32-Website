@@ -7,7 +7,7 @@
 #ifndef WORKFLOWSPAGE_H
 #define WORKFLOWSPAGE_H
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 namespace WorkflowsPage {
 

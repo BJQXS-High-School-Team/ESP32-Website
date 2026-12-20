@@ -1,0 +1,71 @@
+{
+  "kind": "static_route_checklist",
+  "runtime_parity_proven": false,
+  "original_exact_routes": 128,
+  "native_exact_routes": 131,
+  "original_only": {},
+  "native_only": {
+    "/api/credentials": [
+      {
+        "file": "src/PortalRoutes.cpp",
+        "line": 774
+      }
+    ],
+    "/api/echo": [
+      {
+        "file": "firmware/s3/main/native_stream.cpp",
+        "line": 109
+      }
+    ],
+    "/music/local": [
+      {
+        "file": "firmware/s3/main/device_routes.cpp",
+        "line": 78
+      },
+      {
+        "file": "firmware/s3/main/device_routes.cpp",
+        "line": 78
+      }
+    ]
+  },
+  "shared_exact_routes": 128,
+  "prefix_differences": {
+    "original_only": [
+      "/api/apps*",
+      "/api/apps/error*",
+      "/api/audit*",
+      "/api/skills*",
+      "/api/users*",
+      "/apps*",
+      "/backup*",
+      "/ca.crt*",
+      "/chat*",
+      "/workflows*"
+    ],
+    "native_only": [
+      "/api/agent*",
+      "/api/c5*",
+      "/cloud*"
+    ]
+  },
+  "sources_sha256": {
+    "original": {
+      "src/PortalRoutes.cpp": "0e976f02b6e096dc76ad5173c5128b5443d24ff07aa1872d70a44ee82a66e10b",
+      "src/HttpPortal.cpp": "154d67a8da800f3d2264c94b2aeecee208db8ce3536abad879ba6fafdf2710ab",
+      "src/TlsPortal.cpp": "014b6ea146810b9ff5a2da1cd1dc8027f6a9553bbccacb1e64ec1c3459223d8d"
+    },
+    "native": {
+      "src/PortalRoutes.cpp": "570111ac215a172c51391a2942ad7d179251efb52d4f09f023e6ed3017dfa19f",
+      "firmware/s3/main/main.cpp": "d07bf3c6174fe1b6b999dfa460fbe64985f8b6ffaf95b2bb56b48c3490732832",
+      "firmware/s3/main/device_routes.cpp": "8bef80c7de89eaed3d46ebe56fbe932afa4bab4defd23e2bc8c987c6ae082515",
+      "firmware/s3/main/native_stream.cpp": "c4fa6400a4069aa73bdfe778319ec2bb745956aa147941d31380be38dd289ce8"
+    }
+  },
+  "limits": [
+    "Literal presence does not establish method, authorization, payload or behavior parity.",
+    "Inactive legacy source files are excluded from the native side.",
+    "Factory OTA remains USB-only; signed A/B upload uses a separate partition layout.",
+    "Local certificate download serves only the provisioned portal public certificate.",
+    "DNS interception, third-party TLS impersonation and management-policy bypass are not enabled."
+  ]
+}

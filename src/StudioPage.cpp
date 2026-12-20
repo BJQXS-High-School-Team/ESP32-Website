@@ -405,7 +405,7 @@ String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/studio", "工作台", "写页面、试页面、发页面", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/studio", "工作台", ""));
   return page;
 }
 

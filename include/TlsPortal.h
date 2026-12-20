@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Arduino.h>
-#include <WiFi.h>
+#include "NativeText.h"
+#include "WiFi.h"
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
@@ -9,7 +9,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "CaptureLog.h"
-#include "NetManager.h"
+#include "native_io.h"
 
 // Offline HTTPS portal. The sniffer has already read the ClientHello, so this
 // class replays those bytes into mbedtls and then continues on the live socket.

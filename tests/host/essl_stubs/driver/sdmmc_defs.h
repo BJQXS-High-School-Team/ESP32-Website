@@ -1,0 +1,9 @@
+#pragma once
+#define SD_IO_CCCR_FN_ENABLE 2
+#define SD_IO_CCCR_FN_READY 3
+#define SD_IO_CCCR_INT_ENABLE 4
+#define SD_IO_CCCR_BUS_WIDTH 7
+#define CCCR_BUS_WIDTH_ECSI 0x20
+#define SD_IO_CCCR_BLKSIZEL 0x10
+#define SD_IO_CCCR_BLKSIZEH 0x11
+#define SD_IO_FBR_START 0x100

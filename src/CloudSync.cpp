@@ -1,3 +1,5 @@
+#include "PortalPages.h"
+#include "native_io.h"
 #include "CloudSync.h"
 
 #include <mbedtls/sha256.h>
@@ -42,7 +44,7 @@ uint32_t gAutoMinutes = 0;
 
 // 手动同步的队列。一次只排一轮，一次只跑一轮：两轮并行会同时改同一张同步表，
 // 也会同时开两条 TLS 会话（各约 38 KB 内部堆）。
-bool gRunning = false;
+std::atomic<bool> gRunning{false};
 bool gWantRun = false;
 uint32_t gWantSince = 0;
 // 下一轮的到时时刻（millis 基准，允许回绕比较）。
@@ -58,7 +60,7 @@ void logLine(const char* fmt, ...) {
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
   if (gLog != nullptr) gLog->add(CAP_HTTP, "cloud", "sync", 0, buf, strlen(buf));
-  Serial.printf("[cloud] %s\n", buf);
+  deviceTrace("[cloud] %s\n", buf);
 }
 
 void setWhy(char* why, size_t cap, const char* text) {
@@ -278,7 +280,7 @@ bool run(Stats* out, char* why, size_t whyCap) {
   // 同步把 heap 低水位从 57 KB 压到 19 KB）。剩下的内存不够时宁可这一轮不动，
   // 也不要在握手途中失败——失败会在表里留下"这一条动过"的假记录，下一轮就
   // 变成冲突。
-  if (ESP.getFreeHeap() < 45000) {
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) < 45000) {
     setWhy(why, whyCap, "内存不够了（一个 HTTPS 请求要 ~38 KB），这次不同步");
     publish(Tally(), 0, false, why, out);
     return false;
@@ -831,7 +833,7 @@ String statusJson() {
   json += F(",\"conflicts\":");
   json += String(gLastConflicts);
   json += F(",\"why\":\"");
-  json += gLastWhy;
+  json += PortalPages::jsonEscape(gLastWhy);
   json += F("\"}");
   // running / queued 属于这一份状态，不属于"上一轮"（`last`）。放进 last 里会让
   // `last.why` 永远少一个收尾引号 —— 实测页面拿到的是
@@ -925,7 +927,7 @@ void runOnce(const char* who) {
     return;
   }
   const uint32_t waitMs = static_cast<uint32_t>(millis() - gWantSince);
-  const uint32_t heap = ESP.getFreeHeap();
+  const uint32_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   if (heap < 45000) {
     logLine("%s sync skipped: heap %u B", who, static_cast<unsigned>(heap));
     return;
@@ -942,6 +944,11 @@ void runOnce(const char* who) {
   } else {
     logLine("%s sync failed: %s", who, why[0] != '\0' ? why : "没给理由");
   }
+}
+
+bool due() {
+  return !gRunning && (gWantRun || (gAutoMinutes && gAutoNextAt &&
+                                   static_cast<int32_t>(millis() - gAutoNextAt) >= 0));
 }
 
 void poll() {

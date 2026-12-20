@@ -8,7 +8,7 @@
 #ifndef SKILLSPAGE_H
 #define SKILLSPAGE_H
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 namespace SkillsPage {
 

@@ -1,6 +1,6 @@
 #include "AppManager.h"
 
-#include <Arduino.h>
+#include "NativeText.h"
 #include <string.h>
 
 #include "WorkspaceStore.h"
@@ -30,7 +30,7 @@ void logLine(const char* fmt, ...) {
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    Serial.printf("[apps] %s\n", buf);
+    printf("[apps] %s\n", buf);
     if (gLog != nullptr) {
         char line[200];
         snprintf(line, sizeof line, "%s", buf);
@@ -81,7 +81,7 @@ bool begin(CaptureLog* log) {
     gLog = log;
     gReady = state() != nullptr;
     if (!gReady) {
-        Serial.println("[apps] no memory for the app table - management stays off");
+        puts("[apps] no memory for the app table - management stays off");
         return false;
     }
     return true;

@@ -216,7 +216,7 @@ String html(const String& apIp) {
   (void)apIp;  // kept in the signature: every page is served from the same address
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/skills", "技能", "提示词，不是脚本：开关与正文都能改", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/skills", "技能", ""));
   return page;
 }
 

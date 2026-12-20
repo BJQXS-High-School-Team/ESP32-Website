@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // The unified system monitor served at /monitor (GOAL.md 20). One page for every
 // reading the board can take, each with its one minute history, so a slow link or

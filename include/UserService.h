@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "auth_core.h"
 
@@ -33,7 +33,7 @@ bool needsSetup();
 bool createFirstAdmin(const String& name, const String& pass, char* why, size_t why_cap);
 
 bool login(const String& name, const String& pass, String* token, char* why, size_t why_cap);
-void logout(const String& token);
+bool logout(const String& token);
 
 // Resolves a cookie token. Returns the user index, or -1 with `why` set.
 int check(const String& token, char* why, size_t why_cap);

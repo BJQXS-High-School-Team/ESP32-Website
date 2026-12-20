@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Arduino.h>
-#include <WiFiClient.h>
+#include "NativeText.h"
+#include "WiFiClient.h"
 
 #include "CaptureLog.h"
 

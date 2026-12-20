@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Arduino.h>
-#include <WiFiUdp.h>
+#include "NativeText.h"
+#include "WiFiUdp.h"
 
 #include "CaptureLog.h"
 #include "Config.h"
@@ -10,14 +10,16 @@
 // address, AAAA/HTTPS/SVCB get an empty NOERROR so clients fall back to IPv4
 // immediately instead of waiting for a timeout.
 //
-// In NAPT mode (CAPTURE_NAPT) the AP really routes, so only www.iflytek.com
-// are hijacked; every other question is forwarded to the upstream resolver and
-// its answer is relayed verbatim. Both paths are always compiled - CAPTURE_NAPT
-// just picks which one handle() takes at run time, so the Arduino build does not
-// need a separate copy of this class.
+// Whether a real-world name is forwarded upstream is decided by whether the S3
+// lwIP behind this build can route AP clients' packets at all: CAPTURE_NAPT=1
+// forwards every name except www.iflytek.com; a non-NAPT build (the prebuilt
+// Arduino lwIP has no IP_FORWARD) answers every name with the AP address so the
+// traffic lands in the user-space TCP/TLS relay. LAN mode never hijacks and
+// always forwards. Both paths are always compiled; the choice is made at run
+// time from CAPTURE_NAPT and the current AppMode.
 class DnsServer {
  public:
-  void begin(CaptureLog* log);
+  bool begin(CaptureLog* log);
   void poll();
 
  private:

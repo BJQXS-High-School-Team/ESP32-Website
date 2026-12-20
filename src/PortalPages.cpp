@@ -2,6 +2,7 @@
 #include "PortalPages.h"
 
 #include <stdio.h>
+#include <memory>
 
 #include "Config.h"
 #include "UserService.h"
@@ -151,14 +152,11 @@ String PortalPages::capture(const String& host, const String& path, const String
   return html;
 }
 
-// 首页和 /api/log 各要一份事件快照：原来两个函数各自持有一块
-// CaptureEvent[CAPTURE_LOG_CAPACITY]（每块 15,360 B 静态 RAM，两块就是 30 KB）。
-// 它们都只在 HTTP 任务里、渲染自己的那份输出时被调用，不会互相调用，所以共
-// 用一块就够——省下的 15 KB 正是 TLS 握手最需要的那种"连续内部内存"。
-static CaptureEvent gEvents[CAPTURE_LOG_CAPACITY];
-
+// Request-owned snapshots live in PSRAM; asynchronous handlers may overlap.
 String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const String& ssid) {
-  CaptureEvent* events = gEvents;
+  std::unique_ptr<CaptureEvent, decltype(&free)> snapshot(
+      static_cast<CaptureEvent*>(ps_malloc(sizeof(CaptureEvent) * CAPTURE_LOG_CAPACITY)), &free);
+  CaptureEvent* events = snapshot.get();
   const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
   const CaptureStats stats = log.stats();
 
@@ -171,7 +169,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
   html += UiKit::head();
   html += kStyle;
   html += F("</head><body>");
-  html += UiKit::shell("/dashboard", "看板", "板子抓到的请求、它服务出去的页面，都在这", "");
+  html += UiKit::shell("/dashboard", "看板", "");
   html += F("<div id=\"dash\"><p class=\"sub\">AP ");
   html += escape(ssid);
   html += F(" · DNS ");
@@ -187,6 +185,7 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
     const char* title;
     const char* note;
   } kSites[] = {
+      {"/music", "音乐", "网易云搜索、我的歌单与连续播放"},
       {"/chat", "聊天室", "同一热点下互发消息，只存在板子 RAM"},
       {"/ai", "AI 对话", "板载 TLS 转发 Command Code 的 SSE 流"},
       {"/agent", "Agent", "工具调用面板：状态、抓包、发布网页"},
@@ -265,7 +264,9 @@ String PortalPages::dashboard(const CaptureLog& log, const String& apIp, const S
 }
 
 String PortalPages::logJson(const CaptureLog& log) {
-  CaptureEvent* events = gEvents;
+  std::unique_ptr<CaptureEvent, decltype(&free)> snapshot(
+      static_cast<CaptureEvent*>(ps_malloc(sizeof(CaptureEvent) * CAPTURE_LOG_CAPACITY)), &free);
+  CaptureEvent* events = snapshot.get();
   const size_t count = log.snapshot(events, CAPTURE_LOG_CAPACITY);
   const CaptureStats stats = log.stats();
 

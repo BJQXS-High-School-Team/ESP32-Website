@@ -86,3 +86,11 @@ tools/regress.log
 tools/stability_run*.csv
 tools/cloud_restore_page_check.log
 tools/_page*.js
+
+# Native alternate builds and local validation scratch
+/firmware/*/build-*/
+/errors.log
+/.ap-*/
+/.device-*/
+/.implementation-*/
+/.sdio-*/

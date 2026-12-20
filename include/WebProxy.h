@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "PortalRoutes.h"
 
@@ -36,13 +36,15 @@ bool matches(const String& path);
 String canonical(const String& target, bool text, bool full);
 
 // The /web landing page: one input, a few shortcuts, the fine print.
-String page(bool secure);
+// `host` is the Host the client actually used (for a hijacked portal this is
+// www.iflytek.com). Empty means the board's own address.
+String page(bool secure, const String& host = String());
 
 // `path` already carries the target (plus any prefix); `query` is whatever the
 // browser sent after '?' and belongs to the target. Answers 200 with rewritten
 // markup, the exact bytes for a binary resource, or a short error page with a
 // real status code.
 void handle(const String& method, const String& path, const String& query, const String& body,
-            bool secure, PortalRoutes::Response& out);
+            bool secure, PortalRoutes::Response& out, const String& host = String());
 
 }  // namespace WebProxy

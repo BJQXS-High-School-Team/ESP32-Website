@@ -32,7 +32,11 @@ size_t proto_data_fragment(uint16_t packet_id, const uint8_t* frame, size_t len,
 
     while (offset < len) {
         size_t chunk = len - offset;
-        if (chunk > PROTO_DATA_MAX_FRAG) chunk = PROTO_DATA_MAX_FRAG;
+        // Only split packets that already need two fragments. Leave room for
+        // both headers and CRC in two 512-byte CMD53 blocks. The peer accepts
+        // arbitrary offsets; the wire limit for old senders stays unchanged.
+        if (chunk > PROTO_DATA_MAX_FRAG)
+            chunk = 1024 - PROTO_HEADER_LEN - PROTO_DATA_HDR_LEN - PROTO_CRC_LEN;
 
         proto_data_hdr_t hdr;
         hdr.packet_id = packet_id;
@@ -66,14 +70,19 @@ size_t proto_data_fragment(uint16_t packet_id, const uint8_t* frame, size_t len,
 // trusting the sender's headers.
 static uint16_t mark_range(proto_data_slot_t* slot, uint16_t from, uint16_t len) {
     uint16_t fresh = 0;
-    for (uint16_t i = 0; i < len; ++i) {
-        const uint16_t bit = (uint16_t)(from + i);
-        const uint32_t word = bit >> 5;
-        const uint32_t mask = 1uL << (bit & 31);
-        if ((slot->seen[word] & mask) == 0) {
-            slot->seen[word] |= mask;
-            ++fresh;
-        }
+    while (len) {
+        const unsigned shift = from & 31u;
+        unsigned count = 32u - shift;
+        if (count > len) count = len;
+        const uint32_t mask = (UINT32_MAX >> (32u - count)) << shift;
+        uint32_t* word = &slot->seen[from >> 5];
+        const uint32_t overlap = *word & mask;
+        *word |= mask;
+        fresh += count;
+        // Normal in-order traffic never needs a popcount.
+        if (overlap) fresh -= __builtin_popcount(overlap);
+        from += count;
+        len -= count;
     }
     return fresh;
 }

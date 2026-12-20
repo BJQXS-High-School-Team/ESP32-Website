@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-19",
+  "timezone": "Asia/Shanghai",
+  "hardware_validated": false,
+  "flashed": false,
+  "artifacts": [
+    {
+      "label": "s3_factory",
+      "file": "firmware/s3/build/website_s3_native.bin",
+      "bytes": 3867360,
+      "partition_bytes": 4194304,
+      "free_bytes": 326944,
+      "sha256": "7f91cbfad4c90fe3f4fae4cee05c429e328dbc1dd57aa3703276312825b83270"
+    },
+    {
+      "label": "s3_ab",
+      "file": "firmware/s3/build-ab/website_s3_ab.bin",
+      "bytes": 3877216,
+      "partition_bytes": 4194304,
+      "free_bytes": 317088,
+      "sha256": "5ab49175b25bdd3efd2f19c3e519a5d9859dfa30782f7a81f8901749d881ab70"
+    },
+    {
+      "label": "c5",
+      "file": "firmware/c5/build/esp32c5_coproc.bin",
+      "bytes": 958352,
+      "partition_bytes": 1536000,
+      "free_bytes": 577648,
+      "sha256": "4265332f631bd5afbf0f865904f13c441d44bb9f3edd59217652b961e1020d8e"
+    }
+  ],
+  "validation": {
+    "host_suites": "39/39",
+    "sanitizer_suites": "6/6: ap_router, sdio_transport, proto_codec, c5link_core, proto_data, essl_credit",
+    "benchmark_protocol_tests": "6/6",
+    "migrated_inline_scripts_syntax": "3/3",
+    "radio_policy": "S3 factory and A/B: WIFI_MODE_AP; C5: WIFI_MODE_STA",
+    "sdio_transport_checks": 93304,
+    "essl_credit_checks": 26,
+    "ap_router_checks": 75,
+    "ap_lwip_checks": 324,
+    "ap_lwip_scope": "Installed IDF 5.5 IPv4 core, isolated S3/C5 processes, TCP/UDP/ICMP outbound and return, checksums, unsolicited inbound and NAT re-enable; no SDIO/Wi-Fi hardware.",
+    "ap_lwip_sanitizer": "ASan/UBSan: 324 checks passed"
+  },
+  "logs": [
+    "s3-sdio-perf.log",
+    "s3-ab-sdio-perf.log",
+    "c5-sdio-perf.log",
+    "host-sdio-full.log",
+    "host-sdio-sanitize.log",
+    "bench-sdio-protocol.log",
+    "s3-ap-router.log",
+    "s3-ab-ap-router.log",
+    "c5-ap-router.log",
+    "host-ap-router-full.log",
+    "host-ap-router-sanitize.log",
+    "host-ap-lwip.log",
+    "host-ap-lwip-sanitize.log"
+  ],
+  "limits": [
+    "No new hardware throughput, P95/P99, 24-hour soak, remote-service or physical recovery acceptance.",
+    "C5 clean rebuild retains an existing unused kNames warning in wiretest.c.",
+    "Route-literal coverage is not behavioral equivalence.",
+    "New S3/C5 images require matched RX-buffer capabilities; arbitrary mixing with early native 512B firmware is unsupported.",
+    "AP internet sharing is IPv4 via S3 and C5 NAPT; physical client DNS/HTTPS, reconnection and throughput are unverified. DHCP DNS changes require client renewal (120-second lease) or reconnect.",
+    "The host lwIP build retains an upstream tcp.c type-limits warning with the test configuration."
+  ],
+  "optimization_report": "docs/refactor/sdio-20mhz-performance.md",
+  "ap_internet_report": "docs/refactor/ap-internet-sharing.md"
+}

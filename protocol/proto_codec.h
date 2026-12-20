@@ -104,6 +104,10 @@ typedef struct {
     char ssid[33];
 } proto_sta_state_t;
 
+// CMD_STATE replies may append free internal bytes (little endian). Old
+// firmware sends just the prefix, which is also the EVT_STATE wire format.
+#define PROTO_STA_HEAP_BYTES 4
+
 typedef struct {
     int8_t rssi;
     uint8_t channel;
@@ -175,6 +179,9 @@ size_t proto_encode(uint8_t* out, size_t out_cap, uint8_t type, uint16_t seq, co
 
 // Validate and lay out an incoming frame. Returns true on success and fills the
 // header fields plus a pointer to the payload inside `frame`.
+// Two-part payload encoder avoids a fragment scratch copy on the TCP/IP task.
+size_t proto_encodev(uint8_t* out,size_t out_cap,uint8_t type,uint16_t seq,
+                     const void* first,size_t first_len,const void* second,size_t second_len);
 bool proto_decode(const uint8_t* frame, size_t len, uint8_t* type, uint16_t* seq,
                   const uint8_t** payload, size_t* payload_len);
 

@@ -21,7 +21,6 @@ static void sta_save(const char* ssid, const char* pass);
 #include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
-#include "esp_private/wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -42,6 +41,11 @@ static proto_sta_phase_t s_state = PROTO_STA_PHASE_IDLE;
 static char s_ssid[33];
 static char s_pass[65];
 static SemaphoreHandle_t s_lock;
+static TaskHandle_t s_connect_task;
+static uint32_t s_generation,s_applied_generation;
+#define STA_WORK_CONNECT 1u
+#define STA_WORK_RETRY 2u
+#define STA_WORK_DISCONNECT 4u
 static int s_retry;
 static bool s_radio_tuned;  // the radio policy has been applied once
 static int s_retry_ms = STA_RETRY_BASE_MS;
@@ -54,7 +58,7 @@ static esp_timer_handle_t s_retry_timer;
 static uint32_t s_connect_attempts;
 static uint32_t s_connect_failures;
 static net_counters_t s_counters;
-static net_sta_rx_cb_t s_rx_cb;
+
 
 // RSSI and channel of the association, cached because esp_wifi_sta_get_ap_info()
 // is not callable from every context and the S3 polls state regularly.
@@ -64,7 +68,7 @@ static uint8_t s_band;
 static uint8_t s_bssid[6];
 
 
-static esp_err_t rx_start(void);
+
 
 // How many four-way handshakes in a row the AP has timed out.
 static uint8_t s_handshake_fails;
@@ -97,8 +101,7 @@ static void refresh_ap_info(void) {
     }
 }
 
-// Runs in the esp_timer task, so it may take the driver's mutex; the wifi event
-// task must not block. This is the only caller of esp_wifi_connect() after a drop.
+// Driver operations run in the station worker; timers only signal it.
 // Forward declaration: the radio policy is applied again after a restart.
 static void apply_radio_policy(void);
 
@@ -126,26 +129,7 @@ static void restart_station(void) {
 
 static void retry_cb(void* arg) {
     (void)arg;
-    if (s_ssid[0] == '\0') return;
-    ++s_connect_attempts;
-    ESP_LOGW(TAG, "retry: connecting to \"%s\" again", s_ssid);
-    set_state(PROTO_STA_PHASE_CONNECTING);
-    if (s_retry >= 3) {
-        s_retry = 0;
-        s_retry_ms = STA_RETRY_BASE_MS;
-        if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
-        restart_station();
-        return;
-    }
-    // Three handshake timeouts in a row used to trade in a new station address
-    // right here. Don't: the locally administered address is exactly what this
-    // router refuses - it associates it and then deauthenticates. Retrying with
-    // the factory address is the only thing that ever worked.
-    if (s_handshake_fails >= 3) {
-        ESP_LOGW(TAG, "handshake timed out %u times in a row", (unsigned)s_handshake_fails);
-        s_handshake_fails = 0;
-    }
-    esp_wifi_connect();
+    if(s_connect_task)xTaskNotify(s_connect_task,STA_WORK_RETRY,eSetBits);
 }
 
 static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* data) {
@@ -153,11 +137,7 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
     (void)data;
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (s_ssid[0] != '\0') {
-            set_state(PROTO_STA_PHASE_CONNECTING);
-            ++s_connect_attempts;
-            esp_wifi_connect();
-        }
+        if(s_connect_task)xTaskNotify(s_connect_task,STA_WORK_RETRY,eSetBits);
         return;
     }
 
@@ -206,7 +186,23 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         return;
     }
 
+    if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        if (s_state == PROTO_STA_PHASE_CONNECTED) {
+            set_state(PROTO_STA_PHASE_CONNECTING);
+            esp_wifi_disconnect(); // normal disconnect handler backs off and retries
+        }
+        return;
+    }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        wifi_ap_record_t current={0};
+        if(esp_wifi_sta_get_ap_info(&current)!=ESP_OK)return;
+        xSemaphoreTake(s_lock,portMAX_DELAY);
+        const bool desired=s_ssid[0] && s_applied_generation==s_generation &&
+            !strncmp((const char*)current.ssid,s_ssid,sizeof(current.ssid));
+        char saved_ssid[sizeof(s_ssid)],saved_pass[sizeof(s_pass)];
+        memcpy(saved_ssid,s_ssid,sizeof(saved_ssid));memcpy(saved_pass,s_pass,sizeof(saved_pass));
+        xSemaphoreGive(s_lock);
+        if(!desired)return;
         s_handshake_fails = 0;
         s_retry = 0;
         s_retry_ms = STA_RETRY_BASE_MS;
@@ -216,7 +212,8 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
         // The pair works: this is the only place it is written down. Saving it in
         // net_sta_connect() meant a wrong or empty password overwrote the good
         // copy, and the next boot could only repeat the bad one.
-        sta_save(s_ssid, s_pass);
+        sta_save(saved_ssid,saved_pass);
+        memset(saved_pass,0,sizeof(saved_pass));
         refresh_ap_info();
         ESP_LOGI(TAG, "got ip, rssi %d, channel %d (%s)", s_rssi, s_channel,
                  s_band ? "5 GHz" : "2.4 GHz");
@@ -225,32 +222,60 @@ static void event_handler(void* arg, esp_event_base_t base, int32_t id, void* da
     }
 }
 
-// The radio work -- everything that can block -- lives in this task, never in
-// the esp_timer service: retry_cb() also runs there, and blocking it stops every
-// future retry (that is how the station went quiet at 2026-12-11 16:33).
-static SemaphoreHandle_t s_connect_sem;
-
+// The worker owns all association attempts, including timer-driven retries.
+// Configuration changes occur after disconnect, never on an active station.
 static void connect_task(void* arg) {
     (void)arg;
     for (;;) {
-        if (xSemaphoreTake(s_connect_sem, portMAX_DELAY) != pdTRUE) continue;
-        if (s_ssid[0] == '\0') continue;
-        // Reconnecting to the same SSID needs an explicit disconnect first,
-        // otherwise esp_wifi_connect() is a no-op and the state machine stalls.
-        esp_wifi_disconnect();
-        vTaskDelay(pdMS_TO_TICKS(50));
+        uint32_t work=0;
+        if(xTaskNotifyWait(0,UINT32_MAX,&work,portMAX_DELAY)!=pdTRUE)continue;
+        wifi_config_t cfg={0};
+        xSemaphoreTake(s_lock,portMAX_DELAY);
+        const uint32_t generation=s_generation;
+        const bool configured=s_ssid[0];
+        memcpy(cfg.sta.ssid,s_ssid,strnlen(s_ssid,32));
+        memcpy(cfg.sta.password,s_pass,strnlen(s_pass,64));
+        xSemaphoreGive(s_lock);
+        if(!configured){esp_wifi_disconnect();continue;}
+        if(work & STA_WORK_CONNECT){
+            esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(50));
+            if(s_retry_timer)esp_timer_stop(s_retry_timer);
+            cfg.sta.threshold.authmode=cfg.sta.password[0]?WIFI_AUTH_WPA_PSK:WIFI_AUTH_OPEN;
+            cfg.sta.pmf_cfg.capable=true;
+            const esp_err_t err=esp_wifi_set_config(WIFI_IF_STA,&cfg);
+            if(err!=ESP_OK){
+                ESP_LOGE(TAG,"set_config failed: %s",esp_err_to_name(err));
+                if(s_connect_timer)esp_timer_start_once(s_connect_timer,2000000);
+                continue;
+            }
+            xSemaphoreTake(s_lock,portMAX_DELAY);
+            s_applied_generation=generation;
+            const bool replaced=generation!=s_generation;
+            xSemaphoreGive(s_lock);
+            memset(&cfg,0,sizeof(cfg));
+            if(replaced)continue;
+        }else if(s_applied_generation!=generation){
+            // A delayed retry must not associate with the previous credentials.
+            continue;
+        }else if(s_retry>=3){
+            s_retry=0;s_retry_ms=STA_RETRY_BASE_MS;
+            restart_station(); // STA_START schedules a fresh retry.
+            continue;
+        }
         ++s_connect_attempts;
         set_state(PROTO_STA_PHASE_CONNECTING);
-        const esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK) ESP_LOGE(TAG, "connect failed: %s", esp_err_to_name(err));
+        const esp_err_t err=esp_wifi_connect();
+        if(err!=ESP_OK){
+            ESP_LOGW(TAG,"connect failed: %s",esp_err_to_name(err));
+            if(s_retry_timer){esp_timer_stop(s_retry_timer);esp_timer_start_once(s_retry_timer,2000000);}
+        }
     }
 }
 
-// Timer callback: signal only. Runs 400 ms after a connect command was
-// acknowledged, which is enough for the response to leave over this station.
 static void connect_now(void* arg) {
     (void)arg;
-    if (s_connect_sem != NULL) xSemaphoreGive(s_connect_sem);
+    if(s_connect_task)xTaskNotify(s_connect_task,STA_WORK_CONNECT,eSetBits);
 }
 
 esp_err_t net_sta_init(sta_event_cb_t on_change) {
@@ -276,9 +301,7 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     const esp_err_t cerr = esp_timer_create(&cargs, &s_connect_timer);
     if (cerr != ESP_OK) return cerr;
 
-    if (s_connect_sem == NULL) s_connect_sem = xSemaphoreCreateBinary();
-    if (s_connect_sem == NULL) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(connect_task, "sta_conn", 3072, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(connect_task, "sta_conn", 4096, NULL, 4, &s_connect_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 
@@ -298,19 +321,15 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
     if (err != ESP_OK) return err;
-    // Same regulatory domain as the S3. Without it the scan only reports the
-    // channels the default domain knows, so the 5 GHz channel a venue uses can
-    // be missing from the list the portal shows.
-    err = esp_wifi_set_country_code("CN", true);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "country code CN refused: %s", esp_err_to_name(err));
-    }
+    // Only commit known-good networks in the application namespace after DHCP.
+    err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (err != ESP_OK) return err;
 
     esp_event_handler_instance_t inst;
     err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL,
                                               &inst);
     if (err != ESP_OK) return err;
-    err = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, NULL,
+    err = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL,
                                               &inst);
     if (err != ESP_OK) return err;
 
@@ -333,52 +352,36 @@ esp_err_t net_sta_init(sta_event_cb_t on_change) {
         ESP_LOGI(TAG, "band mode %d (3 = 2.4G+5G)", (int)mode);
     }
 
-    // The receive direction has to be live before the first association,
-    // otherwise the first inbound packet of every boot is lost - which looks
-    // exactly like a broken data path during bring-up.
-    err = rx_start();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "rx path unavailable: %s", esp_err_to_name(err));
-    }
+    // The default ESP-NETIF driver owns Wi-Fi RX for DHCP and IP forwarding.
     return ESP_OK;
 }
 
-int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void* ctx) {
-    if (sink == NULL) return 0;
-
-    wifi_scan_config_t scan = {0};
-    scan.show_hidden = true;
-    // ESP-IDF v5.5 dropped wifi_scan_config_t::max_scan_ap_num; the list size is
-    // controlled by the caller's record buffer instead, which is what the 32-entry
-    // cap below does. Keeping the cap in the caller also bounds the SDIO burst.
-
+int net_sta_scan(esp_err_t (*sink)(const proto_scan_entry_t* entry, void* ctx), void* ctx) {
+    if (sink == NULL) return -ESP_ERR_INVALID_ARG;
+    wifi_scan_config_t scan = {.show_hidden = true};
     esp_err_t err = esp_wifi_scan_start(&scan, true);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(err));
-        // A scan is refused while the station is connecting; report nothing
-        // rather than a stale list.
-        esp_wifi_clear_ap_list();
-        return 0;
+        ESP_LOGW(TAG, "scan start failed: %s", esp_err_to_name(err));
+        return err > 0 ? -err : err;
     }
 
     uint16_t found = 0;
-    if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) {
+    err = esp_wifi_scan_get_ap_num(&found);
+    if (err != ESP_OK || !found) {
         esp_wifi_clear_ap_list();
-        return 0;
+        return err > 0 ? -err : err;
     }
-    if (found > 32) found = 32;
-
-    wifi_ap_record_t* records = calloc(found, sizeof(wifi_ap_record_t));
-    if (records == NULL) {
+    uint16_t count = found > 32 ? 32 : found;
+    wifi_ap_record_t* records = calloc(count, sizeof(*records));
+    if (!records) {
         esp_wifi_clear_ap_list();
-        return 0;
+        return -ESP_ERR_NO_MEM;
     }
-
-    uint16_t count = found;
-    if (esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) {
+    err = esp_wifi_scan_get_ap_records(&count, records);
+    if (err != ESP_OK) {
         free(records);
         esp_wifi_clear_ap_list();
-        return 0;
+        return err > 0 ? -err : err;
     }
 
     int emitted = 0;
@@ -393,13 +396,14 @@ int net_sta_scan(void (*sink)(const proto_scan_entry_t* entry, void* ctx), void*
         size_t len = strnlen((const char*)records[i].ssid, 32);
         entry.ssid_len = (uint8_t)len;
         memcpy(entry.ssid, records[i].ssid, len);
-        sink(&entry, ctx);
+        err = sink(&entry, ctx);
+        if (err != ESP_OK) break;
         ++emitted;
     }
 
     free(records);
     esp_wifi_clear_ap_list();
-    ESP_LOGI(TAG, "scan reported %d of %d", emitted, (int)count);
+    if (err != ESP_OK) return err > 0 ? -err : err;
     return emitted;
 }
 
@@ -494,32 +498,10 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
         s_pass[0] = '\0';
     }
     s_retry = 0;
+    ++s_generation;
     xSemaphoreGive(s_lock);
 
-    wifi_config_t cfg = {0};
-    memcpy(cfg.sta.ssid, s_ssid, ssid_len);
-    memcpy(cfg.sta.password, s_pass, strlen(s_pass));
-    // The original firmware had to drop the Arduino default of WPA2 down to
-    // WPA-PSK so a WPA1 access point is not filtered out during the scan, and the
-    // same reasoning applies to the ESP-IDF default. WPA2 and WPA3 still pass.
-    cfg.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
-    cfg.sta.pmf_cfg.capable = true;
-    cfg.sta.pmf_cfg.required = false;
-
-    // Deliberately not saved here: see the note on IP_EVENT_STA_GOT_IP.
-    apply_radio_policy();
-
-    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "set_config failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
-    // A retry scheduled by the credentials this call is replacing would fire a
-    // second or two from now and disconnect the association we are about to make
-    // (`wifi:sta is connected, disconnect before connecting to new ap` is what that
-    // looked like on 2026-12-12, right after a heal). One command, one owner of the
-    // radio.
+    set_state(PROTO_STA_PHASE_CONNECTING); // Withdraw the old lease immediately.
     if (s_retry_timer != NULL) esp_timer_stop(s_retry_timer);
 
     // The radio is re-tuned 400 ms from now: this command arrived over the
@@ -527,8 +509,7 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
     if (s_connect_timer != NULL) {
         esp_timer_stop(s_connect_timer);
         const esp_err_t serr = esp_timer_start_once(s_connect_timer, 400 * 1000);
-        if (serr != ESP_OK) ESP_LOGE(TAG, "cannot schedule the connect: %s",
-                                     esp_err_to_name(serr));
+        if (serr != ESP_OK) return serr;
     } else {
         connect_now(NULL);
     }
@@ -538,6 +519,7 @@ esp_err_t net_sta_connect(const char* ssid, size_t ssid_len, const char* pass, s
 esp_err_t net_sta_disconnect(void) {
     // Forgetting is the honest reading of "disconnect": a saved network that
     // comes back on the next reset is not disconnected.
+    if (s_connect_timer) esp_timer_stop(s_connect_timer);
     sta_forget();
     // Otherwise a retry that is already scheduled re-joins a minute later and the
     // "disconnect" did not disconnect anything.
@@ -545,20 +527,23 @@ esp_err_t net_sta_disconnect(void) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ssid[0] = '\0';
     s_pass[0] = '\0';
+    ++s_generation;
     s_retry = 0;
     s_retry_ms = STA_RETRY_BASE_MS;
     xSemaphoreGive(s_lock);
-    esp_err_t err = esp_wifi_disconnect();
+    if(s_connect_task)xTaskNotify(s_connect_task,STA_WORK_DISCONNECT,eSetBits);
     s_rssi = 0;
     s_channel = 0;
     s_band = 0;
     set_state(PROTO_STA_PHASE_IDLE);
-    return err;
+    return ESP_OK;
 }
 
 void net_sta_state(proto_sta_state_t* out) {
     if (out == NULL) return;
     memset(out, 0, sizeof(*out));
+    // A lease can live for days. Read signal strength at the time of the poll.
+    if (s_state == PROTO_STA_PHASE_CONNECTED) refresh_ap_info();
     out->state = (uint8_t)s_state;
     out->rssi = s_rssi;
     out->channel = s_channel;
@@ -596,100 +581,4 @@ void net_sta_counters(net_counters_t* out) {
     *out = s_counters;
     out->connect_attempts = s_connect_attempts;
     out->connect_failures = s_connect_failures;
-}
-
-// Hands one ethernet frame to the radio. The C5 is a station, not a bridge, so
-// there is no ethernet netif to inject into: the frame goes out as a raw 802.11
-// data frame sourced from our own station MAC, which is what a transparent
-// proxy built on the station interface can do.
-// --- receive ---------------------------------------------------------------
-//
-// The callback below is the only way a frame reaches this firmware from the
-// network: the C5 is a station, so everything that arrives for the S3's
-// addresses is addressed to our own station MAC. esp_wifi_internal_reg_rxcb
-// hands us exactly those frames, before the (absent) IP stack would see them.
-//
-// This runs in the Wi-Fi RX task. Everything expensive - fragmentation, the
-// SDIO send - happens downstream on its own task; here we only memcpy into a
-// staging buffer and notify. Doing the SDIO send inline would stall the Wi-Fi
-// stack behind a 1 KiB DMA copy, which is how you turn a hiccup into a beacon
-// timeout.
-#define RX_STAGE_SIZE 1518
-#define RX_STAGE_SLOTS 4
-
-typedef struct {
-    uint16_t len;
-    uint8_t data[RX_STAGE_SIZE];
-} rx_stage_slot_t;
-
-static rx_stage_slot_t s_rx_stage[RX_STAGE_SLOTS];
-static volatile uint32_t s_rx_stage_head;  // written by the Wi-Fi task
-static volatile uint32_t s_rx_stage_tail;  // written by the forwarder
-static TaskHandle_t s_rx_forward_task;
-
-// The driver hands us a frame it owns; the contract (esp_private/wifi.h) is
-// that the callback must not free it and must consume it before returning.
-static esp_err_t net_rx_cb(void* buffer, uint16_t len, void* eb) {
-    (void)eb;
-    if (buffer == NULL || len < 14 || len > RX_STAGE_SIZE) {
-        ++s_counters.rx_dropped;
-        return ESP_OK;
-    }
-    const uint32_t head = s_rx_stage_head;
-    if (head - s_rx_stage_tail >= RX_STAGE_SLOTS) {
-        // The forwarder is behind. Dropping here is correct: TCP will
-        // retransmit, and blocking the Wi-Fi task to avoid this drop would cost
-        // beacon timing for a packet that will be resent anyway.
-        ++s_counters.rx_dropped;
-        return ESP_OK;
-    }
-    rx_stage_slot_t* slot = &s_rx_stage[head % RX_STAGE_SLOTS];
-    slot->len = len;
-    memcpy(slot->data, buffer, len);
-    __sync_synchronize();
-    s_rx_stage_head = head + 1;
-    if (s_rx_forward_task != NULL) xTaskNotifyGive(s_rx_forward_task);
-    return ESP_OK;
-}
-
-// Drains the staging ring into the frame callback. Runs at a lower priority than
-// the Wi-Fi task so a burst of RX interrupts always wins.
-static void rx_forward_task(void* arg) {
-    (void)arg;
-    for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
-        while (s_rx_stage_tail != s_rx_stage_head) {
-            const uint32_t tail = s_rx_stage_tail;
-            const rx_stage_slot_t* slot = &s_rx_stage[tail % RX_STAGE_SLOTS];
-            const net_sta_rx_cb_t cb = s_rx_cb;
-            if (cb != NULL) {
-                cb(slot->data, slot->len);
-                ++s_counters.rx_frames;
-                s_counters.rx_bytes += slot->len;
-            }
-            __sync_synchronize();
-            s_rx_stage_tail = tail + 1;
-        }
-    }
-}
-
-void net_sta_set_rx_cb(net_sta_rx_cb_t cb) { s_rx_cb = cb; }
-
-// Called from net_sta_init once the radio exists. Registering the RX callback
-// before the interface is up is fine and keeps the ordering obvious at boot.
-static esp_err_t rx_start(void) {
-    esp_err_t err = esp_wifi_internal_reg_rxcb(WIFI_IF_STA, net_rx_cb);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "reg rxcb: %s", esp_err_to_name(err));
-        return err;
-    }
-    if (s_rx_forward_task == NULL) {
-        BaseType_t ok = xTaskCreate(rx_forward_task, "net_rx_fwd", 4096, NULL, 7,
-                                    &s_rx_forward_task);
-        if (ok != pdPASS) {
-            ESP_LOGE(TAG, "rx forward task");
-            return ESP_ERR_NO_MEM;
-        }
-    }
-    return ESP_OK;
 }

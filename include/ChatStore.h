@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -60,7 +60,7 @@ class ChatStore {
   ChatMessage ring_[CHAT_CAPACITY];
   size_t next_ = 0;     // insertion slot
   size_t used_ = 0;     // 0..CHAT_CAPACITY
-  uint32_t nextId_ = 1;
+  uint32_t nextId_ = 0; // begin() seeds 1 after external BSS initialization
 };
 
 extern ChatStore gChat;

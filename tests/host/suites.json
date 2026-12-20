@@ -1,0 +1,345 @@
+[
+  {
+    "name": "proto_codec",
+    "sources": [
+      "tests/host/proto_codec_test.cpp",
+      "protocol/proto_codec.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "proto_stream",
+    "sources": [
+      "tests/host/proto_stream_test.cpp",
+      "protocol/proto_codec.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "c5link_core",
+    "sources": [
+      "tests/host/c5link_core_test.cpp",
+      "protocol/c5link_core.c",
+      "protocol/proto_codec.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "proto_data",
+    "sources": [
+      "tests/host/proto_data_test.cpp",
+      "protocol/proto_data.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "storage_core",
+    "sources": [
+      "tests/host/storage_core_test.cpp",
+      "protocol/storage_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "sched_core",
+    "sources": [
+      "tests/host/sched_core_test.cpp",
+      "protocol/sched_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "eventbus_core",
+    "sources": [
+      "tests/host/eventbus_core_test.cpp",
+      "protocol/eventbus_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "http_stats_core",
+    "sources": [
+      "tests/host/http_stats_core_test.cpp",
+      "protocol/http_stats_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "monitor_core",
+    "sources": [
+      "tests/host/monitor_core_test.cpp",
+      "protocol/monitor_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "auth_core",
+    "sources": [
+      "tests/host/auth_core_test.cpp",
+      "protocol/auth_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "provider_core",
+    "sources": [
+      "tests/host/provider_core_test.cpp",
+      "protocol/provider_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "session_core",
+    "sources": [
+      "tests/host/session_core_test.cpp",
+      "protocol/session_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "harness_core",
+    "sources": [
+      "tests/host/harness_core_test.cpp",
+      "protocol/harness_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "skills_core",
+    "sources": [
+      "tests/host/skills_core_test.cpp",
+      "protocol/skills_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "ui_core",
+    "sources": [
+      "tests/host/ui_core_test.cpp",
+      "protocol/ui_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "workspace_core",
+    "sources": [
+      "tests/host/workspace_core_test.cpp",
+      "protocol/workspace_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "appdata_core",
+    "sources": [
+      "tests/host/appdata_core_test.cpp",
+      "protocol/appdata_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "kb_core",
+    "sources": [
+      "tests/host/kb_core_test.cpp",
+      "protocol/kb_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "sync_core",
+    "sources": [
+      "tests/host/sync_core_test.cpp",
+      "protocol/sync_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "workflow_core",
+    "sources": [
+      "tests/host/workflow_core_test.cpp",
+      "protocol/workflow_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "appmgr_core",
+    "sources": [
+      "tests/host/appmgr_core_test.cpp",
+      "protocol/appmgr_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "backup_core",
+    "sources": [
+      "tests/host/backup_core_test.cpp",
+      "protocol/backup_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "cloudlink_core",
+    "sources": [
+      "tests/host/cloudlink_core_test.cpp",
+      "protocol/cloudlink_core.c",
+      "protocol/sync_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "url_core",
+    "sources": [
+      "tests/host/url_core_test.cpp",
+      "protocol/url_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "usage_core",
+    "sources": [
+      "tests/host/usage_core_test.cpp",
+      "protocol/usage_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "http_core",
+    "sources": [
+      "tests/host/http_core_test.cpp",
+      "protocol/http_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "guard_sweep",
+    "sources": [
+      "tests/host/guard_sweep_test.cpp",
+      "protocol/cloudlink_core.c",
+      "protocol/context_core.c",
+      "protocol/harness_core.c",
+      "protocol/kb_core.c",
+      "protocol/provider_core.c",
+      "protocol/proto_codec.c",
+      "protocol/sync_core.c",
+      "protocol/ui_core.c",
+      "protocol/url_core.c",
+      "protocol/workflow_core.c",
+      "protocol/workspace_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "parse_fuzz",
+    "sources": [
+      "tests/host/parse_fuzz_test.cpp",
+      "protocol/backup_core.c",
+      "protocol/harness_core.c",
+      "protocol/kb_core.c",
+      "protocol/sync_core.c",
+      "protocol/workflow_core.c",
+      "protocol/workspace_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "mode_core",
+    "sources": [
+      "tests/host/mode_core_test.cpp",
+      "protocol/mode_core.c"
+    ],
+    "parse": false
+  },
+  {
+    "name": "parse",
+    "sources": [
+      "tests/host/test_parse.cpp",
+      "src/TlsHello.cpp"
+    ],
+    "defines": [
+      "NATIVE_TEXT_HOST_TEST"
+    ],
+    "parse": true
+  },
+  {
+    "name": "c5_lease",
+    "sources": [
+      "tests/host/c5_lease_test.cpp"
+    ],
+    "parse": false
+  },
+  {
+    "name": "context_core",
+    "sources": [
+      "tests/host/context_core_test.cpp",
+      "protocol/context_core.c"
+    ]
+  },
+  {
+    "name": "music_json",
+    "sources": [
+      "tests/host/music_json_test.cpp"
+    ]
+  },
+  {
+    "name": "http_chunk",
+    "sources": [
+      "tests/host/http_chunk_test.cpp",
+      "protocol/http_chunk_core.c"
+    ]
+  },
+  {
+    "name": "http_range",
+    "sources": [
+      "tests/host/http_range_test.cpp",
+      "protocol/http_range_core.c"
+    ]
+  },
+  {
+    "name": "native_policy",
+    "sources": [
+      "tests/host/native_policy_test.cpp"
+    ]
+  },
+  {
+    "name": "sdio_transport",
+    "sources": [
+      "tests/host/sdio_transport_test.cpp",
+      "protocol/sdio_transport.c",
+      "protocol/proto_codec.c",
+      "protocol/proto_data.c"
+    ]
+  },
+  {
+    "name": "essl_credit",
+    "language": "c",
+    "sources": [
+      "tests/host/essl_credit_test.c"
+    ],
+    "include_dirs": [
+      "tests/host/essl_stubs",
+      "vendor/essl/include",
+      "vendor/essl/include/esp_serial_slave_link"
+    ]
+  },
+  {
+    "name": "ap_router",
+    "sources": [
+      "tests/host/ap_router_test.cpp",
+      "firmware/s3/main/ap_router.cpp"
+    ],
+    "include_dirs": [
+      "tests/host/ap_router_stubs"
+    ],
+    "parse": false
+  },
+  {
+    "name": "route_policy",
+    "sources": [
+      "tests/host/route_policy_test.cpp",
+      "src/RoutePolicy.cpp"
+    ],
+    "defines": [
+      "NATIVE_TEXT_HOST_TEST"
+    ],
+    "parse": false
+  }
+]

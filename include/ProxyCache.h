@@ -1,6 +1,8 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
+#include <stdlib.h>
+#include <utility>
 
 // A small LRU in PSRAM for the web proxy: the page's images, stylesheets and
 // scripts are fetched once on our uplink and then handed back to the browser
@@ -8,17 +10,24 @@
 // (mode + host + path), values are the exact bytes we would have served, still
 // gzip-compressed when the origin sent them that way, so a hit costs one copy.
 //
-// Only the proxy calls in here, and only from the HTTP portal task, the TLS
-// portal task and the prefetch task. Every entry is tracked by pointer for as
-// long as `pin()` holds it, which is how the portal can safely write a cached
-// buffer out after the cache has already moved on.
+// The lookup result owns a snapshot copy, so the HTTP portal, TLS portal and
+// prefetch worker can use it concurrently without pinning a shared slot.
 namespace ProxyCache {
 
 struct Hit {
-  const char* data = nullptr;
+  char* data = nullptr;
   size_t len = 0;
-  const char* type = nullptr;
+  String type;
   bool gzip = false;
+  Hit() = default;
+  Hit(const Hit&) = delete;
+  Hit& operator=(const Hit&) = delete;
+  Hit(Hit&& other) noexcept
+      : data(other.data), len(other.len), type(std::move(other.type)), gzip(other.gzip) {
+    other.data = nullptr;
+    other.len = 0;
+  }
+  ~Hit() { free(data); }
 };
 
 // Takes ownership of `data` (allocated with PSRAM caps or malloc). The entry is

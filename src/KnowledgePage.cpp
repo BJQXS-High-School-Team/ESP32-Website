@@ -198,6 +198,6 @@ String KnowledgePage::html() {
   page.reserve(sizeof(kKnowledge) + 6800);
   page = kKnowledge;
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/knowledge", "知识库", "在设备上管理和检索资料", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/knowledge", "知识库", ""));
   return page;
 }

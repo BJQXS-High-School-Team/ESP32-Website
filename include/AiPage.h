@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // /ai — a board-hosted chat client for the Command Code provider. The page
 // streams the answer over Server-Sent Events; the API key never leaves the

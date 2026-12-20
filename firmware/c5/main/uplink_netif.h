@@ -33,24 +33,8 @@ bool uplink_netif_ready(void);
 // task, so it may block briefly on a pbuf allocation.
 esp_err_t uplink_netif_input(const uint8_t* frame, size_t len);
 
-// Turns NAPT on or off for the private side. Must follow the station link: with
-// no lease there is nothing to translate to, and NAPT is enabled on the private
-// netif (that is the side the lwIP NAPT code treats as "inside"). Runs the
-// change on the tcpip thread.
-void uplink_netif_set_napt(bool on);
-
-// The last setting handed to uplink_netif_set_napt(). The netif can come up
-// after the station already has a lease, in which case the caller re-applies
-// this instead of re-deriving it from the Wi-Fi state.
-bool uplink_netif_napt_wanted(void);
-
-// Inbound reachability: forwards tcp/80 arriving on the station interface to the
-// S3's portal at 10.7.0.2:80, so the board is reachable by IP from the same
-// Wi-Fi instead of only from its own access point. `sta_ip` is the lease the
-// station holds, in network byte order (proto_ipinfo_t.ip); pass 0 on
-// disconnect. Runs the table update on the tcpip thread and is a no-op until
-// NAPT is on, because the portmap table only exists after ip_napt_init().
-void uplink_netif_set_portmap(uint32_t sta_ip);
+// Pass the DHCP address in network order. Zero withdraws outbound NAPT.
+void uplink_netif_set_lease(uint32_t addr);
 
 #ifdef __cplusplus
 }

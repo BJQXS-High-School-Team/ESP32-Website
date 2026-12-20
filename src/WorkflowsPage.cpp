@@ -255,7 +255,7 @@ String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/workflows", "任务流", "定时与手工触发的任务", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/workflows", "任务流", ""));
   return page;
 }
 

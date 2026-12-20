@@ -11,54 +11,57 @@ const char kPage[] = R"PAGE(<!doctype html>
 <link rel="icon" href="/favicon.svg">
 @@UIHEAD@@
 <style>
-:root{--card:var(--surface);--txt:var(--text);--acc:var(--accent);--ok:#37d67a;--warn:#ffb020}
-.wrap{max-width:920px;margin:0 auto}
-h1{font-size:20px;margin:0 0 4px}
-.sub{color:var(--dim);font-size:13px;margin:0 0 18px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 14px}
-.card h2{font-size:15px;margin:0 0 10px;font-weight:600}
-.app{padding:12px 0;border-top:1px solid var(--line)}
-.app:first-of-type{border-top:0}
-.app .head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
-.app .name{font-weight:600}
-.app .tag{font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
-.app .tag.on{border-color:#1f5b3a;background:#0d2a1b;color:#8ef0b6}
-.app .tag.warn{border-color:#4a3520;background:#2a1e10;color:#ffcf8a}
-.meta{color:var(--dim);font-size:12px;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.bar{height:6px;border-radius:999px;background:#0a1120;border:1px solid var(--line);margin-top:8px;overflow:hidden}
-.bar>i{display:block;height:100%;background:var(--acc)}
-.bar.over>i{background:#ff7a7a}
-.acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-button{border:1px solid #24406b;background:#12203a;color:var(--txt);border-radius:8px;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer}
-button:active{transform:translateY(1px)}
-button:disabled{opacity:.5;cursor:default}
-button.drop{border-color:#5a2b2b;color:#ffb4b4}
-.err{padding:10px 0;border-top:1px solid var(--line);font-size:13px}
-.err:first-child{border-top:0}
-.err .when{color:var(--dim);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
-.err .kind{font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim);margin:0 6px}
-.err .kind.quota,.err .kind.auth{border-color:#4a3520;background:#2a1e10;color:#ffcf8a}
-.msg{min-height:20px;font-size:13px;margin-top:10px}
-.msg.ok{color:var(--ok)}
-.msg.bad{color:var(--warn)}
-.empty{color:var(--dim);font-size:13px}
-.foot{color:var(--dim);font-size:12px;margin-top:18px}
+.apps-view{max-width:920px;margin:0 auto}
+.apps-view h2{margin:0 0 var(--s-3)}
+.apps-intro{margin:0}
+.apps-view .card{margin:0}
+.apps-view .app{padding:var(--s-3) 0;border-top:1px solid var(--line)}
+.apps-view .app:first-of-type{border-top:0;padding-top:0}
+.apps-view .app .head{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap}
+.apps-view .app .name{font-weight:650;color:var(--text)}
+.apps-view .app .name:hover{color:var(--accent)}
+.apps-view .tag,.apps-view .err .kind{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;
+  border:1px solid var(--line);border-radius:var(--r-pill);background:var(--surface-2);
+  color:var(--dim);font-size:var(--fs-xs);line-height:1.5}
+.apps-view .tag.on{border-color:color-mix(in srgb,var(--ok) 40%,var(--line));
+  background:color-mix(in srgb,var(--ok) 14%,var(--surface));color:var(--ok)}
+.apps-view .tag.warn,.apps-view .err .kind.quota,.apps-view .err .kind.auth{
+  border-color:color-mix(in srgb,var(--warn) 40%,var(--line));
+  background:color-mix(in srgb,var(--warn) 14%,var(--surface));color:var(--warn)}
+.apps-view .meta{color:var(--dim);font-size:var(--fs-xs);margin-top:var(--s-1);
+  font-family:var(--mono);line-height:1.55}
+.apps-view .bar{height:6px;border-radius:var(--r-pill);background:var(--bg);
+  border:1px solid var(--line);margin-top:var(--s-2);overflow:hidden}
+.apps-view .bar>i{display:block;height:100%;background:var(--accent)}
+.apps-view .bar.over>i{background:var(--bad)}
+.apps-view .acts{display:flex;gap:var(--s-2);margin-top:var(--s-3);flex-wrap:wrap}
+.apps-view .err{padding:var(--s-3) 0;border-top:1px solid var(--line);font-size:var(--fs-sm)}
+.apps-view .err:first-child{border-top:0;padding-top:0}
+.apps-view .err .when{color:var(--dim);font-family:var(--mono);font-size:var(--fs-xs);margin-right:var(--s-2)}
+.apps-view .err .kind{margin-right:var(--s-1)}
+.apps-view .msg{font-size:var(--fs-sm);margin-top:var(--s-3)}
+.apps-view .msg:empty{display:none}
+.apps-view .msg.ok{color:var(--ok)}
+.apps-view .msg.bad{color:var(--bad)}
+.apps-view .empty{padding:var(--s-4) var(--s-2);text-align:left}
+.apps-view .card .empty{display:block}
+.apps-view .foot{color:var(--dim);font-size:var(--fs-xs);margin:0}
 </style>
 </head><body>
 @@SHELL@@
-<div class="wrap">
-<p class="sub">每个应用占了多少、上线了哪一版、存了多少数据、最近错在哪。统计是每次打开这页重新数的，不是累加出来的。</p>
+<div class="apps-view stack">
+<p class="hint apps-intro">每个应用占了多少、上线了哪一版、存了多少数据、最近错在哪。统计是每次打开这页重新数的，不是累加出来的。</p>
 
-<div class="card">
+<section class="card">
   <h2>应用</h2>
   <div id="list"><div class="empty">读取中…</div></div>
   <div class="msg" id="msg"></div>
-</div>
+</section>
 
-<div class="card">
+<section class="card">
   <h2 id="errTitle">错误记录</h2>
   <div id="errors"><div class="empty">点上面某个应用的“看错误”。错误只在这次开机内记录：每次重绘都出错的应用不该把 flash 填满自己的噪音。</div></div>
-</div>
+</section>
 
 <p class="foot" id="foot"></p>
 </div>
@@ -168,13 +171,13 @@ button.drop{border-color:#5a2b2b;color:#ffb4b4}
     }
 
     var acts = el('div', 'acts');
-    var errBtn = el('button', '', '看错误');
+    var errBtn = el('button', 'btn ghost sm', '看错误');
     errBtn.addEventListener('click', function(){
       errBtn.disabled = true;
       return loadErrors(a.name).then(function(){ errBtn.disabled = false; });
     });
     acts.appendChild(errBtn);
-    var studio = el('a', '', '去工作台改');
+    var studio = el('a', 'btn sm', '去工作台改');
     studio.href = '/studio';
     acts.appendChild(studio);
     // A record with no files behind it is a leftover: the project is gone, but
@@ -182,7 +185,7 @@ button.drop{border-color:#5a2b2b;color:#ffb4b4}
     // and it still occupies one of the APMGR_MAX_APPS slots. Offer the way out
     // right here, because otherwise the only way is a curl.
     if (!a.files && a.errors){
-      var drop = el('button', 'drop', '删掉这条记录');
+      var drop = el('button', 'btn danger sm', '删掉这条记录');
       drop.addEventListener('click', function(){
         if (!window.confirm('删掉「' + a.name + '」的错误记录？工作区里已经没有这个项目了。')) return;
         drop.disabled = true;
@@ -228,7 +231,7 @@ String html(const String& apIp) {
   (void)apIp;  // every page is served from the same address
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/apps", "应用", "发布出去的应用：地址、版本、错误", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/apps", "应用", ""));
   return page;
 }
 

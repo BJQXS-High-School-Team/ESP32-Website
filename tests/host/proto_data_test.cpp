@@ -91,15 +91,15 @@ void testLargeFrameSplitsAtPayloadCeiling() {
   Emitter e;
   auto frame = makeFrame(1518, 2);
   const size_t n = proto_data_fragment(7, frame.data(), frame.size(), emitThunk, &e);
-  // 1518 / 1016 = 1 full fragment and a 502 byte remainder.
+  const size_t first = 1024 - PROTO_HEADER_LEN - PROTO_DATA_HDR_LEN - PROTO_CRC_LEN;
   CHECK(n == 2, "a 1518 byte frame is two fragments");
   CHECK(e.sent.size() == 2, "two emits");
-  CHECK(e.sent[0].hdr.frag_len == PROTO_DATA_MAX_FRAG, "first fragment fills the payload");
+  CHECK(e.sent[0].hdr.frag_len == first, "first fragment fills exactly two SDIO blocks");
   CHECK(e.sent[0].hdr.offset == 0, "first fragment starts at zero");
   CHECK(!(e.sent[0].hdr.flags & PROTO_DATA_F_LAST), "first fragment is not LAST");
-  CHECK(e.sent[1].hdr.offset == PROTO_DATA_MAX_FRAG, "second fragment offset follows the first");
+  CHECK(e.sent[1].hdr.offset == first, "second fragment offset follows the first");
   CHECK(e.sent[1].hdr.flags & PROTO_DATA_F_LAST, "second fragment is LAST");
-  CHECK(e.sent[1].hdr.frag_len == 1518 - PROTO_DATA_MAX_FRAG, "second fragment is the remainder");
+  CHECK(e.sent[1].hdr.frag_len == 1518 - first, "second fragment is the remainder");
   CHECK(e.sent[1].hdr.total_len == 1518, "both fragments agree on total_len");
   CHECK(e.sent[1].hdr.packet_id == 7, "both fragments share the packet id");
 }
@@ -143,7 +143,8 @@ void testRoundTripReassemblesExactly() {
   proto_data_reasm_t r;
   proto_data_reasm_init(&r);
 
-  for (size_t len : {14u, 60u, 500u, 1016u, 1017u, 1024u, 1518u}) {
+  constexpr size_t lengths[] = {14u, 31u, 32u, 33u, 60u, 500u, 1005u, 1015u, 1016u, 1017u, 1024u, 1518u};
+  for (size_t len : lengths) {
     Emitter e;
     auto frame = makeFrame(len, (uint8_t)len);
     proto_data_fragment(3, frame.data(), frame.size(), emitThunk, &e);
@@ -161,7 +162,7 @@ void testRoundTripReassemblesExactly() {
     CHECK(outLen == len, "reassembled length matches");
     CHECK(out != nullptr && memcmp(out, frame.data(), len) == 0, "reassembled bytes match");
   }
-  CHECK(r.packets_ok == 7, "seven packets reassembled");
+  CHECK(r.packets_ok == sizeof(lengths)/sizeof(lengths[0]), "all test lengths reassembled");
   CHECK(r.dropped_bad == 0, "nothing was rejected");
 }
 
@@ -229,6 +230,21 @@ void testOverlappingFragmentIsAcceptedOnce() {
         "second range completes it");
   CHECK(outLen == 200, "length from total_len");
   CHECK(memcmp(out, frame, 200) == 0, "the overlap converged on the same bytes");
+}
+
+void testLegacySplit() {
+  proto_data_reasm_t r;
+  proto_data_reasm_init(&r);
+  const auto bytes = makeFrame(1514, 29);
+  // A C5 with the previous firmware continues to fill the whole 1024-byte payload.
+  proto_data_hdr_t head = {19, 1514, 0, 1015, 0};
+  proto_data_hdr_t tail = {19, 1514, 1015, 499, PROTO_DATA_F_LAST};
+  const uint8_t* out = nullptr;
+  size_t len = 0;
+  CHECK(!proto_data_reasm_feed(&r, &tail, bytes.data()+1015, 499, 1, &out, &len), "tail first");
+  CHECK(!proto_data_reasm_feed(&r, &tail, bytes.data()+1015, 499, 2, &out, &len), "duplicate tail");
+  CHECK(proto_data_reasm_feed(&r, &head, bytes.data(), 1015, 3, &out, &len), "legacy split");
+  CHECK(len == bytes.size() && out && !memcmp(bytes.data(), out, len), "legacy bytes match");
 }
 
 void testMalformedFragmentsAreRejected() {
@@ -401,6 +417,7 @@ int main() {
   testOutOfOrderFragmentsStillComplete();
   testDuplicateFragmentIsNotDoubleCounted();
   testOverlappingFragmentIsAcceptedOnce();
+  testLegacySplit();
   testMalformedFragmentsAreRejected();
   testIdWrapMidPacketDiscardsTheOldHalf();
   testAbortFreesTheSlot();

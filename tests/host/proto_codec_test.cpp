@@ -25,6 +25,15 @@ static int gFailures = 0;
 
 // CRC-16/CCITT-FALSE check value over "123456789" is 0x29B1.
 static void test_crc_vector(void) {
+  uint16_t ref = 0xffff;
+  uint8_t input[PROTO_MAX_FRAME];
+  for (size_t i = 0; i < sizeof(input); ++i) {
+    input[i] = (uint8_t)(i * 71 + 43);
+    ref ^= input[i] << 8;
+    for (int bit = 0; bit < 8; ++bit)
+      ref = (uint16_t)((ref << 1) ^ ((ref & 0x8000) ? 0x1021 : 0));
+    CHECK(proto_crc16(input, i+1) == ref, "CRC matches bitwise reference on every prefix");
+  }
   const uint8_t data[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
   const uint16_t crc = proto_crc16(data, sizeof(data));
   if (crc != 0x29B1) {

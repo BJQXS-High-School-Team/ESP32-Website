@@ -55,6 +55,8 @@ void link_get_counters(link_counters_t* out);
 
 // True once the host has completed a HELLO handshake since the last reset.
 bool link_host_ready(void);
+bool link_batch_enabled(void);
+esp_err_t link_send_ethernet(const uint8_t* frame,size_t len,uint16_t packet_id);
 void link_set_host_ready(bool ready);
 
 #ifdef __cplusplus

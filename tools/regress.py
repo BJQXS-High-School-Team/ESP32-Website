@@ -129,6 +129,7 @@ def js(data):
 
 # ---------------------------------------------------------------- the checks
 PROJECT = [None]  # the probe project, so the driver can drop it in a finally
+MEMBER_PROJECT = [None]  # the non-admin probe, dropped by the same finally
 
 
 def run():
@@ -166,16 +167,63 @@ def run():
     check('storage' in status and status['storage'].get('mounted'), 'status reports the filesystem')
     check('http' in status, 'status reports http counters')
 
-    # --- admin gate: bob must not touch the control surface
-    for path in ('/studio', '/skills', '/accounts', '/workflows', '/apps', '/backup',
-                 '/config', '/api/workspace', '/api/kb', '/api/sync', '/api/backup',
-                 '/api/apps', '/api/workflows', '/api/audit', '/api/users'):
+    # --- admin gate: bob gets the shared app workbench, but not the control surface
+    for path in ('/skills', '/accounts', '/workflows', '/backup',
+                 '/config', '/api/kb', '/api/sync', '/api/backup',
+                 '/api/workflows', '/api/audit', '/api/users'):
         st, _, _ = user.call('GET', path)
         check(st == 403, 'bob is refused %s' % path, str(st))
+    for path, needle in (('/studio', '应用工作台'), ('/apps', '应用管理')):
+        st, _, data = user.call('GET', path)
+        check(st == 200 and needle.encode('utf-8') in data,
+              'bob may open %s' % path, str(st))
+    st, _, data = user.call('GET', '/api/apps')
+    check(st == 200 and js(data) is not None, 'bob may list shared apps', str(st))
+    st, _, data = user.call('GET', '/api/apps/errors?app=not-a-project')
+    check(st == 200 and js(data) is not None, 'bob may read the app error surface', str(st))
+    st, _, data = user.call('GET', '/api/workspace')
+    check(st == 200 and js(data) is not None, 'bob may list the shared workspace', str(st))
     st, _, _ = user.call('GET', '/api/status')
     check(st == 200, 'bob may still read /api/status', str(st))
     st, _, data = admin.call('GET', '/api/audit?n=5')
     check(st == 200 and js(data) is not None, '/api/audit answers the admin (no XSS response)', str(st))
+
+    # --- a member builds, publishes and opens an app without using admin
+    member_project = 'rgm%d' % (int(time.time()) % 1000)
+    MEMBER_PROJECT[0] = member_project
+    st, _, data = user.call('POST', '/api/workspace',
+                            {'name': member_project, 'title': '成员应用', 'root': 'index.html'})
+    check(st == 200 and (js(data) or {}).get('ok'), 'bob can create a project',
+          data.decode('utf-8', 'replace')[:120])
+    body = '<h1>member app</h1>\n'
+    st, _, data = user.call('PUT', '/api/workspace/file',
+                            {'project': member_project, 'path': 'index.html', 'text': body})
+    check(st == 200 and (js(data) or {}).get('bytes') == len(body), 'bob can write project files',
+          data.decode('utf-8', 'replace')[:120])
+    st, _, data = user.call('GET', '/api/workspace/file?name=%s&path=index.html' % member_project)
+    check((js(data) or {}).get('text') == body, 'bob can read project files',
+          data.decode('utf-8', 'replace')[:120])
+    st, _, data = user.call('POST', '/api/workspace/snapshot',
+                            {'name': member_project, 'label': '成员第一版'})
+    version = (js(data) or {}).get('id')
+    check(bool(version), 'bob can snapshot a project', data.decode('utf-8', 'replace')[:120])
+    st, _, data = user.call('POST', '/api/workspace/publish',
+                            {'name': member_project, 'version': version})
+    check(st == 200 and (js(data) or {}).get('ok'), 'bob can publish a project',
+          data.decode('utf-8', 'replace')[:120])
+    st, hd, data = raw('GET', '/a/%s/' % member_project)
+    check(st == 200 and b'member app' in data, 'bob\'s published app is served',
+          str(st))
+    check('sandbox' in hd.get('content-security-policy', ''),
+          'bob\'s published app keeps the sandbox CSP')
+    st, _, data = user.call('GET', '/api/apps')
+    row = next((a for a in (js(data) or {}).get('apps', []) if a.get('name') == member_project), {})
+    check(st == 200 and row.get('published') and row.get('files', 0) >= 1,
+          'bob sees the app and its published version in the manager',
+          data.decode('utf-8', 'replace')[:200])
+    st, _, data = user.call('DELETE', '/api/workspace?name=' + member_project)
+    check(st == 200, 'bob can remove the project they created', data.decode('utf-8', 'replace')[:120])
+    MEMBER_PROJECT[0] = None
 
     # --- workspace end to end
     project = 'rgp%d' % (int(time.time()) % 1000)
@@ -417,6 +465,11 @@ finally:
     if PROJECT[0] and admin.cookie:
         try:
             admin.call('DELETE', '/api/workspace?name=' + PROJECT[0])
+        except Exception:
+            pass
+    if MEMBER_PROJECT[0] and admin.cookie:
+        try:
+            admin.call('DELETE', '/api/workspace?name=' + MEMBER_PROJECT[0])
         except Exception:
             pass
 

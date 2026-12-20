@@ -43,25 +43,7 @@ static const uint8_t kOurMac[6] = {0x02, 0xC5, 0x00, 0x00, 0x00, 0x02};
 
 static struct netif s_netif;
 static bool s_netif_up;
-static bool s_napt_wanted;
-static bool s_napt_on;
-// The address the portmap entries were last registered for, and the S3's
-// address on this wire. Both are network order, like kOurAddr above.
-static uint32_t s_portmap_addr;
-static const uint32_t kHostAddr = 0x0200070Au;  // 10.7.0.2
-
-// The only port the S3 serves that a browser outside this board needs: its
-// portal (include/Config.h HTTP_PORT). Everything the board does - pages,
-// /api/*, published apps under /a/ - hangs off that one listener.
-#define UPLINK_FORWARD_PORT 80
-// Packet-level port mapping for the board's own HTTP port looks right and
-// cannot work: the DNATed SYN is delivered to the S3 with a 10.7.0.x source,
-// and the S3's reply to the LAN address leaves through its own station with
-// 192.168.1.53 as the source, so the client drops a SYN-ACK it never asked
-// for and times out. `port_forward.c` does the same job in userspace, one
-// socket per connection, and keeps the reply path symmetric. Flip this to 1
-// only to reproduce the asymmetric case.
-#define UPLINK_PORTMAP_INBOUND 0
+static uint32_t s_lease;
 
 // Outbound scratch. Only the tcpip thread runs uplink_output(), and it runs one
 // packet at a time, so one buffer is enough and a stack copy of 1514 bytes on a
@@ -157,7 +139,7 @@ static void add_netif_cb(void* arg) {
   netif_set_link_up(&s_netif);
   s_netif_up = true;
   // Replay whatever the caller asked for before this netif existed.
-  tcpip_callback_with_block(apply_cb, NULL, 0);
+  apply_cb(NULL);
   // Say the numbers, not the story: a mask in the wrong byte order still
   // prints as "10.7.0.1/30" here while ip4_route() returns NULL for every
   // address on the far side (2026-12-10: kOurMask was 0xFFFFFFFC, i.e.
@@ -166,15 +148,13 @@ static void add_netif_cb(void* arg) {
   // so an info line here is a line nobody ever reads.
   ESP_LOGW(TAG, "sdio netif up: addr=%08lx mask=%08lx mtu %d",
            (unsigned long)kOurAddr, (unsigned long)kOurMask, UPLINK_MTU);
-  ip4_addr_t probe;
-  ip4_addr_set_u32(&probe, kHostAddr);
 }
 
 esp_err_t uplink_netif_start(void) {
   if (s_netif_up) return ESP_OK;
   // netif_add has to run on the tcpip thread; blocking here means the caller
   // knows the netif exists before the first packet can arrive.
-  const err_t err = tcpip_callback_with_block(add_netif_cb, NULL, 1);
+  const err_t err = tcpip_callback_wait(add_netif_cb, NULL);
   if (err != ERR_OK || !s_netif_up) return ESP_FAIL;
   return ESP_OK;
 }
@@ -208,81 +188,45 @@ esp_err_t uplink_netif_input(const uint8_t* frame, size_t len) {
   return ESP_OK;
 }
 
-// One place that turns "the station has a lease and wants NAT" into lwIP
-// state. It used to be two callbacks - enable NAPT, add the portmap - and the
-// order decided whether the entry existed at all: the add ran before
-// ip_napt_init() had built the table and silently did nothing. Both setters now
-// post this same callback, and it is the only line in the log.
-// The station's netif, found by address rather than remembered: esp_netif owns
-// it and the handle changes when Wi-Fi reconnects. Matching on the lease also
-// proves the netif we are about to make default is the one that has the lease.
-static struct netif* find_sta_netif(void) {
-  struct netif* nif;
-  for (nif = netif_list; nif != NULL; nif = nif->next) {
-    if (nif == &s_netif) continue;
-    if (!netif_is_up(nif) || !netif_is_link_up(nif)) continue;
-    if (ip4_addr_isany_val(*netif_ip4_addr(nif))) continue;
-    if (s_portmap_addr != 0 && ip4_addr_get_u32(netif_ip4_addr(nif)) != s_portmap_addr) continue;
-    return nif;
-  }
-  return NULL;
-}
-
+// Serialize the DHCP lease, default route and translation state on lwIP.
+// A full callback mailbox must not silently discard a disconnect.
 static void apply_cb(void* arg) {
-  (void)arg;
+  if (arg) s_lease = *(const uint32_t*)arg;
   if (!s_netif_up) return;
-  const int rc = ip_napt_enable_netif(&s_netif, s_napt_wanted ? 1 : 0);
-  // ip_napt_enable() returns 1 on success and 0 on failure - it is not an err_t.
-  s_napt_on = s_napt_wanted && rc != 0;
-  int added = -1;
-  if (s_napt_on && s_portmap_addr != 0 && UPLINK_PORTMAP_INBOUND) {
-    added = ip_portmap_add(IP_PROTO_TCP, s_portmap_addr, UPLINK_FORWARD_PORT, kHostAddr,
-                           UPLINK_FORWARD_PORT)
-                ? 1
-                : 0;
-  }
-  // Forwarding only happens when ip4_route() picks the station: ip4_forward()
-  // returns ERR_RTE when the route resolves back to the netif the packet
-  // arrived on, and the SYN dies there without a single line of log. The
-  // station's own DHCP client sets netif_default, but esp_netif also does it
-  // for the AP and for anything else that gets an address, so this claims it
-  // back whenever the C5 is the one holding a lease.
-  const char* dflt_before = netif_default != NULL ? netif_default->name : "-";
-  const char* dflt_after = dflt_before;
-  if (s_napt_on) {
-    struct netif* sta = find_sta_netif();
-    if (sta != NULL && netif_default != sta) {
-      netif_set_default(sta);
-      dflt_after = netif_default != NULL ? netif_default->name : "-";
+  struct netif* sta = NULL;
+  if (s_lease) {
+    struct netif* nif;
+    NETIF_FOREACH(nif) {
+      if (nif != &s_netif && netif_is_up(nif) && netif_is_link_up(nif) &&
+          ip4_addr_get_u32(netif_ip4_addr(nif)) == s_lease) {
+        sta = nif;
+        break;
+      }
     }
   }
-  const uint8_t* a = (const uint8_t*)&s_portmap_addr;
-  // This line is the only one that reliably reaches the S3: it runs when the
-  // station gets a lease, i.e. after the SDIO log channel exists. Anything
-  // logged while the app boots (netif_add, uplink_init) is written before
-  // there is anywhere to send it, which is why the numbers belong here.
-  // lwIP's netif name is char[2] with no terminator, so `%s` on it walks into the
-  // neighbouring fields and printed route=st\x01\x01\x03->st\x01\x01\x03.
-  char before[3] = {0};
-  char after[3] = {0};
-  for (int i = 0; i < 2 && dflt_before[i] != '\0'; ++i) before[i] = dflt_before[i];
-  for (int i = 0; i < 2 && dflt_after[i] != '\0'; ++i) after[i] = dflt_after[i];
-  ESP_LOGW(TAG, "apply napt=%d rc=%d live=%d addr=%u.%u.%u.%u add=%d route=%s->%s", s_napt_wanted ? 1 : 0,
-           rc, s_napt_on ? 1 : 0, a[0], a[1], a[2], a[3], added, before, after);
+  if (sta && netif_default != sta) netif_set_default(sta);
+  // The portmap table belongs to NAPT; never touch it after disabling NAPT.
+  // Repeated ip_portmap_add on IDF 5.5 can create duplicate entries.
+  static uint32_t mapped;
+  if (!ip_napt_enable_netif(&s_netif, sta != NULL)) {
+    ESP_LOGW(TAG, "NAPT update failed");
+    return;
+  }
+  if (!sta) {
+    mapped = 0;
+    return;
+  }
+  if (mapped == s_lease) return;
+  if (mapped) ip_portmap_remove(IP_PROTO_TCP, 80);
+  mapped = 0;
+  // The S3 validates the original client subnet, Host and Origin. Never
+  // forward 443: it may be occupied by the AP-only capture service.
+  if (ip_portmap_add(IP_PROTO_TCP, s_lease, 80, PP_HTONL(0x0a070002UL), 80)) {
+    mapped = s_lease;
+    ESP_LOGI(TAG, "LAN portal TCP/80 -> S3");
+  } else ESP_LOGE(TAG, "LAN portal portmap failed");
 }
 
-void uplink_netif_set_napt(bool on) {
-  // Remember the wish even when the netif is not up yet: the station can get a
-  // lease before this netif exists and the caller would otherwise have to poll.
-  s_napt_wanted = on;
-  if (!s_netif_up) return;
-  tcpip_callback_with_block(apply_cb, NULL, 0);
-}
-bool uplink_netif_napt_wanted(void) { return s_napt_wanted; }
-
-void uplink_netif_set_portmap(uint32_t sta_ip) {
-  if (sta_ip == s_portmap_addr) return;
-  s_portmap_addr = sta_ip;
-  if (!s_netif_up) return;  // apply_cb replays this once the netif is up
-  tcpip_callback_with_block(apply_cb, NULL, 0);
+void uplink_netif_set_lease(uint32_t addr) {
+  if (tcpip_callback_wait(apply_cb, &addr) != ERR_OK) ESP_LOGE(TAG, "lease update failed");
 }

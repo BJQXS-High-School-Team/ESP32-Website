@@ -10,7 +10,7 @@
 #ifndef INCLUDE_KNOWLEDGESTORE_H_
 #define INCLUDE_KNOWLEDGESTORE_H_
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "CaptureLog.h"
 #include "PsramString.h"

@@ -9,8 +9,10 @@
 
 #if STORAGE_FLASH_ENABLED
 
-#include <FS.h>
-#include <LittleFS.h>
+#include <esp_littlefs.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <freertos/FreeRTOS.h>
@@ -57,75 +59,46 @@ bool partitionIsErased() {
 // The vtable implementations. Every one of them returns bytes or a negative
 // value and none of them is reentrant -- StorageService holds the mutex.
 //
-// fs::File is heap-allocated per handle because storage_core keeps the handle
-// alive across several reads and a File in a fixed array would be a resource
-// leak waiting to happen if a close were ever missed. The array plus the
-// per-entry in_use flag is what keeps that from happening.
-
+// VFS descriptors remain open between the core's chunked reads.
 constexpr int kMaxHandles = 4;
-
-struct FsHandle {
-  File file;
-  bool in_use = false;
-};
-
+struct FsHandle { int fd = -1; bool in_use = false; };
 FsHandle g_handles[kMaxHandles];
-
+static String fullPath(const char* path) { return String(kMountPoint) + path; }
 int fs_open_read(void*, const char* path) {
-  for (int i = 0; i < kMaxHandles; ++i) {
-    if (g_handles[i].in_use) continue;
-    g_handles[i].file = LittleFS.open(path, FILE_READ);
-    if (!g_handles[i].file) return -1;
-    g_handles[i].in_use = true;
+  for(int i=0;i<kMaxHandles;++i) {
+    if(g_handles[i].in_use) continue;
+    int fd=open(fullPath(path).c_str(),O_RDONLY);
+    if(fd<0) return -1;
+    g_handles[i]={fd,true};
     return i;
   }
   return -1;
 }
-
-int fs_read(void*, int handle, void* buf, size_t len) {
-  if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return -1;
-  const int got = g_handles[handle].file.read((uint8_t*)buf, len);
-  if (got < 0) return -1;
-  return got;
+int fs_read(void*,int handle,void* data,size_t len) {
+  if(handle<0||handle>=kMaxHandles||!g_handles[handle].in_use) return -1;
+  return read(g_handles[handle].fd,data,len);
 }
-
-void fs_close(void*, int handle) {
-  if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return;
-  g_handles[handle].file.close();
-  g_handles[handle].in_use = false;
+void fs_close(void*,int handle) {
+  if(handle<0||handle>=kMaxHandles||!g_handles[handle].in_use) return;
+  close(g_handles[handle].fd);
+  g_handles[handle]={};
 }
-
-int fs_write_all(void*, const char* path, const void* data, size_t len) {
-  File f = LittleFS.open(path, FILE_WRITE);
-  if (!f) return -1;
-  size_t written = 0;
-  if (len > 0 && data != nullptr) {
-    written = f.write((const uint8_t*)data, len);
-    if (written != len) {
-      f.close();
-      LittleFS.remove(path);
-      return -1;
-    }
+static int writeFile(const char* path,const void* data,size_t len,int flags) {
+  if(!data && len) return -1;
+  int fd=open(fullPath(path).c_str(),O_CREAT|O_WRONLY|flags,0644);
+  if(fd<0)return -1;
+  size_t done=0;
+  while(done<len){
+    ssize_t n=write(fd,static_cast<const char*>(data)+done,len-done);
+    if(n<=0)break;
+    done+=n;
   }
-  f.close();
-  return (int)written;
+  return close(fd)==0 && done==len ? int(done) : -1;
 }
-
-int fs_append(void*, const char* path, const void* data, size_t len) {
-  File f = LittleFS.open(path, FILE_APPEND);
-  if (!f) return -1;
-  const size_t written = f.write((const uint8_t*)data, len);
-  f.close();
-  if (written != len) return -1;
-  return (int)written;
-}
-
-int fs_remove(void*, const char* path) { return LittleFS.remove(path) ? 0 : -1; }
-
-int fs_rename(void*, const char* src, const char* dst) {
-  return LittleFS.rename(src, dst) ? 0 : -1;
-}
-
+int fs_write_all(void*,const char* path,const void* data,size_t len){return writeFile(path,data,len,O_TRUNC);}
+int fs_append(void*,const char* path,const void* data,size_t len){return writeFile(path,data,len,O_APPEND);}
+int fs_remove(void*,const char* path){return unlink(fullPath(path).c_str());}
+int fs_rename(void*,const char* src,const char* dst){return rename(fullPath(src).c_str(),fullPath(dst).c_str());}
 size_t fs_free_bytes(void*) {
   // StorageService::freeBytes() is the cached one. Going to LittleFS here meant
   // every put paid a full metadata walk (~1.2 s) just to decide whether there
@@ -141,16 +114,15 @@ size_t fs_free_bytes(void*) {
 int fs_size_of(void*, int handle, size_t* out) {
   if (handle < 0 || handle >= kMaxHandles || !g_handles[handle].in_use) return -1;
   if (out == nullptr) return -1;
-  *out = static_cast<size_t>(g_handles[handle].file.size());
+  struct stat st{};
+  if(fstat(g_handles[handle].fd,&st)!=0)return -1;
+  *out=st.st_size;
   return 0;
 }
-
-int fs_size(void*, const char* path, size_t* out) {
-  if (!LittleFS.exists(path)) return -1;
-  File f = LittleFS.open(path, FILE_READ);
-  if (!f) return -1;
-  *out = f.size();
-  f.close();
+int fs_size(void*, const char* path,size_t* out){
+  struct stat st{};
+  if(stat(fullPath(path).c_str(),&st)!=0)return -1;
+  *out=st.st_size;
   return 0;
 }
 
@@ -267,8 +239,8 @@ bool StorageService::ensureDirs() {
 #if !STORAGE_FLASH_ENABLED
   return false;
 #else
-  if (!LittleFS.exists("/cfg") && !LittleFS.mkdir("/cfg")) return false;
-  if (!LittleFS.exists("/log") && !LittleFS.mkdir("/log")) return false;
+  if (mkdir("/littlefs/cfg",0755)!=0 && errno!=EEXIST) return false;
+  if (mkdir("/littlefs/log",0755)!=0 && errno!=EEXIST) return false;
   return true;
 #endif
 }
@@ -290,8 +262,15 @@ bool StorageService::begin(CaptureLog* log) {
   }
   // Provision a factory-erased partition only. An existing volume can fail
   // to mount after a read fault, and formatting it would destroy recovery data.
-  if (!LittleFS.begin(false, kMountPoint, 10, kPartitionLabel) &&
-      !(partitionIsErased() && LittleFS.begin(true, kMountPoint, 10, kPartitionLabel))) {
+  esp_vfs_littlefs_conf_t cfg{};
+  cfg.base_path=kMountPoint;
+  cfg.partition_label=kPartitionLabel;
+  esp_err_t result=esp_vfs_littlefs_register(&cfg);
+  if(result==ESP_FAIL && partitionIsErased()) {
+    cfg.format_if_mount_failed=true;
+    result=esp_vfs_littlefs_register(&cfg);
+  }
+  if(result!=ESP_OK){
     logLine("mount failed; existing flash left intact");
     return false;
   }
@@ -305,7 +284,8 @@ bool StorageService::begin(CaptureLog* log) {
     logLine("out of memory for the store");
     return false;
   }
-  total_ = LittleFS.totalBytes();
+  size_t used=0;
+  esp_littlefs_info(kPartitionLabel,&total_,&used);
   mounted_ = true;
   invalidateUsage();
   storage_core_set_mounted(core_, true);
@@ -334,12 +314,12 @@ void StorageService::end() {
 #if STORAGE_FLASH_ENABLED
   for (int i = 0; i < kMaxHandles; ++i) {
     if (g_handles[i].in_use) {
-      g_handles[i].file.close();
+      fs_close(nullptr,i);
       g_handles[i].in_use = false;
     }
   }
   if (mounted_) {
-    LittleFS.end();
+    esp_vfs_littlefs_unregister(kPartitionLabel);
     mounted_ = false;
   }
 #else
@@ -361,8 +341,8 @@ void StorageService::refreshUsage() const {
     usage_free_ = 0;
     usage_used_ = 0;
   } else {
-    const size_t total = LittleFS.totalBytes();
-    const size_t used = LittleFS.usedBytes();
+    size_t total=0,used=0;
+    esp_littlefs_info(kPartitionLabel,&total,&used);
     usage_used_ = used;
     usage_free_ = total > used ? total - used : 0;
   }

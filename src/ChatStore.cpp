@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "ChatStore.h"
 
 #include <string.h>
@@ -7,7 +8,7 @@
 #include "PortalPages.h"  // jsonEscape()
 #include "StorageService.h"
 
-ChatStore gChat;
+EXT_RAM_BSS_ATTR ChatStore gChat;
 
 namespace {
 
@@ -238,7 +239,7 @@ void ChatStore::restore() {
   // 13 KB. restore() runs from setup() on the Arduino loop task, whose stack is
   // CONFIG_ARDUINO_LOOP_STACK_SIZE (8 KB by default), so this MUST NOT be a
   // local array. 48 * (4+4+4+1+17+241) = ~13 KB — it has to be static.
-  static ChatMessage replay[CHAT_CAPACITY];
+  static EXT_RAM_BSS_ATTR ChatMessage replay[CHAT_CAPACITY];
   uint32_t max_id = 0;
   size_t filled = 0;
   const size_t n = replayNewest(replay, CHAT_CAPACITY, &filled, &max_id);
@@ -254,7 +255,7 @@ void ChatStore::restore() {
   if (max_id >= nextId_) nextId_ = max_id + 1;
   xSemaphoreGive(mutex_);
 
-  Serial.printf("[chat] restored %u messages, next id %lu\n", static_cast<unsigned>(n),
+  printf("[chat] restored %u messages, next id %lu\n", static_cast<unsigned>(n),
                 static_cast<unsigned long>(nextId_));
 #endif
 }

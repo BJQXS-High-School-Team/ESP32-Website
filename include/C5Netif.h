@@ -1,3 +1,4 @@
+#include <lwip/ip4_addr.h>
 #pragma once
 
 // The S3 half of the data plane: an lwIP netif whose far side is the C5's
@@ -16,7 +17,8 @@
 //
 // Deliberately no sockets, no TLS, no knowledge of anything above IP: it moves
 // bytes and counts them.
-#include <Arduino.h>
+#include "NativeText.h"
+#include <atomic>
 
 #include "proto_data.h"
 
@@ -48,14 +50,16 @@ class C5Netif {
   // tcpip thread: the SDIO handle is single-threaded and C5Link::poll()
   // already drives it from the main loop.
   void drainTx();
-  // Keeps netif_default pointing at whichever side can actually carry a
-  // packet: the C5 while it holds a lease, the S3's own route otherwise.
-  // 解析器是空的时候，借 C5 租约里的那个（不受 UPLINK_VIA_C5 影响）。
-  void fillResolver();
+  void waitForTraffic(uint32_t waitMs);
+  bool txPending() const;
+  // Only a live C5 lease may install a default route.
   void refreshRoute();
+  // Station DHCP must not steal the system default route from the C5 NAPT
+  // data plane. STA sockets remain bound to their own source address.
+  void claimDefaultRoute();
 
 
-  bool started() const { return started_; }
+  bool started() const { return started_.load(std::memory_order_acquire); }
 
   // Downlink entry point, wired to C5Link::onIpPacket. Runs on whatever task
   // drains the SDIO queue, so it only copies and queues.
@@ -74,6 +78,10 @@ class C5Netif {
     uint32_t rx_dropped;  // malformed fragment, or reassembly refused it
     uint32_t reassembly_ok;
     uint32_t reassembly_timeout;
+    uint32_t tx_batches;
+    uint32_t tx_deferred;
+    uint32_t tx_queue_depth;
+    uint32_t tx_queue_peak;
   };
   void stats(Stats* out) const;
 
@@ -82,7 +90,6 @@ class C5Netif {
   // The uplink's own address as the C5 reported it (its DHCP lease), kept in
   // network byte order. This is what makes the interface routable: a connection
   // bound to this address is the only one lwIP can be sure leaves through the C5.
-  void setUplinkAddr(uint32_t ip, uint32_t mask, uint32_t gw);
   // This netif's own IPv4 address (10.7.0.2), network byte order. A socket that
   // has to leave through the C5 must name it before connect(): with an
   // unspecified source lwIP's ip4_route_src() hook finds nothing and
@@ -102,26 +109,19 @@ class C5Netif {
   // enough that a stalled consumer drops instead of growing the heap.
   static constexpr uint32_t kRxQueueDepth = 6;
 
-  bool started_ = false;
+  std::atomic<bool> started_{false};
   void* netif_ = nullptr;  // struct netif*, held as void* to keep lwIP out of the header
-  // Saved in begin(): the netif that was default before the C5 showed up,
-  // so a lost lease can hand routing back instead of blackholing it.
-  void* prev_default_ = nullptr;
-  bool default_is_c5_ = false;
+  uint32_t last_lease_ = 0;
   uint32_t route_checked_ms_ = 0;
   // Resolver learned from the coprocessor's lease, and the value we last
   // programmed into lwIP (0 = never). With the uplink on the C5 there is no
   // DHCP on this chip to hand us one.
-  uint32_t dns_from_c5_ = 0;
-  bool dnsLogged_ = false;  // 只打一次的 resolver-empty 日志
+  uint32_t dns_from_c5_ = 0, dns_secondary_ = 0;
   // What the C5's lease said, and what we last handed to lwIP. Kept apart so
   // poll() only pays for netif_set_addr when the answer actually changed.
   uint32_t up_ip_ = 0;
   uint32_t up_mask_ = 0;
   uint32_t up_gw_ = 0;
-  uint32_t applied_ip_ = 0;
-  uint32_t applied_mask_ = 0;
-  uint32_t applied_gw_ = 0;
   C5Link* link_ = nullptr;
   CaptureLog* log_ = nullptr;
   proto_data_reasm_t reasm_{};

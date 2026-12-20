@@ -1,9 +1,8 @@
+#include "native_io.h"
 #include "Cloud.h"
 
 #include "http_core.h"
 
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -25,7 +24,7 @@
 
 namespace {
 String gErr;
-String keyHeader() { return String(SECRET_BOARD_KEY); }
+String keyHeader() { return deviceSetting("board_key"); }
 
 // 一个连接发多个请求。
 //
@@ -40,10 +39,10 @@ String keyHeader() { return String(SECRET_BOARD_KEY); }
 // 会话是全局一份，而云端请求来自两个任务：HTTP 任务（/api/cloud/* 的路由）和
 // `cloud` 任务（CloudSync::poll() 的定时同步）。一开始以为"同步阻塞调用只在一个
 // 任务里跑"，那是错的 —— 两个任务同时进来，会把两条 TLS 记录交错写进同一个
-// WiFiClientSecure，症状是"偶尔回一段看不懂的东西"或者干脆卡住。所以整段请求
+// TlsStream，症状是"偶尔回一段看不懂的东西"或者干脆卡住。所以整段请求
 // 用一把互斥锁串起来；锁在 Cloud::begin() 里创建（开机单任务时），不在请求路径上
 // 惰性创建（两个任务同时首次进来会各建一把，谁都保护不了谁）。
-WiFiClientSecure gSession;
+TlsStream gSession;
 bool gSessionOpen = false;
 uint32_t gSessionAt = 0;  // millis() when the last response ended
 String gSessionAuth;      // 这个连接是按谁的身份建的（令牌换了就不能接着用）
@@ -113,9 +112,9 @@ bool request(const char* method, const String& path, const char* body, size_t le
                                static_cast<uint32_t>(CLOUD_KEEPALIVE_S) * 1000u;
     if (!wantReuse) {
       sessionDrop();
-      gSession.setInsecure();
+
       gSession.setTimeout(CLOUD_TIMEOUT_MS / 1000);
-      gSession.setHandshakeTimeout(15);
+
       if (!gSession.connect(CLOUD_HOST, CLOUD_PORT, CLOUD_TIMEOUT_MS)) {
         err = String(F("连不上 ")) + CLOUD_HOST;
         return false;
@@ -284,20 +283,19 @@ void begin() {
 // 判"空闲"用 gSessionAt，它既是"上一个响应结束的时刻"，也是"刚连上的时刻"
 // —— request() 在 connect 成功之后会把它也设一次。
 void idle() {
-  if (!gSessionOpen) return;
   // 有请求在跑就别插队：那条请求正握着这条连接，关掉它等于把响应撕了。
   const bool locked = gLock != nullptr && xSemaphoreTake(gLock, 0) == pdTRUE;
   if (gLock != nullptr && !locked) return;
-  const bool stale = !gSession.connected() ||
+  const bool stale = gSessionOpen && (!gSession.connected() ||
                      static_cast<uint32_t>(millis() - gSessionAt) >=
-                         static_cast<uint32_t>(CLOUD_KEEPALIVE_S) * 1000u;
+                         static_cast<uint32_t>(CLOUD_KEEPALIVE_S) * 1000u);
   if (stale) {
-    const uint32_t before = ESP.getFreeHeap();
+    const uint32_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     const uint32_t idleFor = static_cast<uint32_t>(millis() - gSessionAt);
     sessionDrop();
-    Serial.printf("[cloud] session closed after %u ms idle, heap %u -> %u\n",
+    deviceTrace("[cloud] session closed after %u ms idle, heap %u -> %u\n",
                   static_cast<unsigned>(idleFor), static_cast<unsigned>(before),
-                  static_cast<unsigned>(ESP.getFreeHeap()));
+                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
   }
   if (locked) xSemaphoreGive(gLock);
 }
@@ -307,7 +305,7 @@ bool configured() { return keyHeader().length() >= 16; }
 bool list(Item* out, size_t max, size_t& count, String& err) {
   count = 0;
   if (!configured()) {
-    err = F("没配 X-Board-Key（include/Secrets.h 里的 SECRET_BOARD_KEY）");
+    err = F("没配 X-Board-Key（请在设备设置中填写）");
     return false;
   }
   PsramString resp;
@@ -472,7 +470,7 @@ bool fwReport(const String& version, bool ok, const String& message, String& err
     return false;
   }
   String body = F("{\"device\":\"");
-  body += WiFi.macAddress();
+  body += deviceMac();
   body += F("\",\"env\":\"" OTA_FW_ENV "\",\"version\":\"");
   body += version;
   body += F("\",\"ok\":");
@@ -494,17 +492,17 @@ bool fwReport(const String& version, bool ok, const String& message, String& err
 // 一个请求一个连接：云端的回答通常在几百毫秒内，省下的 keep-alive 抵不上一个
 // 热 TLS 会话占的约 40 KB。
 namespace {
-String deviceToken() { return String(SECRET_CLOUD_DEVICE_TOKEN); }
+String deviceToken() { return deviceSetting("cloud_token"); }
 
 bool apiRequest(const char* method, const String& path, const char* body, size_t len,
                 PsramString& out, int& status, String& err) {
   out.clear();
   status = 0;
   if (deviceToken().length() < 32) {
-    err = F("没配设备令牌（include/Secrets.h 里的 SECRET_CLOUD_DEVICE_TOKEN）");
+    err = F("没配设备令牌（请在设备设置中填写）");
     return false;
   }
-  return request(method, path, body, len, out, status, err, SECRET_CLOUD_DEVICE_TOKEN,
+  return request(method, path, body, len, out, status, err, deviceToken().c_str(),
                  "application/octet-stream");
 }
 }  // namespace

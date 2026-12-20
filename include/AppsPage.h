@@ -1,10 +1,10 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 namespace AppsPage {
 
-// 应用管理页（6.4）：统计 + 错误记录。只有管理员能打开——它列的是所有人的应用。
+// 应用管理页（6.4）：统计 + 错误记录。登录成员都可以打开和管理共享工作区里的应用。
 String html(const String& apIp);
 
 }  // namespace AppsPage

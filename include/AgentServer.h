@@ -1,11 +1,11 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "AiClient.h"
 
 class NetManager;
-class WiFiClient;
+
 
 // SSE endpoint for the in-board agent: POST /api/agent {prompt, model?}.
 // Everything the model asks the board to do happens through AgentTools.
@@ -20,7 +20,6 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
 // returns at once and stays able to serve /api/agent/stop while the model talks.
 // Returns false when a run is already in flight or the task cannot be created -
 // the caller owns `client` again and must answer 503 itself.
-bool streamAsync(WiFiClient* client, const String& method, const String& body, NetManager* net,
-                 int user, const String& token);
+
 
 }  // namespace AgentServer

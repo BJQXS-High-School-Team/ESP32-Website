@@ -7,7 +7,7 @@
 // `window.UIRender`).
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 namespace UiRuntime {
 

@@ -1,6 +1,6 @@
+#include "native_io.h"
 #include "AiProvider.h"
 
-#include <Preferences.h>
 
 #include "AiKey.h"
 #include "Config.h"
@@ -56,7 +56,7 @@ String trimCopy(const String& text) {
 }
 
 String storedOfficial() {
-  Preferences prefs;
+  NvsStrings prefs;
   if (!prefs.begin(kNs, true)) return String();
   const String stored = prefs.getString(kOfficialField, "");
   prefs.end();
@@ -64,7 +64,7 @@ String storedOfficial() {
 }
 
 String storedBase(const AiProvider::Info& provider) {
-  Preferences prefs;
+  NvsStrings prefs;
   if (!prefs.begin(kNs, true)) return String();
   const String stored = prefs.getString(baseField(provider), "");
   prefs.end();
@@ -143,7 +143,7 @@ bool setBaseUrl(const String& id, const String& url, String* err) {
   const Info& provider = find(id);
   const String trimmed = trimCopy(url);
 
-  Preferences prefs;
+  NvsStrings prefs;
   if (!prefs.begin(kNs, false)) {
     if (err != nullptr) *err = "配置区打不开";
     return false;
@@ -154,17 +154,17 @@ bool setBaseUrl(const String& id, const String& url, String* err) {
     // Clearing is how a provider goes back to its compiled default; leaving a
     // stale override behind after "restore default" is how a device ends up
     // dialling a host nobody remembers setting.
-    prefs.remove(baseField(provider));
+    ok=prefs.remove(baseField(provider));
   } else {
     provider_endpoint_t parsed;
-    if (!provider_base_url_ok(trimmed.c_str())) {
+    if (!trimmed.startsWith("https://") || !provider_base_url_ok(trimmed.c_str())) {
       ok = false;
       if (err != nullptr) *err = "base URL 要写成 https://主机[:端口][/路径]，不能有空格";
     } else if (!provider_parse_url(trimmed.c_str(), &parsed)) {
       ok = false;
       if (err != nullptr) *err = "base URL 解析不了：主机名要合法，不能带用户名密码，端口 1-65535";
     } else {
-      prefs.putString(baseField(provider), trimmed);
+      ok=prefs.putString(baseField(provider),trimmed)>0;
     }
   }
   prefs.end();

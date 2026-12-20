@@ -1,18 +1,18 @@
 #pragma once
 
-#include <Arduino.h>
-#include <WiFi.h>
+#include "NativeText.h"
+#include "WiFi.h"
 
 #include "CaptureLog.h"
-#include "HttpPortal.h"
 #include "TlsPortal.h"
+class HttpPortal;
 
 // Passive TLS sniffer. It peeks at the first record on :443 (and :853 for
 // DoT), extracts SNI/ALPN/ciphers/JA3 from the ClientHello, logs the metadata,
 // then either hands the socket to the offline TLS portal or drops it.
 class TlsSniffer {
  public:
-  void begin(CaptureLog* log, HttpPortal* http, TlsPortal* portal);
+  void begin(CaptureLog* log, HttpPortal* http, TlsPortal* portal, bool allowTlsSniff = true);
   void poll();
 
  private:
@@ -26,6 +26,8 @@ class TlsSniffer {
   CaptureLog* log_ = nullptr;
   HttpPortal* http_ = nullptr;
   TlsPortal* portal_ = nullptr;
+  bool tlsEnabled_ = false;
+  bool dotEnabled_ = false;
 
   uint8_t buffer_[4096] = {0};
 };

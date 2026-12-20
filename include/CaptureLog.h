@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 

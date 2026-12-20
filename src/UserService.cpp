@@ -3,6 +3,7 @@
 #include <esp_system.h>   // esp_random()
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #include "CaptureLog.h"
 #include "StorageService.h"
@@ -17,34 +18,13 @@ constexpr size_t kUserRecordMax = 512;
 auth_t gAuth;
 SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
-bool gLoaded = false;
-// The plain and TLS portals serve on different tasks, so "who is asking" is
-// per-task state. A table keyed by task handle is enough: at most a handful of
-// tasks ever serve a request, and the entry is overwritten on the next request
-// rather than freed.
-struct TaskIdentity {
-  void* task;
-  int user;
-  String token;
-};
-constexpr size_t kTaskIdentities = 4;
-TaskIdentity gIdentities[kTaskIdentities] = {};
-uint32_t gIdentityNext = 0;
 
+// POD only: no heap allocation or task-deletion destructor required.
+struct TaskIdentity { int user; char token[33]; };
 TaskIdentity* identitySlot() {
-  void* self = (void*)xTaskGetCurrentTaskHandle();
-  for (size_t i = 0; i < kTaskIdentities; ++i) {
-    if (gIdentities[i].task == self) return &gIdentities[i];
-  }
-  TaskIdentity* slot = &gIdentities[gIdentityNext % kTaskIdentities];
-  ++gIdentityNext;
-  slot->task = self;
-  slot->user = -1;
-  slot->token = String();
-  return slot;
+  static thread_local TaskIdentity identity{-1, {}};
+  return &identity;
 }
-
-
 struct Lock {
   bool held;
   explicit Lock(uint32_t ticks) {
@@ -79,11 +59,11 @@ void randomHex(char* out, size_t bytes) {
 // millis() is exactly right; nothing here depends on wall time.
 uint32_t nowMs() { return (uint32_t)millis(); }
 
-void saveLocked() {
+bool saveLocked() {
   StorageService& store = StorageService::instance();
-  if (!store.mounted()) return;
+  if (!store.mounted()) return false;
   String out;
-  out.reserve(320);
+  out.reserve(AUTH_MAX_USERS * 192);
   out += F("v1\n");
   for (int i = 0; i < AUTH_MAX_USERS; ++i) {
     const auth_user_t& u = gAuth.users[i];
@@ -108,7 +88,9 @@ void saveLocked() {
   }
   if (store.put(kStorageName, out.c_str(), out.length()) != STORAGE_OK) {
     logLine("could not persist the user table (%u bytes)", (unsigned)out.length());
+    return false;
   }
+  return true;
 }
 
 // ---------------------------------------------------------------- sessions
@@ -119,16 +101,16 @@ void saveLocked() {
 // each session's life, never its absolute deadline, because millis() restarts
 // at zero after a reset.
 constexpr const char* kSessionsName = "authsess";
-constexpr size_t kSessionBlobMax = 640;
+constexpr size_t kSessionBlobMax = AUTH_MAX_SESSIONS * 96 + 4;
 constexpr size_t kSessionLineMax = 96;
 
-void saveSessionsLocked() {
+bool saveSessionsLocked() {
   StorageService& store = StorageService::instance();
-  if (!store.mounted()) return;
+  if (!store.mounted()) return false;
   const uint32_t now = nowMs();
   String out;
-  out.reserve(512);
-  out += F("v1\n");
+  out.reserve(kSessionBlobMax);
+  out += F("v2\n");
   for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
     const auth_session_t& s = gAuth.sessions[i];
     if (!s.used) continue;
@@ -136,18 +118,22 @@ void saveSessionsLocked() {
     if (left <= 0) continue;
     out += String(static_cast<unsigned>(s.user));
     out += '|';
+    out += gAuth.users[s.user].salt;
+    out += '|';
     out += s.token;
     out += '|';
     out += String(static_cast<unsigned long>(left));
     out += '\n';
   }
   if (out.length() <= 4) {
-    store.erase(kSessionsName);
-    return;
+    const auto result=store.erase(kSessionsName);
+    return result==STORAGE_OK || result==STORAGE_ERR_NOT_FOUND;
   }
   if (store.put(kSessionsName, out.c_str(), out.length()) != STORAGE_OK) {
     logLine("could not persist sessions (%u bytes)", static_cast<unsigned>(out.length()));
+    return false;
   }
+  return true;
 }
 
 void loadSessionsLocked() {
@@ -157,7 +143,7 @@ void loadSessionsLocked() {
   size_t len = 0;
   if (store.get(kSessionsName, buf, sizeof(buf) - 1, &len) != STORAGE_OK || len == 0) return;
   buf[len] = '\0';
-  if (strncmp(reinterpret_cast<const char*>(buf), "v1\n", 3) != 0) return;
+  if (strncmp(reinterpret_cast<const char*>(buf), "v2\n", 3) != 0) return;
   const uint32_t now = nowMs();
   const char* p = reinterpret_cast<const char*>(buf) + 3;
   int restored = 0;
@@ -169,15 +155,20 @@ void loadSessionsLocked() {
       memcpy(line, p, lineLen);
       line[lineLen] = '\0';
       char* bar1 = strchr(line, '|');
-      char* bar2 = bar1 != nullptr ? strchr(bar1 + 1, '|') : nullptr;
-      if (bar1 != nullptr && bar2 != nullptr) {
-        *bar1 = '\0';
-        *bar2 = '\0';
-        const int user = atoi(line);
-        const char* token = bar1 + 1;
-        const int32_t left = static_cast<int32_t>(strtol(bar2 + 1, nullptr, 10));
-        if (user >= 0 && user < AUTH_MAX_USERS && gAuth.users[user].used &&
-            strlen(token) == AUTH_TOKEN_HEX && left > 0) {
+      char* bar2 = bar1 ? strchr(bar1 + 1, '|') : nullptr;
+      char* bar3 = bar2 ? strchr(bar2 + 1, '|') : nullptr;
+      if (bar1 && bar2 && bar3) {
+        *bar1 = *bar2 = *bar3 = '\0';
+        char *indexEnd=nullptr,*ttlEnd=nullptr;
+        const unsigned long user=strtoul(line,&indexEnd,10);
+        const char* salt=bar1+1;
+        const char* token=bar2+1;
+        const unsigned long ttl=strtoul(bar3+1,&ttlEnd,10);
+        const int32_t left=ttl<=AUTH_TOKEN_TTL_MS ? (int32_t)ttl : 0;
+        if (indexEnd!=line && !*indexEnd && ttlEnd!=bar3+1 && !*ttlEnd &&
+            user<AUTH_MAX_USERS && gAuth.users[user].used &&
+            !strcmp(salt,gAuth.users[user].salt) && strlen(token)==AUTH_TOKEN_HEX &&
+            strspn(token,"0123456789abcdef")==AUTH_TOKEN_HEX && left>0) {
           const int32_t capped =
               left < static_cast<int32_t>(AUTH_TOKEN_TTL_MS) ? left : static_cast<int32_t>(AUTH_TOKEN_TTL_MS);
           for (int i = 0; i < AUTH_MAX_SESSIONS; ++i) {
@@ -222,18 +213,18 @@ int split(const char* line, char* buf, size_t cap, char** out, int max) {
   return n;
 }
 
-void loadLocked() {
-  gLoaded = true;
-  StorageService& store = StorageService::instance();
-  if (!store.mounted()) return;
-  uint8_t buf[kUserRecordMax];
-  size_t len = 0;
-  if (store.get(kStorageName, buf, sizeof(buf) - 1, &len) != STORAGE_OK || len == 0) return;
-  buf[len] = '\0';
-  if (strncmp((const char*)buf, "v1\n", 3) != 0) {
-    logLine("user table has an unknown header; ignoring it");
-    return;
+bool loadLocked() {
+  auto& store=StorageService::instance();
+  if(!store.mounted())return false;
+  uint8_t buf[kUserRecordMax * AUTH_MAX_USERS];
+  size_t len=0;
+  auto rc=store.get(kStorageName,buf,sizeof buf-1,&len);
+  if(rc==STORAGE_ERR_NOT_FOUND){
+    struct stat info{};
+    return stat("/littlefs/cfg/users",&info)<0 && errno==ENOENT;
   }
+  if(rc!=STORAGE_OK || len<4 || memcmp(buf,"v1\n",3) || buf[len-1]!='\n' || memchr(buf,0,len))return false;
+  buf[len]=0;
   const char* p = (const char*)buf + 3;
   while (*p != '\0') {
     const char* eol = strchr(p, '\n');
@@ -241,15 +232,15 @@ void loadLocked() {
     if (lineLen > 0) {
       char line[kUserRecordMax];
       if (lineLen >= sizeof(line)) {
-        p += lineLen + 1;
-        continue;
+        return false;
       }
       memcpy(line, p, lineLen);
       line[lineLen] = '\0';
       char work[kUserRecordMax];
       char* f[7] = {};
       const int n = split(line, work, sizeof(work), f, 7);
-      if (n >= 6) {
+      if(n<6 || (strcmp(f[1],"a") && strcmp(f[1],"u")))return false;
+      {
         const auth_role_t role = (f[1][0] == 'a') ? AUTH_ROLE_ADMIN : AUTH_ROLE_USER;
         if (auth_add_user(&gAuth, f[0], f[2], f[3], role, nowMs()) == AUTH_OK) {
           auth_user_t* u = &gAuth.users[auth_find_user(&gAuth, f[0])];
@@ -260,7 +251,7 @@ void loadLocked() {
           if (n >= 7 && f[6] != nullptr) {
             u->day_cost_max_milli = (uint32_t)strtoul(f[6], nullptr, 10);
           }
-        }
+        } else return false;
       }
     }
     if (eol == nullptr) break;
@@ -270,6 +261,7 @@ void loadLocked() {
   // times from a clock that no longer exists, so the ring starts empty.
   gAuth.audit_head = 0;
   gAuth.audit_count = 0;
+  return auth_first_admin(&gAuth)>=0;
 }
 
 // Copy free text into a fixed field without cutting a UTF-8 sequence in half.
@@ -334,7 +326,7 @@ bool begin(CaptureLog* log) {
   if (gMutex == nullptr) gMutex = xSemaphoreCreateRecursiveMutex();
   auth_init(&gAuth);
   Lock lock(portMAX_DELAY);
-  loadLocked();
+  if(!lock.held || !loadLocked())return false;
   loadSessionsLocked();
   logLine("user table loaded: %d account(s)", count());
   return true;
@@ -349,6 +341,7 @@ bool needsSetup() {
 
 bool createFirstAdmin(const String& name, const String& pass, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   if (auth_first_admin(&gAuth) >= 0) {
     whySet(why, why_cap, "已经存在管理员账号");
     return false;
@@ -370,13 +363,14 @@ bool createFirstAdmin(const String& name, const String& pass, char* why, size_t 
     whySet(why, why_cap, statusText(ps));
     return false;
   }
-  saveLocked();
+  if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
   logLine("created the first administrator");
   return true;
 }
 
 bool login(const String& name, const String& pass, String* token, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   uint8_t raw[AUTH_TOKEN_HEX / 2];
   for (size_t i = 0; i < sizeof(raw); ++i) {
     const uint32_t r = esp_random();
@@ -396,31 +390,37 @@ bool login(const String& name, const String& pass, String* token, char* why, siz
     char fresh[AUTH_SALT_HEX + 1];
     randomHex(fresh, AUTH_SALT_HEX / 2);
     if (auth_set_password(&gAuth, name.c_str(), fresh, pass.c_str(), nowMs()) == AUTH_OK) {
-      saveLocked();
+      if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
       // 换密码会作废该账号的所有会话——包括上一行刚发出去的这个。所以重新发一次：
       // 升级不该让用户看到"第一次登录成功、一刷新就掉线"。
       if (auth_login(&gAuth, name.c_str(), pass.c_str(), raw, sizeof(raw), nowMs(), issued) == AUTH_OK) {
         logLine("upgraded '%s' to the stretched password hash", name.c_str());
       } else {
-        logLine("upgraded the hash for '%s' but could not re-issue its token", name.c_str());
+        gAuth=before;
+        whySet(why,why_cap,"会话创建失败，请重新登录");
+        return false;
       }
     }
   }
-  if (token != nullptr) *token = String(issued);
   // The token itself is what the browser keeps; the table it points at must not
   // die with the next reset, so it is mirrored to flash right here (and only
   // here plus logout/sweep — a write per request would wear the flash out).
-  saveSessionsLocked();
+  if(!saveSessionsLocked()){
+    auth_logout(&gAuth,issued,nowMs());
+    whySet(why,why_cap,"会话写入失败，请稍后重试");
+    return false;
+  }
+  if(token)*token=String(issued);
   logLine("'%s' signed in", name.c_str());
   return true;
 }
 
-void logout(const String& token) {
+bool logout(const String& token) {
   Lock lock(portMAX_DELAY);
-  if (auth_logout(&gAuth, token.c_str(), nowMs()) == AUTH_OK) {
-    saveLocked();
-    saveSessionsLocked();
-  }
+  const auth_t before=gAuth;
+  if(auth_logout(&gAuth,token.c_str(),nowMs())!=AUTH_OK)return true;
+  if(!saveSessionsLocked()){gAuth=before;return false;}
+  return true;
 }
 
 int check(const String& token, char* why, size_t why_cap) {
@@ -437,6 +437,7 @@ int check(const String& token, char* why, size_t why_cap) {
 
 bool addUser(const String& name, const String& pass, bool admin, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   if (pass.length() < 6) {
     whySet(why, why_cap, "密码至少 6 位");
     return false;
@@ -453,12 +454,13 @@ bool addUser(const String& name, const String& pass, bool admin, char* why, size
     whySet(why, why_cap, statusText(st));
     return false;
   }
-  saveLocked();
+  if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
   return true;
 }
 
 bool removeUser(const String& name, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   // Never remove the last administrator: that is the same as bricking setup,
   // except the device still boots and looks fine.
   const int index = auth_find_user(&gAuth, name.c_str());
@@ -480,13 +482,14 @@ bool removeUser(const String& name, char* why, size_t why_cap) {
     whySet(why, why_cap, "删除失败");
     return false;
   }
-  saveLocked();
+  if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
   saveSessionsLocked();   // the removed account's sessions died with it
   return true;
 }
 
 bool setPassword(const String& name, const String& pass, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   if (pass.length() < 6) {
     whySet(why, why_cap, "密码至少 6 位");
     return false;
@@ -498,13 +501,14 @@ bool setPassword(const String& name, const String& pass, char* why, size_t why_c
     whySet(why, why_cap, statusText(st));
     return false;
   }
-  saveLocked();
+  if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
   saveSessionsLocked();   // changing the password signs that account out everywhere
   return true;
 }
 
 bool setBudget(const String& name, uint32_t tokens, uint32_t milli, char* why, size_t why_cap) {
   Lock lock(portMAX_DELAY);
+  const auth_t before=gAuth;
   const int index = auth_find_user(&gAuth, name.c_str());
   if (index < 0) {
     whySet(why, why_cap, "没有这个账号");
@@ -521,7 +525,7 @@ bool setBudget(const String& name, uint32_t tokens, uint32_t milli, char* why, s
     whySet(why, why_cap, "设置失败");
     return false;
   }
-  saveLocked();
+  if(!saveLocked()){gAuth=before;whySet(why,why_cap,"账户写入失败");return false;}
   return true;
 }
 
@@ -655,7 +659,7 @@ String currentToken() {
 }
 void setCurrentToken(const String& token) {
   TaskIdentity* slot = identitySlot();
-  if (slot != nullptr) slot->token = token;
+  if (slot != nullptr) strlcpy(slot->token, token.c_str(), sizeof(slot->token));
 }
 
 int currentUser() {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // Where the Command Code API key comes from, in priority order:
 //   1. NVS ("aikey" written from the device config page) - survives reflashes

@@ -1,6 +1,6 @@
 #include "BackupStore.h"
 
-#include <Arduino.h>
+#include "NativeText.h"
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>

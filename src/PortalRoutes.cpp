@@ -1,105 +1,62 @@
-#include <esp_system.h>
-#include "PortalRoutes.h"
-#include "TlsMem.h"
-
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <errno.h>
-
-#include <WiFi.h>
-#include <Preferences.h>
-#include <WiFiClientSecure.h>
-
-#include "Config.h"
-#include "AppMode.h"
-#include "url_core.h"
-#include "proto_codec.h"  // PROTO_SSID_MAX / PROTO_PASS_MIN / PROTO_PASS_MAX
-#if C5LINK_ENABLED
-#include "C5Link.h"
-#include "C5Netif.h"
-#endif
-#include "AiKey.h"
-#include "AiProvider.h"
-#include "AiClient.h"
-#include "AiPage.h"
-#include "BuiltinGames.h"
-
-namespace {
-
-// One word per reset reason. `esp_reset_reason()` is asked once, at the first
-// /api/status after boot; it does not change during the run.
-const char* resetReasonName(esp_reset_reason_t why) {
-  switch (why) {
-    case ESP_RST_POWERON: return "poweron";
-    case ESP_RST_EXT: return "external";
-    case ESP_RST_SW: return "software";
-    case ESP_RST_PANIC: return "panic";
-    case ESP_RST_INT_WDT: return "int_wdt";
-    case ESP_RST_TASK_WDT: return "task_wdt";
-    case ESP_RST_WDT: return "wdt";
-    case ESP_RST_DEEPSLEEP: return "deepsleep";
-    case ESP_RST_BROWNOUT: return "brownout";
-    case ESP_RST_SDIO: return "sdio";
-    default: return "unknown";
-  }
-}
-
-}  // namespace
-#include "ChatPage.h"
-#include "ChatStore.h"
-#include "ImageStore.h"
+#include "device_routes.h"
+#include "MusicApi.h"
+#include "MusicPage.h"
+#include "native_io.h"
+#include "native_stream.h"
+#include "SystemMonitor.h"
 #include "Cloud.h"
 #include "CloudPage.h"
-#include "ConfigPage.h"
-#include "NaptState.h"
-#include "PortalCerts.h"
-#include "AgentPage.h"
+#include "CloudSync.h"
 #include "AgentSession.h"
-#include "DuelRoom.h"
-#include "Ota.h"
-#include "PageStore.h"
-#include "PortalPages.h"
-#include "RelayGateway.h"
-#include "StorageService.h"
-#include "EventBus.h"
-#include "EventServer.h"
-// /api/status reports the portal's own request timings; the portal instance is
-// private to main.cpp, so it is reached through HttpPortal::active().
-#include "HttpPortal.h"
-#include "AccountsPage.h"
-#include "LoginPage.h"
+#include "AgentLoop.h"
+#include "AgentPage.h"
+#include "AiProvider.h"
+#include "AiKey.h"
+#include "AiPage.h"
+#include "ConfigPage.h"
 #include "MonitorPage.h"
-#include "SystemMonitor.h"
+#include "ImageStore.h"
+#include "QrJs.h"
+#include "lwip/netdb.h"
+#include "C5Link.h"
+#include "StorageService.h"
+#include "CaptureLog.h"
+#include "EventBus.h"
+#include "PsramJson.h"
+#include "PsramString.h"
+#include "ChatStore.h"
+#include "UserService.h"
+#include "SkillService.h"
 #include "HarnessStore.h"
 #include "SessionStore.h"
-#include "SkillService.h"
-#include "SkillsPage.h"
-#include "UiKit.h"
-#include "UiRuntime.h"
-#include "StudioPage.h"
-#include "WorkflowsPage.h"
-#include "AppsPage.h"
-#include "BackupPage.h"
 #include "AppManager.h"
-#include "appmgr_core.h"
 #include "WorkspaceStore.h"
 #include "KnowledgeStore.h"
-#include "KnowledgePage.h"
-#include "DesktopPage.h"
-#include "CloudSync.h"
+#include "PageStore.h"
 #include "SyncStore.h"
 #include "BackupStore.h"
-#include "backup_core.h"
-#include "WorkflowStore.h"
-#include "workflow_core.h"
+#include "PortalPages.h"
+#include "UiKit.h"
+#include "UiRuntime.h"
+#include "DesktopPage.h"
+#include "KnowledgePage.h"
+#include "ChatPage.h"
+#include "PlayPage.h"
+#include "AccountsPage.h"
+#include "LoginPage.h"
+#include "AppsPage.h"
+#include "SkillsPage.h"
+#include "StudioPage.h"
+#include "WorkflowsPage.h"
+#include "BackupPage.h"
+#include "DuelRoom.h"
+#include "BuiltinGames.h"
+#include "PortalRoutes.h"
 #include "appdata_core.h"
-#include "UserService.h"
-#include "UpstreamRouter.h"
-#include "WebProxy.h"
-
+#include "url_core.h"
+#include "esp_wifi.h"
+#include "WorkflowStore.h"
+#include "link_service.h"
 namespace {
 
 void setJson(PortalRoutes::Response& out, const String& json) {
@@ -134,461 +91,6 @@ String jsonString(const String& text) {
   }
   return out;
 }
-
-// One request from the monitor page: the latest sample, the min/max of the
-// window per field, and series only for the fields the page actually draws.
-// `?series=a,b,c` names them; unknown names are skipped rather than failing the
-// request, because a page that asks for a metric from a newer firmware should
-// still get the rest.
-String monitorJson(const String& query) {
-  monitor_sample_t now;
-  SystemMonitor::latest(&now);
-
-  String want;
-  const int at = query.indexOf("series=");
-  if (at >= 0) {
-    want = query.substring(at + 7);
-    const int amp = want.indexOf('&');
-    if (amp >= 0) {
-      want = want.substring(0, amp);
-    }
-  }
-
-  String json;
-  json.reserve(1400);
-  json += F("{\"period_ms\":");
-  json += String((unsigned long)MONITOR_PERIOD_MS);
-  json += F(",\"window\":");
-  json += String((unsigned)monitor_count(SystemMonitor::ring()));
-  json += F(",\"now\":{");
-  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
-    if (i != 0) {
-      json += ',';
-    }
-    json += '"';
-    json += monitor_field_name((monitor_field_t)i);
-    json += F("\":");
-    json += String((long)(int32_t)monitor_field(&now, (monitor_field_t)i));
-  }
-  json += F("},\"range\":{");
-  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
-    if (i != 0) {
-      json += ',';
-    }
-    int32_t lo = 0, hi = 0, avg = 0;
-    json += '"';
-    json += monitor_field_name((monitor_field_t)i);
-    json += F("\":[");
-    if (monitor_range(SystemMonitor::ring(), (monitor_field_t)i, &lo, &hi, &avg) > 0) {
-      json += String((long)lo);
-      json += ',';
-      json += String((long)hi);
-      json += ',';
-      json += String((long)avg);
-    } else {
-      json += F("null,null,null");
-    }
-    json += ']';
-  }
-  json += '}';
-
-  if (want.length() > 0) {
-    int32_t values[MONITOR_SAMPLES];
-    json += F(",\"series\":{");
-    bool firstField = true;
-    int from = 0;
-    while (from <= (int)want.length()) {
-      int comma = want.indexOf(',', from);
-      if (comma < 0) {
-        comma = want.length();
-      }
-      const String name = want.substring(from, comma);
-      from = comma + 1;
-      monitor_field_t field = MON_FIELD_COUNT;
-      for (int i = 0; i < MON_FIELD_COUNT; ++i) {
-        if (name == monitor_field_name((monitor_field_t)i)) {
-          field = (monitor_field_t)i;
-          break;
-        }
-      }
-      if (field == MON_FIELD_COUNT) {
-        continue;
-      }
-      const size_t n = monitor_series(SystemMonitor::ring(), field, values, MONITOR_SAMPLES);
-      if (!firstField) {
-        json += ',';
-      }
-      firstField = false;
-      json += '"';
-      json += name;
-      json += F("\":[");
-      for (size_t k = 0; k < n; ++k) {
-        if (k != 0) {
-          json += ',';
-        }
-        json += String((long)values[k]);
-      }
-      json += ']';
-    }
-    json += '}';
-  }
-
-  json += F(",\"live\":{\"streams\":");
-  json += String((unsigned)EventServer::activeStreams());
-  json += F(",\"conns\":");
-  http_stats_t hs{};
-  if (HttpPortal* portal = HttpPortal::active()) {
-    portal->stats(&hs);
-  } else {
-    http_stats_reset(&hs);
-  }
-  json += String((unsigned)hs.live);
-  json += F("}}");
-  return json;
-}
-
-String statusJson(NetManager* net, CaptureLog* log, const String& apIp, const String& apSsid) {
-  const CaptureStats stats = log != nullptr ? log->stats() : CaptureStats{};
-  String json;
-  // Big enough for the whole document including the c5link and storage blocks:
-  // one allocation up front beats a dozen reallocs fragmenting the heap the
-  // portals share.
-  json.reserve(1600);
-  json += F("{\"firmware\":\"IFLYTEK TRACE\",\"uptime\":");
-  json += String(static_cast<unsigned long>(millis() / 1000));
-  // 运行模式：页面上的链接指向哪个 origin、AP 在哪一段，都由它决定。
-  json += F(",\"mode\":{\"name\":\"");
-  json += AppMode::name();
-  json += F("\",\"cn\":\"");
-  json += jsonString(String(AppMode::cn()));
-  json += F("\",\"apIpC\":");
-  json += String(static_cast<unsigned>(app_mode_ap_octet(AppMode::mode())));
-  json += F(",\"origin\":\"");
-  json += jsonString(AppMode::origin());
-  json += F("\"}");
-  json += F(",\"ap\":{\"ssid\":\"");
-  json += jsonString(net != nullptr && net->apSsid().length() > 0 ? net->apSsid() : apSsid);
-  json += F("\",\"ip\":\"");
-  json += apIp;
-  json += F("\",\"channel\":");
-  json += String(static_cast<unsigned>(net != nullptr ? net->apChannel() : AP_CHANNEL));
-  json += F(",\"clients\":");
-  json += String(static_cast<unsigned>(WiFi.softAPgetStationNum()));
-  // 关掉或藏起来的两个开关：页面拿它们画复选框，巡检拿它们核对生效。
-  json += F(",\"on\":");
-  json += (net != nullptr && net->apOn()) ? F("true") : F("false");
-  json += F(",\"hidden\":");
-  json += (net != nullptr && net->apHidden()) ? F("true") : F("false");
-  // "off" is the wish, "on" what the radio is actually doing: they differ
-  // exactly while the uplink is too poor to be trusted as the only door.
-  json += F(",\"off\":");
-  json += (net != nullptr && net->apOffWanted()) ? F("true") : F("false");
-  json += F("},\"access\":\"");
-  // 热点关着的时候该从哪进：C5 的站号（它把 tcp/80 转给 S3）或本机 STA。
-  json += (net != nullptr) ? net->accessAddress() : String();
-  json += F("\",\"sta\":{\"state\":\"");
-  json += net != nullptr ? net->staStateText() : "idle";
-  json += F("\",\"connected\":");
-  const bool linked = net != nullptr && net->staConnected();
-  json += linked ? F("true") : F("false");
-  json += F(",\"ssid\":\"");
-  json += linked ? jsonString(net->staSsid()) : String();
-  json += F("\",\"ip\":\"");
-  json += linked ? net->staIp() : String();
-  json += F("\",\"rssi\":");
-  json += String(linked ? net->staRssi() : 0);
-  // Which link carries the internet: the station, the C5's lease, or nothing.
-  // Pages show one uplink badge and do not care which of the two it is.
-  json += F(",\"uplink\":\"");
-  if (net != nullptr && net->uplinkUp()) {
-    json += linked ? F("sta") : F("c5");
-  } else {
-    json += F("none");
-  }
-  json += '"';
-  json += F(",\"saved\":\"");
-  json += net != nullptr ? jsonString(net->savedSsid()) : String();
-  json += F("\"},\"heap\":{\"free\":");
-  json += String(static_cast<unsigned long>(ESP.getFreeHeap()));
-  json += F(",\"min\":");
-  json += String(static_cast<unsigned long>(ESP.getMinFreeHeap()));
-  json += F(",\"block\":");
-  json += String(static_cast<unsigned long>(ESP.getMaxAllocHeap()));
-  // The proxy keeps its cache in PSRAM; seeing the free side makes a "why did
-  // that image not get cached" question answerable from /api/status alone.
-  json += F(",\"psram\":");
-  json += String(static_cast<unsigned long>(ESP.getFreePsram()));
-  // mbedTLS 的缓冲现在从 PSRAM 拿（include/TlsMem.h）：峰值和失败次数留在这里，
-  // 下一次"TLS 起不来"可以先看这两个数字，而不是先接串口。
-  const TlsMem::Stats tlsMem = TlsMem::stats();
-  json += F(",\"tls_live\":");
-  json += String(static_cast<unsigned long>(tlsMem.live));
-  json += F(",\"tls_peak\":");
-  json += String(static_cast<unsigned long>(tlsMem.peakBytes));
-  json += F(",\"tls_fail\":");
-  json += String(static_cast<unsigned long>(tlsMem.failures));
-  json += F("},\"captures\":{\"dns\":");
-  json += String(static_cast<unsigned>(stats.dns));
-  json += F(",\"tls\":");
-  json += String(static_cast<unsigned>(stats.tls));
-  json += F(",\"http\":");
-  json += String(static_cast<unsigned>(stats.http));
-  json += F(",\"dot\":");
-  json += String(static_cast<unsigned>(stats.dot));
-  json += F(",\"relay\":");
-  json += String(static_cast<unsigned>(stats.relay));
-  json += F(",\"bytes\":");
-  json += String(static_cast<unsigned long>(stats.bytes));
-  json += F("},\"pass\":{\"active\":");
-  json += String(static_cast<unsigned>(RelayGateway::activeCount()));
-  json += F(",\"sessions\":");
-  json += String(static_cast<unsigned>(RelayGateway::sessionCount()));
-  json += F(",\"bytes\":");
-  json += String(static_cast<unsigned long>(RelayGateway::byteCount()));
-  json += F(",\"denied\":");
-  json += String(static_cast<unsigned>(RelayGateway::deniedCount()));
-  json += F(",\"enabled\":");
-  json += CAPTURE_PASS_THROUGH ? F("true") : F("false");
-  json += F(",\"napt\":");
-  json += NaptState::enabled() ? F("true") : F("false");
-  json += F("},\"ai\":{\"model\":\"");
-  json += jsonString(String(AI_MODEL_DEFAULT));
-  json += F("\",\"key\":\"");
-  json += AiKey::masked();
-  json += F("\",\"ready\":");
-  json += AiKey::present() ? F("true") : F("false");
-  json += F(",\"source\":\"");
-  json += AiKey::source();
-  json += F("\",\"providers\":");
-  json += AiProvider::listJson();
-  json += F(",\"base\":");
-  json += AiProvider::baseUrlJson();
-  json += F("},\"cloud\":{\"host\":\"");
-  json += jsonString(String(CLOUD_HOST));
-  json += F("\",\"ready\":");
-  json += Cloud::configured() ? F("true") : F("false");
-  json += '}';
-#if C5LINK_ENABLED
-  // The C5 half of the uplink. Two sources sit behind one shape: localStats()
-  // is what THIS side queued and counted, remoteStats() is the C5's own report
-  // (only present once a STATS event has arrived, which a link that never
-  // handshook will not have). The local half is the one that is always
-  // meaningful, so it is what the counters below are built from; the peer's
-  // report rides along separately instead of being merged into the same
-  // numbers, which would silently mix two counters that start at different
-  // reboots.
-  //
-  // crc_errors is proto_link_stats_t::link_errors: the struct is the wire
-  // layout, so the name there is the generic one and the local meaning is the
-  // CRC/bad-frame count the core keeps.
-  C5Link& c5 = C5Link::instance();
-  proto_link_stats_t local{};
-  c5.localStats(&local);
-  proto_link_stats_t peer{};
-  const bool peerSeen = c5.remoteStats(&peer);
-  json += F(",\"c5link\":{\"started\":");
-  json += c5.started() ? F("true") : F("false");
-  json += F(",\"state\":\"");
-  json += c5.stateName();
-  json += F("\",\"ready\":");
-  json += c5.ready() ? F("true") : F("false");
-  json += F(",\"degraded\":");
-  json += c5.degraded() ? F("true") : F("false");
-  json += F(",\"resets\":");
-  json += String(static_cast<unsigned long>(c5.resets()));
-  json += F(",\"rtt_us\":");
-  json += String(static_cast<unsigned>(c5.rttUs()));
-  json += F(",\"peer_version\":");
-  json += String(static_cast<unsigned>(c5.peerVersion()));
-  json += F(",\"version_ok\":");
-  json += c5.versionOk() ? F("true") : F("false");
-  proto_sta_state_t c5Sta{};
-  proto_ipinfo_t c5Ip{};
-  const bool c5StaSeen = c5.ready() && c5.staState(&c5Sta);
-  const bool c5Connected = c5StaSeen && c5Sta.state == PROTO_STA_PHASE_CONNECTED &&
-                           c5.ipInfo(&c5Ip) && c5Ip.ip != 0;
-  json += F(",\"wifi\":{\"phase\":");
-  json += String(c5StaSeen ? static_cast<int>(c5Sta.state) : -1);
-  json += F(",\"connected\":");
-  json += c5Connected ? F("true") : F("false");
-  json += F(",\"ssid\":\"");
-  if (c5StaSeen) {
-    c5Sta.ssid[sizeof(c5Sta.ssid) - 1] = '\0';
-    json += jsonString(String(c5Sta.ssid));
-  }
-  json += F("\",\"ip\":\"");
-  if (c5Connected) json += IPAddress(c5Ip.ip).toString();
-  json += F("\",\"rssi\":");
-  json += String(c5StaSeen ? static_cast<int>(c5Sta.rssi) : 0);
-  json += F(",\"band\":\"");
-  if (c5Connected) json += c5Sta.band == 1 ? F("5") : F("2.4");
-  json += F("\"}");
-  json += F(",\"tx_frames\":");
-  json += String(static_cast<unsigned long>(local.tx_frames));
-  json += F(",\"rx_frames\":");
-  json += String(static_cast<unsigned long>(local.rx_frames));
-  json += F(",\"tx_bytes\":");
-  json += String(static_cast<unsigned long>(local.tx_bytes));
-  json += F(",\"rx_bytes\":");
-  json += String(static_cast<unsigned long>(local.rx_bytes));
-  json += F(",\"tx_dropped\":");
-  json += String(static_cast<unsigned long>(local.tx_dropped));
-  json += F(",\"rx_dropped\":");
-  json += String(static_cast<unsigned long>(local.rx_dropped));
-  json += F(",\"crc_errors\":");
-  json += String(static_cast<unsigned long>(local.link_errors));
-  json += F(",\"downlink_dropped\":");
-  json += String(static_cast<unsigned long>(c5.downlinkDropped()));
-  json += F(",\"peer_report\":");
-  if (!peerSeen) {
-    json += F("null");
-  } else {
-    json += F("{\"tx_frames\":");
-    json += String(static_cast<unsigned long>(peer.tx_frames));
-    json += F(",\"rx_frames\":");
-    json += String(static_cast<unsigned long>(peer.rx_frames));
-    json += F(",\"tx_bytes\":");
-    json += String(static_cast<unsigned long>(peer.tx_bytes));
-    json += F(",\"rx_bytes\":");
-    json += String(static_cast<unsigned long>(peer.rx_bytes));
-    json += F(",\"tx_dropped\":");
-    json += String(static_cast<unsigned long>(peer.tx_dropped));
-    json += F(",\"rx_dropped\":");
-    json += String(static_cast<unsigned long>(peer.rx_dropped));
-    json += F(",\"link_errors\":");
-    json += String(static_cast<unsigned long>(peer.link_errors));
-    json += F(",\"rtt_us\":");
-    json += String(static_cast<unsigned>(peer.rtt_us));
-    json += '}';
-  }
-  json += '}';
-  // The uplink netif's own counters. Without this the downlink (SDIO -> lwIP)
-  // is visible through c5link and the uplink (lwIP -> SDIO) is not, which is
-  // exactly the direction that was silently losing frames on 2026-12-08.
-  {
-    C5Netif::Stats st{};
-    c5netifInstance().stats(&st);
-    json += F(",\"c5netif\":{\"up\":");
-    json += c5netifInstance().started() ? F("true") : F("false");
-    json += F(",\"tx_frames\":");
-    json += String(static_cast<unsigned long>(st.tx_frames));
-    json += F(",\"tx_dropped\":");
-    json += String(static_cast<unsigned long>(st.tx_dropped));
-    json += F(",\"tx_ring_full\":");
-    json += String(static_cast<unsigned long>(st.tx_ring_full));
-    json += F(",\"tx_send_fail\":");
-    json += String(static_cast<unsigned long>(st.tx_send_fail));
-    json += F(",\"rx_frames\":");
-    json += String(static_cast<unsigned long>(st.rx_frames));
-    json += F(",\"rx_dropped\":");
-    json += String(static_cast<unsigned long>(st.rx_dropped));
-    json += F(",\"reassembly_ok\":");
-    json += String(static_cast<unsigned long>(st.reassembly_ok));
-    json += F(",\"reassembly_timeout\":");
-    json += String(static_cast<unsigned long>(st.reassembly_timeout));
-    json += '}';
-  }
-#endif  // C5LINK_ENABLED
-  // Why this boot happened. A panic shows up as "panic" here even when the log
-  // ring has already rolled over, which is the usual case: the interesting
-  // thing about a crash is that it happened seconds ago, not that its text
-  // survived.
-  {
-    const esp_reset_reason_t why = esp_reset_reason();
-    json += F(",\"reset\":{\"code\":");
-    json += String(static_cast<int>(why));
-    json += F(",\"why\":\"");
-    json += resetReasonName(why);
-    json += F("\"}");
-  }
-  // The filesystem, as the board sees it. available/mounted are two different
-  // questions: available is "this build has storage at all" (false in the napt
-  // env, see StorageService.h), mounted is "it came up on this boot". A board
-  // with a bad partition reports available=true mounted=false, which is the
-  // difference between a broken image and a broken flash.
-  {
-    StorageService& store = StorageService::instance();
-    json += F(",\"storage\":{\"available\":");
-    json += store.available() ? F("true") : F("false");
-    json += F(",\"mounted\":");
-    json += store.mounted() ? F("true") : F("false");
-    json += F(",\"total\":");
-    json += String(static_cast<unsigned long>(store.totalBytes()));
-    json += F(",\"used\":");
-    json += String(static_cast<unsigned long>(store.usedBytes()));
-    json += F(",\"free\":");
-    json += String(static_cast<unsigned long>(store.freeBytes()));
-    json += '}';
-  }
-  // Pages the agent published, and whether they survive a reboot. `persistent`
-  // is the same question StorageService answers, asked from the caller's side.
-  {
-    json += F(",\"pages\":{\"persistent\":");
-    json += PageStore::persistent() ? F("true") : F("false");
-    json += F(",\"bytes\":");
-    json += String(static_cast<unsigned long>(PageStore::usedBytes()));
-    json += '}';
-  }
-  // AI run admission, so the monitor page can show a queue building up before
-  // the browser does. running/waiting come from the scheduler's own counters and
-  // cannot disagree with what takeTicket() sees.
-  {
-    json += F(",\"sched\":{\"running\":");
-    json += String(AiClient::runCount());
-    json += F(",\"waiting\":");
-    json += String(AiClient::runQueueDepth());
-    json += '}';
-  }
-  // The event bus, so a stuck tab is visible from another one. `evicted` climbing
-  // means a page is not keeping up; `overflow` means a seventh tab was refused.
-  {
-    EventBus::Stats ev{};
-    EventBus::stats(&ev);
-    json += F(",\"events\":{\"streams\":");
-    json += String(EventServer::activeStreams());
-    json += F(",\"published\":");
-    json += String(static_cast<unsigned long>(ev.published));
-    json += F(",\"evicted\":");
-    json += String(static_cast<unsigned long>(ev.evicted));
-    json += F(",\"overflow\":");
-    json += String(static_cast<unsigned long>(ev.sub_overflow));
-    json += F(",\"subscriber_drops\":");
-    json += String(static_cast<unsigned>(ev.dropped_by_subscriber));
-    json += '}';
-  }
-  // Request timing for the portal itself. p95 over the last 64 requests is the
-  // number that answers "does this board feel slow", which a mean cannot: one
-  // 900 ms outlier in twenty requests moves the mean and leaves p95 alone.
-  {
-    http_stats_t hs;
-    HttpPortal* hp = HttpPortal::active();
-    if (hp != nullptr) {
-      hp->stats(&hs);
-    } else {
-      http_stats_reset(&hs);
-    }
-    json += F(",\"http\":{\"conns\":");
-    json += String(static_cast<unsigned long>(hs.conns));
-    json += F(",\"requests\":");
-    json += String(static_cast<unsigned long>(hs.requests));
-    json += F(",\"reused\":");
-    json += String(static_cast<unsigned long>(hs.reused));
-    json += F(",\"errors\":");
-    json += String(static_cast<unsigned long>(hs.errors));
-    json += F(",\"window\":");
-    json += String(static_cast<unsigned>(hs.count));
-    json += F(",\"p50\":");
-    json += String(static_cast<unsigned long>(http_stats_percentile(&hs, 50)));
-    json += F(",\"p95\":");
-    json += String(static_cast<unsigned long>(http_stats_percentile(&hs, 95)));
-    json += F(",\"max\":");
-    json += String(static_cast<unsigned long>(hs.max_ms));
-    json += '}';
-  }
-  json += '}';
-  return json;
-}
-
 }  // namespace
 
 namespace PortalRoutes {
@@ -741,80 +243,6 @@ String bodyValue(const String& body, const char* key) {
   if (value.length() == 0) value = formValue(body, key);
   return value;
 }
-
-// Connectivity is a question about the transport, not about the key: does the
-// host resolve, does something accept the connection, does TLS complete. Asking
-// it separately is what lets an operator tell "wrong URL" from "wrong key"
-// without reading a serial console. No request is sent, so no tokens are spent
-// and no key leaves the board.
-String pingProviderJson(const String& id) {
-  const AiProvider::Info& provider = AiProvider::find(id);
-  const AiProvider::Endpoint ep = AiProvider::endpoint(provider);
-
-  IPAddress ip;
-  const uint32_t started = millis();
-  const bool resolved = WiFi.hostByName(ep.host.c_str(), ip) == 1;
-  const uint32_t dnsMs = millis() - started;
-
-  bool connected = false;
-  uint32_t connectMs = 0;
-  if (resolved) {
-    const uint32_t dialStart = millis();
-    if (ep.tls) {
-      WiFiClientSecure secure;
-      // Same trade the chat path makes: there is no RTC, so there is no clock to
-      // check a certificate against. The probe answers "is it reachable", not
-      // "is it the right server".
-      secure.setInsecure();
-      secure.setHandshakeTimeout(10);
-      // 按域名拨，不按 IP：SNI 是握手的一部分，用 IP 字面量拨号会让
-      // Cloudflare 这类前置直接关掉连接（`connect_ms` 400 ms 左右失败，
-      // 而同一个地址用域名拨是通的）。ip 只用来填 dns_ms。
-      connected = secure.connect(ep.host.c_str(), ep.port);
-      secure.stop();
-    } else {
-      WiFiClient plain;
-      plain.setTimeout(5);  // seconds, not ms
-      connected = plain.connect(ip, ep.port);
-      plain.stop();
-    }
-    connectMs = millis() - dialStart;
-  }
-
-  String json;
-  json.reserve(360);
-  json += F("{\"ok\":");
-  json += (resolved && connected) ? F("true") : F("false");
-  json += F(",\"provider\":");
-  json += jsonQuote(String(provider.id));
-  json += F(",\"host\":");
-  json += jsonQuote(ep.host);
-  json += F(",\"port\":");
-  json += String(ep.port);
-  json += F(",\"tls\":");
-  json += ep.tls ? F("true") : F("false");
-  json += F(",\"custom\":");
-  json += ep.custom ? F("true") : F("false");
-  json += F(",\"path\":");
-  json += jsonQuote(ep.path);
-  json += F(",\"dns_ms\":");
-  json += String(dnsMs);
-  json += F(",\"connect_ms\":");
-  json += String(connectMs);
-  json += F(",\"message\":");
-  if (!resolved) {
-    json += jsonQuote(String("DNS 解析不了 ") + ep.host + "，检查拼写和上游 WiFi");
-  } else if (!connected) {
-    json += jsonQuote(String("能解析但连不上 ") + ep.host + ":" + String(ep.port) +
-                       "，检查端口、防火墙，以及 http/https 是否写对");
-  } else {
-    json += jsonQuote(String("通了：") + ep.host + ":" + String(ep.port) +
-                       (ep.tls ? "（TLS 握手完成）" : "（明文 HTTP）"));
-  }
-  json += '}';
-  return json;
-}
-
 String jsonField(const String& body, const char* key) {
   const String needle = String('"') + key + '"';
   int at = body.indexOf(needle);
@@ -1030,67 +458,335 @@ void serveWorkspaceFile(const String& rest, bool draft, Response& out) {
   }
 }
 
-// 页面里那些绝对链接（导航、跳转、CORS 头、示例命令）都写死成 SITE_ORIGIN，
-// 因为劫持模式下地址栏本来就该是那个域名。局域网模式下它解析不出来，所以
-// 响应出门前替换成板子真实的地址 —— 一处替换管住十几个页面，也不用把每个
-// 模板改成相对路径。
-void resolveInner(const String& method, const String& path, const String& query, const String& host,
-             const String& agent, const String& body, NetManager* net, CaptureLog* log,
-             const String& apIp, const String& apSsid, bool secure, Response& out) {
+String monitorJson(const String& query) {
+  monitor_t history;
+  SystemMonitor::snapshot(&history);
+  monitor_sample_t now;
+  if (!monitor_at(&history, 0, &now)) monitor_sample_reset(&now);
+
+  String want;
+  const int at = query.indexOf("series=");
+  if (at >= 0) {
+    want = query.substring(at + 7);
+    const int amp = want.indexOf('&');
+    if (amp >= 0) {
+      want = want.substring(0, amp);
+    }
+  }
+
+  String json;
+  json.reserve(1400);
+  json += F("{\"period_ms\":");
+  json += String((unsigned long)MONITOR_PERIOD_MS);
+  json += F(",\"window\":");
+  json += String((unsigned)monitor_count(&history));
+  json += F(",\"now\":{");
+  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+    if (i != 0) {
+      json += ',';
+    }
+    json += '"';
+    json += monitor_field_name((monitor_field_t)i);
+    json += F("\":");
+    json += String(monitor_field(&now, (monitor_field_t)i));
+  }
+  json += F("},\"range\":{");
+  for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+    if (i != 0) {
+      json += ',';
+    }
+    int32_t lo = 0, hi = 0, avg = 0;
+    json += '"';
+    json += monitor_field_name((monitor_field_t)i);
+    json += F("\":[");
+    if (monitor_range(&history, (monitor_field_t)i, &lo, &hi, &avg) > 0) {
+      json += String((long)lo);
+      json += ',';
+      json += String((long)hi);
+      json += ',';
+      json += String((long)avg);
+    } else {
+      json += F("null,null,null");
+    }
+    json += ']';
+  }
+  json += '}';
+
+  if (want.length() > 0) {
+    int32_t values[MONITOR_SAMPLES];
+    json += F(",\"series\":{");
+    bool firstField = true;
+    int from = 0;
+    while (from <= (int)want.length()) {
+      int comma = want.indexOf(',', from);
+      if (comma < 0) {
+        comma = want.length();
+      }
+      const String name = want.substring(from, comma);
+      from = comma + 1;
+      monitor_field_t field = MON_FIELD_COUNT;
+      for (int i = 0; i < MON_FIELD_COUNT; ++i) {
+        if (name == monitor_field_name((monitor_field_t)i)) {
+          field = (monitor_field_t)i;
+          break;
+        }
+      }
+      if (field == MON_FIELD_COUNT) {
+        continue;
+      }
+      const size_t n = monitor_series(&history, field, values, MONITOR_SAMPLES);
+      if (!firstField) {
+        json += ',';
+      }
+      firstField = false;
+      json += '"';
+      json += name;
+      json += F("\":[");
+      for (size_t k = 0; k < n; ++k) {
+        if (k != 0) {
+          json += ',';
+        }
+        json += String((long)values[k]);
+      }
+      json += ']';
+    }
+    json += '}';
+  }
+
+  json += F(",\"live\":{\"streams\":");
+  EventBus::Stats es{};EventBus::stats(&es);
+  json += String(es.subscribers);
+  json += F(",\"conns\":");
+  json += String(httpLive.load());
+  json += F("}}");
+  return json;
+}
+
+String pingProviderJson(const String& id){
+  auto dest=AiProvider::endpoint(AiProvider::find(id));
+  addrinfo* addr=nullptr;
+  uint32_t start=millis();
+  bool dns=getaddrinfo(dest.host.c_str(),nullptr,nullptr,&addr)==0;
+  if(addr)freeaddrinfo(addr);
+  uint32_t dial=millis();
+  TlsStream conn;
+  bool ok=dns && dest.tls && conn.connect(dest.host.c_str(),dest.port,8000);
+  return String(R"({"ok":)")+(ok?"true":"false")+R"(,"dns_ms":)"+String(dial-start)+
+    R"(,"connect_ms":)"+String(millis()-dial)+R"(,"message":)"+jsonQuote(ok?"TLS 验证成功":"连接失败，请检查上行、系统时间和证书")+"}";
+}
+
+void resolve(const String& method,const String& path,const String& query,const String& body,
+             const String& apIp,const String& apSsid,Response& out){
   const bool post = method.equalsIgnoreCase("POST");
   const bool put = method.equalsIgnoreCase("PUT");
   const bool put_or_delete = put || method.equalsIgnoreCase("DELETE");
-  // ?name= is shared by /cloud/load, /cloud/edit; empty means "new page".
-  const String name = formValue(query, "name");
 
-  // The chat room and the AI page are plain-HTTP only: over TLS we just point
-  // the browser at the http:// address instead of paying for a second handshake.
-  if (secure &&
-      (path.startsWith("/chat") || path == "/ai" || path == "/ai/" || path.startsWith("/api/chat") ||
-       path == "/api/ai" || path == "/api/agent" || path == "/p" || path.startsWith("/p/") ||
-       path == "/agent" || path == "/agent/")) {
-    out.code = 302;
-    out.reason = "Found";
-    out.contentType = "text/plain; charset=utf-8";
-    out.extraHeader = "Location: " SITE_ORIGIN + path + "\r\n";
-    out.body = "这个页面只在 " SITE_ORIGIN + path + " 提供（不加密，省一次握手）。\n";
+  if (path == "/music" || path == "/music/") {
+    out.body = MusicPage::html();
+    return;
+  }
+  if (path == "/api/music/status") {
+    setJson(out, MusicApi::accountJson());
+    return;
+  }
+  if (path == "/api/music/login" && post) {
+    String err;
+    if (!MusicApi::loginPhone(jsonField(body, "phone"), jsonField(body, "password"), err)) {
+      setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+      return;
+    }
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/music/cookie" && post) {
+    String err;
+    if (!MusicApi::importCookie(jsonField(body, "cookie"), err)) {
+      setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+      return;
+    }
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/music/logout" && post) {
+    String err;
+    MusicApi::logout(err);
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/api/music/search") {
+    String json;
+    String err;
+    bool more = false;
+    if (!MusicApi::search(formValue(query, "kw"), formValue(query, "offset").toInt(), more, json, err)) {
+      setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+      return;
+    }
+    setJson(out, String(F("{\"ok\":true,\"songs\":")) + json +
+        F(",\"limit\":") + MUSIC_SEARCH_LIMIT + F(",\"more\":") + (more ? "true}" : "false}"));
+    return;
+  }
+  if (path == "/api/music/recommendations") {
+    String json, err;
+    if (MusicApi::recommendedPlaylists(json, err)) setJson(out, json);
+    else setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+    return;
+  }
+  if (path == "/api/music/playlists" || path == "/api/music/playlist") {
+    String json, err;
+    const String id = path == "/api/music/playlist" ? formValue(query, "id") : String();
+    const String offset = formValue(query, "offset");
+    if ((path == "/api/music/playlist" && id.isEmpty()) ||
+        (offset.length() && String(offset.toInt()) != offset)) {
+      err = F("请检查歌单编号或页码");
+    } else if (MusicApi::playlistPage(id, offset.toInt(), json, err)) {
+      setJson(out, json);
+      return;
+    }
+    setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+    return;
+  }
+  if (path == "/api/music/song") {
+    PsramString json;
+    String err;
+    if (!MusicApi::prepare(formValue(query, "id"), json, err)) {
+      setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+      return;
+    }
+    setJson(out, String(json.c_str()));
+    return;
+  }
+  if (path == "/api/music/cache") {
+    if (post) {
+      String err;
+      String trackId = jsonField(body, "id");
+      if (trackId.isEmpty()) trackId = String(jsonNumber(body, "id", 0));
+      if (!MusicApi::startCache(trackId, jsonField(body, "title"), err)) {
+        setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+        return;
+      }
+    }
+    setJson(out, MusicApi::cacheStateJson());
     return;
   }
 
-  if (path == "/ca.crt") {
-    out.contentType = "application/x-x509-ca-cert";
-    out.extraHeader = "Content-Disposition: attachment; filename=\"iflytek-trace-ca.crt\"\r\n";
-    out.body = PORTAL_CA_PEM;
+  if (path == "/api/music/qr") {
+    // 不带 key：拿一张新码；带 key：轮询那一张。两件事共用一条路由，页面少记一个地址。
+    const String key = formValue(query, "key");
+    if (key.isEmpty()) {
+      String fresh;
+      String err;
+      if (!MusicApi::qrCreate(fresh, err)) {
+        setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+        return;
+      }
+      String json = F("{\"ok\":true,\"key\":\"");
+      json += fresh;
+      json += F("\",\"url\":\"https://music.163.com/login?codekey=");
+      json += fresh;
+      json += F("\"}");
+      setJson(out, json);
+      return;
+    }
+    String cookie;
+    String msg;
+    String err;
+    const int code = MusicApi::qrPoll(key, cookie, msg, err);
+    if (code < 0) {
+      setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+      return;
+    }
+    if (code == 803) {
+      if (!MusicApi::adoptCookie(cookie, err)) {
+        setJson(out, String(F("{\"ok\":false,\"msg\":\"")) + jsonString(err) + F("\"}"));
+        return;
+      }
+      setJson(out, F("{\"ok\":true,\"state\":\"ok\",\"logged_in\":true}"));
+      return;
+    }
+    const char* state = (code == 800) ? "expired" : ((code == 802) ? "scanned" : "waiting");
+    String json = F("{\"ok\":true,\"state\":\"");
+    json += state;
+    json += F("\",\"code\":");
+    json += String(code);
+    if (!msg.isEmpty()) {
+      json += F(",\"msg\":\"");
+      json += jsonString(msg);
+      json += '"';
+    }
+    json += "}";
+    setJson(out, json);
     return;
   }
-  if (path == "/favicon.svg") {
-    out.contentType = "image/svg+xml";
-    out.body = ConfigPage::icon();
-    return;
+
+  if(deviceRoutes(method,path,query,body,out))return;
+  const bool secure=false;
+  const String name=formValue(query,"name");
+  if(path=="/config" || path=="/setup" || path=="/config/"){
+    out.body=ConfigPage::html(apIp,apSsid,factorySsid());return;
   }
-  // The declarative-UI renderer. Handed out from flash as raw bytes: it is the
-  // same script for /ai and /agent, and a second copy would be a second dialect.
-  if (path == "/openui.js" || path == "/copilot.js") {
-    // PlatformIO objcopy keeps the relative path. IDF's embedder uses the basename.
-#if CAPTURE_NAPT
-#define IUI_PREFIX "_binary_"
-#else
-#define IUI_PREFIX "_binary_vendor_intelligent_ui_"
-#endif
-#define IUI_RESOURCE(name) \
-    extern const char name##Start[] asm(IUI_PREFIX #name "_js_gz_start"); \
-    extern const char name##End[] asm(IUI_PREFIX #name "_js_gz_end")
-    IUI_RESOURCE(openui);
-    IUI_RESOURCE(copilot);
-#undef IUI_RESOURCE
-#undef IUI_PREFIX
-    const bool ck = path == "/copilot.js";
-    out.raw = ck ? copilotStart : openuiStart;
-    out.rawLen = (ck ? copilotEnd : openuiEnd) - out.raw;
-    out.contentType = "application/javascript; charset=utf-8";
-    out.extraHeader = F("Content-Encoding: gzip\r\nCache-Control: private, max-age=86400\r\n");
-    return;
+  if(path=="/favicon.ico" || path=="/favicon.svg"){out.contentType="image/svg+xml";out.body=ConfigPage::icon();return;}
+  if(path=="/qr.js"){out.contentType="application/javascript";out.raw=kQrScript;out.rawLen=strlen(out.raw);return;}
+  if(path=="/api/monitor"){setJson(out,monitorJson(query));return;}
+  if(path=="/agent" || path=="/agent/"){out.body=AgentPage::html(apIp,apSsid);return;}
+  if(path.startsWith("/api/agent/")){
+    String id=formValue(query,"s");
+    if(path=="/api/agent/state"){
+      setJson(out,HarnessStore::attachCheckpoint(AgentSession::stateJson(id, UserService::currentUser()),UserService::currentUser()));return;
+    }
+    if(!post){out.code=405;setJson(out,"{}");return;}
+    const int ownerUser = UserService::currentUser();
+    if(path=="/api/agent/stop")AgentLoop::requestStop(id, ownerUser);
+    else if(path=="/api/agent/reset")AgentSession::clear(id, ownerUser);
+    else if(path=="/api/agent/pause"){
+      bool on=jsonFlag(body,"on",false)||jsonFlag(body,"paused",false)||formValue(query,"on")=="1";
+      AgentLoop::requestPause(id,on,ownerUser);setJson(out,on?R"({"ok":true,"paused":true})":R"({"ok":true,"paused":false})");return;
+    }else if(path=="/api/agent/approve"){
+      bool allow=formValue(query,"allow")=="1" || jsonFlag(body,"allow",false);
+      if(!AgentLoop::decideConfirmation(id,allow,ownerUser)){out.code=409;setJson(out,R"({"ok":false,"message":"没有等待确认的操作"})");return;}
+    }else {out.code=404;setJson(out,"{}");return;}
+    setJson(out,R"({"ok":true})");return;
   }
+  if(path=="/api/image"){
+    if(modelWorkerActive()){out.code=409;setJson(out,R"({"ok":false,"message":"模型正在使用图片"})");return;}
+    String id=formValue(query,"id"),err;
+    if(method=="DELETE"){
+      if(id.isEmpty())ImageStore::clear();else if(!ImageStore::drop(id))out.code=404;
+    }else if(post){
+      const auto* data=(const uint8_t*)body.c_str();
+      if(!ImageStore::put(data,body.length(),data[0]==0x89?"image/png":"image/jpeg",id,err)){
+        out.code=400;setJson(out,String(R"({"ok":false,"message":)")+jsonQuote(err)+"}");return;
+      }
+    }else out.code=405;
+    setJson(out,String(R"({"ok":)")+(out.code==200?"true":"false")+R"(,"id":)"+jsonQuote(id)+R"(,"count":)"+String(ImageStore::count())+"}");return;
+  }
+  if(path=="/api/ap"){
+    if(!post){out.code=405;setJson(out,"{}");return;}
+    String hidden=formValue(body,"hidden"),pass=formValue(body,"pass"),ssid=formValue(body,"ssid");
+    bool reset=formValue(body,"reset")=="1";
+    bool ok=false;
+    if(formValue(body,"off")=="1"){
+      out.code=409;setJson(out,R"({"ok":false,"message":"本机管理仅在热点开放，请保留热点"})");return;
+    }else if(hidden=="0" || hidden=="1")ok=saveSetting("hidden",hidden);
+    else if(reset)ok=saveSetting("ap_name","");
+    else if(ssid.length()>0 && ssid.length()<=31 && !strpbrk(ssid.c_str(),"<>\"'`\\&") && (pass.isEmpty() || (pass.length()>=8 && pass.length()<=63)))
+      ok=saveSetting("ap_name",ssid) && (pass.isEmpty() || saveSetting("ap_key",pass));
+    if(ok){noteDeviceEvent("保存热点设置");requestApRestart();setJson(out,R"({"ok":true})");}
+    else {out.code=400;setJson(out,R"({"ok":false,"message":"检查热点名称、密码和存储空间"})");}return;
+  }
+  if(path=="/api/credentials"){
+    const auto key=formValue(body,"key"),field=formValue(body,"field");
+    bool ok=false;
+    if(post && key.length()<=512){
+      if(field=="keyds"){NvsStrings n;ok=n.begin("aikey",false) && (key.isEmpty()?n.remove("keyds"):n.putString("keyds",key)>0);}
+      if(field=="board_key" || field=="cloud_token")ok=saveSetting(field.c_str(),key);
+    }
+    if(!ok)out.code=400;
+    setJson(out,ok?R"({"ok":true})":R"({"ok":false})");return;
+  }
+  if(path=="/api/scan" || path=="/api/wifi" || path=="/api/wifi/forget"){
+    resolve(method,path=="/api/scan"?"/api/c5/scan":path=="/api/wifi"?"/api/c5/connect":"/api/c5/disconnect",query,body,apIp,apSsid,out);return;
+  }
+  if(path.startsWith("/cloud/") && !name.isEmpty() && !PageStore::validName(name)) {out.code=400;return;}
   if (path == "/temml-0.14.1.js") {
     static const char gzipJs[] =
 #include "../vendor/temml/temml.inc"
@@ -1101,73 +797,6 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.extraHeader = F("Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable\r\n");
     return;
   }
-  if (path == "/ui.js") {
-    out.contentType = "application/javascript; charset=utf-8";
-    out.raw = UiRuntime::script();
-    out.rawLen = UiRuntime::scriptLength();
-    return;
-  }
-  // 外观：一份 CSS 与一段壳层脚本。两个都是 flash 里的字面量，走 out.raw
-  // 直发，不占堆；页面里的 @@UIHEAD@@ / @@SHELL@@ 由 UiKit 在拼接时填好，
-  // 所以关掉 JS 也还有完整的侧栏与标题。
-  if (path == "/ui.css") {
-    out.contentType = "text/css; charset=utf-8";
-    out.raw = UiKit::css();
-    out.rawLen = UiKit::cssLength();
-    // The page links this with ?v=<build>, so a firmware update invalidates it;
-    // until then a browser should keep it. `no-store` made every navigation
-    // re-fetch 19 KB through a pipe that serves one request at a time.
-    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
-    return;
-  }
-  if (path == "/shell.js") {
-    out.contentType = "application/javascript; charset=utf-8";
-    out.raw = UiKit::script();
-    out.rawLen = UiKit::scriptLength();
-    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
-    return;
-  }
-  if (path == "/agent" || path == "/agent/") {
-    out.contentType = "text/html; charset=utf-8";
-    out.body = AgentPage::html(apIp, apSsid);
-    return;
-  }
-  // Pages the in-board agent published live in PSRAM: /p/<name>.
-  if (path == "/p") {
-    out.contentType = "text/html; charset=utf-8";
-    out.body = PageStore::listHtml();
-    return;
-  }
-  if (path.startsWith("/p/")) {
-    String html;
-    if (PageStore::get(path.substring(3), html)) {
-      out.contentType = "text/html; charset=utf-8";
-      out.extraHeader = "X-Agent-Page: 1\r\n";
-      out.extraHeader += kSandboxCsp;
-      out.body = html;
-    } else {
-      out.code = 404;
-      out.reason = "Not Found";
-      out.contentType = "text/html; charset=utf-8";
-      out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
-                          "<body style='font:16px/1.6 system-ui;padding:2rem'>"
-                          "<h1>没有这一页</h1><p>/p/")) + path.substring(3) +
-                  F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"/p\">/p</a> 列表。</p>");
-    }
-    return;
-  }
-  // Published workspace apps. /a/<project>/<path> reads straight out of the
-  // workspace, so there is no second copy to keep in sync with the first.
-  if (path == "/a" || path.startsWith("/a/")) {
-    // ?draft=1 发当前文件（工作台的预览框要看到正在改的东西）；要登录，因为
-    // 那是还没发布的内容。
-    const bool wantDraft = formValue(query, "draft") == "1";
-    serveWorkspaceFile(path.startsWith("/a/") ? path.substring(3) : String(),
-                       wantDraft && UserService::currentUser() >= 0, out);
-    return;
-  }
-  // The shelf: pages that live on the relay host, so a power cut does not lose
-  // them. Load = pull into PSRAM at the same name, so /p/<name> serves it.
   if (path == "/cloud") {
     out.contentType = "text/html; charset=utf-8";
     out.body = CloudPage::page(secure, String());
@@ -1271,109 +900,405 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.body = String(F("已提交 ")) + pageName;
     return;
   }
+  if (path == "/api/cloud" || path.startsWith("/api/cloud/")) {
+    out.contentType = "application/json; charset=utf-8";
 
-  if (path == "/favicon.ico") {
-    out.code = 404;
-    out.reason = "Not Found";
-    out.contentType = "text/plain";
-    out.body = "";    return;
-  }
+    if (path == "/api/cloud" && method.equalsIgnoreCase("GET")) {
+      out.body = CloudSync::statusJson();
+      return;
+    }
 
-  // The page proxy. /web is the address bar; every other entry carries the
-  // target URL in the path, ghproxy style: /https://host/x, /raw/https://host/x,
-  // /text/..., /fresh/... . It lives on HTTP and TLS alike, and the links it
-  // hands back are root-relative, so both schemes work.
-  if (path == "/web" || path == "/web/" || path == "/web/r") {
-#if !WEB_PROXY_ENABLED
-    // Parked on purpose (include/Config.h WEB_PROXY_ENABLED 0): the proxy costs a
-    // TLS handshake per asset and a prefetch worker, and the AI pages need that
-    // heap more. Say so instead of pretending it is a 404.
-    out.contentType = "text/html; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
-    out.body = String(F("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
-                        "<meta name=viewport content='width=device-width,initial-scale=1'>"
-                        "<title>网页代理已关闭</title>"
-                        "<body style='margin:0;background:#0b1220;color:#e6edf7;"
-                        "font:15px/1.7 system-ui,sans-serif;padding:32px'>"
-                        "<h1 style='font-size:19px'>网页代理暂时关着</h1>"
-                        "<p style='color:#8fa3c0'>这一版的堆要留给 AI 对话和 agent 的工具调用，"
-                        "所以 include/Config.h 里 <code>WEB_PROXY_ENABLED</code> 是 0："
-                        "板子不再替浏览器抓外站，<code>/web</code> 和 <code>/&lt;scheme&gt;://…</code> 都停用。</p>"
-                        "<p style='color:#8fa3c0'>要开回来把它改成 1 再编译一次，导航和 /setup 的卡片会一起回来。</p>"
-                        "<p><a style='color:#4d8dff' href=\"/\">回首页</a></p>"));
+    if (path == "/api/cloud/sync" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      // 排队而不是当场跑完。一轮实测 40–70 秒（157 条逐条 GET/PUT），而这个
+      // 请求要跨着它活着 —— 中间那道 C5 转发器对"收到请求、还没写回一个字节"
+      // 的连接只等 40 秒，客户端于是拿到 RemoteDisconnected，而板子还在同步。
+      // 结果看 GET /api/cloud 的 last（at/pushed/pulled/conflicts）。
+      char why[96] = {0};
+      if (!CloudSync::requestRun(why, sizeof(why))) {
+        out.code = 409;
+        out.body = F("{\"ok\":false,\"running\":");
+        out.body += CloudSync::running() ? F("true") : F("false");
+        out.body += F(",\"queued\":");
+        out.body += CloudSync::queued() ? F("true") : F("false");
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"}");
+        return;
+      }
+      out.code = 202;
+      out.body = F("{\"ok\":true,\"queued\":true,\"message\":\"同步排上了：一轮要几十秒，"
+                   "结果看 GET /api/cloud 的 last.pushed / last.pulled\"}");
+      return;
+    }
+
+    if (path == "/api/cloud/auto" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      // 定时同步的开关。0 = 关。上限在 CloudSync 里（一天），这里只负责把 400 说清楚。
+      // 这里数的是**数字**而不是字符串：{"minutes":5} 才是人写的形状，
+      // jsonNumber 认它，bodyValue 只认带引号的那种。
+      const long minutes = jsonNumber(body, "minutes", -1);
+      if (minutes < 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 minutes（0 表示关掉，上限 1440）\"}");
+        return;
+      }
+      char why[96] = {0};
+      if (!CloudSync::setAutoMinutes(static_cast<uint32_t>(minutes), why, sizeof(why))) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"}");
+        return;
+      }
+      out.body = F("{\"ok\":true,\"minutes\":");
+      out.body += String(static_cast<unsigned long>(CloudSync::autoMinutes()));
+      out.body += F(",\"nextIn\":");
+      out.body += String(static_cast<unsigned long>(CloudSync::autoNextInSeconds()));
+      out.body += F("}");
+      return;
+    }
+
+    if (path == "/api/cloud/backup" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      char why[96] = {0};
+      size_t bytes = 0;
+      int backupId = 0;
+      const bool ok = CloudSync::pushBackup(why, sizeof(why), &bytes, &backupId);
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(bytes));
+      out.body += F(",\"backupId\":");
+      out.body += String(backupId);
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
+    // 云端有哪几份包。原样转发服务器的 JSON：这一份只有人要看，机器用的是
+    // 下面的 restore。
+    if (path == "/api/cloud/backups" && method.equalsIgnoreCase("GET")) {
+      char why[96] = {0};
+      String list;
+      if (!CloudSync::listBackups(&list, why, sizeof(why))) {
+        out.code = 502;
+        out.body = F("{\"ok\":false,\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"}");
+        return;
+      }
+      out.body = list;
+      return;
+    }
+
+    // 把云端某一份取回来落地。dry=1 只报数：恢复会覆盖整块板子的数据，先看一眼
+    // 要比先动手便宜。
+    if (path == "/api/cloud/restore" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      const String idText = formValue(query, "id");
+      const int backupId = idText.toInt();
+      const bool dryRun = formValue(query, "dry") == "1";
+      char why[128] = {0};
+      CloudSync::Restore result;
+      const bool ok = CloudSync::restore(backupId, dryRun, &result, why, sizeof(why));
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"id\":");
+      out.body += String(backupId);
+      out.body += F(",\"dryRun\":");
+      out.body += dryRun ? F("true") : F("false");
+      out.body += F(",\"bytes\":");
+      out.body += String(static_cast<unsigned long>(result.bytes));
+      out.body += F(",\"added\":");
+      out.body += String(result.added);
+      out.body += F(",\"overwritten\":");
+      out.body += String(result.overwritten);
+      out.body += F(",\"skipped\":");
+      out.body += String(result.skipped);
+      out.body += F(",\"refused\":");
+      out.body += String(result.refused);
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
+    // 等决定的那几条。只列出来，不替人挑：一条可能是别人的新改动，另一条可能是
+    // 自己刚写的，同一个按钮盖下去总有一条是错的。
+    if (path == "/api/cloud/conflicts" && method.equalsIgnoreCase("GET")) {
+      out.body = CloudSync::conflictsJson();
+      return;
+    }
+
+    // 替人执行一次决定：body {"key":"…","pick":"local"|"remote"}。只动这一条，
+    // 所以整轮同步卡在冲突上时也能一条一条解开。
+    if (path == "/api/cloud/resolve" &&
+        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
+      const String key = bodyValue(body, "key");
+      const String pick = bodyValue(body, "pick");
+      const bool keepLocal = pick.equalsIgnoreCase("local");
+      // all=1（或 "all":true）＝把 /api/cloud/conflicts 此刻列出来的每一条都按
+      // 同一个方向解掉。键由服务端现取清单算，客户端点不到没显示过的行。
+      const bool all = jsonNumber(body, "all", 0) != 0 || body.indexOf("\"all\":true") >= 0;
+      if (!keepLocal && !pick.equalsIgnoreCase("remote")) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"pick 只能是 local 或 remote\"}");
+        return;
+      }
+      if (!all && key.length() == 0) {
+        out.code = 400;
+        out.body = F("{\"ok\":false,\"message\":\"要带 key（哪一条冲突），或者 all=1 一次解掉全部\"}");
+        return;
+      }
+      char why[128] = {0};
+      if (all) {
+        int failed = 0;
+        const int done = CloudSync::resolveAll(keepLocal, &failed, why, sizeof(why));
+        out.code = done > 0 ? 200 : 502;
+        out.body = F("{\"ok\":");
+        out.body += done > 0 ? F("true") : F("false");
+        out.body += F(",\"kept\":\"");
+        out.body += keepLocal ? F("local") : F("remote");
+        out.body += F("\",\"resolved\":");
+        out.body += String(done);
+        out.body += F(",\"failed\":");
+        out.body += String(failed);
+        if (why[0] != '\0') {
+          out.body += F(",\"message\":\"");
+          out.body += jsonString(String(why));
+          out.body += F("\"");
+        }
+        out.body += F("}");
+        return;
+      }
+      const bool ok = CloudSync::resolve(key.c_str(), keepLocal, why, sizeof(why));
+      out.code = ok ? 200 : 502;
+      out.body = F("{\"ok\":");
+      out.body += ok ? F("true") : F("false");
+      out.body += F(",\"key\":\"");
+      out.body += jsonString(key);
+      out.body += F("\",\"kept\":\"");
+      out.body += keepLocal ? F("local") : F("remote");
+      out.body += F("\"");
+      if (!ok) {
+        out.body += F(",\"why\":\"");
+        out.body += jsonString(String(why));
+        out.body += F("\"");
+      }
+      out.body += F("}");
+      return;
+    }
+
+    out.code = 405;
+    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]、GET /api/cloud/conflicts、POST /api/cloud/resolve、POST /api/cloud/auto\"}");
     return;
-#endif
+  }
+  if (path == "/api/ai/base") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const String providerId = bodyValue(body, "provider");
+    const String url = bodyValue(body, "url");
+    String err;
+    if (!AiProvider::setBaseUrl(providerId, url, &err)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, String("{\"ok\":false,\"message\":") + jsonQuote(err) + '}');
+      return;
+    }
+    setJson(out, String("{\"ok\":true,\"base\":") +
+                    jsonQuote(AiProvider::baseUrl(AiProvider::find(providerId))) + '}');
+    return;
+  }
+  if (path == "/api/ai/ping") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    setJson(out, pingProviderJson(bodyValue(body, "provider")));
+    return;
+  }
+  if (path == "/api/aikey") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
+      return;
+    }
+    const String key = formValue(body, "key");
+    if (key.length() > 200) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, F("{\"ok\":false,\"message\":\"key 太长（上限 200 字节）\"}"));
+      return;
+    }
+    if(!AiKey::save(key)){out.code=500;setJson(out,R"({"ok":false,"message":"NVS 保存失败"})");return;}
+    setJson(out, F("{\"ok\":true}"));
+    return;
+  }
+  if (path == "/monitor" || path == "/monitor/") {
+    out.body = MonitorPage::html(apIp, apSsid, stationCount());
+    return;
+  }
+  if (path == "/ai" || path == "/ai/") {
+    out.body = AiPage::html(apIp, apSsid);
+    return;
+  }
+  if (path == "/openui.js" || path == "/copilot.js") {
+    // PlatformIO objcopy keeps the relative path. IDF's embedder uses the basename.
+#define IUI_PREFIX "_binary_"
+#define IUI_RESOURCE(name) \
+    extern const char name##Start[] asm(IUI_PREFIX #name "_js_gz_start"); \
+    extern const char name##End[] asm(IUI_PREFIX #name "_js_gz_end")
+    IUI_RESOURCE(openui);
+    IUI_RESOURCE(copilot);
+#undef IUI_RESOURCE
+#undef IUI_PREFIX
+    const bool ck = path == "/copilot.js";
+    out.raw = ck ? copilotStart : openuiStart;
+    out.rawLen = (ck ? copilotEnd : openuiEnd) - out.raw;
+    out.contentType = "application/javascript; charset=utf-8";
+    out.extraHeader = F("Content-Encoding: gzip\r\nCache-Control: private, max-age=86400\r\n");
+    return;
+  }
+  if (path == "/ui.js") {
+    out.contentType = "application/javascript; charset=utf-8";
+    out.raw = UiRuntime::script();
+    out.rawLen = UiRuntime::scriptLength();
+    return;
+  }
+  // 外观：一份 CSS 与一段壳层脚本。两个都是 flash 里的字面量，走 out.raw
+  // 直发，不占堆；页面里的 @@UIHEAD@@ / @@SHELL@@ 由 UiKit 在拼接时填好，
+  // 所以关掉 JS 也还有完整的侧栏与标题。
+  if (path == "/ui.css") {
+    out.contentType = "text/css; charset=utf-8";
+    out.raw = UiKit::css();
+    out.rawLen = UiKit::cssLength();
+    // The page links this with ?v=<build>, so a firmware update invalidates it;
+    // until then a browser should keep it. `no-store` made every navigation
+    // re-fetch 19 KB through a pipe that serves one request at a time.
+    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
+    return;
+  }
+  if (path == "/shell.js") {
+    out.contentType = "application/javascript; charset=utf-8";
+    out.raw = UiKit::script();
+    out.rawLen = UiKit::scriptLength();
+    out.extraHeader = F("Cache-Control: public, max-age=600\r\n");
+    return;
+  }
+  if (path == "/p") {
+    out.contentType = "text/html; charset=utf-8";
+    out.body = PageStore::listHtml();
+    return;
+  }
+  if (path.startsWith("/p/")) {
+    String html;
+    if (PageStore::get(path.substring(3), html)) {
+      out.contentType = "text/html; charset=utf-8";
+      out.extraHeader = "X-Agent-Page: 1\r\n";
+      out.extraHeader += kSandboxCsp;
+      out.body = html;
+    } else {
+      out.code = 404;
+      out.reason = "Not Found";
+      out.contentType = "text/html; charset=utf-8";
+      out.body = String(F("<!doctype html><meta charset=utf-8><title>404</title>"
+                          "<body style='font:16px/1.6 system-ui;padding:2rem'>"
+                          "<h1>没有这一页</h1><p>/p/")) + path.substring(3) +
+                  F(" 还没发布。让 agent 用 page_write 生成一个，或看 <a href=\"/p\">/p</a> 列表。</p>");
+    }
+    return;
+  }
+  // Published workspace apps. /a/<project>/<path> reads straight out of the
+  // workspace, so there is no second copy to keep in sync with the first.
+  if (path == "/a" || path.startsWith("/a/")) {
+    // ?draft=1 发当前文件（工作台的预览框要看到正在改的东西）；要登录，因为
+    // 那是还没发布的内容。
+    const bool wantDraft = formValue(query, "draft") == "1";
+    serveWorkspaceFile(path.startsWith("/a/") ? path.substring(3) : String(),
+                       wantDraft && UserService::currentUser() >= 0, out);
+    return;
   }
   if (path == "/play" || path == "/play/") {
     // The arcade hub baked into flash. Its links point at /play/<name>, which is
     // why the generated copy has /p/ rewritten; the cloud copies keep /p/ and are
-    // served by the relay host instead.
+    // served by the relay host instead. Hub chrome comes from UiKit; only the
+    // intro + cards are taken from the baked document.
     const BuiltinGame* hub = BuiltinGames::find("arcade");
     if (hub != nullptr) {
-      out.raw = hub->html;
-      out.rawLen = hub->length;
+      out.contentType = "text/html; charset=utf-8";
+      out.body = PlayPage::hub(*hub);
       return;
     }
   }
   if (path.startsWith("/play/")) {
-    const String wanted = path.substring(6);
+    String wanted = path.substring(6);
+    const bool raw = wanted.endsWith("/raw");
+    if (raw) wanted = wanted.substring(0, wanted.length() - 4);
     const BuiltinGame* game = BuiltinGames::find(wanted);
     if (game != nullptr) {
-      out.raw = game->html;
-      out.rawLen = game->length;
+      if (raw) {
+        // The original single-file game, isolated in the frame below. Keeping
+        // its own CSS/JS untouched preserves fullscreen layout and game input.
+        out.contentType = "text/html; charset=utf-8";
+        out.raw = game->html;
+        out.rawLen = game->length;
+      } else if (strcmp(wanted.c_str(), "arcade") == 0) {
+        out.contentType = "text/html; charset=utf-8";
+        out.body = PlayPage::hub(*game);
+      } else {
+        out.contentType = "text/html; charset=utf-8";
+        out.body = PlayPage::frame(*game);
+      }
       return;
     }
     out.code = 404;
     out.reason = "Not Found";
-    String page;
-    page.reserve(700);
-    page += F("<!DOCTYPE html><html><head><meta charset=utf-8><title>板载游戏</title>"
-              "<meta name=viewport content='width=device-width,initial-scale=1'></head>"
-              "<body style=\"background:#05070d;color:#dbe4f3;font:15px/1.6 ui-sans-serif,system-ui;"
-              "padding:20px\"><h1 style='font-size:18px'>没有这个板载页面</h1><p style='color:#8b9bb5'>"
-              "<code>");
-    page += PortalPages::escape(wanted);
-    page += F("</code> 不在固件里。板载只有这些：</p><ul>");
-    for (size_t i = 0; i < BuiltinGames::count(); ++i) {
-      const BuiltinGame& item = BuiltinGames::at(i);
-      page += F("<li><a style='color:#63e6ff' href=\"/play/");
-      page += item.name;
-      page += F("\">");
-      page += item.name;
-      page += F("</a> · ");
-      page += String(static_cast<unsigned>(item.length / 1024));
-      page += F(" KB</li>");
-    }
-    page += F("</ul><p><a style='color:#63e6ff' href=\"/play\">回街机厅</a></p></body></html>");
-    out.body = page;
+    out.body = PlayPage::notFound(wanted);
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
   }
   if (path == "/ota" || path == "/api/ota" || path == "/api/ota/pull") {
-    out.code = 410;
-    out.reason = "Gone";
-    out.contentType = "application/json; charset=utf-8";
-    out.body = F(R"({"ok":false,"message":"单固件分区，请通过 USB 更新"})");
-    return;
-  }
-  if (path == "/api/agent/state") {
-    // Served before routing on the HTTP portal; this copy keeps the TLS side
-    // consistent, so a page opened over https can still read the transcript.
-    // Phase 3.4: the checkpoint rides along with the transcript instead of in a
-    // second request the page would have to keep in step.
-    out.body = HarnessStore::attachCheckpoint(AgentSession::stateJson(formValue(query, "s")),
-                                              UserService::currentUser());
-    out.contentType = "application/json; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
-    return;
-  }
-  if (path == "/api/agent/reset" && strcmp(method.c_str(), "POST") == 0) {
-    // 清空共享的那一轮会话：页面上的「清空」按钮走这里，别的客户端下次
-    // 轮询就会看到空 transcript。
-    AgentSession::clear(formValue(query, "s"));
-    out.body = String(F("{\"ok\":true}"));
-    out.contentType = "application/json; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    if (path == "/ota" && method == "GET") {
+      out.contentType = "text/html; charset=utf-8";
+      out.body = R"OTA(<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>固件升级</title><link rel=stylesheet href=/ui.css><main style="max-width:38rem;margin:8vh auto;padding:1rem"><a href=/setup>返回设置</a><h1>更新 S3 固件</h1><p>选择 A/B 镜像和配套签名文件。更新期间请保持供电。</p><p>固件 <input type=file id=image accept=.bin></p><p>签名 <input type=file id=signature accept=.json></p><button id=upload>验证并更新</button><p role=status id=msg></p></main><script>
+const byId=id=>document.getElementById(id);
+byId('upload').onclick=async function(){
+ this.disabled=true;
+ try {
+  const file=byId('image').files[0],meta=byId('signature').files[0];
+  if(!file||!meta||meta.size>1024)throw Error('请选择镜像和签名文件');
+  const sig=JSON.parse(await meta.text());byId('msg').textContent='正在上传并校验…';
+  const r=await fetch('/api/ota',{method:'POST',headers:{'X-Image-SHA256':sig.sha256,'X-Image-Signature':sig.signature},body:file});
+  if(!r.ok)throw Error('更新失败 '+r.status+' '+await r.text());
+  byId('msg').textContent='已通过校验，设备即将重启。';
+ } catch(e){byId('msg').textContent=e.message;this.disabled=false;}
+};</script></html>)OTA";
+      return;
+    }
+    if(path=="/api/ota" && method=="GET"){
+      setJson(out, String(R"({"layout":"ab","signed":true,"provisioned":)") + (deviceSetting("ota_pub").isEmpty()?"false}":"true}"));return;
+    }
+#endif
+    out.code=410;out.reason="Gone";
+    setJson(out, R"({"ok":false,"message":"此更新方式不可用，请通过 USB 更新"})");
     return;
   }
   if (path == "/api/duel/join") {
@@ -1432,57 +1357,6 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.extraHeader = "Cache-Control: no-store\r\n";
     return;
   }
-  if (path == "/web" || path == "/web/") {
-    // The address bar submits here; a filled-in u means a redirect to the
-    // canonical path form (never a fetch, so a form GET cannot lose the target).
-    const String typed = formValue(query, "u");
-    if (typed.length() > 0) {
-      out.code = 302;
-      out.reason = "Found";
-      out.contentType = "text/plain";
-      out.body = "";
-      out.extraHeader = String(F("Location: ")) +
-                        WebProxy::canonical(typed, formValue(query, "text") == "1",
-                                            formValue(query, "full") == "1") +
-                        F("\r\nCache-Control: no-store\r\n");
-      return;
-    }
-    out.contentType = "text/html; charset=utf-8";
-    out.extraHeader = "Cache-Control: no-store\r\n";
-    out.body = WebProxy::page(secure);
-    return;
-  }
-  if (path == "/web/r") {
-    // Legacy shape, kept so an old bookmark (or a page that copied it) still
-    // lands somewhere: decode ?u= and bounce to the path form.
-    const String typed = formValue(query, "u");
-    if (typed.isEmpty()) {
-      out.code = 302;
-      out.reason = "Found";
-      out.contentType = "text/plain";
-      out.body = "";
-      out.extraHeader = F("Location: /web\r\n");
-      return;
-    }
-    out.code = 302;
-    out.reason = "Found";
-    out.contentType = "text/plain";
-    out.body = "";
-    out.extraHeader = String(F("Location: ")) +
-                      WebProxy::canonical(typed, formValue(query, "text") == "1",
-                                          formValue(query, "full") == "1") +
-                      F("\r\n");
-    return;
-  }
-  if (WebProxy::matches(path)) {
-    WebProxy::handle(method, path, query, body, secure, out);
-    return;
-  }
-
-  // ---------------------------------------------------------------- accounts
-  // Reached only after the gate in HttpPortal::serveOne, so a request that gets
-  // here either carries a live session or is one of the open paths. The admin
-  // checks below are therefore about *which* signed-in user, not whether.
   if (path == "/login") {
     out.contentType = "text/html; charset=utf-8";
     out.body = LoginPage::html(apIp, UserService::needsSetup(), String());
@@ -1562,7 +1436,10 @@ void resolveInner(const String& method, const String& path, const String& query,
   }
 
   if (path == "/api/logout") {
-    UserService::logout(UserService::currentToken());
+    if(!UserService::logout(UserService::currentToken())){
+      out.code=503;out.reason="Storage unavailable";
+      setJson(out,F("{\"ok\":false,\"message\":\"会话注销写入失败，请重试\"}"));return;
+    }
     if (!post) {
       // The nav bar links here, so a plain click has to land somewhere
       // readable: JSON in a browser tab looks like a bug.
@@ -2281,8 +2158,6 @@ void resolveInner(const String& method, const String& path, const String& query,
     out.body = KnowledgePage::html();
     return;
   }
-
-  // ---- 知识库（6.1）：页面与接口均由管理员门保护 ----
   if (path == "/api/kb") {
     const int kbUser = UserService::currentUser();
     if (kbUser < 0) {
@@ -2430,209 +2305,6 @@ void resolveInner(const String& method, const String& path, const String& query,
 
     out.code = 405;
     out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/backup、GET /api/backup/export、PUT /api/backup/upload?ofs=、POST /api/backup/apply[?dry=1]、DELETE /api/backup/upload\"}");
-    return;
-  }
-  if (path == "/api/cloud" || path.startsWith("/api/cloud/")) {
-    out.contentType = "application/json; charset=utf-8";
-
-    if (path == "/api/cloud" && method.equalsIgnoreCase("GET")) {
-      out.body = CloudSync::statusJson();
-      return;
-    }
-
-    if (path == "/api/cloud/sync" &&
-        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      // 排队而不是当场跑完。一轮实测 40–70 秒（157 条逐条 GET/PUT），而这个
-      // 请求要跨着它活着 —— 中间那道 C5 转发器对"收到请求、还没写回一个字节"
-      // 的连接只等 40 秒，客户端于是拿到 RemoteDisconnected，而板子还在同步。
-      // 结果看 GET /api/cloud 的 last（at/pushed/pulled/conflicts）。
-      char why[96] = {0};
-      if (!CloudSync::requestRun(why, sizeof(why))) {
-        out.code = 409;
-        out.body = F("{\"ok\":false,\"running\":");
-        out.body += CloudSync::running() ? F("true") : F("false");
-        out.body += F(",\"queued\":");
-        out.body += CloudSync::queued() ? F("true") : F("false");
-        out.body += F(",\"why\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"}");
-        return;
-      }
-      out.code = 202;
-      out.body = F("{\"ok\":true,\"queued\":true,\"message\":\"同步排上了：一轮要几十秒，"
-                   "结果看 GET /api/cloud 的 last.pushed / last.pulled\"}");
-      return;
-    }
-
-    if (path == "/api/cloud/auto" &&
-        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      // 定时同步的开关。0 = 关。上限在 CloudSync 里（一天），这里只负责把 400 说清楚。
-      // 这里数的是**数字**而不是字符串：{"minutes":5} 才是人写的形状，
-      // jsonNumber 认它，bodyValue 只认带引号的那种。
-      const long minutes = jsonNumber(body, "minutes", -1);
-      if (minutes < 0) {
-        out.code = 400;
-        out.body = F("{\"ok\":false,\"message\":\"要带 minutes（0 表示关掉，上限 1440）\"}");
-        return;
-      }
-      char why[96] = {0};
-      if (!CloudSync::setAutoMinutes(static_cast<uint32_t>(minutes), why, sizeof(why))) {
-        out.code = 400;
-        out.body = F("{\"ok\":false,\"message\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"}");
-        return;
-      }
-      out.body = F("{\"ok\":true,\"minutes\":");
-      out.body += String(static_cast<unsigned long>(CloudSync::autoMinutes()));
-      out.body += F(",\"nextIn\":");
-      out.body += String(static_cast<unsigned long>(CloudSync::autoNextInSeconds()));
-      out.body += F("}");
-      return;
-    }
-
-    if (path == "/api/cloud/backup" &&
-        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      char why[96] = {0};
-      size_t bytes = 0;
-      int backupId = 0;
-      const bool ok = CloudSync::pushBackup(why, sizeof(why), &bytes, &backupId);
-      out.code = ok ? 200 : 502;
-      out.body = F("{\"ok\":");
-      out.body += ok ? F("true") : F("false");
-      out.body += F(",\"bytes\":");
-      out.body += String(static_cast<unsigned long>(bytes));
-      out.body += F(",\"backupId\":");
-      out.body += String(backupId);
-      if (!ok) {
-        out.body += F(",\"why\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"");
-      }
-      out.body += F("}");
-      return;
-    }
-
-    // 云端有哪几份包。原样转发服务器的 JSON：这一份只有人要看，机器用的是
-    // 下面的 restore。
-    if (path == "/api/cloud/backups" && method.equalsIgnoreCase("GET")) {
-      char why[96] = {0};
-      String list;
-      if (!CloudSync::listBackups(&list, why, sizeof(why))) {
-        out.code = 502;
-        out.body = F("{\"ok\":false,\"why\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"}");
-        return;
-      }
-      out.body = list;
-      return;
-    }
-
-    // 把云端某一份取回来落地。dry=1 只报数：恢复会覆盖整块板子的数据，先看一眼
-    // 要比先动手便宜。
-    if (path == "/api/cloud/restore" &&
-        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      const String idText = formValue(query, "id");
-      const int backupId = idText.toInt();
-      const bool dryRun = formValue(query, "dry") == "1";
-      char why[128] = {0};
-      CloudSync::Restore result;
-      const bool ok = CloudSync::restore(backupId, dryRun, &result, why, sizeof(why));
-      out.code = ok ? 200 : 502;
-      out.body = F("{\"ok\":");
-      out.body += ok ? F("true") : F("false");
-      out.body += F(",\"id\":");
-      out.body += String(backupId);
-      out.body += F(",\"dryRun\":");
-      out.body += dryRun ? F("true") : F("false");
-      out.body += F(",\"bytes\":");
-      out.body += String(static_cast<unsigned long>(result.bytes));
-      out.body += F(",\"added\":");
-      out.body += String(result.added);
-      out.body += F(",\"overwritten\":");
-      out.body += String(result.overwritten);
-      out.body += F(",\"skipped\":");
-      out.body += String(result.skipped);
-      out.body += F(",\"refused\":");
-      out.body += String(result.refused);
-      if (!ok) {
-        out.body += F(",\"why\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"");
-      }
-      out.body += F("}");
-      return;
-    }
-
-    // 等决定的那几条。只列出来，不替人挑：一条可能是别人的新改动，另一条可能是
-    // 自己刚写的，同一个按钮盖下去总有一条是错的。
-    if (path == "/api/cloud/conflicts" && method.equalsIgnoreCase("GET")) {
-      out.body = CloudSync::conflictsJson();
-      return;
-    }
-
-    // 替人执行一次决定：body {"key":"…","pick":"local"|"remote"}。只动这一条，
-    // 所以整轮同步卡在冲突上时也能一条一条解开。
-    if (path == "/api/cloud/resolve" &&
-        (method.equalsIgnoreCase("POST") || method.equalsIgnoreCase("PUT"))) {
-      const String key = bodyValue(body, "key");
-      const String pick = bodyValue(body, "pick");
-      const bool keepLocal = pick.equalsIgnoreCase("local");
-      // all=1（或 "all":true）＝把 /api/cloud/conflicts 此刻列出来的每一条都按
-      // 同一个方向解掉。键由服务端现取清单算，客户端点不到没显示过的行。
-      const bool all = jsonNumber(body, "all", 0) != 0 || body.indexOf("\"all\":true") >= 0;
-      if (!keepLocal && !pick.equalsIgnoreCase("remote")) {
-        out.code = 400;
-        out.body = F("{\"ok\":false,\"message\":\"pick 只能是 local 或 remote\"}");
-        return;
-      }
-      if (!all && key.length() == 0) {
-        out.code = 400;
-        out.body = F("{\"ok\":false,\"message\":\"要带 key（哪一条冲突），或者 all=1 一次解掉全部\"}");
-        return;
-      }
-      char why[128] = {0};
-      if (all) {
-        int failed = 0;
-        const int done = CloudSync::resolveAll(keepLocal, &failed, why, sizeof(why));
-        out.code = done > 0 ? 200 : 502;
-        out.body = F("{\"ok\":");
-        out.body += done > 0 ? F("true") : F("false");
-        out.body += F(",\"kept\":\"");
-        out.body += keepLocal ? F("local") : F("remote");
-        out.body += F("\",\"resolved\":");
-        out.body += String(done);
-        out.body += F(",\"failed\":");
-        out.body += String(failed);
-        if (why[0] != '\0') {
-          out.body += F(",\"message\":\"");
-          out.body += jsonString(String(why));
-          out.body += F("\"");
-        }
-        out.body += F("}");
-        return;
-      }
-      const bool ok = CloudSync::resolve(key.c_str(), keepLocal, why, sizeof(why));
-      out.code = ok ? 200 : 502;
-      out.body = F("{\"ok\":");
-      out.body += ok ? F("true") : F("false");
-      out.body += F(",\"key\":\"");
-      out.body += jsonString(key);
-      out.body += F("\",\"kept\":\"");
-      out.body += keepLocal ? F("local") : F("remote");
-      out.body += F("\"");
-      if (!ok) {
-        out.body += F(",\"why\":\"");
-        out.body += jsonString(String(why));
-        out.body += F("\"");
-      }
-      out.body += F("}");
-      return;
-    }
-
-    out.code = 405;
-    out.body = F("{\"ok\":false,\"message\":\"用法：GET /api/cloud、POST /api/cloud/sync、POST /api/cloud/backup、GET /api/cloud/backups、POST /api/cloud/restore?id=N[&dry=1]、GET /api/cloud/conflicts、POST /api/cloud/resolve、POST /api/cloud/auto\"}");
     return;
   }
   if (path == "/api/sync" || path.startsWith("/api/sync/")) {
@@ -2792,60 +2464,12 @@ void resolveInner(const String& method, const String& path, const String& query,
     return;
   }
 
-  // Bring-up probe for the SDIO link. Admin-only and deliberately read-mostly: it
-// pulses one pin and reports what CMD5 answered, which is the one measurement that
-// tells "wiring" apart from "coprocessor held in reset".
-if (path == "/api/c5/probe") {
-  if (UserService::currentUser() < 0) {
-    out.code = 401;
-    out.body = F("{\"ok\":false,\"need_login\":true}");
-    return;
-  }
-  const String mode = formValue(query, "mode");
-  // A link that is up but cannot answer is exactly the case the probe is for, so
-  // take the bus back instead of refusing. Only a READY link is left alone: tearing
-  // one of those down would break a working uplink to run a diagnostic.
-  // float / release / climb 是三种"改变链路本身"的模式：它们本来就要先把总线拿下来，
-  // 所以"链路正通着"不是拒绝它们的理由。其余模式都是在测一条活着的总线，上行好时
-  // 才该拒绝。
-  const bool changes_link = mode == "float" || mode == "release" ||
-                            mode == "climb" || mode == "climb4" || mode == "reset";
-  if (C5Link::instance().started()) {
-    if (C5Link::instance().ready() && !changes_link) {
-      out.code = 409;
-      out.body = F("{\"ok\":false,\"message\":\"链路已经起来了，先别探\"}");
-      return;
-    }
-    C5Link::instance().end();
-  }
-  // hold / wait 是秒表上的旋钮：从机卡住时，20 ms 的复位脉冲和 2.2 s 的等待
-  // 都不够，而这两个数字只有现场能定。上限 10 s，免得有人把它当定时器用。
-  uint32_t hold = static_cast<uint32_t>(formValue(query, "hold").toInt());
-  uint32_t wait = static_cast<uint32_t>(formValue(query, "wait").toInt());
-  if (hold > 10000) hold = 10000;
-  if (wait > 10000) wait = 10000;
-  // from / count 只给 pinmap 用，别的地方传 0 就是默认值。
-  int from = formValue(query, "from").toInt();
-  int count = formValue(query, "count").toInt();
-  if (from < 0) from = 0;
-  if (count < 0) count = 0;
-  const String pinList = formValue(query, "pins");
-  const int d0Pin = formValue(query, "d0").toInt();
-  out.body = String(F("{\"ok\":true,\"result\":")) +
-             C5Link::instance().probe(mode, hold, wait, from, count, pinList,
-                                      d0Pin > 0 ? d0Pin : 10) + "}";
-  out.contentType = "application/json; charset=utf-8";
-  return;
-}
-
-  // ---------------------- C5 的 WiFi（1.5 / 1.6 的验收入口） ----------------------
-  //
-  // 板子上有两个射频：S3 自己的 2.4 GHz 与 C5 的 5 GHz。上行到底走谁、C5 连到了哪个
-  // AP，光看 /api/status 答不出来——那里只有 SDIO 链路的计数，没有 C5 的 STA 状态。
-  // 这四条路由把 C5 那一半翻出来。
-  //
-  // 扫描是异步的：POST 只把命令发出去，结果靠 C5 的事件一条条回来（快照在
-  // C5Link::scanEntries()），所以客户端要"发一次、过一秒读一次"。
+  if(path.startsWith("/api/c5/")) {
+    std::unique_lock lock(linkMutex, std::try_to_lock);
+    // The pump holds the lock for a burst of SDIO transactions. Wait briefly
+    // for those, but not for a full multi-second enumeration ladder.
+    for(int i=0;!lock && i<40;++i){delay(2);if(lock.try_lock())break;}
+    if(!lock){out.code=503;setJson(out,R"({"ok":false,"message":"C5 正在初始化，请稍后重试"})");return;}
   if (path == "/api/c5/wifi" || path == "/api/c5/scan" || path == "/api/c5/connect" ||
       path == "/api/c5/reconnect" || path == "/api/c5/disconnect") {
     if (UserService::currentUser() < 0) {
@@ -2869,7 +2493,13 @@ if (path == "/api/c5/probe") {
       const int n = link.scanEntries(list, C5Link::kScanMax);
       String json = F("{\"ok\":true,\"state\":\"");
       json += link.scanState();
-      json += F("\",\"count\":");
+      json += F("\",\"seq\":");
+      json += String(link.scanSeq());
+      json += F(",\"partial\":");
+      json += link.scanPartial() ? "true" : "false";
+      json += F(",\"error_code\":");
+      json += String(link.scanError());
+      json += F(",\"count\":");
       json += String(n);
       json += F(",\"at_ms\":");
       json += String(link.scanAtMs());
@@ -2905,7 +2535,7 @@ if (path == "/api/c5/probe") {
       }
       const bool sent = link.scan();
       out.code = sent ? 200 : 502;
-      out.body = sent ? String(F("{\"ok\":true,\"sent\":true}"))
+      out.body = sent ? String(F("{\"ok\":true,\"sent\":true,\"seq\":")) + String(link.scanSeq()) + "}"
                       : String(F("{\"ok\":false,\"message\":\"扫描命令没发出去\"}"));
       return;
     }
@@ -3081,256 +2711,7 @@ if (path == "/api/c5/probe") {
     out.body = json;
     return;
   }
-
-
-  // ---------------------- 出口选择（1.6） ----------------------
-  //
-  // 两块板子的射频最后挂在同一个 /24 上（S3 的 STA 与 C5 的 STA 从同一台路由器
-  // 各拿一个租约），所以"这一包走哪条路"没法用目的地址回答。规则表按域名后缀
-  // 决定，绑定源地址把决定钉在连接上。
-  if (path == "/api/net/route") {
-    // Diagnostic: which netif would lwIP pick for this destination? The socket
-    // layer answers EHOSTUNREACH immediately when ip4_route() returns NULL, and
-    // that is invisible from outside, so this prints the decision itself.
-    const String ip = formValue(query, "ip");
-    if (ip.isEmpty()) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"要带 ip（例如 10.7.0.1）\"}"));
-      return;
-    }
-    ip4_addr_t dst;
-    if (ip4addr_aton(ip.c_str(), &dst) == 0) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"ip 看起来不是一个 IPv4 地址\"}"));
-      return;
-    }
-    const String nif = UpstreamRouter::instance().routeProbe(ip4_addr_get_u32(&dst));
-    String answer = String(F("{\"ok\":true,\"ip\":\"")) + ip + F("\",\"netif\":");
-    if (nif.isEmpty()) {
-      answer += F("null");
-    } else {
-      answer += '"';
-      answer += nif;
-      answer += '"';
-    }
-    answer += '}';
-    out.body = answer;
-    return;
   }
-
-  if (path == "/api/net/routes") {
-    UpstreamRouter& router = UpstreamRouter::instance();
-    if (method == "GET") {
-      out.body = router.statusJson();
-      return;
-    }
-    if (method == "POST" || method == "PUT") {
-      String host = bodyValue(body, "host");
-      host.trim();
-      if (host.isEmpty()) {
-        out.code = 400;
-        out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"message\":\"要带 host（域名后缀，例如 api.deepseek.com）\"}"));
-        return;
-      }
-      // jsonNumber, not bodyValue: bodyValue() only looks at quoted strings, so
-      // {"clear":1} used to fall through to the egress check below and answer
-      // "egress 只能是 c5 或 default" for a request that had no egress at all.
-      if (jsonNumber(body, "clear", 0) != 0 || body.indexOf("\"clear\":true") >= 0) {
-        char why[96] = {0};
-        if (!router.clearRule(host.c_str(), why, sizeof(why))) {
-          out.code = 400;
-        out.reason = "Bad Request";
-          out.body = String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}");
-          return;
-        }
-        out.body = String(F("{\"ok\":true,")) + router.statusJson().substring(1);
-        return;
-      }
-      String pick = bodyValue(body, "egress");
-      pick.trim();
-      pick.toLowerCase();
-      if (pick != "c5" && pick != "default") {
-        out.code = 400;
-        out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5 或 default\"}"));
-        return;
-      }
-      char why[96] = {0};
-      if (!router.setRule(host.c_str(), pick == "c5" ? UpstreamRouter::Egress::C5
-                                                     : UpstreamRouter::Egress::Default,
-                          why, sizeof(why))) {
-        out.code = 400;
-        out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"message\":\"")) + jsonString(why) + F("\"}");
-        return;
-      }
-      out.body = String(F("{\"ok\":true,")) + router.statusJson().substring(1);
-      return;
-    }
-    out.code = 405;
-    out.reason = "Method Not Allowed";
-    out.body = String(F("{\"ok\":false,\"message\":\"GET 看规则，POST {\\\"host\\\",\\\"egress\\\":\\\"c5\\\"|\\\"default\\\"} 设置，"
-                        "{\\\"host\\\",\\\"clear\\\":1} 删除\"}"));
-    return;
-  }
-
-  // GET /api/net/bench?url=http://192.168.1.50:8099/65536&egress=c5&bytes=65536
-  //
-  // 1.8 要的是数字，不是承诺：同一条路读到底，报字节数、毫秒与 kB/s。
-  // 和 /api/c5/fetch 的区别只有一个——这里不提前停在响应头之后。
-  if (path == "/api/net/bench") {
-    if (method != "GET") {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      out.body = String(F("{\"ok\":false,\"message\":\"用 GET，参数 url=http://IPv4[:端口]/路径、"
-                          "egress=c5|default、可选的 bytes（默认 65536，上限 262144）\"}"));
-      return;
-    }
-    const String url = formValue(query, "url");
-    if (url.isEmpty()) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"要带 url（http://IPv4[:端口]/路径）\"}"));
-      return;
-    }
-    String pick = formValue(query, "egress");
-    pick.trim();
-    pick.toLowerCase();
-    UpstreamRouter::Egress want = UpstreamRouter::Egress::C5;
-    if (pick == "default") {
-      want = UpstreamRouter::Egress::Default;
-    } else if (!pick.isEmpty() && pick != "c5") {
-      out.code = 400;
-      out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5 或 default\"}"));
-      return;
-    }
-    uint32_t maxBytes = 65536;
-    const String asked = formValue(query, "bytes");
-    if (!asked.isEmpty()) {
-      const long v = asked.toInt();
-      if (v <= 0) {
-        out.code = 400;
-        out.reason = "Bad Request";
-        out.body = String(F("{\"ok\":false,\"message\":\"bytes 要是正数\"}"));
-        return;
-      }
-      maxBytes = v > 262144 ? 262144u : static_cast<uint32_t>(v);
-    }
-    UpstreamRouter::FetchResult res{};
-    char why[128] = {0};
-    const bool ok = UpstreamRouter::instance().bench(url.c_str(), want, maxBytes, &res, why, sizeof(why));
-    String json = String(F("{\"ok\":")) + (ok ? "true" : "false");
-    json += F(",\"egress\":\"");
-    json += res.egress;
-    json += F("\",\"fell_back\":");
-    json += res.fell_back ? "true" : "false";
-    json += F(",\"source\":\"");
-    json += res.source;
-    json += F("\",\"code\":");
-    json += String(res.status);
-    json += F(",\"bytes\":");
-    json += String(res.bytes);
-    json += F(",\"ms\":");
-    json += String(res.ms);
-    json += F(",\"kBps\":");
-    // 1 字节/毫秒就是 1000 B/s，也就是 1 kB/s：所以 bytes/ms 本身就是这个单位，
-    // 只差一位小数。整数余数拿来当小数位，省掉浮点与 printf("%f")。
-    const uint32_t ms = res.ms == 0 ? 1 : res.ms;
-    const uint32_t per_ms_x10 = (res.bytes * 10u) / ms;
-    json += String(per_ms_x10 / 10u);
-    json += F(".");
-    json += String(per_ms_x10 % 10u);
-    if (!ok) {
-      json += F(",\"message\":\"");
-      json += jsonString(why);
-      json += '"';
-      out.code = 502;
-      out.reason = "Bad Gateway";
-    }
-    json += '}';
-    out.body = json;
-    return;
-  }
-
-  // GET /api/c5/fetch?url=http://192.168.1.1/&egress=c5
-  //
-  // 这一条不是为了"抓网页"，是为了让"经 C5 出去的包真的到了对端"这件事有证据：
-  // 对端的日志里看到的源地址必须是 C5 的租约，而不是 S3 自己的。
-  if (path == "/api/c5/fetch") {
-    if (method != "GET") {
-      out.code = 405;
-    out.reason = "Method Not Allowed";
-      out.body = String(F("{\"ok\":false,\"message\":\"用 GET，参数 url=http://IPv4[:端口]/路径 与可选的 egress=c5|default|auto\"}"));
-      return;
-    }
-    const String url = formValue(query, "url");
-    if (url.isEmpty()) {
-      out.code = 400;
-        out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"要带 url（http://IPv4[:端口]/路径）\"}"));
-      return;
-    }
-    String pick = formValue(query, "egress");
-    pick.trim();
-    pick.toLowerCase();
-    UpstreamRouter::Egress want = UpstreamRouter::Egress::C5;
-    if (pick == "default") {
-      want = UpstreamRouter::Egress::Default;
-    } else if (pick == "auto") {
-      // 规则表按主机名匹配，所以先把 URL 里的主机摘出来：整串传给 choose()
-      // 时后缀永远对不上（"http://192.168.1.50:8099/x" 结尾不是规则）。
-      // url_host() lives in protocol/url_core.c so a host test can pin it.
-      char host[64] = {0};
-      url_host(url.c_str(), host, sizeof(host));
-      want = UpstreamRouter::instance().choose(host, 80);
-    } else if (!pick.isEmpty() && pick != "c5") {
-      out.code = 400;
-        out.reason = "Bad Request";
-      out.body = String(F("{\"ok\":false,\"message\":\"egress 只能是 c5、default 或 auto\"}"));
-      return;
-    }
-    UpstreamRouter::FetchResult res{};
-    char why[128] = {0};
-    const bool ok = UpstreamRouter::instance().fetch(url.c_str(), want, &res, why, sizeof(why));
-    String json = String(F("{\"ok\":")) + (ok ? "true" : "false");
-    json += F(",\"egress\":\"");
-    json += res.egress;
-    json += F("\",\"fell_back\":");
-    json += res.fell_back ? "true" : "false";
-    json += F(",\"source\":\"");
-    json += res.source;
-    json += F("\",\"code\":");
-    json += String(res.status);
-    json += F(",\"bytes\":");
-    json += String(res.bytes);
-    json += F(",\"ms\":");
-    json += String(res.ms);
-    if (res.first_line[0] != '\0') {
-      json += F(",\"first_line\":\"");
-      json += jsonString(res.first_line);
-      json += '"';
-    }
-    if (!ok) {
-      json += F(",\"message\":\"");
-      json += jsonString(why);
-      json += '"';
-      out.code = 502;
-      out.reason = "Bad Gateway";
-    }
-    json += '}';
-    out.body = json;
-    return;
-  }
-
-  // ---------------------- 应用管理（6.4） ----------------------
-  //
-  // 三条路由，三种身份：统计与错误只有管理员能看（看的是别人的应用），而
-  // `POST /api/apps/error` 认的是应用自己的令牌——沙箱里的页面根本没登录，
-  // 它唯一能证明的就是“我是这个应用”，而这正是记录一条运行错误所需要的全部。
   if (path == "/api/apps" || path == "/api/apps/errors" || path == "/api/apps/error") {
     out.contentType = "application/json; charset=utf-8";
 
@@ -3368,13 +2749,6 @@ if (path == "/api/c5/probe") {
       out.code = 401;
       out.reason = "Unauthorized";
       out.body = F("{\"ok\":false,\"need_login\":true}");
-      return;
-    }
-    const int who = UserService::currentUser();
-    if (UserService::role(who) != AUTH_ROLE_ADMIN) {
-      out.code = 403;
-      out.reason = "Forbidden";
-      out.body = F("{\"ok\":false,\"forbidden\":true,\"message\":\"这个操作需要管理员\"}");
       return;
     }
     if (path == "/api/apps/errors") {
@@ -3422,307 +2796,6 @@ if (path == "/api/c5/probe") {
 
 if (path == "/api/audit") {
     setJson(out, UserService::auditJson());
-    return;
-  }
-
-  // 运行模式：BOOT 键按一次做的是同一件事，这里只是给它一个不用摸硬件的入口。
-  // 两条路都通向"存盘 + 重启" —— 换 AP 网段要重新 softAPConfig，DNS 要换应答
-  // 策略，半途状态（AP 在新网段、DHCP 还在老网段）不值得维护。
-  if (path == "/api/mode") {
-    out.contentType = "application/json";
-    if (!post && !put_or_delete) {
-      out.body = String(F("{\"ok\":true,\"mode\":\"")) + AppMode::name() +
-                 F("\",\"cn\":\"") + jsonString(String(AppMode::cn())) +
-                 F("\",\"apIpC\":") + String(static_cast<unsigned>(app_mode_ap_octet(AppMode::mode()))) +
-                 F(",\"origin\":\"") + jsonString(AppMode::origin()) + F("\"}");
-      return;
-    }
-    if (jsonFlag(body, "wipe", false) || formValue(query, "wipe") == "1") {
-      AppMode::wipeSoon("POST /api/mode wipe");
-      out.body = F("{\"ok\":true,\"wipe\":true,\"message\":\"一秒后清空 NVS 与 LittleFS 并重启\"}");
-      return;
-    }
-    String want = jsonField(body, "mode");
-    if (want.length() == 0) want = formValue(query, "mode");
-    app_mode_t parsed = AppMode::mode();
-    if (!app_mode_parse(want.c_str(), want.length(), &parsed)) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      out.body = F("{\"ok\":false,\"message\":\"mode 只能是 hijack 或 lan\"}");
-      return;
-    }
-    const bool same = parsed == AppMode::mode();
-    AppMode::set(parsed);
-    String reply = String(F("{\"ok\":true,\"mode\":\"")) + app_mode_text(parsed) + F("\",\"restart\":");
-    if (same) {
-      reply += F("false,\"message\":\"已经是这个模式了\"}");
-    } else {
-      AppMode::restartSoon("mode changed over HTTP");
-      reply += F("true,\"message\":\"一秒后按新模式重启\"}");
-    }
-    out.body = reply;
-    return;
-  }
-
-  if (path == "/api/status") {
-    if (formValue(query, "brief") == "1") {
-      // The desktop badge only needs these three values. Use the same
-      // authenticated route without generating the complete monitoring tree.
-      char brief[120];
-      snprintf(brief, sizeof(brief),
-               "{\"heap\":{\"free\":%u,\"min\":%u},\"c5link\":{\"ready\":%s}}",
-               ESP.getFreeHeap(), ESP.getMinFreeHeap(), C5Link::instance().ready() ? "true" : "false");
-      setJson(out, brief);
-      return;
-    }
-    setJson(out, statusJson(net, log, apIp, apSsid));
-    return;
-  }
-  if (path == "/api/monitor") {
-    setJson(out, monitorJson(query));
-    return;
-  }
-  if (path == "/api/scan") {
-    if (net == nullptr) {
-      setJson(out, F("[]"));
-      return;
-    }
-    setJson(out, net->scanJson());
-    return;
-  }
-  if (path == "/api/wifi") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    if (C5_UPLINK_ONLY && net != nullptr && net->apOnly()) {
-      out.code = 409;
-      out.reason = "Conflict";
-      setJson(out, F("{\"ok\":false,\"message\":\"当前固件由 C5 连接上游，请使用设备配置页的 C5 上游 Wi-Fi\"}"));
-      return;
-    }
-    const String ssid = formValue(body, "ssid");
-    const String pass = formValue(body, "pass");
-    if (net == nullptr || !net->saveSta(ssid, pass)) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      setJson(out, F("{\"ok\":false,\"message\":\"SSID 不能为空，且不超过 32 字节\"}"));
-      return;
-    }
-    Serial.printf("[cfg] wifi saved ssid=\"%s\" pass=%s\n", ssid.c_str(),
-                  pass.length() > 0 ? "(set)" : "(open)");
-    setJson(out, F("{\"ok\":true}"));
-    return;
-  }
-  if (path == "/api/wifi/forget") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    if (net != nullptr) net->forgetSta();
-    setJson(out, F("{\"ok\":true}"));
-    return;
-  }
-  if (path == "/api/ap") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    if (net == nullptr) {
-      out.code = 503;
-      out.reason = "Service Unavailable";
-      setJson(out, F("{\"ok\":false,\"message\":\"网络还没起来\"}"));
-      return;
-    }
-    if (formValue(body, "reset") == "1") {
-      net->resetAp();
-      Serial.printf("[cfg] ap reset to factory name \"%s\"\n", net->apSsid().c_str());
-      setJson(out, F("{\"ok\":true}"));
-      return;
-    }
-    // 热点开关：off=1 关热点（之后只能走上行地址进来），hidden=1 让信标里
-    // 不带 SSID（手机要用「添加隐藏网络」手输名字）。和改名共用这个端点，
-    // 页面一次只发其中一个字段。
-    const String apOff = formValue(body, "off");
-    const String apHiddenField = formValue(body, "hidden");
-    if (apOff.length() > 0 || apHiddenField.length() > 0) {
-      if (apOff.length() > 0) {
-        const bool want = apOff == "1" || apOff == "true" || apOff == "on";
-        if (!net->setApOff(want)) {
-          out.code = 409;
-          out.reason = "Conflict";
-          const String entry = net->accessAddress();
-          String msg = F("{\"ok\":false,\"message\":\"关不了热点：");
-          msg += entry.length() > 0 ? (String("上行入口 http://") + entry + F("/ 刚试了连不通（"))
-                                    : String(F("上行还没有地址（"));
-          msg += F("C5 没连上或转发没在听）。先确认这个地址能打开本页，再关热点。\"}");
-          setJson(out, msg);
-          return;
-        }
-        Serial.printf("[cfg] ap %s\n", want ? "off" : "on");
-      }
-      if (apHiddenField.length() > 0) {
-        const bool want = apHiddenField == "1" || apHiddenField == "true" ||
-                          apHiddenField == "on";
-        if (!net->setApHidden(want)) {
-          out.code = 502;
-          out.reason = "Bad Gateway";
-          setJson(out, F("{\"ok\":false,\"message\":\"射频没有接受隐藏设置\"}"));
-          return;
-        }
-        Serial.printf("[cfg] ap ssid %s\n", want ? "hidden" : "visible");
-      }
-      setJson(out, F("{\"ok\":true}"));
-      return;
-    }
-    const String name = formValue(body, "ssid");
-    const String secret = formValue(body, "pass");
-    if (!net->saveAp(name, secret)) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      setJson(out, F("{\"ok\":false,\"message\":\"名称 1-32 字符；密码留空或 8 位以上\"}"));
-      return;
-    }
-    Serial.printf("[cfg] ap renamed to \"%s\" pass=%s\n", net->apSsid().c_str(),
-                  secret.length() > 0 ? "(set)" : "(open)");
-    setJson(out, F("{\"ok\":true}"));
-    return;
-  }
-  if (path == "/api/ai/base") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    const String providerId = bodyValue(body, "provider");
-    const String url = bodyValue(body, "url");
-    String err;
-    if (!AiProvider::setBaseUrl(providerId, url, &err)) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      setJson(out, String("{\"ok\":false,\"message\":") + jsonQuote(err) + '}');
-      return;
-    }
-    Serial.printf("[cfg] base url %s: %s\n", AiProvider::find(providerId).id,
-                  url.length() > 0 ? url.c_str() : "(default)");
-    setJson(out, String("{\"ok\":true,\"base\":") +
-                    jsonQuote(AiProvider::baseUrl(AiProvider::find(providerId))) + '}');
-    return;
-  }
-  if (path == "/api/ai/ping") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    setJson(out, pingProviderJson(bodyValue(body, "provider")));
-    return;
-  }
-  if (path == "/api/aikey") {
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    const String key = formValue(body, "key");
-    if (key.length() > 200) {
-      out.code = 400;
-      out.reason = "Bad Request";
-      setJson(out, F("{\"ok\":false,\"message\":\"key 太长（上限 200 字节）\"}"));
-      return;
-    }
-    AiKey::save(key);
-    Serial.printf("[cfg] api key %s\n", key.length() > 0 ? "saved" : "cleared");
-    setJson(out, F("{\"ok\":true}"));
-    return;
-  }
-  if (path == "/api/log") {
-    setJson(out, log != nullptr ? PortalPages::logJson(*log) : String("[]"));
-    return;
-  }
-  if (path == "/api/clear") {
-    if (log != nullptr) log->clear();
-    setJson(out, F("{\"ok\":true}"));
-    return;
-  }
-  if (path == "/api/wipe") {
-    // 板子上「存着的东西」一次清掉：PSRAM 里的网页、聊天记录、AI 看过的那张图、
-    // agent 那轮会话、抓包 ring。默认只清这些（断电就没了的那一类），
-    // 想连 NVS 一起清（WiFi 密码、AI key）就再加 &nvs=1 —— 那会让板子掉线，
-    // 所以不放进默认值。
-    if (!post) {
-      out.code = 405;
-      out.reason = "Method Not Allowed";
-      setJson(out, F("{\"ok\":false,\"message\":\"POST only\"}"));
-      return;
-    }
-    const bool rawNvs = query.indexOf("nvs=1") >= 0;
-    const size_t pages = PageStore::clear();
-    const size_t chat = gChat.count();
-    gChat.clear();
-    const size_t imageBytes = ImageStore::bytes();
-    ImageStore::clear();
-    AgentSession::clear(formValue(query, "s"));
-    if (log != nullptr) log->clear();
-    // NVS 里的三处：WiFi 凭据（netcfg）、AI key（aikey）、触摸校准（touchcal）。
-    // 前两个是现役的；touchcal 是 TFT 时代留下的命名空间，Phase 1 移除 TFT 之后
-    // 没有任何代码再写它——升级过来的板子可能还存着旧校准，一并清掉。
-    // 清完重启一次，让 NetManager 用编译期默认值重新开始。
-    bool wifi = false;
-    bool aiKey = false;
-    bool touchcal = false;
-    if (rawNvs) {
-      Preferences prefsNet;
-      if (prefsNet.begin("netcfg", false)) {
-        prefsNet.clear();
-        prefsNet.end();
-        wifi = true;
-      }
-      Preferences prefsAi;
-      if (prefsAi.begin("aikey", false)) {
-        prefsAi.clear();
-        prefsAi.end();
-        aiKey = true;
-      }
-      Preferences prefsTouch;
-      if (prefsTouch.begin("touchcal", false)) {
-        prefsTouch.clear();
-        prefsTouch.end();
-        touchcal = true;
-      }
-    }
-    Serial.printf("[wipe] pages=%u chat=%u image=%u nvs=%d\n",
-                  static_cast<unsigned>(pages), static_cast<unsigned>(chat),
-                  static_cast<unsigned>(imageBytes), rawNvs ? 1 : 0);
-    String json = F("{\"ok\":true,\"pages\":");
-    json += String(static_cast<unsigned>(pages));
-    json += F(",\"chat\":");
-    json += String(static_cast<unsigned>(chat));
-    json += F(",\"image_bytes\":");
-    json += String(static_cast<unsigned>(imageBytes));
-    json += F(",\"agent\":true,\"log\":true,\"nvs\":");
-    json += rawNvs ? F("true") : F("false");
-    json += F(",\"nvs_parts\":{\"wifi\":");
-    json += wifi ? F("true") : F("false");
-    json += F(",\"ai_key\":");
-    json += aiKey ? F("true") : F("false");
-    json += F(",\"touch\":");
-    json += touchcal ? F("true") : F("false");
-    json += '}';
-    json += F(",\"heap\":");
-    json += String(static_cast<unsigned>(ESP.getFreeHeap()));
-    json += '}';
-    setJson(out, json);
-    if (rawNvs) Ota::scheduleReboot(900);
     return;
   }
   if (path.startsWith("/api/chat")) {
@@ -3774,62 +2847,14 @@ if (path == "/api/audit") {
   }
 
   if (path == "/chat" || path == "/chat/" || path == "/chat.html") {
-    out.body = ChatPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
-    return;
-  }
-  if (path == "/monitor" || path == "/monitor/") {
-    out.body = MonitorPage::html(apIp, apSsid, WiFi.softAPgetStationNum());
-    return;
-  }
-  if (path == "/ai" || path == "/ai/") {
-    out.body = AiPage::html(apIp, apSsid);
+    out.body = ChatPage::html(apIp, apSsid, stationCount());
     return;
   }
 
-  // "/" and "/dashboard" are matched before the hijacked-host rule on purpose:
-  // the authenticated shell links 桌面 to "/" and every page keeps the same
-  // relative navigation, so on www.iflytek.com those two must not fall into the
-  // setup page or the sidebar would bounce straight back to it.
-  if (path == "/" || path.equalsIgnoreCase("/index.html")) {
-    const int user = UserService::currentUser();
-    out.body = DesktopPage::html(user >= 0 && UserService::role(user) == AUTH_ROLE_ADMIN);
+  if(path=="/" || path=="/dashboard" || path=="/index.html") {
+    out.body=DesktopPage::html(UserService::role(UserService::currentUser())==AUTH_ROLE_ADMIN);
     return;
   }
-  if (path == "/dashboard") {
-    if (log != nullptr) {
-      out.body = PortalPages::dashboard(*log, apIp, apSsid);
-    } else {
-      out.body = F("<h1>capture log unavailable</h1>");
-    }
-    // No caching: the dashboard is rendered from the capture ring on every hit.
-    return;
-  }
-
-  // The hijacked host is the setup UI now: www.iflytek.com lands on the config
-  // page instead of a marketing mock. This is the last resort on purpose, so
-  // every page listed above stays reachable through the hijacked host too.
-  if (PortalPages::isIflytekHost(host) || path == "/setup" || path == "/config") {
-    const String apName = (net != nullptr && net->apSsid().length() > 0) ? net->apSsid() : apSsid;
-    const String apFactory = (net != nullptr) ? net->factoryApSsid() : apName;
-    out.body = ConfigPage::html(apIp, apName, apFactory);
-    // The setup page is a static shell: the numbers on it come from /api/status,
-    // which stays no-store. 30 days here means a phone that joins the hotspot
-    // twice does not pay for the page again.
-    return;
-  }
-  out.body = PortalPages::capture(host, path, agent);
+  out.code=404;out.body="Not found";out.contentType="text/plain";
 }
-
-void resolve(const String& method, const String& path, const String& query, const String& host,
-             const String& agent, const String& body, NetManager* net, CaptureLog* log,
-             const String& apIp, const String& apSsid, bool secure, Response& out) {
-  resolveInner(method, path, query, host, agent, body, net, log, apIp, apSsid, secure, out);
-  if (out.rawLen != 0) return;  // 二进制由生产者拥有，改不了也不该改
-  const String wanted = AppMode::origin();
-  const String literal = String(SITE_ORIGIN);
-  if (wanted == literal) return;
-  if (out.body.indexOf(literal) >= 0) out.body.replace(literal, wanted);
-  if (out.extraHeader.indexOf(literal) >= 0) out.extraHeader.replace(literal, wanted);
-}
-
-}  // namespace PortalRoutes
+} // namespace PortalRoutes

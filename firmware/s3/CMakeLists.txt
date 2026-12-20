@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+set(IDF_TARGET esp32s3)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+if(SDKCONFIG MATCHES "sdkconfig[.]ab$")
+    project(website_s3_ab)
+else()
+    project(website_s3_native)
+endif()

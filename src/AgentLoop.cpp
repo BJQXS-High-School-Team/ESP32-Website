@@ -1,8 +1,9 @@
+#include "native_io.h"
 #include "AgentLoop.h"
+#include <atomic>
+#include <mutex>
 
 
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
 
 #include "AgentSession.h"
 #include "AgentTools.h"
@@ -13,7 +14,6 @@
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "Config.h"
-#include "NetManager.h"
 #include "esp_heap_caps.h"
 
 extern "C" {
@@ -48,22 +48,25 @@ String yuanText(uint32_t milli) {
 // looking at even when two clients are streaming at the same time.
 struct RunCtx {
   String id;           // who ?s=<id> addresses; empty = anonymous run
+  int ownerUser = -1;
   bool share = false;  // record the transcript for /agent (never for /ai)
-  volatile bool stop = false;
-  volatile bool pause = false;
-  volatile bool clientGone = false;
+  std::atomic<bool> stop{false};
+  std::atomic<bool> pause{false};
+  std::atomic<bool> clientGone{false};
   // 3.4 待确认操作. A confirm-gated tool parks the run here: 0 = still waiting,
   // 1 = allowed, 2 = refused. `askWaiting` is what the page and /api/agent/state
   // read - the loop clears it as soon as it has the answer, so a card can never
   // outlive the question.
-  volatile int askVerdict = 0;
-  volatile bool askWaiting = false;
+  std::atomic<int> askVerdict{0};
+  std::atomic<bool> askWaiting{false};
   String askPreview;
 };
 
 RunCtx* gActive[AI_MAX_RUNS] = {nullptr};
+std::mutex gRunMutex;
 
 void registerRun(RunCtx* ctx) {
+  std::lock_guard lock(gRunMutex);
   for (int i = 0; i < AI_MAX_RUNS; ++i) {
     if (gActive[i] == nullptr) {
       gActive[i] = ctx;
@@ -73,6 +76,7 @@ void registerRun(RunCtx* ctx) {
 }
 
 void unregisterRun(RunCtx* ctx) {
+  std::lock_guard lock(gRunMutex);
   for (int i = 0; i < AI_MAX_RUNS; ++i) {
     if (gActive[i] == ctx) gActive[i] = nullptr;
   }
@@ -98,7 +102,7 @@ void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
   if (sink.print(frame) < frame.length()) ctx.clientGone = true;
   // The transcript the other tabs poll needs the answer as it grows.
   if (ctx.share && strcmp(type, "text") == 0) {
-    AgentSession::appendAnswer(ctx.id, data.c_str(), data.length());
+    AgentSession::appendAnswer(ctx.id, data.c_str(), data.length(), ctx.ownerUser);
   }
   // The same text also feeds the chat transcript the device now owns (3.2). It
   // is a separate sink because the agent's own share buffer belongs to a run
@@ -108,7 +112,7 @@ void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.
 // Lines are short (a chunk size, a header), so a normal String is fine here.
-bool readLine(Client& client, String& line, uint32_t idleMs) {
+bool readLine(TlsStream& client, String& line, uint32_t idleMs) {
   line = "";
   const uint32_t started = millis();
   while (millis() - started < idleMs) {
@@ -139,25 +143,25 @@ size_t gBodyTotal = 0;
 // and silently drops whatever the socket refused. Loop until every byte is
 // accepted, otherwise the server waits for the rest of the body and the
 // connection dies without an answer.
-bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineMs,
+bool writeAll(TlsStream& client, const char* data, size_t total, uint32_t deadlineMs,
               size_t* sentOut = nullptr) {
   size_t sent = 0;
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
-  const uint32_t heapBefore = ESP.getFreeHeap();
+  const uint32_t heapBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   // Writing a long body is what starves lwIP: every kilobyte needs an internal
   // pbuf, and after the TLS handshake there are only about ten kilobytes left.
   // On 2026-12-10 a 14,453 B body died at 5,120 B with the heap at 10,540 B and
   // took the whole portal down with it. Refuse instead, while there is still
   // enough memory to say why.
   if (heapBefore < AI_AGENT_WRITE_MIN_HEAP) {
-    Serial.printf("[agent] body write refused: internal heap %u B < %u B\n",
+    deviceTrace("[agent] body write refused: internal heap %u B < %u B\n",
                   static_cast<unsigned>(heapBefore),
                   static_cast<unsigned>(AI_AGENT_WRITE_MIN_HEAP));
     return false;
   }
   int tries = 0;
-  // Paced, not batched. `WiFiClientSecure::write()` calls `stop()` on ANY
+  // Paced, not batched. `TlsStream::write()` calls `stop()` on ANY
   // negative return from mbedTLS - including MBEDTLS_ERR_SSL_WANT_WRITE, which
   // only means "the TCP send window is full right now". So a body written as
   // fast as the loop allows kills its own connection the moment the window
@@ -176,10 +180,10 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
       // copy. On 2026-12-09 that was enough to leave the whole stack without
       // buffers - HTTP and ICMP both silent for minutes - so stop at once and
       // let the caller decide.
-      Serial.printf("[agent] socket died at %u/%u (heap=%u->%u)\n",
+      deviceTrace("[agent] socket died at %u/%u (heap=%u->%u)\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     static_cast<unsigned>(heapBefore),
-                    static_cast<unsigned>(ESP.getFreeHeap()));
+                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
       if (sentOut != nullptr) *sentOut = sent;
       return false;
     }
@@ -187,7 +191,7 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
       // A zero write with the socket still up means the peer is not taking bytes
       // right now: the window is full or the uplink is behind. Printing the state
       // on the first few attempts says which.
-      Serial.printf("[agent] write %u/%u n=0 connected=%d err=%d\n",
+      deviceTrace("[agent] write %u/%u n=0 connected=%d err=%d\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     client.connected() ? 1 : 0, static_cast<int>(client.getWriteError()));
       ++tries;
@@ -195,18 +199,18 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
     if (n > 0) {
       sent += n;
       if (sent % 4096 < kChunk) {
-        Serial.printf("[agent] write %u/%u heap=%u\n", static_cast<unsigned>(sent),
-                      static_cast<unsigned>(total), static_cast<unsigned>(ESP.getFreeHeap()));
+        deviceTrace("[agent] write %u/%u heap=%u\n", static_cast<unsigned>(sent),
+                      static_cast<unsigned>(total), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
       }
       delay(kPaceMs);
       continue;
     }
     if (millis() - started > deadlineMs) {
-      Serial.printf("[agent] short write %u/%u (connected=%d available=%d err=%d heap=%u)\n",
+      deviceTrace("[agent] short write %u/%u (connected=%d available=%d err=%d heap=%u)\n",
                     static_cast<unsigned>(sent), static_cast<unsigned>(total),
                     client.connected() ? 1 : 0, client.available(),
                     static_cast<int>(client.getWriteError()),
-                    static_cast<unsigned>(ESP.getFreeHeap()));
+                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
       if (sentOut != nullptr) *sentOut = sent;
       return false;
     }
@@ -222,7 +226,7 @@ bool writeAll(Client& client, const char* data, size_t total, uint32_t deadlineM
 // internal heap, where a long reasoning paragraph used to hurt.
 class BodyReader {
  public:
-  BodyReader(Client& client, bool chunked, uint32_t idleMs, RunCtx* ctx = nullptr)
+  BodyReader(TlsStream& client, bool chunked, uint32_t idleMs, RunCtx* ctx = nullptr)
       : client_(client), chunked_(chunked), idleMs_(idleMs), ctx_(ctx) {}
 
   bool readLine(PsramString& line) {
@@ -293,7 +297,7 @@ class BodyReader {
     }
   }
 
-  Client& client_;
+  TlsStream& client_;
   bool chunked_;
   uint32_t idleMs_;
   RunCtx* ctx_;
@@ -332,55 +336,19 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
 
   const AiProvider::Endpoint endpoint = AiProvider::endpoint(provider);
 
-  // Same rule as the chat client: the URL decides the transport, so a gateway on
-  // the LAN can be plain http.
-  WiFiClientSecure secure;
-  WiFiClient plain;
-  Client* client = &plain;
-  if (endpoint.tls) {
-    secure.setInsecure();
-    secure.setHandshakeTimeout(15);
-    client = &secure;
-  }
+  TlsStream streamTransport;
+  TlsStream* client=&streamTransport;
   client->setTimeout((AI_AGENT_READ_TIMEOUT_MS + 999) / 1000);  // seconds, not ms
-  Serial.printf("[agent] dial %s:%u heap=%u int=%u dma=%u dmax=%u psram=%u\n",
-                endpoint.host.c_str(), endpoint.port, ESP.getFreeHeap(),
+  deviceTrace("[agent] dial %s:%u heap=%u int=%u dma=%u dmax=%u psram=%u\n",
+                endpoint.host.c_str(), endpoint.port, heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   const uint32_t dialStart = millis();
   // 把"名字解析"和"TCP 握手"分开打，否则 connect 失败只说明两件事之一。
-  IPAddress resolved;
-  const uint32_t dnsStart = millis();
-  const bool dnsOk = WiFi.hostByName(endpoint.host.c_str(), resolved);
-  Serial.printf("[agent] dns %s -> %s in %ums\n", endpoint.host.c_str(),
-                dnsOk ? resolved.toString().c_str() : "FAILED",
-                static_cast<unsigned>(millis() - dnsStart));
-  if (!client->connect(endpoint.host.c_str(), endpoint.port)) {
-    // 出网的 SYN 石沉大海时，唯一能分辨"网络不通"和"我们从错的门出去"的证据，
-    // 是默认 netif 是谁、它的地址是什么。on-link 的请求（PC 访问板子、DNS 到
-    // 192.168.1.1）在默认路由被 AP 或 C5 抢走时依然全部正常，所以那些现象
-    // 不能证明路由对。
-    const struct netif* def = netif_default;
-    char defName[3] = {'?', '?', 0};
-    char defIp[20] = "?";
-    if (def != nullptr) {
-      defName[0] = static_cast<char>(def->name[0]);
-      defName[1] = static_cast<char>(def->name[1]);
-      snprintf(defIp, sizeof(defIp), "%s", ip4addr_ntoa(ip_2_ip4(&def->ip_addr)));
-    }
-    IPAddress sta = WiFi.localIP();
-    char tlsErr[80] = "n/a";
-    if (endpoint.tls) secure.lastError(tlsErr, sizeof(tlsErr));
-    Serial.printf("[agent] connect failed in %ums errno=%d tls='%s'\n",
-                  static_cast<unsigned>(millis() - dialStart), errno, tlsErr);
-    Serial.printf("[agent] netif default=%s ip=%s sta=%u.%u.%u.%u gw=%u.%u.%u.%u\n", defName, defIp,
-                  sta[0], sta[1], sta[2], sta[3], WiFi.gatewayIP()[0], WiFi.gatewayIP()[1],
-                  WiFi.gatewayIP()[2], WiFi.gatewayIP()[3]);
-    return false;
-  }
-  Serial.printf("[agent] tls up in %ums, sending %u B\n",
+  if (!client->connect(endpoint.host.c_str(), endpoint.port, 15000, endpoint.tls)) return false;
+  deviceTrace("[agent] tls up in %ums, sending %u B\n",
                 static_cast<unsigned>(millis() - dialStart),
                 static_cast<unsigned>(payload.length()));
 
@@ -408,7 +376,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     client->stop();
     return false;
   }
-  client->flush();
+
 
   String line;
   if (!readLine(*client, line, AI_AGENT_READ_TIMEOUT_MS)) {
@@ -439,14 +407,14 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     String text = detail.toString();
     text.replace("\n", " ");
     text.trim();
-    Serial.printf("[agent] provider %d: %s\n", status, text.c_str());
+    deviceTrace("[agent] provider %d: %s\n", status, text.c_str());
     emit(ctx, sink, "err", "上游返回 HTTP " + String(status) + "：" + text);
     return false;
   }
 
   BodyReader reader(*client, chunked, AI_AGENT_READ_TIMEOUT_MS, &ctx);
   PsramString sse;
-  bool sawDone = false;
+  bool sawDone = false, finished = false, streamError = false;
   while (reader.readLine(sse)) {
     // Stop as soon as asked: a stopped run must not keep paying for tokens.
     if (ctx.stop || ctx.clientGone) break;
@@ -468,6 +436,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
       if (!PsramJson::stringValue(p, len, "\"message\"", message) || message.empty()) {
         message.assign(p, len > 200 ? 200 : len);
       }
+      streamError=true;
       emit(ctx, sink, "err", message.toString());
       continue;
     }
@@ -513,13 +482,17 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
     PsramString reason;
     if (PsramJson::stringValue(p, len, "\"finish_reason\"", reason) && reason.length() > 0) {
       if (reason.startsWith("length")) cutByLength = true;
+      finished=reason.startsWith("stop") || reason.startsWith("tool_calls");
     }
   }
   client->stop();
-  Serial.printf("[agent] stream %s text=%u think=%u calls=%u\n", sawDone ? "done" : "ended",
+  deviceTrace("[agent] stream %s text=%u think=%u calls=%u\n", sawDone ? "done" : "ended",
                 static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
                 static_cast<unsigned>(callCount));
-  return sawDone || content.length() > 0 || callCount > 0;
+  // Never execute a partially received tool call or treat a broken SSE
+  // stream as a successful answer.
+  if (streamError || cutByLength || (!sawDone && !finished)) return false;
+  return true;
 }
 
 // Two attempts: a TLS handshake blip on this chip is common enough that a
@@ -534,30 +507,30 @@ bool streamChat(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                  cutByLength, status)) {
     return true;
   }
-  Serial.printf("[agent] attempt 1 failed in %ums (status=%d text=%u heap=%u body=%u/%u)\n",
+  deviceTrace("[agent] attempt 1 failed in %ums (status=%d text=%u heap=%u body=%u/%u)\n",
                 static_cast<unsigned>(millis() - t0), status,
-                static_cast<unsigned>(content.length()), ESP.getFreeHeap(),
+                static_cast<unsigned>(content.length()), heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
                 static_cast<unsigned>(gBodySent), static_cast<unsigned>(gBodyTotal));
-  if (content.length() > 0 || thinkBytes > 0) {
-    Serial.println("[agent] deltas already shown, not retrying");
+  if (status || callCount || content.length() > 0 || thinkBytes > 0) {
+    deviceTrace("[agent] deltas already shown, not retrying");
     return false;
   }
   if (gBodySent > 0 && gBodySent < gBodyTotal) {
-    Serial.printf("[agent] body cut at %u/%u, not retrying\n", static_cast<unsigned>(gBodySent),
+    deviceTrace("[agent] body cut at %u/%u, not retrying\n", static_cast<unsigned>(gBodySent),
                   static_cast<unsigned>(gBodyTotal));
     return false;
   }
   if (millis() - t0 > 8000) {
-    Serial.println("[agent] slow read, not retrying");
+    deviceTrace("[agent] slow read, not retrying");
     return false;
   }
   delay(400);
   const uint32_t t1 = millis();
   const bool ok = streamOnce(ctx, provider, payload, sink, content, calls, maxCalls, callCount,
                              thinkBytes, cutByLength, status);
-  Serial.printf("[agent] attempt 2 %s in %ums (status=%d text=%u heap=%u)\n", ok ? "ok" : "failed",
+  deviceTrace("[agent] attempt 2 %s in %ums (status=%d text=%u heap=%u)\n", ok ? "ok" : "failed",
                 static_cast<unsigned>(millis() - t1), status,
-                static_cast<unsigned>(content.length()), ESP.getFreeHeap());
+                static_cast<unsigned>(content.length()), heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
   return ok;
 }
 
@@ -580,7 +553,11 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
          const String& sessionId, int asUser, HarnessStore::Resume* resume,
-         const String& skillId) {
+         const String& skillId, bool openUi, bool inspectOnly) {
+  if (resume) {
+    inspectOnly = inspectOnly || resume->inspectOnly;
+    openUi = openUi && !resume->markdownOnly;
+  }
   // One control block per run, on this run's own stack: stopping or pausing a
   // session must not touch the other client's stream.
   RunCtx ctx;
@@ -603,16 +580,16 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     emit(ctx, sink, "end", "");
     return false;
   }
-  if (!gNet.uplinkUp()) {
+  if (!deviceNet.uplinkUp()) {
     emit(ctx, sink, "err", "板子现在没有上行：STA 没连、C5 也没有租约，先去 /setup 或 /config");
     emit(ctx, sink, "end", "");
     return false;
   }
-  if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) < AI_AGENT_MIN_FREE_HEAP) {
     // Internal heap only, and on purpose: `messages`, `payload` and the tool
     // results are all PsramString, so PSRAM cannot rescue a handshake.
     emit(ctx, sink, "err",
-         "内部堆不足（" + String(static_cast<unsigned>(ESP.getFreeHeap() / 1024)) + " KB / 需要 " +
+         "内部堆不足（" + String(static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) / 1024)) + " KB / 需要 " +
              String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024)) + " KB），PSRAM 还有 " +
              String(static_cast<unsigned>(Psram::freeBytes() / 1024)) + " KB");
     emit(ctx, sink, "end", "");
@@ -626,7 +603,9 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // the model stops asking (0 = no cap in either dimension).
   const int maxSteps = fetchOnly ? AI_CHAT_TOOL_STEPS : AI_AGENT_MAX_STEPS;
   const uint32_t totalBudget = fetchOnly ? AI_CHAT_TOOL_TOTAL_MS : AI_AGENT_TOTAL_TIMEOUT_MS;
-  const char* systemPrompt = fetchOnly ? AI_CHAT_SYSTEM_PROMPT : AI_AGENT_SYSTEM_PROMPT;
+  const char* systemPrompt = fetchOnly ?
+      (openUi ? AI_CHAT_SYSTEM_PROMPT : AI_MARKDOWN_HINTS "按需查证网页，注明来源，不编造。") :
+      (openUi ? AI_AGENT_SYSTEM_PROMPT : AI_AGENT_GUIDE AI_MARKDOWN_HINTS);
   const uint32_t started = millis();
 
   // Everyone on the hotspot sees the same run, and a reload of /agent comes back
@@ -637,6 +616,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // installed on the dispatcher for the whole run - so a tool call cannot pick a
   // different identity than the request that started it.
   const int runUser = (asUser == INT32_MIN) ? UserService::currentUser() : asUser;
+  ctx.ownerUser = runUser;
   const bool checkpointRun = ctx.share && runUser >= 0;
   HarnessStore::Resume checkpoint;
   const bool journalRun = checkpointRun && !useImage && sessionId.length() < HARNESS_ID_LEN &&
@@ -660,8 +640,28 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   } else {
     AgentTools::setAllowMask(harness_default_mask(HARNESS_ROLE_USER));
   }
+  // Restrict both the advertised schema and actual dispatch; model-generated
+  // tool names are never authorization. A resumed run cannot widen its scope.
+  auto mask=AgentTools::allowMask();
+  auto bit=[](int i){return harness_mask_t{1}<<i;};
+  if (fetchOnly) mask &= bit(HARNESS_TOOL_WEB_SEARCH)|bit(HARNESS_TOOL_FETCH_URL);
+  if (!openUi) mask &= ~bit(HARNESS_TOOL_UI_RENDER);
+  if (inspectOnly) mask &= bit(HARNESS_TOOL_DEVICE_STATUS)|bit(HARNESS_TOOL_PAGE_LIST)|
+      bit(HARNESS_TOOL_PAGE_READ)|bit(HARNESS_TOOL_WORKSPACE_LIST)|bit(HARNESS_TOOL_FILE_LIST)|
+      bit(HARNESS_TOOL_FILE_READ)|bit(HARNESS_TOOL_FILE_SEARCH)|bit(HARNESS_TOOL_APP_PREVIEW)|
+      bit(HARNESS_TOOL_KB_LIST)|bit(HARNESS_TOOL_KB_SEARCH)|bit(HARNESS_TOOL_WORKFLOW_LIST);
+  AgentTools::setAllowMask(mask);
+  checkpoint.inspectOnly=inspectOnly;
+  checkpoint.markdownOnly=!openUi;
+  PsramString catalog;
+  if (!(fetchOnly ? AgentTools::catalogFetchOnly(catalog) : AgentTools::catalog(catalog))) {
+    emit(ctx,sink,"err","无法准备工具目录");
+    emit(ctx,sink,"end","");
+    unregisterRun(&ctx);
+    return false;
+  }
   if (checkpointRun) HarnessStore::noteStart(runUser, ctx.id, prompt);
-  if (ctx.share) AgentSession::startRun(ctx.id, prompt);
+  if (ctx.share) AgentSession::startRun(ctx.id, prompt, ctx.ownerUser);
 
   // system + user, then every assistant/tool turn is appended verbatim. This
   // buffer is the one that grows without a natural bound, so it lives in PSRAM.
@@ -671,6 +671,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // runs never come close to the budget and must not pay for the buffer.
   PsramString clipBuf;
   if (!messages.reserve(8192)) {
+    if (ctx.share) AgentSession::endRun(ctx.id,false,ctx.ownerUser);
     emit(ctx, sink, "err", "PSRAM 分配失败，没法开始这一轮");
     emit(ctx, sink, "end", "");
     if (checkpointRun) HarnessStore::noteEnd(runUser, false);
@@ -681,7 +682,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     messages += F("{\"role\":\"system\",\"content\":\"");
     PsramJson::escapeAppend(messages, systemPrompt, strlen(systemPrompt));
     // Advertise all enabled skills. Only the recommendations depend on this turn.
-    const String skillBlock = fetchOnly ? String() : SkillService::promptBlock(prompt);
+    if (inspectOnly) messages += F("本轮只读：先调查现状，给出具体计划、涉及文件和验证办法，不做更改。");
+    const String skillBlock = (fetchOnly || inspectOnly || !openUi) ? String() : SkillService::promptBlock(prompt);
     if (skillBlock.length() > 0) {
       messages += F("\\n\\n");
       PsramJson::escapeAppend(messages, skillBlock.c_str(), skillBlock.length());
@@ -724,6 +726,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       if (!ImageStore::appendParts(turn, prompt.c_str(), prompt.length())) {
         emit(ctx, sink, "err", "图片太大，base64 塞不进内存");
         emit(ctx, sink, "end", "");
+        if (ctx.share) AgentSession::endRun(ctx.id,false,ctx.ownerUser);
         if (checkpointRun) HarnessStore::noteEnd(runUser, false);
         unregisterRun(&ctx);
         return false;
@@ -731,7 +734,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       messages += F(",{\"role\":\"user\",\"content\":");
       messages += turn.c_str();
       messages += '}';
-      Serial.printf("[agent] %u image(s) %u B attached (%u B base64)\n",
+      deviceTrace("[agent] %u image(s) %u B attached (%u B base64)\n",
                     static_cast<unsigned>(ImageStore::count()),
                     static_cast<unsigned>(ImageStore::bytes()),
                     static_cast<unsigned>(messages.length()));
@@ -741,7 +744,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       messages += F("\"}");
     }
     if (historyTurns > 0) {
-      Serial.printf("[agent] context: %u earlier turns (%u B)\n", static_cast<unsigned>(historyTurns),
+      deviceTrace("[agent] context: %u earlier turns (%u B)\n", static_cast<unsigned>(historyTurns),
                     static_cast<unsigned>(messages.length()));
     }
 
@@ -756,7 +759,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     checkpoint.model = useModel;
     checkpoint.provider = provider.id;
     if (resume == nullptr && !HarnessStore::saveResume(runUser, checkpoint, messages)) {
-      Serial.println("[agent] initial resume snapshot unavailable");
+      deviceTrace("[agent] initial resume snapshot unavailable");
     }
   }
   // One extra slot keeps a provider that omits `index` from writing past the end.
@@ -766,24 +769,31 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // run that is cut off still produced the text already shown to the user.
   uint32_t chargedChars = 0;
   // 预算低的时候只说一次，别每一步都念一遍。
-  bool budgetWarned = false;
+  bool budgetWarned = false, completed = false;
 
   const int firstStep = resume == nullptr ? 1 : static_cast<int>(resume->completedStep) + 1;
   for (int step = firstStep; maxSteps <= 0 || step <= maxSteps; ++step) {
-    if (ctx.share) AgentSession::noteStep(ctx.id, step);
+    if (ctx.share) AgentSession::noteStep(ctx.id, step, ctx.ownerUser);
     // Written before the step runs, not after: a checkpoint that only records
     // steps that finished cannot answer "where did it die".
     if (checkpointRun) HarnessStore::noteStep(runUser, step, nullptr);
     if (ctx.stop || ctx.clientGone || !sink.alive()) {
-      Serial.println("[agent] stopped by the browser");
+      deviceTrace("[agent] stopped by the browser");
       break;
     }
     // Pause is a between-steps brake: holding it inside one upstream stream
     // would make the provider time out and lose the tokens already produced.
     if (ctx.pause) {
-      Serial.println("[agent] paused, holding the next step");
+      deviceTrace("[agent] paused, holding the next step");
       emit(ctx, sink, "think", "\n（已暂停，按继续再往下跑）\n");
-      while (ctx.pause && !ctx.stop && !ctx.clientGone) vTaskDelay(pdMS_TO_TICKS(100));
+      uint32_t heartbeat=millis();
+      while (ctx.pause && !ctx.stop && !ctx.clientGone) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if(millis()-heartbeat>=5000){
+          heartbeat=millis();
+          if(sink.print(": paused\n\n")!=10)ctx.clientGone=true;
+        }
+      }
       if (ctx.stop || ctx.clientGone) break;
     }
     const uint32_t spent = millis() - started;
@@ -792,7 +802,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                             " s，先停在这里（可以问得更具体一点）");
       break;
     }
-    if (ESP.getFreeHeap() < AI_AGENT_MIN_FREE_HEAP) {
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) < AI_AGENT_MIN_FREE_HEAP) {
       emit(ctx, sink, "err", "内存不足，提前结束");
       break;
     }
@@ -830,12 +840,11 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 
     emit(ctx, sink, "step", String(step));
 
-    // 拨号前把工具表缓存还掉：它活在整个进程里，是内部堆上唯一一块"能还"的
-    // 常驻内存，而 mbedTLS 握手要的就是内部堆里两个 16 KB 的连续块。
-    AgentTools::releaseCatalog();
-
     PsramString payload;
-    payload.reserve(messages.length() + 2600);
+    if (!payload.reserve(messages.length()+catalog.length()+512)) {
+      emit(ctx,sink,"err","PSRAM 不足，已停止本轮");
+      break;
+    }
     payload += F("{\"model\":\"");
     payload += useModel;
     payload += F("\",\"stream\":true");
@@ -844,17 +853,16 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       payload += String(AI_MAX_TOKENS);
     }
     payload += F(",\"tools\":");
-    payload += fetchOnly ? AgentTools::catalogFetchOnly() : AgentTools::catalog();
+    payload += catalog;
     payload += F(",\"messages\":[");
     payload += messages;
     payload += F("]}");
 
-    Serial.printf("[agent] step %d payload=%u heap=%u psram=%u sys=%u tools=%u msgs=%u\n", step,
-                  static_cast<unsigned>(payload.length()), ESP.getFreeHeap(),
+    deviceTrace("[agent] step %d payload=%u heap=%u psram=%u sys=%u tools=%u msgs=%u\n", step,
+                  static_cast<unsigned>(payload.length()), heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
                   static_cast<unsigned>(Psram::freeBytes()),
                   static_cast<unsigned>(strlen(systemPrompt)),
-                  static_cast<unsigned>(strlen(fetchOnly ? AgentTools::catalogFetchOnly()
-                                                         : AgentTools::catalog())),
+                  static_cast<unsigned>(catalog.length()),
                   static_cast<unsigned>(messages.length()));
     PsramString content;
     size_t callCount = 0;
@@ -863,21 +871,32 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     int status = 0;
     const bool answered = streamChat(ctx, provider, payload, sink, content, calls, 4, callCount,
                                      thinkBytes, cutByLength, status);
-    chargedChars += static_cast<uint32_t>(content.length());
+    // A tool-only response still consumed a model request. Charging only visible
+    // content made repeated tool calls free when the provider emitted no prose.
+    // Count reasoning and the streamed tool call arguments too, with one token as
+    // the floor for any successful HTTP response.
+    if (status == 200) {
+      size_t responseChars = content.length() > thinkBytes ? content.length() : thinkBytes;
+      for (size_t i = 0; i < callCount; ++i) {
+        responseChars += calls[i].name.length() + calls[i].args.length();
+      }
+      if (responseChars < 3) responseChars = 3;
+      chargedChars += static_cast<uint32_t>(responseChars);
+    }
     if (ctx.stop || ctx.clientGone) {
       // Whatever came back belongs to a run the user already cancelled: no tool
       // calls, no extra turns, no tokens spent on tidying up.
-      Serial.println("[agent] cancelled after this step");
+      deviceTrace("[agent] cancelled after this step");
       emit(ctx, sink, "step", "已停止");
       break;
     }
     if (!answered) {
-      Serial.printf("[agent] step %d gave up: status=%d text=%u think=%u heap=%u\n", step, status,
+      deviceTrace("[agent] step %d gave up: status=%d text=%u think=%u heap=%u\n", step, status,
                     static_cast<unsigned>(content.length()), static_cast<unsigned>(thinkBytes),
-                    ESP.getFreeHeap());
-      if (status == 0 && content.length() == 0 && thinkBytes == 0) {
-        emit(ctx, sink, "err", "上游 " + String(AI_AGENT_READ_TIMEOUT_MS / 1000) +
-                              " 秒没说话（请求已经发出去了，不是这边卡住）：换个问法，或者稍后再试");
+                    heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+      if (status == 200) emit(ctx,sink,"err",cutByLength ? "回复超过模型长度限制，未执行未完成的工具调用" : "上游流中断，未执行未完成的工具调用");
+      else if (status == 0) {
+        emit(ctx, sink, "err", "没有收到上游 HTTP 响应，请检查网络、时钟与模型服务地址");
       }
       break;
     }
@@ -925,13 +944,15 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       // either, the whole reply went into reasoning and the bubble stays empty -
       // say that out loud instead of closing with nothing.
       if (content.length() == 0 && thinkBytes > 0) {
-        Serial.printf("[agent] step %d returned reasoning only (%u B)\n", step,
+        deviceTrace("[agent] step %d returned reasoning only (%u B)\n", step,
                       static_cast<unsigned>(thinkBytes));
         emit(ctx, sink, "err",
              "上游只返回了思考过程，正文是空的：让它先给结论，或者把要求拆小一点再问");
       } else if (content.length() == 0 && cutByLength) {
         emit(ctx, sink, "err", "这一轮被上游的长度上限截断了，换个更短的说法再试");
       }
+      completed = !content.empty() && !cutByLength;
+      if (!completed && !thinkBytes && !cutByLength) emit(ctx,sink,"err","模型没有返回正文");
       break;  // plain answer, we are done
     }
 
@@ -945,7 +966,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       // A stopped run also stops calling tools: each fetch_url can take 12 s and
       // there is no point in spending them after the user pressed 停止.
       if (ctx.stop || ctx.clientGone) {
-        Serial.println("[agent] stop noticed between tool calls");
+        deviceTrace("[agent] stop noticed between tool calls");
         break;
       }
       if (calls[i].name.empty()) continue;
@@ -958,39 +979,49 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       // the tool silently did nothing.
       int askVerdict = 0;  // 0 = no question asked, 1 = allowed, 2 = refused
       const int toolIndex = harness_tool_from_name(calls[i].name.c_str(), calls[i].name.length());
-      if (harness_needs_confirm(toolIndex)) {
+      const bool allowed=toolIndex>=0 && harness_allowed(mask,static_cast<harness_tool_t>(toolIndex));
+      const uint32_t toolBegin=millis();
+      emit(ctx,sink,"tool_start",calls[i].name.toString());
+      if (ctx.clientGone || ctx.stop) break;
+      if (allowed && harness_needs_confirm(toolIndex)) {
         String preview = calls[i].name.toString();
         preview += '(';
         preview.concat(calls[i].args.c_str(),
                        static_cast<unsigned>(calls[i].args.length() < 200 ? calls[i].args.length()
                                                                          : 200));
         preview += ')';
-        ctx.askPreview = preview;
-        ctx.askVerdict = 0;
-        ctx.askWaiting = true;
+        {
+          std::lock_guard lock(gRunMutex);
+          ctx.askPreview = preview;
+          ctx.askVerdict = 0;
+          ctx.askWaiting = true;
+        }
         emit(ctx, sink, "ask", preview);
-        Serial.printf("[agent] %s waits for a person\n", preview.c_str());
+        deviceTrace("[agent] %s waits for a person\n", preview.c_str());
         // A person thinking about a delete is, from inside the proxy, a connection
         // that has already started answering and then goes quiet - and the C5
         // relay reaps those after kIdleMs (6 s), because that is what a dead tab
         // looks like too. A comment frame ("": something"") is ignored by
         // EventSource and by our own parser, so the pipe stays warm without
         // inventing events the page would have to filter.
-        const uint32_t askUntil = millis() + AI_AGENT_CONFIRM_WAIT_MS;
+        const uint32_t askStarted = millis();
         uint32_t beat = millis();
-        while (ctx.askVerdict == 0 && millis() < askUntil && !ctx.stop && !ctx.clientGone) {
+        while (ctx.askVerdict == 0 && millis() - askStarted < AI_AGENT_CONFIRM_WAIT_MS && !ctx.stop && !ctx.clientGone) {
           vTaskDelay(pdMS_TO_TICKS(100));
           if (millis() - beat >= 2000) {
             beat = millis();
             if (sink.print(F(": wait\n\n")) == 0) ctx.clientGone = true;
           }
         }
-        askVerdict = ctx.askVerdict;
-        ctx.askWaiting = false;
-        ctx.askPreview = "";
-        ctx.askVerdict = 0;
+        {
+          std::lock_guard lock(gRunMutex);
+          askVerdict = ctx.askVerdict;
+          ctx.askWaiting = false;
+          ctx.askPreview = "";
+          ctx.askVerdict = 0;
+        }
         if (askVerdict != 1) {
-          Serial.printf("[agent] %s %s\n", preview.c_str(),
+          deviceTrace("[agent] %s %s\n", preview.c_str(),
                         askVerdict == 2 ? "refused by the user" : "nobody answered");
           result += F("{\"ok\":false,\"error\":\"needs_confirm\",\"message\":\"");
           result += askVerdict == 2
@@ -1003,7 +1034,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         emit(ctx, sink, "askdone",
              askVerdict == 1 ? "allowed" : (askVerdict == 2 ? "refused" : "timeout"));
       }
-      if (askVerdict == 1) {
+      if (ctx.stop || ctx.clientGone) break;
+      if (!allowed) {
+        result += F("{\"ok\":false,\"error\":\"tool unavailable in this mode\"}");
+      } else if (askVerdict == 1) {
         // A confirmed call is still a call: the next identical one is a repeat,
         // exactly like an unguarded tool.
         lastSig = sig;
@@ -1012,7 +1046,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         if (checkpointRun) HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
         AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
                         calls[i].args.length(), result);
-        Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums (confirmed)\n",
+        deviceTrace("[agent] tool %s(%.80s) -> %u B in %ums (confirmed)\n",
                       calls[i].name.c_str(), calls[i].args.c_str(),
                       static_cast<unsigned>(result.length()),
                       static_cast<unsigned>(millis() - toolStarted));
@@ -1023,7 +1057,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                     "\uff1a\u4e0a\u4e00\u6b65\u5df2\u7ecf\u7528\u76f8\u540c\u53c2\u6570"
                     "\u8c03\u7528\u8fc7\u8fd9\u4e2a\u5de5\u5177\uff0c\u8bf7\u6362\u53c2"
                     "\u6570\u6216\u76f4\u63a5\u7ed9\u7ed3\u8bba\u3002\"}");
-        Serial.printf("[agent] tool %s repeated, skipped\n", calls[i].name.c_str());
+        deviceTrace("[agent] tool %s repeated, skipped\n", calls[i].name.c_str());
       } else {
         lastSig = sig;
         haveSig = true;
@@ -1033,7 +1067,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
         if (checkpointRun) HarnessStore::noteStep(runUser, step, calls[i].name.c_str());
         AgentTools::run(calls[i].name.c_str(), calls[i].name.length(), calls[i].args.c_str(),
                         calls[i].args.length(), result);
-        Serial.printf("[agent] tool %s(%.80s) -> %u B in %ums\n", calls[i].name.c_str(),
+        deviceTrace("[agent] tool %s(%.80s) -> %u B in %ums\n", calls[i].name.c_str(),
                       calls[i].args.c_str(), static_cast<unsigned>(result.length()),
                       static_cast<unsigned>(millis() - toolStarted));
       }
@@ -1051,6 +1085,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       preview.concat(result.c_str(),
                      static_cast<unsigned>(result.length() < 700 ? result.length() : 700));
       emit(ctx, sink, "tool", preview);
+      emit(ctx,sink,"tool_ms",String(millis()-toolBegin));
 
       // Context Engine (3.5): a tool result is the first thing this request can
       // afford to lose - it is the largest part and the least valuable per byte
@@ -1061,7 +1096,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       if (AI_AGENT_CONTEXT_BUDGET > 0) {
         constexpr size_t kToolFrame = 64;  // ,{"role":"tool","tool_call_id":"…","content":""}
         constexpr size_t kEnvelope = 512;   // model/stream/tools/[] around messages
-        const size_t used = messages.length() + kEnvelope;
+        const size_t used = messages.length() + catalog.length() + kEnvelope;
         size_t room = 0;
         if (used + kToolFrame < AI_AGENT_CONTEXT_BUDGET) {
           room = AI_AGENT_CONTEXT_BUDGET - used - kToolFrame;
@@ -1080,7 +1115,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                                              room + 1);
             result.assign(clipBuf.c_str(), kept);
           }
-          Serial.printf("[agent] tool result clipped to %u B (context %u / %u)\n",
+          deviceTrace("[agent] tool result clipped to %u B (context %u / %u)\n",
                         static_cast<unsigned>(result.length()),
                         static_cast<unsigned>(messages.length()),
                         static_cast<unsigned>(AI_AGENT_CONTEXT_BUDGET));
@@ -1101,7 +1136,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       checkpoint.lastToolSignature = lastSig;
       checkpoint.hasToolSignature = haveSig;
       if (!HarnessStore::saveResume(runUser, checkpoint, messages)) {
-        Serial.println("[agent] resume snapshot unavailable after tool batch");
+        deviceTrace("[agent] resume snapshot unavailable after tool batch");
       }
     }
 
@@ -1131,74 +1166,90 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                       tailStatus)) {
         emit(ctx, sink, "err", "到达步数上限，先给你已拿到的结果");
       }
-      chargedChars += static_cast<uint32_t>(tail.length());
+      else completed=!tail.empty() && !tailCut;
+      if (tailStatus == 200) {
+        const size_t tailChars = tail.length() > tailThink ? tail.length() : tailThink;
+        chargedChars += static_cast<uint32_t>(tailChars < 3 ? 3 : tailChars);
+      }
     }
   }
 
-  Serial.printf("[agent] done heap=%u psram=%u steps<=%d\n", ESP.getFreeHeap(),
+  deviceTrace("[agent] done heap=%u psram=%u steps<=%d\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
                 static_cast<unsigned>(Psram::freeBytes()), maxSteps);
   // Book the run against the daily budget. This loop reads its own SSE stream
   // instead of going through AiClient, so AiClient's charge never fired here:
   // beginRun() took a slot and nothing was ever spent, which made every agent
   // run free. Same unit as /ai (output characters), floored at one token.
   if (chargedChars > 0) UserService::chargeRun(chargedChars);
-  if (ctx.share) AgentSession::endRun(ctx.id, true);
+  completed=completed && !ctx.stop && !ctx.clientGone;
+  if (ctx.share) AgentSession::endRun(ctx.id, completed, ctx.ownerUser);
   if (checkpointRun) {
-    HarnessStore::noteEnd(runUser, true);
-    if (journalRun) HarnessStore::clearResume(runUser);
+    HarnessStore::noteEnd(runUser, completed, journalRun && !completed && !ctx.stop);
+    if (journalRun && (completed || ctx.stop)) HarnessStore::clearResume(runUser);
   }
   unregisterRun(&ctx);
   emit(ctx, sink, "end", "");
-  return true;
+  return completed;
 }
 
-void requestStop(const String& sessionId) {
+void requestStop(const String& sessionId, int ownerUser) {
+  std::lock_guard lock(gRunMutex);
   for (int i = 0; i < AI_MAX_RUNS; ++i) {
     RunCtx* ctx = gActive[i];
     if (ctx == nullptr) continue;
+    if (ctx->ownerUser != ownerUser) continue;
     if (sessionId.length() > 0 && ctx->id != sessionId) continue;
     ctx->stop = true;
   }
 }
-void requestPause(const String& sessionId, bool paused) {
+void requestPause(const String& sessionId, bool paused, int ownerUser) {
+  std::lock_guard lock(gRunMutex);
   for (int i = 0; i < AI_MAX_RUNS; ++i) {
     RunCtx* ctx = gActive[i];
     if (ctx == nullptr) continue;
+    if (ctx->ownerUser != ownerUser) continue;
     if (sessionId.length() > 0 && ctx->id != sessionId) continue;
     ctx->pause = paused;
   }
 }
 
-bool decideConfirmation(const String& sessionId, bool allow) {
+bool decideConfirmation(const String& sessionId, bool allow, int ownerUser) {
+  std::lock_guard lock(gRunMutex);
   RunCtx* ctx = findRun(sessionId);
-  if (ctx == nullptr || !ctx->askWaiting) return false;
+  if (ctx == nullptr || ctx->ownerUser != ownerUser || !ctx->askWaiting) return false;
   ctx->askVerdict = allow ? 1 : 2;
-  Serial.printf("[agent] confirmation %s for %s\n", allow ? "allowed" : "refused",
+  deviceTrace("[agent] confirmation %s for %s\n", allow ? "allowed" : "refused",
                 ctx->askPreview.c_str());
   return true;
 }
 
-String confirmationWait(const String& sessionId) {
+String confirmationWait(const String& sessionId, int ownerUser) {
+  std::lock_guard lock(gRunMutex);
   RunCtx* ctx = findRun(sessionId);
-  if (ctx == nullptr || !ctx->askWaiting) return String();
+  if (ctx == nullptr || ctx->ownerUser != ownerUser || !ctx->askWaiting) return String();
   return ctx->askPreview;
 }
 
-void requestPause(bool paused) { requestPause(String(), paused); }
-bool paused(const String& sessionId) {
+bool paused(const String& sessionId, int ownerUser) {
+  std::lock_guard lock(gRunMutex);
   RunCtx* ctx = findRun(sessionId);
-  return ctx != nullptr && ctx->pause;
+  return ctx != nullptr && ctx->ownerUser == ownerUser && ctx->pause;
 }
-bool running() { return findRun(String()) != nullptr; }
+bool running() { return running(String()); }
 
-bool running(const String& sessionId) { return findRun(sessionId) != nullptr; }
+bool running(const String& sessionId) {
+  std::lock_guard lock(gRunMutex);
+  return findRun(sessionId) != nullptr;
+}
 
 int runCount() {
+  std::lock_guard lock(gRunMutex);
   int total = 0;
   for (int i = 0; i < AI_MAX_RUNS; ++i) total += gActive[i] != nullptr ? 1 : 0;
   return total;
 }
 bool clientGone() {
+  std::lock_guard lock(gRunMutex);
   for (int i = 0; i < AI_MAX_RUNS; ++i) {
     if (gActive[i] != nullptr && gActive[i]->clientGone) return true;
   }

@@ -181,6 +181,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     <select id="model" title="模型">
       <option value="deepseek/deepseek-v4.1-flash">deepseek-v4.1-flash</option>
     </select>
+    <label class="toggle"><input type="checkbox" id="openUi" checked> OpenUI</label>
     <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
       <input type="checkbox" id="tools" checked> 联网抓取
     </label>
@@ -232,7 +233,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   var main=document.getElementById('aiMain'), hero=document.getElementById('hero'),
       form=null, field=document.getElementById('text'), sendBtn=document.getElementById('send'),
       stopBtn=document.getElementById('stop'), modelSel=document.getElementById('model'),
-      providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'),
+      providerSel=document.getElementById('provider'), toolsChk=document.getElementById('tools'), uiToggle=document.getElementById('openUi'),
       newBtn=document.getElementById('new');
   // One id per tab: pressing 停止 here must not cancel somebody else's run.
   var sid=(function(){try{var v=sessionStorage.getItem('ai-sid');
@@ -356,7 +357,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   function atBottom(){return main.scrollHeight-window.scrollY-window.innerHeight<120;}
 
   var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sessionId;},sendText);
-  function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,mountUi,streaming,desk):document.createTextNode(text);}
+  function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,uiToggle.checked?mountUi:null,streaming,desk):document.createTextNode(text);}
   window.AiMarkdown=function(box,text){box.appendChild(render(text));return box;};
 
   // ---- conversation ----
@@ -379,7 +380,10 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   // turns into the prompt. Shipping both would send the same conversation twice
   // and let the two copies drift.
 
+  try{uiToggle.checked=localStorage.getItem('desk-openui')!=='0'}catch(e){}
+  uiToggle.onchange=function(){try{localStorage.setItem('desk-openui',this.checked?'1':'0')}catch(e){}};
   function setBusy(on){
+    uiToggle.disabled=on;
     busy=on;
     sendBtn.hidden=on; stopBtn.hidden=!on;
     field.disabled=false;
@@ -415,7 +419,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     function paintAnswer(streaming){
       frame=0;
       var follow=atBottom();
-      if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,mountUi,desk);else answer.textContent=buffer;
+      if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,uiToggle.checked?mountUi:null,desk);else answer.textContent=buffer;
       if(follow)window.scrollTo(0,document.body.scrollHeight);
     }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
@@ -427,7 +431,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sessionId||sid,
-                           provider:providerSel.value,tools:toolsChk.checked,image:pics.length>0,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
+                           provider:providerSel.value,tools:toolsChk.checked,markdownOnly:!uiToggle.checked,image:pics.length>0,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){
@@ -739,7 +743,7 @@ String AiPage::icon() {
 String AiPage::html(const String& apIp, const String& apSsid) {
   String page(kAiTemplate);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/ai", "AI 对话", "板载代理，密钥不离开芯片", ""));
+  page.replace("@@SHELL@@", UiKit::shell("/ai", "AI 对话", ""));
   page.replace("@@HOST@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));
   // No @@MODEL@@ left in the markup: the picker is filled by script now, one
   // list per provider. Kept as a no-op replacement in case an older asset cached.

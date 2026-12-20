@@ -28,7 +28,7 @@
 // out.
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "session_core.h"
 

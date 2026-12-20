@@ -171,7 +171,7 @@ function fmt(name, unit, v) {
   // -1 is the ring's "not measured" sentinel. It is checked here rather than per
   // unit because a signed unit exists (rssi) and a per-unit list is exactly how
   // "CPU: -0.1%" got rendered instead of "unavailable".
-  if (v < 0 && name !== 'rssi') return null;
+  if (v === -1 || (name === 'rssi' ? v >= 0 : v < 0)) return null;
   if (name === 'band') return v === 1 ? ['5 GHz',''] : ['2.4 GHz',''];
   if (unit === '‰') return [(v / 10).toFixed(1), '%'];
   if (unit === 'tok/s') return [(v / 10).toFixed(1), 'tok/s'];
@@ -187,14 +187,16 @@ function fmt(name, unit, v) {
 function draw(name, series) {
   var el = document.getElementById('s_' + name);
   if (!el) return;
-  var vals = series.filter(function (v) { return v >= 0; });
+  function valid(v){return typeof v==='number' && (name==='rssi'?v < -1:v >= 0);}
+  var vals = series.filter(valid);
   if (vals.length < 2) { el.setAttribute('points', ''); el.setAttribute('class', 'spark empty'); return; }
   var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
   var span = hi - lo || 1;
   var pts = [];
   for (var i = 0; i < series.length; i++) {
     var x = (i / (series.length - 1)) * 120;
-    var v = series[i] < 0 ? hi : series[i];
+    if (!valid(series[i])) continue;
+    var v = series[i];
     var y = 25 - ((v - lo) / span) * 23;
     pts.push(x.toFixed(1) + ',' + y.toFixed(1));
   }
@@ -212,7 +214,10 @@ function apply(data) {
     if (!el) return;
     var pair = fmt(name, unit, now[name]);
     if (pair === null) {
-      el.textContent = '不可用';
+      var cpu = name === 'core0_pm' || name === 'core1_pm' || name === 'c5_pm';
+      el.textContent = cpu ? '未启用运行时间统计' :
+        name === 'c5_sram_kb' ? '等待 C5 内存上报' :
+        (name === 'rssi' || name === 'band') ? '暂无上行信号数据' : '暂无采样';
       el.className = 'v unknown';
       el.title = name === 'core0_pm' || name === 'core1_pm' || name === 'c5_pm'
         ? '本固件未编译 FreeRTOS 运行时间统计，无法测量 CPU 占用'
@@ -271,9 +276,7 @@ namespace MonitorPage {
 String html(const String& apIp, const String& apSsid, size_t clients) {
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
-  page.replace("@@SHELL@@", UiKit::shell("/monitor", "系统监控",
-                                         "板子自己的 1 Hz 采样：内存、SDIO、网络、模型",
-                                         ""));
+  page.replace("@@SHELL@@", UiKit::shell("/monitor", "系统监控", ""));
   page.replace("@@META@@", fieldMeta());
   page.replace("@@APIP@@", apIp);
   page.replace("@@APSSID@@", apSsid);

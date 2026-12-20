@@ -30,8 +30,7 @@ String shell(bool secure, const char* title, const char* body, size_t bodyLen) {
            "#cl #atMinutes{width:5.5em;min-height:34px;padding:0 8px}"
            "#cl #src{min-height:340px;font-family:var(--mono);font-size:var(--fs-sm);line-height:1.55}"
            "</style></head><body>");
-  out += UiKit::shell("/cloud", title,
-                      secure ? "服务端密钥：手机令牌只在板子里" : "连接你自己的云端", "");
+  out += UiKit::shell("/cloud", title, "");
   out += F("<div id=cl>");
   out += body;
   out += F("</div></main></div></div><script src=\"/shell.js\"></script></body></html>");

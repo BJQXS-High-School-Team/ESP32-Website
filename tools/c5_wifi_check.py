@@ -70,22 +70,23 @@ def main():
     check('POST /api/c5/scan', st == 200, '%s %s' % (st, body[:60]))
     # 扫描结果要等 C5 一条条把 AP 推上来；链路中途掉了会回非 200，那不是"没有 AP"，
     # 所以这里不 break，只记下最后一次状态，继续等。
-    seen = 0
-    last = ''
-    for _ in range(20):
+    expected = json.loads(body).get('seq') if st == 200 else None
+    state, items = 'pending', []
+    for _ in range(24):
         time.sleep(1.0)
         st, body = call('/api/c5/scan')
-        last = '%s %s' % (st, body[:80])
         if st != 200:
             continue
         res = json.loads(body)
-        seen = int(res.get('count') or 0)
-        if seen:
+        if expected is not None and res.get('seq') != expected:
+            state = 'superseded'
             break
-    check('扫描拿回结果', seen > 0, '%d 个 AP (最后一次 %s)' % (seen, last))
-
-    st, body = call('/api/c5/scan')
-    items = (json.loads(body).get('items') or []) if st == 200 else []
+        state = res.get('state')
+        if state in ('done', 'timeout', 'failed'):
+            items = res.get('items') or []
+            break
+    check('扫描收到完成应答', state == 'done', 'state=%s items=%d' % (state, len(items)))
+    check('扫描拿回结果', bool(items), '%d 个 AP' % len(items))
     bands = {}
     for it in items:
         bands[it.get('band')] = bands.get(it.get('band'), 0) + 1

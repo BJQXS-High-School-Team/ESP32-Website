@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // Sign in, and the first boot that creates the account in the first place.
 //

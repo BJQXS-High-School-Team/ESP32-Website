@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "WorkspaceStore.h"
 
 #include <stdarg.h>
@@ -21,7 +22,7 @@ namespace {
 
 SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
-ws_state_t gState;
+EXT_RAM_BSS_ATTR ws_state_t gState;
 bool gLoaded = false;
 
 // 应用数据与令牌的名字前缀。项目名最长 20，加前缀与 8 位键哈希仍在存储名字上限内
@@ -861,7 +862,7 @@ bool patchFile(int index, const String& path, const String& oldText, const Strin
 // 带上项目名：两个项目在同一秒拍照会拿到同一个 id，光用 id 会互相覆盖清单。
 // 当前文件和保留版本都可引用同一正文。只有两处都没有引用才能回收。
 void manifestName(const char* project, const char* version, char* out, size_t cap) {
-  snprintf(out, cap, "%s%s-%s", kManifestPrefix, project, version);
+  snprintf(out, cap, "%s%.*s-%.*s", kManifestPrefix, WS_NAME_MAX, project, WS_VERSION_MAX, version);
 }
 
 bool writeManifestLocked(const ws_project_t* proj, const char* version) {

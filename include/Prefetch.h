@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // After the proxy rewrites a page it knows exactly which images, stylesheets
 // and scripts the browser is about to ask for. Handing those URLs here lets the

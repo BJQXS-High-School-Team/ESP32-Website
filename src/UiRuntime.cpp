@@ -493,6 +493,7 @@ function upstreamPanel(box,doc,opts,streaming){
 // Preserve the same upstream React root while a native program streams.
 function paintAnswer(host,text,streaming,render,mountUi,desk){
   styles();
+  if(!mountUi){host.__streamPanel=null;host.replaceChildren(render(text,streaming));return;}
   var doc=nativeDoc(text),prefix='',suffix='',closed=false;
   // Begin downloading and drawing as soon as the OpenUI fence arrives.
   // Keep the iframe attached when later prose arrives, including the final flush.

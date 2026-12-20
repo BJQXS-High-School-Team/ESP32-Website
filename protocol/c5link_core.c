@@ -176,6 +176,7 @@ bool c5link_on_packet(c5link_t* link, const uint8_t* data, size_t len, uint32_t 
             break;
         }
 
+        case PROTO_MSG_CMD_STATE:  // reply to a periodic poll
         case PROTO_MSG_EVT_STATE:
             if (payload_len >= sizeof(proto_sta_state_t)) {
                 emit(link, C5LINK_EV_STA_STATE, type, seq, payload, payload_len);

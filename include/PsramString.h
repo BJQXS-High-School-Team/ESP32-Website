@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // The agent used to keep its conversation, its upstream requests and the whole
 // page it just fetched in Arduino Strings - which live in the ~320 KB internal

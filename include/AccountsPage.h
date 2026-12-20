@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // The accounts page served at /accounts (GOAL.md 16). Admins get a list of who
 // exists, what they have spent today, and the audit tail; everyone else never

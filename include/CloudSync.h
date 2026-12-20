@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 #include "CaptureLog.h"
 
@@ -98,6 +98,7 @@ bool setAutoMinutes(uint32_t minutes, char* why, size_t whyCap);
 // 距下一轮还有多少秒（0 = 没排），给 /api/cloud 用。
 uint32_t autoNextInSeconds();
 // 由 taskCloud 每 5 秒调一次：到点了就自己跑一轮，条件不满足就说明原因。
+bool due();
 void poll();
 
 String statusJson();

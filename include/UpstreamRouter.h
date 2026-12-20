@@ -19,7 +19,7 @@
 // If the C5 uplink is not usable (link down, no lease) `fetch()` falls back to
 // the S3's own station and says so, rather than failing: "the C5 is gone" must
 // not mean "the board is offline".
-#include <Arduino.h>
+#include "NativeText.h"
 
 class C5Link;
 class C5Netif;

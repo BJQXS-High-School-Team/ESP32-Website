@@ -1,4 +1,10 @@
+#include "esp_app_format.h"
+#include "esp_ota_ops.h"
+#include "esp_image_format.h"
+static size_t nativeImageBytes(){static size_t bytes=[](){auto* p=esp_ota_get_running_partition();esp_image_metadata_t meta{};esp_partition_pos_t pos{p->address,p->size};return esp_image_get_metadata(&pos,&meta)==ESP_OK?meta.image_len:0u;}();return bytes;}
+#include "native_io.h"
 #include "SystemMonitor.h"
+#include <mutex>
 
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
@@ -8,16 +14,13 @@
 #include "AiClient.h"
 #include "C5Link.h"
 #include "Config.h"
-#include "HttpPortal.h"
-#include "NetManager.h"
 #include "StorageService.h"
-#include "TlsPortal.h"
 #include "UserService.h"
 
 // The loop task handle lives in the Arduino core (cores/esp32/main.cpp). Declared
 // at file scope, not inside the anonymous namespace: an extern inside it would
 // mean (anonymous namespace)::loopTaskHandle and never link.
-extern TaskHandle_t loopTaskHandle;
+
 
 namespace {
 
@@ -28,6 +31,7 @@ constexpr UBaseType_t kTaskPrio = 1;
 constexpr BaseType_t kTaskCore = 1;
 
 monitor_t gRing;
+std::mutex gSampleLock;
 portMUX_TYPE gRingLock = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t gTask = nullptr;
 bool gStarted = false;
@@ -36,7 +40,7 @@ bool gStarted = false;
 // singletons, so they are handed in once instead of being reached globally. A
 // null pointer simply leaves those fields unknown.
 NetManager* s_net = nullptr;
-TlsPortal* s_tls = nullptr;
+
 
 // AI counters, accumulated between samples. Written by whichever task finished a
 // run, read by the sampler, so both sides take gAiLock.
@@ -85,15 +89,15 @@ void fillCommon(monitor_sample_t* s) {
   monitor_sample_reset(s);
 
   // --- memory ---------------------------------------------------------------
-  monitor_field_set(s, MON_SRAM_KB, toKb(ESP.getFreeHeap()));
-  monitor_field_set(s, MON_MAX_BLOCK_KB, toKb(ESP.getMaxAllocHeap()));
-  monitor_field_set(s, MON_PSRAM_KB, toKb(ESP.getFreePsram()));
+  monitor_field_set(s, MON_SRAM_KB, toKb(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
+  monitor_field_set(s, MON_MAX_BLOCK_KB, toKb(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
+  monitor_field_set(s, MON_PSRAM_KB, toKb(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 
   // --- flash ----------------------------------------------------------------
   // A factory image has no next update slot. Measure its actual partition.
   const esp_partition_t* running = esp_ota_get_running_partition();
   if (running && running->size) {
-    monitor_field_set(s, MON_FLASH_PM, perMille(ESP.getSketchSize(), running->size));
+    monitor_field_set(s, MON_FLASH_PM, perMille(nativeImageBytes(), running->size));
   }
 
   StorageService& store = StorageService::instance();
@@ -102,10 +106,12 @@ void fillCommon(monitor_sample_t* s) {
   }
 
   // --- SDIO link ------------------------------------------------------------
-  // The C5's own CPU and SRAM are not in the wire protocol, so they stay unknown
-  // rather than being inferred from how the link behaves.
+  // Older C5 firmware omits the optional heap sample.
 #if C5LINK_ENABLED
+  {std::unique_lock guard(linkMutex,std::try_to_lock); if(guard){
   C5Link& link = C5Link::instance();
+  uint32_t remoteFree;
+  if (link.remoteHeap(&remoteFree)) monitor_field_set(s, MON_C5_SRAM_KB, toKb(remoteFree));
   if (link.started()) {
     proto_link_stats_t local{};
     link.localStats(&local);
@@ -130,25 +136,19 @@ void fillCommon(monitor_sample_t* s) {
       gPrevLinkMs = nowMs;
     }
   }
+  }}
 #endif
 
   // --- Wi-Fi ----------------------------------------------------------------
-  if (s_net != nullptr && s_net->staConnected()) {
-    monitor_field_set(s, MON_RSSI, s_net->staRssi());
-    // 5 GHz channels start at 32 in the numbering this firmware uses.
-    monitor_field_set(s, MON_BAND, s_net->staChannel() >= 32 ? 1 : 0);
+  if (s_net) {
+    const auto u = s_net->uplink(false);
+    if (u.hasSignal()) monitor_field_set(s, MON_RSSI, u.rssi);
+    if (u.channel) monitor_field_set(s, MON_BAND, u.channel >= 32 ? 1 : 0);
   }
 
   // --- HTTP / TLS -----------------------------------------------------------
-  if (HttpPortal* portal = HttpPortal::active()) {
-    http_stats_t hs{};
-    portal->stats(&hs);
-    monitor_field_set(s, MON_HTTP_CONNS, (int32_t)hs.live);
-  }
-  if (s_tls != nullptr) {
-    monitor_field_set(s, MON_TLS_CONNS, s_tls->activeConnections());
-  }
-
+  monitor_field_set(s,MON_HTTP_CONNS,httpLive.load());
+  monitor_field_set(s,MON_TLS_CONNS,tlsLive.load());
   // --- agent / model --------------------------------------------------------
   monitor_field_set(s, MON_AGENT_ACTIVE, AgentSession::runningCount());
   monitor_field_set(s, MON_QUEUE_LEN, AiClient::runQueueDepth());
@@ -181,7 +181,7 @@ void fillCommon(monitor_sample_t* s) {
   // Arduino FreeRTOS does not export (verified in libfreertos.a), so this is a
   // floor over the loop task and the sampler, not over the whole system.
   const uint32_t loopMarks =
-      (uint32_t)uxTaskGetStackHighWaterMark(loopTaskHandle) * sizeof(StackType_t);
+      (uint32_t)uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
   const uint32_t selfMarks =
       (uint32_t)uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
   const uint32_t low = loopMarks < selfMarks ? loopMarks : selfMarks;
@@ -197,6 +197,8 @@ void fillCommon(monitor_sample_t* s) {
 }
 
 void sampleOnce() {
+  std::unique_lock lock(gSampleLock, std::try_to_lock);
+  if (!lock.owns_lock()) return;
   monitor_sample_t s;
   fillCommon(&s);
   portENTER_CRITICAL(&gRingLock);
@@ -206,7 +208,10 @@ void sampleOnce() {
 
 void monitorTask(void*) {
   for (;;) {
-    if (monitor_due(&gRing, millis())) {
+    portENTER_CRITICAL(&gRingLock);
+    const bool due = monitor_due(&gRing, millis());
+    portEXIT_CRITICAL(&gRingLock);
+    if (due) {
       sampleOnce();
       // Session expiry and the daily quota rollover both live in UserService,
       // and both are clock work with no natural owner. Hanging them off the
@@ -221,12 +226,12 @@ void monitorTask(void*) {
 
 namespace SystemMonitor {
 
-bool begin(NetManager* net, TlsPortal* tls) {
+bool begin(NetManager* net) {
   if (gStarted) {
     return true;
   }
   s_net = net;
-  s_tls = tls;
+
   monitor_init(&gRing, millis(), MONITOR_PERIOD_MS);
   sampleOnce();
   if (xTaskCreatePinnedToCore(monitorTask, "monitor", kTaskStack, nullptr, kTaskPrio, &gTask,
@@ -259,7 +264,12 @@ void latest(monitor_sample_t* out) {
   }
 }
 
-const monitor_t* ring() { return &gRing; }
+void snapshot(monitor_t* out) {
+  if (out == nullptr) return;
+  portENTER_CRITICAL(&gRingLock);
+  *out = gRing;
+  portEXIT_CRITICAL(&gRingLock);
+}
 
 void noteAiRun(uint32_t total_ms, uint32_t ttft_ms, uint32_t out_chars, bool failed,
                bool tokens_reported) {

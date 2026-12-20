@@ -22,8 +22,6 @@
 #include "proto_codec.h"
 #include "proto_data.h"
 #include "sdio_link.h"
-#include "tcp_relay.h"
-#include "port_forward.h"
 #include "uplink_netif.h"
 #include "wiretest.h"
 // 临时开关：1 时 app_main 只跑接线诊断，不建 SDIO 链路。查完改回 0。
@@ -32,7 +30,7 @@
 static const char* TAG = "coproc";
 
 #define DISPATCH_TASK_STACK 5120
-#define DISPATCH_TASK_PRIO  8
+#define DISPATCH_TASK_PRIO  9  // drain validated frames before RX can refill the queue
 #define HEARTBEAT_MS        500
 
 // Scratch buffers live in DMA capable memory because sdio_slave_send_queue hands
@@ -68,7 +66,10 @@ static uint32_t s_reconnect_due_ms;
 
 
 static void send_event(uint8_t type, const void* payload, size_t len) {
-    link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), type, 0, payload, len, 50);
+    // May run concurrently with heartbeats and state requests. The encoder
+    // copies to DMA-owned memory before returning.
+    uint8_t scratch[PROTO_HEADER_LEN + sizeof(proto_sta_state_t) + PROTO_CRC_LEN + 4];
+    link_send_msg(scratch, sizeof(scratch), type, 0, payload, len, 0);
 }
 
 static void send_ack(uint16_t seq, uint8_t status, uint16_t detail) {
@@ -232,27 +233,20 @@ static void send_state_event(void) {
 // address, and leaving it on after a disconnect would translate to an address
 // the radio no longer holds.
 static void on_sta_change(void) {
-    send_state_event();
-    proto_sta_state_t st;
-    net_sta_state(&st);
-    uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
-    // Reachability in the other direction: tcp/80 on the lease goes to the S3's
-    // portal, so the board can be opened by IP from the same Wi-Fi. The lease
-    // has to be in hand for that, which CONNECTED implies; 0 clears it.
     proto_ipinfo_t info;
     net_sta_ipinfo(&info);
-    uplink_netif_set_portmap(st.state == PROTO_STA_PHASE_CONNECTED ? info.ip : 0);
+    uplink_netif_set_lease(info.ip);
+    send_state_event();
 }
 
 // --- scan streaming -------------------------------------------------------
 
-typedef struct {
-    bool ok;
-} scan_ctx_t;
-
-static void scan_sink(const proto_scan_entry_t* entry, void* ctx) {
-    (void)ctx;
-    send_event(PROTO_MSG_EVT_SCAN, entry, sizeof(*entry));
+// The dispatcher alone owns s_tx_scratch. Using s_evt_scratch here races
+// the heartbeat. Keep the request sequence on every result and both ACKs.
+static esp_err_t scan_sink(const proto_scan_entry_t* entry, void* ctx) {
+    const uint16_t seq = *(const uint16_t*)ctx;
+    return link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_EVT_SCAN,
+                         seq, entry, sizeof(*entry), 150);
 }
 
 // --- command dispatch -----------------------------------------------------
@@ -281,11 +275,26 @@ static void handle_hello(uint16_t seq, const uint8_t* payload, size_t len) {
 }
 
 static void handle_scan(uint16_t seq) {
-    // Scanning takes seconds and blocks the radio, so answer the command first
-    // and stream results as events afterwards.
-    send_ack(seq, PROTO_OK, 0);
-    const int count = net_sta_scan(scan_sink, NULL);
-    send_ack(seq, PROTO_OK, (uint16_t)count);
+    const TickType_t start = xTaskGetTickCount();
+    proto_ack_t ack = {.status = PROTO_OK};
+    esp_err_t sent = link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_ACK,
+                                   seq, &ack, sizeof(ack), 500);
+    const int count = sent == ESP_OK ? net_sta_scan(scan_sink, &seq) : -ESP_ERR_TIMEOUT;
+    if (count < 0) {
+        const int err = -count;
+        ack.status = err == ESP_ERR_WIFI_STATE ? PROTO_ERR_BUSY :
+                     err == ESP_ERR_NO_MEM ? PROTO_ERR_NOMEM :
+                     err == ESP_ERR_TIMEOUT || err == ESP_ERR_WIFI_TIMEOUT ?
+                     PROTO_ERR_TIMEOUT : PROTO_ERR_INTERNAL;
+        ack.detail = (uint16_t)err;
+    } else {
+        ack.detail = (uint16_t)count;
+    }
+    sent = link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_ACK,
+                         seq, &ack, sizeof(ack), 1000);
+    ESP_LOGI(TAG, "scan seq=%u result=%d final=%s elapsed=%lu ms", (unsigned)seq,
+             count, esp_err_to_name(sent),
+             (unsigned long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
 }
 
 static void handle_connect(uint16_t seq, const uint8_t* payload, size_t len) {
@@ -341,7 +350,11 @@ static void handle_disconnect(uint16_t seq) {
 static void handle_state(uint16_t seq) {
     proto_sta_state_t st;
     net_sta_state(&st);
-    link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_CMD_STATE, seq, &st, sizeof(st),
+    uint8_t reply[sizeof(st) + PROTO_STA_HEAP_BYTES];
+    const uint32_t free_bytes = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    memcpy(reply, &st, sizeof(st));
+    memcpy(reply + sizeof(st), &free_bytes, sizeof(free_bytes));
+    link_send_msg(s_tx_scratch, sizeof(s_tx_scratch), PROTO_MSG_CMD_STATE, seq, reply, sizeof(reply),
                   100);
 }
 
@@ -429,19 +442,16 @@ static bool emit_downlink_fragment(void* ctx, const proto_data_hdr_t* hdr, const
     return err == ESP_OK;
 }
 
-// Network -> S3. Called by net_sta's forwarder once the frame is out of the
-// driver's buffer, so the pointer is safe to copy from and the Wi-Fi stack is
-// already free.
-//
-// Also called from the private netif's output (uplink_netif.c) on the tcpip
-// thread: with NAPT on, that is how a reply gets back to the S3.
+// Only the private netif sends frames to the S3, after C5 lwIP routing.
 void c5_send_uplink_frame(const uint8_t* frame, size_t len) {
     if (!link_host_ready()) return;  // nobody to send to; the S3 will re-handshake
-    proto_data_fragment(next_packet_id(), frame, len, emit_downlink_fragment, NULL);
-}
-
-static void on_uplink_frame(const uint8_t* frame, size_t len) {
-    c5_send_uplink_frame(frame, len);
+    const uint16_t id=next_packet_id();
+    if(link_batch_enabled()) {
+        // No sleep in the TCP/IP output callback; ownership moves into a DMA slot.
+        if(link_send_ethernet(frame,len,id)!=ESP_OK) ++s_down_drop;
+        return;
+    }
+    proto_data_fragment(id, frame, len, emit_downlink_fragment, NULL);
 }
 
 // S3 -> network. `frame->data` holds the whole PROTO frame, so the payload has
@@ -452,18 +462,16 @@ static void handle_data(const link_frame_t* frame) {
     // frames leaving its uplink netif while the radio counters never moved, and
     // there was no way to tell "never arrived" from "arrived, not reassembled".
     static uint32_t s_data_seen;
-    if (++s_data_seen <= 5 || s_data_seen % 32 == 0) {
+    if (++s_data_seen <= 5) {
         ESP_LOGI("c5data", "data frame #%u: %u B", (unsigned)s_data_seen, (unsigned)frame->len);
     }
-    const uint8_t* payload = NULL;
-    size_t plen = 0;
-    if (!proto_decode(frame->data, frame->len, NULL, NULL, &payload, &plen)) {
-        if (++s_data_bad <= 5 || s_data_bad % 64 == 0) {
-            ESP_LOGW("c5data", "uplink data: frame did not decode (len=%u, bad=%u)",
-                     (unsigned)frame->len, (unsigned)s_data_bad);
-        }
-        return;
+    // link_rx_task checked the header, declared length and CRC before queueing
+    // this owned frame. Avoid scanning the entire payload a second time here.
+    if(frame->len<PROTO_HEADER_LEN+PROTO_CRC_LEN || frame->len>PROTO_MAX_FRAME) {
+        ++s_data_bad; return;
     }
+    const uint8_t* payload=frame->data+PROTO_HEADER_LEN;
+    const size_t plen=frame->len-PROTO_HEADER_LEN-PROTO_CRC_LEN;
     if (plen < PROTO_DATA_HDR_LEN) {
         if (++s_data_bad <= 5) {
             ESP_LOGW("c5data", "uplink data: payload too short (%u)", (unsigned)plen);
@@ -478,14 +486,8 @@ static void handle_data(const link_frame_t* frame) {
     if (!proto_data_reasm_feed(&s_uplink_reasm, &hdr, payload + PROTO_DATA_HDR_LEN,
                                plen - PROTO_DATA_HDR_LEN, (uint32_t)(esp_log_timestamp()),
                                &out, &out_len)) {
-        // Not an error: a multi-fragment frame is still being collected. Only
-        // worry when the counter keeps climbing without a completed frame, which
-        // is why the running total is printed.
-        static uint32_t s_data_partial;
-        if (++s_data_partial <= 5 || s_data_partial % 32 == 0) {
-            ESP_LOGI("c5data", "fragment did not complete a frame (partial=%u, ok=%u)",
-                     (unsigned)s_data_partial, (unsigned)s_uplink_reasm.packets_ok);
-        }
+        // Incomplete fragments are normal traffic; per-packet UART logs can
+        // consume the saved bus time. Reassembly counters remain available.
         return;
     }
     // Complete frame: hand it to our own IP stack. The station's L2 transmit is
@@ -509,8 +511,7 @@ static void handle_data(const link_frame_t* frame) {
     }
 }
 
-// Half-assembled packets from a peer that went away are useless and, worse,
-// hold slots. Swept from the heartbeat loop.
+// Reassembly and expiry have a single owner: the dispatch task.
 static void expire_uplink_reasm(void) {
     proto_data_reasm_expire(&s_uplink_reasm, (uint32_t)esp_log_timestamp());
 }
@@ -560,9 +561,11 @@ static void dispatch(const link_frame_t* frame) {
 static void dispatch_task(void* arg) {
     (void)arg;
     link_frame_t frame;
+    uint32_t last_expire=0;
     for (;;) {
-        if (xQueueReceive(link_rx_queue(), &frame, portMAX_DELAY) != pdTRUE) continue;
-        dispatch(&frame);
+        if(xQueueReceive(link_rx_queue(),&frame,pdMS_TO_TICKS(50))==pdTRUE) dispatch(&frame);
+        const uint32_t now=(uint32_t)esp_log_timestamp();
+        if(now-last_expire>=100) { expire_uplink_reasm(); last_expire=now; }
     }
 }
 
@@ -573,11 +576,8 @@ void app_main(void) {
     wiretest_run();  // 不返回
 #endif
 
+    // Preserve stored settings if NVS cannot be mounted.
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
     ESP_ERROR_CHECK(err);
 
     // Link first: the S3 polls it right after releasing the reset line.
@@ -612,28 +612,13 @@ void app_main(void) {
         // A lease can already be in hand (fast reconnect on a warm boot), in
         // which case the state change that would have enabled NAPT happened
         // before the netif existed.
-        proto_sta_state_t st;
-        net_sta_state(&st);
-        uplink_netif_set_napt(st.state == PROTO_STA_PHASE_CONNECTED);
         proto_ipinfo_t info;
         net_sta_ipinfo(&info);
-        uplink_netif_set_portmap(st.state == PROTO_STA_PHASE_CONNECTED ? info.ip : 0);
+        uplink_netif_set_lease(info.ip);
     }
-    // The relay is what the S3 actually dials when a request has to leave
-    // through this chip; forwarding packets instead needs the S3 to route an
-    // off-subnet address into this netif, which its lwIP cannot do (see
-    // tcp_relay.h).
-    err = tcp_relay_start();
-  err = port_forward_start();
-  if (err != ESP_OK) {
-    ESP_LOGW(TAG, "port forward not started: %d", err);
-  }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "relay failed: %s", esp_err_to_name(err));
-    }
+    // Outbound IP uses NAPT. Only the LAN portal uses an inbound TCP/80 mapping.
     // The reassembler has to be clean before the first fragment can arrive.
     proto_data_reasm_init(&s_uplink_reasm);
-    net_sta_set_rx_cb(on_uplink_frame);
 
     xTaskCreate(dispatch_task, "dispatch", DISPATCH_TASK_STACK, NULL, DISPATCH_TASK_PRIO, NULL);
 
@@ -655,7 +640,6 @@ void app_main(void) {
         proto_ack_t ack = {.status = PROTO_OK, .reserved = 0, .detail = 0};
         link_send_msg(s_evt_scratch, sizeof(s_evt_scratch), PROTO_MSG_HEARTBEAT, 0, &ack,
                       sizeof(ack), 20);
-        expire_uplink_reasm();
         // A reconnect parked by handle_connect() while the driver was restarting.
         if (s_reconnect_due_ms != 0) {
             const uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -673,22 +657,11 @@ void app_main(void) {
         // (2026-12-12: a 25 KB PATCH to /api/appdata can take .63 off the air).
         static uint32_t beats;
         if ((++beats % (10000 / HEARTBEAT_MS)) == 0) {
-            // tasks and fwd: a forward task that never reaches its cleanup holds
-            // 5,120 bytes of stack plus a socket, and that is the only thing on
-            // this chip big enough to explain 47 KB going missing in three
-            // seconds (2026-12-12). If "tasks" climbs per request the leak is a
-            // task; if only "fwd" climbs, the connection is stuck in its pump.
-            int fwd_clients = 0;
-            unsigned fwd_opened = 0, fwd_up = 0, fwd_down = 0;
-            port_forward_stats(&fwd_clients, &fwd_opened, &fwd_up, &fwd_down);
-            ESP_LOGI("c5stat",
-                     "alive: heap %u, largest int %u, min %u, tasks %u, fwd %d/%u, "
-                     "up %u, down %u, drops %u",
+            ESP_LOGI("c5stat", "heap %u, largest int %u, min %u, tasks %u, drops %u",
                      (unsigned)esp_get_free_heap_size(),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                      (unsigned)esp_get_minimum_free_heap_size(),
-                     (unsigned)uxTaskGetNumberOfTasks(), fwd_clients, fwd_opened,
-                     fwd_up, fwd_down, (unsigned)s_down_drop);
+                     (unsigned)uxTaskGetNumberOfTasks(), (unsigned)s_down_drop);
         }
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_MS));
     }

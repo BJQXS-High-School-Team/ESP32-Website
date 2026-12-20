@@ -1,5 +1,18 @@
 # IFLYTEK TRACE · ESP32-S3 版「DNS 劫持 + 请求抓包」控制台
 
+## 当前主线：原生 ESP-IDF
+
+当前 `master` 以 S3/C5 双原生 ESP-IDF 工程为构建入口；下方的 PlatformIO/Arduino 说明保留作历史参考，不作为原生固件验收依据。完整构建、分区及硬件验收说明见 [S3 原生固件](firmware/s3/README-native.md)。
+
+```powershell
+# 已安装 ESP-IDF 5.5 与相应芯片工具链后，在仓库根目录执行
+./build.ps1 -Chip s3
+./build.ps1 -Chip c5
+python tests/host/run_tests.py
+```
+
+S3 保持本地 AP，C5 负责上行 Wi-Fi。可选 `s3-ab` 会改变存储布局，切换前必须备份，不能直接向已有数据设备刷入新分区表。本次代码审查与 GitHub 发布不包含设备烧录或模型端到端实机验收。
+
 把一块 ESP32-S3 做成一台**便携式中间人演示终端**：它开一个热点，把连上来的设备的所有 DNS 请求指回自己，接管 `443/80` 端口，实时记录每一条请求，并用自签 CA 让浏览器把 `https://www.iflytek.com` 的请求交出来。板子没有屏幕——所有画面都在客户端浏览器里（`/` 看板、`/api/log` 与 `/api/status`、`/ai` 对话、`/agent` 工具控制台）。
 
 - 硬件：ESP32-S3 N16R8（16 MB Flash / 8 MB PSRAM）**无显示**；V2.0 起再挂一颗 **ESP32-C5** 当 Wi-Fi 协处理器（SDIO 4-bit，见 §2、`GOAL.md` §3）

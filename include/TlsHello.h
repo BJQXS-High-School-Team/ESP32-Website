@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // Parsed view of a TLS ClientHello — everything a passive sniffer can learn
 // about an HTTPS connection before any key material exists.

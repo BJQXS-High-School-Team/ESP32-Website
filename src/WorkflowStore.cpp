@@ -1,13 +1,10 @@
 #include "WorkflowStore.h"
+#include "completion.h"
+#include <atomic>
 
 #include <stdio.h>
 #include <string.h>
 
-#include "AgentLoop.h"
-#include "AgentServer.h"
-#include "NetManager.h"
-#include "AgentTools.h"
-#include "AiProvider.h"
 #include "CaptureLog.h"
 #include "Config.h"
 #include "PageStore.h"
@@ -25,7 +22,7 @@ CaptureLog* gLog = nullptr;
 wf_state_t* gState = nullptr;
 bool gReady = false;
 bool gLoaded = false;
-volatile bool gBusy = false;
+std::atomic<bool> gBusy{false};
 
 constexpr const char* kStateName = "wfstate";   // 不在可同步白名单里：调度表是本机的
 constexpr size_t kStateMax = 8 * 1024;          // WF_INDEX_MAX 是 4 KB，留一倍余量
@@ -226,27 +223,6 @@ String stampText(uint32_t epoch) {
   return String(buf);
 }
 
-// The SSE capture. The answer arrives as frames; workflow_core turns them into
-// text. The cap matters: an unattended run that produces a novel must not take
-// the heap down with it.
-class CaptureSink : public StreamSink {
- public:
-  size_t write(const uint8_t* data, size_t len) override {
-    if (data == nullptr || len == 0) return 0;
-    if (buf_.length() + len > kCaptureMax) {
-      overflow_ = true;
-      return len;  // swallow it: pretending to accept keeps the run alive
-    }
-    buf_.append(reinterpret_cast<const char*>(data), len);
-    return len;
-  }
-  const PsramString& buffer() const { return buf_; }
-  bool overflow() const { return overflow_; }
-
- private:
-  PsramString buf_;
-  bool overflow_ = false;
-};
 
 struct RunJob {
   char name[WF_NAME_MAX + 1];
@@ -325,84 +301,24 @@ bool publishAnswer(const char* name, const wf_item_t* it, const char* answer, si
 }
 
 void taskRun(void* arg) {
-  auto* job = static_cast<RunJob*>(arg);
-  const String name(job->name);
-  delete job;
-  // The run happens on THIS task, and UserService reads the account from per-task
-  // state: AgentServer carries it over for the same reason. -1 is "no account",
-  // which is what a schedule is - never the account that happened to make the last
-  // HTTP request.
-  UserService::setCurrentUser(-1);
-  UserService::setCurrentToken(String());
-  const uint32_t started = nowEpoch();
-  char why[WF_RUN_WHY_MAX] = {0};
-
-  wf_item_t snapshot;
-  memset(&snapshot, 0, sizeof(snapshot));
+  auto* job=static_cast<RunJob*>(arg);
   {
-    Lock lock;
-    if (lock.held && loadLocked()) {
-      const wf_item_t* it = wf_find_const(gState, name.c_str());
-      if (it != nullptr) snapshot = *it;
+    PsramString prompt;
+    String answer;
+    char why[WF_RUN_WHY_MAX]{};
+    uint32_t start=nowEpoch();
+    wf_item_t item{};
+    {
+      Lock lock;
+      auto* it=lock.held && loadLocked()?wf_find_const(gState,job->name):nullptr;
+      if(it)item=*it;
     }
+    bool ok=item.name[0] && readPrompt(job->name,&prompt,why,sizeof why) &&
+            nativeCompletion(prompt.c_str(),answer,why,sizeof why) &&
+            publishAnswer(job->name,&item,answer.c_str(),answer.length());
+    finishRun(job->name,start,ok,answer.length(),why);
   }
-  if (snapshot.name[0] == '\0') {
-    endTask();
-  }
-
-  PsramString prompt;
-  if (!readPrompt(snapshot.name, &prompt, why, sizeof(why))) {
-    finishRun(snapshot.name, started, false, 0, why);
-    endTask();
-  }
-
-  logLine("%s starting (heap %u)", snapshot.name, static_cast<unsigned>(ESP.getFreeHeap()));
-
-  // The same entry the /api/agent page uses. Calling AgentLoop::run straight from
-  // this task reached "tls up, sending" and then tripped the task watchdog; the
-  // proven path is cheaper to reuse than to re-derive, and it brings the run ticket,
-  // the chunked framing and the run accounting with it. Its refusals arrive as the
-  // err frames wf_collect_answer already reads, so nothing downstream changes.
-  String body;
-  body.reserve(prompt.length() + 128);
-  body += F("{\"prompt\":\"");
-  jsonEscape(body, prompt.c_str(), prompt.length());
-  body += F("\",\"session\":\"wf-");
-  jsonEscape(body, snapshot.name, strlen(snapshot.name));
-  body += F("\"}");
-  CaptureSink sink;
-  AgentServer::stream(sink, String("POST"), body, &gNet);
-  logLine("%s turn finished, stack left %u bytes", snapshot.name,
-          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)) * 4u);
-
-  // In PSRAM, not on the task stack: 2 KB of stack in a task that is already
-  // running TLS is how the first version died (panic at the return of this
-  // function, decoded from the backtrace).
-  PsramString answer;
-  char err[WF_RUN_WHY_MAX] = {0};
-  size_t got = 0;
-  if (answer.reserve(WF_PROMPT_MAX + 1)) {
-    got = wf_collect_answer(sink.buffer().c_str(), sink.buffer().length(),
-                            const_cast<char*>(answer.c_str()), WF_PROMPT_MAX, err, sizeof(err));
-    answer.setLength(got);
-  } else {
-    setWhy(err, sizeof(err), "内存不足，留不下这一轮的正文");
-  }
-  bool ok = got > 0;
-  if (!ok) {
-    if (err[0] == '\0') setWhy(err, sizeof(err), "模型没有给出正文");
-  } else {
-    Lock lock;
-    if (lock.held && loadLocked()) {
-      const wf_item_t* it = wf_find_const(gState, snapshot.name);
-      if (it != nullptr) snapshot = *it;
-    }
-    if (!publishAnswer(snapshot.name, &snapshot, answer.c_str(), got)) {
-      ok = false;
-      setWhy(err, sizeof(err), "正文有了，但页面没写进去");
-    }
-  }
-  finishRun(snapshot.name, started, ok, ok ? got : 0, err);
+  delete job;
   endTask();
 }
 
@@ -417,7 +333,7 @@ bool spawn(const char* name) {
   // turned out to be a task function returning instead of deleting itself; the extra
   // four kilobytes only took internal RAM away from the TLS handshake, which is the
   // scarce resource here.
-  if (xTaskCreatePinnedToCore(taskRun, "wfrun", 12288, job, 1, nullptr, 1) != pdPASS) {
+  if (xTaskCreatePinnedToCore(taskRun, "wfrun", 20480, job, 1, nullptr, 1) != pdPASS) {
     delete job;
     return false;
   }
@@ -435,7 +351,7 @@ bool begin(CaptureLog* log) {
   Lock lock;
   if (lock.held) loadLocked();
   // 8 条 × 2 KB 的提示词如果常驻就是 16 KB 静态 RAM；索引里只放长度。
-  Serial.printf("[wf] ready=%d persistent=%d\n", gReady ? 1 : 0, persistent() ? 1 : 0);
+  printf("[wf] ready=%d persistent=%d\n", gReady ? 1 : 0, persistent() ? 1 : 0);
   return gReady;
 }
 
@@ -667,7 +583,6 @@ void tick() {
   lastCheck = nowMs;
 
   if (!gReady || gBusy) return;
-  if (AgentLoop::running()) return;
 
   char name[WF_NAME_MAX + 1];
   memset(name, 0, sizeof(name));

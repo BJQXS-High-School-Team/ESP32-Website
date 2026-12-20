@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include "NativeText.h"
 
 // A single shared room that lets two browsers play a versus game through the
 // board. It is deliberately dumb: the board keeps two counters and a winner

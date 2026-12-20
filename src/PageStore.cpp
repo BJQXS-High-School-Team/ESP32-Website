@@ -4,6 +4,7 @@
 
 #include "Config.h"
 #include "StorageService.h"
+#include "UiKit.h"
 
 namespace PageStore {
 namespace {
@@ -108,7 +109,7 @@ void persist(const String& name, const char* html, size_t len) {
   if (!storeName(name, key, sizeof(key))) return;
   const storage_status_t st = StorageService::instance().put(key, html, len);
   if (st != STORAGE_OK) {
-    Serial.printf("[pages] %s stays in RAM only: %s\n", name.c_str(), storage_status_name(st));
+    printf("[pages] %s stays in RAM only: %s\n", name.c_str(), storage_status_name(st));
   }
 }
 
@@ -118,7 +119,7 @@ void forget(const String& name) {
   if (!StorageService::instance().mounted()) return;
   const storage_status_t st = StorageService::instance().erase(key);
   if (st != STORAGE_OK && st != STORAGE_ERR_NOT_FOUND) {
-    Serial.printf("[pages] could not delete %s from flash: %s\n", name.c_str(),
+    printf("[pages] could not delete %s from flash: %s\n", name.c_str(),
                   storage_status_name(st));
   }
 }
@@ -128,7 +129,7 @@ void forget(const String& name) {
 void begin() {
   for (Slot& slot : gSlots) release(slot);
   gUsed = 0;
-  Serial.printf("[pages] registry ready: %u slots, %u KB cap\n", static_cast<unsigned>(PAGE_SLOTS),
+  printf("[pages] registry ready: %u slots, %u KB cap\n", static_cast<unsigned>(PAGE_SLOTS),
                 static_cast<unsigned>(PAGE_POOL_BYTES / 1024));
 }
 
@@ -152,7 +153,7 @@ void restore() {
   size_t listed = 0;
   const storage_status_t st = store.list(listing, sizeof(listing), &listed);
   if (st != STORAGE_OK) {
-    Serial.printf("[pages] could not list the store: %s\n", storage_status_name(st));
+    printf("[pages] could not list the store: %s\n", storage_status_name(st));
     return;
   }
 
@@ -161,7 +162,7 @@ void restore() {
   // exercise is not to pay 48 KB of internal heap per page.
   char* scratch = allocPage(PAGE_MAX_BYTES + 1);
   if (scratch == nullptr) {
-    Serial.println("[pages] no room to read pages back; they stay on flash");
+    puts("[pages] no room to read pages back; they stay on flash");
     return;
   }
 
@@ -194,7 +195,7 @@ void restore() {
       const size_t keyLen = end - pos;
       if (keyLen >= sizeof(key)) {
         ++skipped;
-        Serial.printf("[pages] a %u-byte entry name is too long to read back\n",
+        printf("[pages] a %u-byte entry name is too long to read back\n",
                       static_cast<unsigned>(keyLen));
         pos = end + 1;
         continue;
@@ -208,7 +209,7 @@ void restore() {
         // Left on flash on purpose: an entry this build cannot hold is a
         // versioning problem, and erasing it would destroy the only copy.
         ++skipped;
-        Serial.printf("[pages] %s stays on flash (%s)\n", name.c_str(),
+        printf("[pages] %s stays on flash (%s)\n", name.c_str(),
                       rd == STORAGE_OK ? err.c_str() : storage_status_name(rd));
       }
     }
@@ -216,7 +217,7 @@ void restore() {
   }
 
   free(scratch);
-  Serial.printf("[pages] restored %u from flash, %u skipped, %u KB in RAM\n",
+  printf("[pages] restored %u from flash, %u skipped, %u KB in RAM\n",
                 static_cast<unsigned>(loaded), static_cast<unsigned>(skipped),
                 static_cast<unsigned>(gUsed / 1024));
 }
@@ -322,41 +323,30 @@ String listText() {
 
 String listHtml() {
   String out;
-  out.reserve(900 + PAGE_SLOTS * 200);
-  out += F("<!doctype html><html lang=zh-CN><meta charset=utf-8>"
-           "<meta name=viewport content='width=device-width,initial-scale=1'>"
-           "<title>板载网页</title><style>"
-           ":root{--bg:#0b1220;--card:#111a2c;--line:#1e2b45;--txt:#e6edf7;--dim:#8fa3c0;--acc:#4d8dff}"
-           "body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,"
-           "'Segoe UI',Roboto,'Noto Sans SC',sans-serif}"
-           "main{max-width:860px;margin:0 auto;padding:22px 16px 60px}"
-           "h1{font-size:19px;margin:0 0 4px}p.sub{margin:0 0 18px;color:var(--dim);font-size:13px}"
-           "ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}"
-           "li{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 15px;"
-           "display:flex;align-items:center;gap:12px;flex-wrap:wrap}"
-           "li b{font-size:15px}li em{color:var(--dim);font-style:normal;font-size:12.5px}"
-           "li a{margin-left:auto;color:var(--acc);text-decoration:none;font-size:13px}"
-           "li a:hover{text-decoration:underline}"
-           "code{background:#0d1526;border:1px solid var(--line);border-radius:6px;padding:1px 5px;"
-           "font-size:12.5px}"
-           ".empty{color:var(--dim);font-size:14px}"
-           "</style><main><h1>板载网页</h1>"
-           "<p class=sub>要断电不丢，把它们提交到 "
-           "<a style='color:var(--acc)' href=\"/cloud\">网页仓库</a>。</p>"
-           "<p class=sub>agent 用 <code>page_write</code> 发布的页面落在 LittleFS 上，重启后自动读回内存；删一条就同时删掉文件。"
-           "点开就是真页面，链接都是 www.iflytek.com 的形状。</p>");
+  out.reserve(1600 + PAGE_SLOTS * 220);
+  out += F("<!doctype html><html lang=zh-CN><head><meta charset=utf-8><title>板载网页</title>");
+  out += UiKit::head();
+  out += F("<style>.pages-view{max-width:920px;margin:0 auto}.pages-view .page-item{gap:var(--s-3)}"
+           ".pages-view .page-item .open{margin-left:auto}.pages-view code{font-family:var(--mono);"
+           "font-size:var(--fs-xs);background:var(--surface-2);border:1px solid var(--line);"
+           "border-radius:6px;padding:1px 5px}</style></head><body>");
+  out += UiKit::shell("/p", "网页", "<a class=\"btn ghost sm\" href=\"/agent\">让 Agent 写一页</a>");
+  out += F("<div class=\"pages-view stack\"><div class=\"card stack\">"
+           "<p class=\"hint\" style=\"margin:0\">要断电不丢，把它们提交到 <a href=\"/cloud\">网页仓库</a>。"
+           "Agent 用 <code>page_write</code> 发布的页面落在 LittleFS 上，重启后自动读回内存；删一条就同时删掉文件。"
+           "点开就是真页面。</p>");
   if (!persistent()) {
-    out += F("<p class=sub>本版没有文件系统，页面只在本次开机有效。</p>");
+    out += F("<p class=\"hint\" style=\"margin:0\">本版没有文件系统，页面只在本次开机有效。</p>");
   }
-  out += F("<ul>");
+  out += F("</div>");
 
   bool any = false;
   for (const Slot& slot : gSlots) {
     if (slot.html == nullptr) continue;
     any = true;
-    out += F("<li><b>");
+    out += F("<article class=\"card row page-item\"><b>");
     out += slot.name;
-    out += F("</b><em>");
+    out += F("</b><span class=\"badge\">");
     if (slot.len >= 1024) {
       out += String(slot.len / 1024.0f, 1);
       out += F(" KB");
@@ -364,16 +354,16 @@ String listHtml() {
       out += String(slot.len);
       out += F(" B");
     }
-    out += F("</em><a href=\"");
+    out += F("</span><a class=\"btn sm open\" href=\"");
     out += F("/p/");
     out += slot.name;
-    out += F("\">打开 →</a></li>");
+    out += F("\">打开 →</a></article>");
   }
   if (!any) {
-    out += F("<li class=empty>还没有页面。去 <a href=\"/agent\">/agent</a> "
-             "让它写一个，或者用 <code>page_write</code> 直接发。</li>");
+    out += F("<div class=\"card empty\"><b>还没有页面</b><span>去 <a href=\"/agent\">Agent</a> "
+             "让它写一个，或者用 <code>page_write</code> 直接发。</span></div>");
   }
-  out += F("</ul></main></html>");
+  out += F("</div></main></div></div><script src=\"/shell.js\"></script></body></html>");
   return out;
 }
 

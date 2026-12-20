@@ -93,7 +93,7 @@ int skills_load_index(const skill_def_t* defs, size_t count, const char* input, 
   while (token < len && !skill_space(input[token])) ++token;
   size_t suffix = token;
   while (suffix < len && skill_space(input[suffix])) ++suffix;
-  char normalized[129];
+  char normalized[129] = {0};
   for (size_t i = 0; i < token; ++i)
     normalized[i] = input[i] == '_' ? '-' : lower_ascii(input[i]);
   int found = skills_find(defs, count, normalized, token);
