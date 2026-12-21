@@ -44,7 +44,7 @@ inline bool guest(string_view p) {
            p=="/ui.css" || p=="/ui.js" || p=="/shell.js";
 }
 inline bool member(string_view p) {
-    return p=="/api/sessions" || p=="/api/sessions/turns" || p=="/api/events" || p=="/api/monitor" || p=="/monitor/" || p=="/ai/" ||
+    return p=="/api/html" || p=="/api/sessions" || p=="/api/sessions/turns" || p=="/api/events" || p=="/api/monitor" || p=="/monitor/" || p=="/ai/" ||
            p=="/agent" || p=="/agent/" || p=="/api/agent" || p=="/api/agent/state" || p=="/api/agent/reset" ||
            p=="/api/agent/stop" || p=="/api/agent/pause" || p=="/api/agent/approve" ||
            p=="/qr.js" || p=="/favicon.ico" || p=="/temml-0.14.1.js" || p=="/music" || p=="/music/" || p=="/music/local" || p=="/music/local/" ||

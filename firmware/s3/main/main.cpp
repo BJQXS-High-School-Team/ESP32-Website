@@ -242,6 +242,14 @@ esp_err_t handle(httpd_req_t* req){
         }
         if(!policy::member(path.c_str()) && UserService::role(user)!=AUTH_ROLE_ADMIN)return error("403 Forbidden","{}");
     }
+    if(path=="/api/html"){
+        if(req->method!=HTTP_GET && UserService::role(user)!=AUTH_ROLE_ADMIN)return error("403 Forbidden","{}");
+        if(req->content_len>(req->method==HTTP_PUT?2097152u:0u))return error("413 Payload Too Large","{}");
+        UserService::setCurrentUser(user);UserService::setCurrentToken(token);
+        Identity clear;
+        timing.transferred=true;
+        return serveAsync(req,verb,path,q?q+1:"",String(),ssid,reused,String(),requestTls);
+    }
     const bool ota=path=="/api/ota" && req->method==HTTP_POST;
     if(!ota && req->content_len>(path=="/api/image"?320u*1024:65536u))return error("413 Payload Too Large","{}");
     if(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)<(ota?0:req->content_len)+131072)return error("503 Unavailable","{}");

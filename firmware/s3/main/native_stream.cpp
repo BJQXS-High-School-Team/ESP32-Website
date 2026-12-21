@@ -4,6 +4,7 @@
 #include "device_routes.h"
 #include "http_metrics.h"
 #include "update.h"
+#include "html_store.h"
 #include "AiClient.h"
 #include "AiServer.h"
 #include "AgentServer.h"
@@ -18,7 +19,7 @@
 
 std::mutex cloudSyncGate;
 namespace {
-enum Kind { MODEL, EVENTS, CLOUD, MUSIC, AUDIO, GENERAL, CAPTURE, KINDS };
+enum Kind { MODEL, EVENTS, CLOUD, MUSIC, AUDIO, GENERAL, CAPTURE, HTML, KINDS };
 std::atomic<unsigned> active[KINDS]{};
 std::atomic<unsigned> totalActive{};
 std::atomic<unsigned> rejectedMemory{},rejectedLimit{},lastModelStack{};
@@ -94,6 +95,12 @@ int process(Job& j){
     const bool publicCapture=!j.captureHost.isEmpty();
     if(!publicCapture && (j.user<0 || UserService::check(j.token,why,sizeof why)!=j.user)){
         sink.start(401,"Unauthorized","application/json");sink.print("{}");
+    }
+    if(sink.code!=401 && j.kind==HTML){
+        int result=serveHtml(j.req,j.query);
+        if(result>=400)shutdown(httpd_req_to_sockfd(j.req),SHUT_RDWR);
+        UserService::setCurrentUser(-1);UserService::setCurrentToken("");
+        return result;
     }
     if(sink.code!=401 && j.path!="/api/ota" && j.req->content_len && j.body.isEmpty()){
         j.body.resize(j.req->content_len);
@@ -176,7 +183,7 @@ String httpWorkerStatus(){
 }
 bool modelWorkerActive(){return active[MODEL].load()!=0;}
 esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const String& query,String&& body,const char* ssid,bool reused,const String& captureHost,bool secure){
-    Kind kind=path=="/api/events"?EVENTS:
+    Kind kind=path=="/api/html"?HTML:path=="/api/events"?EVENTS:
         (path=="/api/ai" || path=="/api/agent")?MODEL:
         path=="/api/music/file"?AUDIO:path.startsWith("/api/music/")?MUSIC:
         (path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") || path=="/api/ai/ping" || path=="/web/r" || path=="/api/c5/fetch")?CLOUD:GENERAL;
@@ -196,9 +203,9 @@ esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const 
         return ESP_FAIL;
     };
     if(totalActive.fetch_add(1)>=6){--totalActive;return busy(r);}
-    const unsigned limit=(kind==EVENTS || kind==AUDIO)?2u:(kind==CAPTURE?3u:1u);
+    const unsigned limit=kind==HTML?2u:(kind==EVENTS || kind==AUDIO)?2u:(kind==CAPTURE?3u:1u);
     if(active[kind].fetch_add(1)>=limit){--active[kind];--totalActive;return busy(r);}
-    const uint32_t stack=(kind==EVENTS || kind==AUDIO)?6144:24576;
+    const uint32_t stack=kind==HTML?12288:(kind==EVENTS || kind==AUDIO)?6144:24576;
     constexpr auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
     // Flash-writing tasks must retain internal stacks. Check contiguous
     // stack space separately from the aggregate networking/TLS reserve.
