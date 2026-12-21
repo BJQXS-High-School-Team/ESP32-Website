@@ -11,6 +11,7 @@ inline constexpr char htmlLibrary[]=R"LIB(
 </div>
 <textarea id="htmlSource" style="width:100%;height:125px;font:13px monospace" placeholder="在此粘贴 HTML 或 AI 生成的源码"></textarea>
 <div id="htmlAdmin" hidden>
+<select id="htmlIcon" aria-label="应用图标"><option>应用</option><option>游戏</option><option>音乐</option><option>资料</option></select>
 <input id="htmlLabel" maxlength="12" placeholder="应用名称">
 <button class="btn" data-op="put">保存或更新</button>
 <button class="btn" data-op="rename">改名</button>
@@ -59,6 +60,7 @@ inline constexpr char htmlLibrary[]=R"LIB(
   async function info(){
     var meta=JSON.parse(await api('&action=info'));
     get('htmlAdmin').hidden=!meta.admin||selected==='0';
+    get('htmlIcon').selectedIndex=meta.icon||0;
     label.value=decodeURIComponent(meta.label||'');
     note.textContent=meta.size?label.value+' · '+meta.size+' B'+(meta.rollback?' · 可回滚':''):'空位置';
     return meta;
@@ -80,7 +82,8 @@ inline constexpr char htmlLibrary[]=R"LIB(
     var op=e.target.dataset.op;
     if(!op||!confirm('确认对应用 '+selected+' 执行「'+e.target.textContent+'」？'))return;
     action(async function(){
-      var suffix='&action='+op+'&label='+encodeURIComponent(encodeURIComponent(label.value));
+      var encoded=encodeURIComponent(label.value).replace(/[!'()*]/g,function(ch){return '%'+ch.charCodeAt(0).toString(16)});
+      var suffix='&action='+op+'&icon='+get('htmlIcon').selectedIndex+'&label='+encodeURIComponent(encoded);
       var bytes;
       if(op==='put'){
         bytes=new TextEncoder().encode(src.value);
@@ -99,10 +102,10 @@ inline constexpr char htmlLibrary[]=R"LIB(
     var host=window.frameElement&&window.frameElement.hasAttribute('data-desktop-app')?parent.document:document;
     var box=host.createElement('div'),frame=host.createElement('iframe'),exit=host.createElement('button');
     box.style.cssText='position:fixed;left:0;right:0;top:0;bottom:0;z-index:1000000;background:white';
-    frame.style.cssText='width:100%;height:100%;border:0;display:block';
+    frame.style.cssText='width:calc(100% - 44px);height:100%;border:0;display:block';
     frame.sandbox='allow-scripts';
     exit.textContent='返回';exit.className='btn';
-    exit.style.cssText='position:absolute;right:4px;bottom:3px;min-height:40px';
+    exit.style.cssText='position:absolute;right:0;top:0;width:44px;height:100%;writing-mode:vertical-rl;padding:0';
     var owner=host.defaultView;
     function message(e){
       if(e.source!==frame.contentWindow||!e.data)return;
@@ -130,7 +133,29 @@ inline constexpr char htmlLibrary[]=R"LIB(
     box.append(frame,exit);host.body.appendChild(box);
   }
   get('runHtml').onclick=function(){action(function(){run(src.value,false)})};
-  lib.ontoggle=function(){if(lib.open&&!dirty)action(info)};
+  lib.ontoggle=function(){if(lib.open)action(info)};
+  window.acceptHtml=function(value){
+    if(typeof value!=='string'||busy||!discard())return;
+    change(value,true);
+    lib.open=true;
+    lib.scrollIntoView();
+  };
+  if(location.hash==='#from-ai'){
+    try{
+      var saved=JSON.parse(sessionStorage.getItem('esp-transfer'));
+      sessionStorage.removeItem('esp-transfer');
+      if(saved&&Date.now()-saved.at<30000)window.acceptHtml(saved.text);
+    }catch(e){}
+  }
+  if(!requested){
+    var controller=new AbortController(),deadline=setTimeout(function(){controller.abort()},10000);
+    fetch('/api/html?action=list',{signal:controller.signal}).then(function(r){return r.json()}).then(function(list){
+      if(Array.isArray(list))list.forEach(function(a){
+        var opt=slot.options[a[0]-1];
+        if(opt&&a[1])opt.textContent=a[0]+' · '+decodeURIComponent(a[1]);
+      });
+    }).catch(function(){}).finally(function(){clearTimeout(deadline)});
+  }
   if(requested)action(async function(){
     lib.open=true;
     var meta=await info();

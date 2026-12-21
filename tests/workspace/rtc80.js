@@ -26,7 +26,7 @@ for(let t=0;t<65;t++){
  await sleep(1000);
  const states=await Promise.all(rows.map(f=>f.evaluate(k=>document.getElementById(k).lastChild.textContent,kind)));
  console.log(states);
- if(states[0].includes(n+' 人')&&states.slice(1).every(s=>s.startsWith('已连接'))){console.log('PASS');await rows[0].evaluate(k=>document.querySelectorAll('#'+k+' button')[1].click(),kind);await sleep(500);return}
+ if(states[0].includes(n+' 人')&&states.slice(1).every(s=>s.startsWith('已连接')&&s.includes(n+' 人'))){console.log('PASS');await rows[0].evaluate(k=>document.querySelectorAll('#'+k+' button')[1].click(),kind);await sleep(500);return}
 }
 throw Error('failed to connect');
 }finally{await b.close()}

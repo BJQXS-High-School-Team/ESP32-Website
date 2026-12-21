@@ -560,6 +560,20 @@ function markdown(text,mountUi,streaming,desk){
       src.appendChild(codeBlock(body,'json'));frag.appendChild(src);return;
     }
     if(lang==='math'||lang==='latex'){frag.appendChild(formula(body.trim(),true));return;}
+    if(!streaming&&(lang==='html'||lang==='htm')){
+      var edit=put(mk('button','btn'),'在工作台编辑 HTML');
+      edit.type='button';
+      edit.onclick=function(){
+        if(window.frameElement&&window.frameElement.hasAttribute('data-desktop-app')){
+          parent.postMessage({type:'esp32:edit-html',text:body},location.origin);return;
+        }
+        try{
+          sessionStorage.setItem('esp-transfer',JSON.stringify({text:body,at:Date.now()}));
+          location.assign('/studio#from-ai');
+        }catch(e){put(edit,'传递失败，请复制代码')}
+      };
+      frag.appendChild(edit);
+    }
     frag.appendChild(codeBlock(body,lang));
   });
   return frag;

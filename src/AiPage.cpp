@@ -55,7 +55,10 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
     -webkit-mask-image:linear-gradient(to right,#000 90%,transparent)}
   .ap .toolbar::-webkit-scrollbar{display:none}
   .ap .toolbar>*{flex:0 0 auto}
-  .ap .tb-title{margin-right:0}
+  .ap .tb-title{display:none}
+  .ap #sessionsBtn,.ap #new{order:-1}
+  .ap .toolbar select{max-width:128px}
+  .ap footer .hint{display:none}
   #aiMain .hero{margin:0 auto}
   #aiMain .hero h2{font-size:18px;margin-bottom:4px}
   #aiMain .hero p{font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:1;
@@ -409,6 +412,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
 
   function sendText(text){
     if(busy||!text) return;
+    loadGeneration++;
     var prompt=text;
     turns.push({role:'user',text:text});
     addTurn('user',text);
@@ -419,6 +423,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     out.appendChild(answer);out.appendChild(caret);
     function paintAnswer(streaming){
       frame=0;
+      if(ctrl!==request)return;
       var follow=atBottom();
       if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,uiToggle.checked?mountUi:null,desk);else answer.textContent=buffer;
       if(follow)window.scrollTo(0,document.body.scrollHeight);
@@ -443,7 +448,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       var reader=r.body.getReader(), dec=new TextDecoder(), tail='';
       function pump(){
         return reader.read().then(function(res){
-          if(finished||ctrl!==request)return;
+          if(finished||ctrl!==request){reader.cancel().catch(function(){});return;}
           clearTimeout(watchdog);
           watchdog=setTimeout(function(){request.abort();},90000);
           if(res.done){
@@ -454,6 +459,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
           while((idx=tail.indexOf('\n\n'))>=0){
             var raw=tail.slice(0,idx); tail=tail.slice(idx+2);
             raw.split('\n').forEach(function(line){
+              if(finished)return;
               if(line.indexOf('data:')!==0) return;
               var payload=line.slice(5).trim();
               if(!payload) return;
@@ -498,6 +504,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
 
             });
           }
+          if(finished){reader.cancel().catch(function(){});return;}
           return pump();
         });
       }
@@ -638,15 +645,21 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       .catch(function(e){ if(!current.signal.aborted)say(e.message); });
   }
 
+  var loadGeneration=0;
+  function cancelTurn(){
+    if(ctrl){ctrl.abort();ctrl=null;setBusy(false);}
+  }
   function openSess(id){
+    var generation=++loadGeneration;
     sessApi('GET','/api/sessions/turns?id='+encodeURIComponent(id)).then(function(d){
-      if(busy&&ctrl) ctrl.abort();
+      if(generation!==loadGeneration)return;
+      cancelTurn();
       sessionId=id; if(desk)desk.switched();
       try{ sessionStorage.setItem('ai-session',id); }catch(e){}
       turns=[]; main.innerHTML=''; main.appendChild(hero);
       var history=d.turns||[],offset=0;
       function batch(){
-        if(sessionId!==id||busy)return;
+        if(generation!==loadGeneration||sessionId!==id||busy)return;
         history.slice(offset,offset+8).forEach(function(t){
         var out=addTurn(t.role==='user'?'user':'bot',t.role==='user'?t.text:'');
         if(t.role!=='user'){
@@ -663,6 +676,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       batch();
       if(d.truncated) say('这个会话太长，早期的轮次已经被丢掉了（保留最近的部分）。');
     }).catch(function(e){
+      if(generation!==loadGeneration)return;
       // A stored id that the board no longer has (another account, wiped flash):
       // forget it instead of retrying against a thread that is not there.
       sessionId=''; if(desk)desk.switched();
@@ -695,7 +709,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     field.value=b.textContent; field.focus(); send();
   });
   newBtn.addEventListener('click',function(){
-    if(busy&&ctrl) ctrl.abort();
+    loadGeneration++;cancelTurn();
     turns=[]; main.innerHTML='';
     main.appendChild(hero);
     // Forgetting the id is what makes the next send a NEW thread: the board

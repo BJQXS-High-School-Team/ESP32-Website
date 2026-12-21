@@ -1,5 +1,6 @@
 #include "html_store.h"
 #include "UserService.h"
+#include "StorageService.h"
 #include "PortalRoutes.h"
 #include "esp_littlefs.h"
 #include "esp_rom_crc.h"
@@ -19,6 +20,7 @@ struct Version {
 struct Index {
     Version live,previous;
     char label[128]{};
+    uint8_t icon=0;
 };
 constexpr unsigned slots=8;
 std::mutex writer;
@@ -52,6 +54,29 @@ int serveHtml(httpd_req_t* r,const String& q){
     const bool read=r->method==HTTP_GET;
     std::unique_lock write(writer,std::defer_lock);
     if(!read&&!write.try_lock())return reply(409);
+    struct Refresh {
+        bool modified;
+        ~Refresh(){if(modified)StorageService::instance().invalidateUsage();}
+    } refresh{!read};
+    if(read&&arg("action")=="list"){
+        String list="[";
+        std::unique_lock lock(metadata);
+        for(unsigned i=1;i<slots;++i){
+            char path[40];
+            snprintf(path,sizeof path,"/littlefs/.html-%u",i);
+            FILE* f=fopen(path,"rb");
+            if(!f)continue;
+            Index item;
+            bool valid=fread(&item,1,sizeof item,f)==sizeof item;
+            fclose(f);
+            if(!valid||item.label[127]||!item.live.bank)continue;
+            if(list.length()>1)list+=",";
+            list+="["+String(i)+",\""+item.label+"\","+String(item.icon)+"]";
+        }
+        lock.unlock();
+        list+="]";
+        return reply(200,list.c_str());
+    }
     String id=arg("id");
     if(id.length()!=1||id[0]<'0'||id[0]>='0'+slots)return reply(400);
     unsigned slot=id[0]-'0';
@@ -70,8 +95,8 @@ int serveHtml(httpd_req_t* r,const String& q){
     String action=arg("action");
     if(read&&action=="info"){
         char result[256];
-        snprintf(result,sizeof result,R"({"size":%lu,"crc":%lu,"rollback":%s,"label":"%s","admin":%s})",
-            (unsigned long)v.size,(unsigned long)v.crc,idx.previous.bank?"true":"false",idx.label,
+        snprintf(result,sizeof result,R"({"size":%lu,"crc":%lu,"rollback":%s,"label":"%s","icon":%u,"admin":%s})",
+            (unsigned long)v.size,(unsigned long)v.crc,idx.previous.bank?"true":"false",idx.label,unsigned(idx.icon),
             UserService::role(UserService::currentUser())==AUTH_ROLE_ADMIN?"true":"false");
         lock.unlock();
         return reply(200,result);
@@ -91,6 +116,8 @@ int serveHtml(httpd_req_t* r,const String& q){
     if(!read){
         String label=arg("label");
         if(label.length()>=sizeof idx.label||strspn(label.c_str(),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%_.~-")!=label.length())return reply(400);
+        auto icon=arg("icon");
+        if(icon.length()==1&&icon[0]>='0'&&icon[0]<='3')idx.icon=icon[0]-'0';
         if(label.length())strcpy(idx.label,label.c_str());
         if(r->method==HTTP_POST&&action=="rename")return reply(save(path,idx)?200:507);
         if(r->method!=HTTP_PUT||!r->content_len)return reply(400);

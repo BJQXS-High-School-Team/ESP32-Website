@@ -26,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(html,'text/plain')
         if name.startswith('api/'):return self.reply(json.dumps(dict(ok=True,count=40,sessions=[dict(id=str(i),title='Session '+str(i)) for i in range(40)],ap=dict(clients=2),heap=dict(free=123456))).encode())
         f=Path('/tmp/www')/name.split('/')[-1]
-        if name.endswith('/raw'):f=Path('games')/(name.split('/')[1]+'.html')
+        if name.endswith('/raw'):f=Path('/tmp/www')/(name.split('/')[1]+'.raw')
         if not f.is_file():return self.send_error(404)
         self.reply(f.read_bytes(),{'.js':'application/javascript','.css':'text/css'}.get(f.suffix,'text/html'))
 ThreadingHTTPServer(('127.0.0.1',8099),Handler).serve_forever()

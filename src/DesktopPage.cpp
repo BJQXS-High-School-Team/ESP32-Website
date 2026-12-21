@@ -184,7 +184,7 @@ html.pad-gap .desk-shortcuts .desk-app > *:not(:last-child){margin-bottom:8px}
   .desk-foot,.desk-wall,.desk-orbit,.desk-heading,.desk-winbar{display:none}
   #rail{display:block;position:fixed;top:0;left:0;width:var(--rail);height:var(--view,100vh);
     overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;border-right:1px solid var(--line);background:var(--side)}
-  #rail a,#expand{width:100%;min-height:44px;display:flex;align-items:center;padding:4px 7px}
+  #rail a,#expand{touch-action:manipulation;width:100%;min-height:44px;display:flex;align-items:center;padding:4px 7px}
   #expand{justify-content:center;border:0;background:transparent;color:var(--text);font-size:20px}
   #rail a[aria-current]{background:var(--surface-2)}
   body:not(.wideRail) #rail .app-label{display:none}
@@ -199,6 +199,9 @@ html.pad-gap .desk-shortcuts .desk-app > *:not(:last-child){margin-bottom:8px}
   #rail .desk-app .app-symbol{border:none;background:transparent}
   #rail .desk-app{border:none}
   #rail .btn{font-size:12px}
+  html.pad-gap .desktop .desk-shortcuts .app-symbol{margin:0 8px 0 0}
+  #rail .app-symbol{margin:0}
+  #rail a .app-label{margin-left:6px}
   .desktop .desk-app:active{background:var(--surface-2)}
   .working .desk-content{display:none}
   .desktop .desk-window{position:absolute;left:0;top:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
@@ -230,7 +233,7 @@ const char kDesktop[] = R"HTML(</head><body class="desktop">
     <form class="desk-prompt" id="deskPrompt" action="/ai" hidden>
       <label class="sr" for="deskDraft">AI 对话草稿</label>
       <input id="deskDraft" placeholder="写下你想问的问题" autocomplete="off" required maxlength="4000">
-      <button class="btn primary" type="submit">写入对话 <span aria-hidden="true">↗</span></button>
+      <button class="btn primary" type="submit">写入对话</button>
     </form>
     <h2 class="desk-label">常用应用</h2>
     <nav class="desk-shortcuts" aria-label="常用应用">@@PINNED@@</nav>
@@ -281,7 +284,7 @@ const char kDesktopScript[] = R"JS(<script>
   const rail=document.createElement('nav');
   rail.id='rail';
   rail.setAttribute('aria-label','应用导航');
-  rail.innerHTML='<button type="button" id="expand" aria-expanded="false" aria-label="展开导航">☰</button>';
+  rail.innerHTML='<button type="button" id="expand" aria-expanded="false" aria-label="展开导航"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7"><path d="M2 4H18M2 10H18M2 16H18"/></svg></button>';
   document.querySelectorAll('.desk-menu-apps a').forEach(function(a){
     const link=a.cloneNode(true);
     link.setAttribute('aria-label',a.textContent);
@@ -338,6 +341,10 @@ const char kDesktopScript[] = R"JS(<script>
       app.task.setAttribute('aria-pressed',String(active));
     });
   }
+  function retained(app){
+    return ['/ai','/agent','/studio'].includes(app.path)||
+      (app.path==='/apps'&&app.frame.contentDocument&&app.frame.contentDocument.documentElement.dataset.htmlDirty==='true');
+  }
   function focusWindow(app,focus){
     if(small.matches&&app!==front){
       recover();
@@ -345,7 +352,7 @@ const char kDesktopScript[] = R"JS(<script>
         if(other===app)return;
         if(!other.box.hidden)lifecycle(other,'suspend');
         other.box.hidden=true;
-        if(!['/ai','/agent','/studio'].includes(other.path))hideWindow(other,true);
+        if(!retained(other))hideWindow(other,true);
       });
       diag.switches++;
     }
@@ -528,6 +535,15 @@ const char kDesktopScript[] = R"JS(<script>
     });
   });
   window.addEventListener('message',function(e){
+    if(e.origin===location.origin&&front&&e.source===front.frame.contentWindow&&
+       (front.path==='/ai'||front.path==='/agent')&&e.data&&e.data.type==='esp32:edit-html'&&typeof e.data.text==='string'){
+      if(openApp(document.querySelector('.desk-shortcuts a[href="/studio"]'),'')){
+        const f=opened.get('/studio').frame;
+        const deliver=function(){try{f.contentWindow.acceptHtml(e.data.text);}catch(err){say('工作台加载失败，请复制代码');}};
+        if(f.contentWindow.acceptHtml)deliver();else f.addEventListener('load',deliver,{once:true});
+      }
+      return;
+    }
     const app=opened.get('/ai');
     if(e.origin===location.origin&&app&&e.source===app.frame.contentWindow&&
        e.data&&e.data.type==='esp32:ai-draft-ready'&&draft.value.trim()===e.data.text){
@@ -544,9 +560,23 @@ const char kDesktopScript[] = R"JS(<script>
     if(link&&canFrameChat) pins.set(path,createTask(link));
   });
   document.getElementById('homeLink').onclick=function(e){
-    if(small.matches&&front){e.preventDefault();hideWindow(front,!['/ai','/agent','/studio'].includes(front.path));}
+    if(small.matches&&front){e.preventDefault();hideWindow(front,!retained(front));}
   };
   draftForm.hidden=!canFrameChat;
+  const catalogController=new AbortController();
+  const deadline=setTimeout(function(){catalogController.abort();},8000);
+  fetch('/api/html?action=list',{signal:catalogController.signal}).then(function(r){return r.json();}).then(function(items){
+    if(!Array.isArray(items))return;
+    items.forEach(function(item){
+      if(!Number.isInteger(item[0])||item[0]<1||item[0]>7)return;
+      const icon=['/apps','/play','/music','/p'][item[2]]||'/apps';
+      const a=rail.querySelector('a[href="'+icon+'"]').cloneNode(true);
+      a.href='/apps#run'+item[0];a.removeAttribute('data-window');a.removeAttribute('aria-current');
+      const label=decodeURIComponent(item[1])||'应用 '+item[0];
+      a.setAttribute('aria-label',label);a.querySelector('.app-label').textContent=label;
+      document.querySelector('.desk-shortcuts').appendChild(a);
+    });
+  }).catch(function(){}).finally(function(){clearTimeout(deadline)});
   const clock=document.getElementById('clock');
   function updateClock(){
     if(!document.hidden)clock.textContent=new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});

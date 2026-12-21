@@ -58,11 +58,11 @@ const char kArcadeCss[] = R"CSS(
   background:radial-gradient(closest-side,var(--c),transparent 72%);opacity:.12;pointer-events:none}
 .arcade .art{height:82px;border-radius:var(--r-sm);border:1px solid var(--line);
   position:relative;overflow:hidden;background:#070b14}
-.arcade .art i{position:absolute;inset:0;display:block}
+.arcade .art i{position:absolute;left:0;right:0;top:0;bottom:0;inset:0;display:block}
 .arcade .name{font-size:var(--fs);font-weight:700;letter-spacing:.02em;display:flex;
   align-items:baseline;gap:var(--s-2);color:var(--text)}
 .arcade .name em{font-style:normal;font-size:11px;letter-spacing:.16em;font-weight:600;
-  color:color-mix(in srgb,var(--c) 58%,var(--text))}
+  margin-left:5px;color:var(--dim);color:color-mix(in srgb,var(--c) 58%,var(--text))}
 .arcade .blurb{color:var(--dim);font-size:var(--fs-sm);line-height:1.65;margin:0;min-height:3.3em}
 .arcade .meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
   font-size:var(--fs-xs);color:var(--dim)}
