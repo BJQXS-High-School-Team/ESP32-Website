@@ -1,5 +1,9 @@
 # IFLYTEK TRACE · ESP32-S3 版「DNS 劫持 + 请求抓包」控制台
 
+## ESP Workspace 2.0 候选分支
+
+原生 IDF 5.5 环境运行 `bash tools/workspace_build.sh`。首次运行前阅读[部署、回滚、资源测量和验收记录](docs/WORKSPACE-2.md)。本版提供平板单活动应用、Studio 单文件应用、Blackmi 独立入口及热点信令。未完成实板验收，勿将 factory 文件用于 A/B 设备。
+
 ## 当前主线：原生 ESP-IDF
 
 当前 `master` 以 S3/C5 双原生 ESP-IDF 工程为构建入口；下方的 PlatformIO/Arduino 说明保留作历史参考，不作为原生固件验收依据。完整构建、分区及硬件验收说明见 [S3 原生固件](firmware/s3/README-native.md)。
