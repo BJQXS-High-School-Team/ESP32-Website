@@ -5,7 +5,7 @@ namespace {
 
 // ---------------------------------------------------------------- tokens + css
 //
-// 一份 CSS，服务在 /ui.css。它做四件事：设计 tokens（深色默认、浅色、跟随系统）、
+// 一份 CSS，服务在 /ui.css。它做四件事：设计 tokens（深色、浅色默认、跟随系统）、
 // 应用壳层（侧栏 + 顶栏 + 内容区，三档断点）、基础组件（按钮/输入/卡片/表格/
 // 提示/空态……）、以及可访问性（可见焦点、44 px 触控、prefers-reduced-motion）。
 //
@@ -26,16 +26,16 @@ const char kCss[] = R"CSS(:root{
 }
 html[data-theme="light"]{
   color-scheme:light;
-  --bg:#edf3f2; --side:#f7faf9; --surface:#fff; --surface-2:#e4eeec; --line:#c8d9d7;
-  --text:#173037; --dim:#465f65; --faint:#506a72; --accent:#116b61; --accent-ink:#fff;
+  --bg:#f3f5f9; --side:#fafbfc; --surface:#fff; --surface-2:#e7edf7; --line:#d6deeb;
+  --text:#182439; --dim:#465773; --faint:#50637b; --accent:#235fac; --accent-ink:#fff;
   --ok:#1f8f6b; --warn:#9a6d15; --bad:#c0454a;
   --shadow:0 1px 2px rgba(16,18,22,.06);
 }
 @media (prefers-color-scheme:light){
   html[data-theme="auto"]{
     color-scheme:light;
-    --bg:#edf3f2; --side:#f7faf9; --surface:#fff; --surface-2:#e4eeec; --line:#c8d9d7;
-    --text:#173037; --dim:#465f65; --faint:#506a72; --accent:#116b61; --accent-ink:#fff;
+    --bg:#f3f5f9; --side:#fafbfc; --surface:#fff; --surface-2:#e7edf7; --line:#d6deeb;
+    --text:#182439; --dim:#465773; --faint:#50637b; --accent:#235fac; --accent-ink:#fff;
     --ok:#1f8f6b; --warn:#9a6d15; --bad:#c0454a;
     --shadow:0 1px 2px rgba(16,18,22,.06);
   }
@@ -246,6 +246,16 @@ html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top{display:n
 html[data-embedded] .shell>.body>.main{max-width:none}
 html[data-embedded] .agwrap{height:calc(100vh - 48px);height:calc(100dvh - 48px);min-height:0}
 
+@media(max-height:640px){
+  .shell .body>.top{min-height:40px;padding:0 12px}
+  .top .icon-btn{width:40px;height:40px}
+  .shell .main{padding:10px 14px;min-height:0}
+  .shell .card{padding:12px;box-shadow:none}
+  .shell .btn,.shell .nav-link{min-height:40px}
+  .shell .stack{gap:10px}
+  .shell .grid{gap:12px}
+  html[data-embedded] .agwrap{height:calc(var(--view,100vh) - 20px)}
+}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important}
@@ -519,7 +529,7 @@ String themeHead() {
                   "if(t)document.documentElement.dataset.theme=t;"
                   "var s=localStorage.getItem('ui-side');if(s)document.documentElement.dataset.side=s;}"
                   "catch(e){}if(!document.documentElement.dataset.theme)"
-                  "document.documentElement.dataset.theme='dark';"
+                  "document.documentElement.dataset.theme='light';"
                   "try{if(window.frameElement&&window.frameElement.hasAttribute('data-desktop-app'))"
                   "document.documentElement.dataset.embedded='true'}catch(e){}</script>"));
 }

@@ -355,7 +355,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   }
 
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
-  function atBottom(){return main.scrollHeight-window.scrollY-window.innerHeight<120;}
+  function atBottom(){return document.documentElement.scrollHeight-window.scrollY-window.innerHeight<80;}
 
   var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sessionId;},sendText);
   function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,uiToggle.checked?mountUi:null,streaming,desk):document.createTextNode(text);}
@@ -425,7 +425,8 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
 
-    ctrl=new AbortController();
+    var request=ctrl=new AbortController(),finished=false;
+    var watchdog=setTimeout(function(){request.abort();},180000);
     setBusy(true);
 
     fetch('/api/ai',{
@@ -442,6 +443,9 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       var reader=r.body.getReader(), dec=new TextDecoder(), tail='';
       function pump(){
         return reader.read().then(function(res){
+          if(finished||ctrl!==request)return;
+          clearTimeout(watchdog);
+          watchdog=setTimeout(function(){request.abort();},90000);
           if(res.done){
             finish(); return;
           }
@@ -473,7 +477,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
               }else if(evt.t==='text'){
                 if(queueLine){ queueLine.remove(); queueLine=null; }
                 buffer+=evt.d||'';
-                if(!frame)frame=requestAnimationFrame(function(){paintAnswer(true);});
+                if(!frame)frame=setTimeout(function(){paintAnswer(true);},125);
               }else if(evt.t==='queue'){
                 // Another device is using the board: this turn waits in line.
                 if(!queueLine){ queueLine=el('div','tool'); out.insertBefore(queueLine,caret); }
@@ -491,7 +495,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
               }else if(evt.t==='end'){
                 finish();
               }
-              if(atBottom()) window.scrollTo(0,document.body.scrollHeight);
+
             });
           }
           return pump();
@@ -499,6 +503,8 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       }
       return pump();
     }).catch(function(err){
+      clearTimeout(watchdog);
+      if(ctrl!==request||finished)return;
       if(err&&err.name==='AbortError'){ finish(true); return; }
       out.textContent='';
       out.appendChild(el('div','err','请求失败：'+(err&&err.message?err.message:String(err))));
@@ -506,7 +512,11 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     });
 
     function finish(aborted){
-      if(frame||answer.querySelector('.md-pending')){cancelAnimationFrame(frame);paintAnswer(false);}
+      clearTimeout(watchdog);
+      clearTimeout(frame);
+      if(finished||ctrl!==request)return;
+      finished=true;
+      if(buffer)paintAnswer(false);
       if(caret.parentNode) caret.parentNode.removeChild(caret);
       if(thinkBox&&!think.trim()) thinkBox.remove();
       if(thinkBox&&think.trim()) thinkBox.open=false;
@@ -534,7 +544,10 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   // Everything here reads from the board: the list, the turns, the actions. The
   // page holds no copy, so two tabs cannot disagree about what a thread says.
   function sessApi(method,url,payload,signal){
-    var opts={signal:signal,method:method,cache:'no-store',credentials:'same-origin'};
+    var controller=new AbortController();
+    if(signal)signal.addEventListener('abort',function(){controller.abort();},{once:true});
+    var timer=setTimeout(function(){controller.abort();},12000);
+    var opts={signal:controller.signal,method:method,cache:'no-store',credentials:'same-origin'};
     if(payload!==undefined){
       opts.headers={'Content-Type':'application/json'};
       opts.body=JSON.stringify(payload);
@@ -546,7 +559,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
         if(!r.ok||!d||d.ok===false) throw new Error((d&&d.message)||('设备回了 HTTP '+r.status));
         return d;
       });
-    });
+    }).finally(function(){clearTimeout(timer);});
   }
 
   function say(text){
@@ -631,7 +644,10 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       sessionId=id; if(desk)desk.switched();
       try{ sessionStorage.setItem('ai-session',id); }catch(e){}
       turns=[]; main.innerHTML=''; main.appendChild(hero);
-      (d.turns||[]).forEach(function(t){
+      var history=d.turns||[],offset=0;
+      function batch(){
+        if(sessionId!==id||busy)return;
+        history.slice(offset,offset+8).forEach(function(t){
         var out=addTurn(t.role==='user'?'user':'bot',t.role==='user'?t.text:'');
         if(t.role!=='user'){
           out.textContent='';
@@ -639,9 +655,13 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
         }
         turns.push({role:t.role==='user'?'user':'bot',text:t.text||''});
       });
+        offset+=8;
+        if(offset<history.length){requestAnimationFrame(batch);return;}
+        drawer.hidden=true;
+        window.scrollTo(0,document.body.scrollHeight);
+      }
+      batch();
       if(d.truncated) say('这个会话太长，早期的轮次已经被丢掉了（保留最近的部分）。');
-      drawer.hidden=true;
-      window.scrollTo(0,document.body.scrollHeight);
     }).catch(function(e){
       // A stored id that the board no longer has (another account, wiped flash):
       // forget it instead of retrying against a thread that is not there.

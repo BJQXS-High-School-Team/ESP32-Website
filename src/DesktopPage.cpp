@@ -24,7 +24,7 @@ const App kApps[] = {
     {"/music", "音乐", "music", "coral", false, true, true},
     {"/chat", "聊天室", "room", "mint", false, true, false},
     {"/p", "已发布网页", "page", "blue", false, false, false},
-    {"/play", "街机厅", "play", "violet", false, false, false},
+    {"/play", "街机厅", "play", "violet", false, true, false},
     {"/apps", "应用管理", "apps", "violet", false, false, true},
     {"/skills", "Skills", "skill", "amber", true, false, true},
     {"/web", "网页阅读", "page", "mint", true, false, true},
@@ -188,7 +188,17 @@ html.pad-gap .desk-shortcuts .desk-app > *:not(:last-child){margin-bottom:8px}
   #rail a[aria-current]{background:var(--surface-2)}
   body:not(.wideRail) #rail .app-label{display:none}
   .desktop .desk-stage{min-height:0;padding:0;display:block;overflow:auto;background:var(--bg)}
-  .desk-content{margin:auto;padding:16px}
+  .desk-content{margin:auto;padding:18px 22px;max-width:900px}
+  .desktop .desk-prompt{background:var(--surface);padding:4px}
+  .desktop .desk-label{margin:16px 0 8px}
+  .desktop .desk-shortcuts{max-width:none;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));gap:10px}
+  .desktop .desk-shortcuts .desk-app{background:var(--surface);flex-direction:row;padding:8px 10px;min-height:56px;border:1px solid var(--line)}
+  .desktop .desk-shortcuts .app-symbol{background:var(--app-color);color:var(--wall);border:none}
+  .desktop .desk-bar{padding:0 14px}
+  #rail .desk-app .app-symbol{border:none;background:transparent}
+  #rail .desk-app{border:none}
+  #rail .btn{font-size:12px}
+  .desktop .desk-app:active{background:var(--surface-2)}
   .working .desk-content{display:none}
   .desktop .desk-window{position:absolute;left:0;top:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
   .desktop .desk-window.front iframe{pointer-events:auto}
@@ -271,11 +281,12 @@ const char kDesktopScript[] = R"JS(<script>
   rail.id='rail';
   rail.setAttribute('aria-label','应用导航');
   rail.innerHTML='<button type="button" id="expand" aria-expanded="false" aria-label="展开导航">☰</button>';
-  document.querySelectorAll('.desk-menu-apps a,.desk-menu-top a').forEach(function(a){
+  document.querySelectorAll('.desk-menu-apps a').forEach(function(a){
     const link=a.cloneNode(true);
     link.setAttribute('aria-label',a.textContent);
     rail.appendChild(link);
   });
+  rail.appendChild(document.querySelector('.desk-menu-top a').cloneNode(true));
   document.body.appendChild(rail);
   const toggle=rail.firstChild;
   toggle.onclick=function(){
