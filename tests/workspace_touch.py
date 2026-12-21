@@ -1,0 +1,111 @@
+"""Run with python tests/workspace_touch.py (C++20, Playwright, Chromium).
+
+Build the actual firmware page generators with a fake session. App bodies
+are placeholders: this exercises the workspace, not hardware or services.
+"""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = r"""
+#include "DesktopPage.h"
+#include "UiKit.h"
+#include <fstream>
+int main() {
+    std::ofstream("user") << DesktopPage::html(false).c_str();
+    std::ofstream("admin") << DesktopPage::html(true).c_str();
+    std::ofstream("shell.js") << UiKit::script();
+    std::ofstream("ui.css") << UiKit::css();
+    std::ofstream("shell") << "<!doctype html><html><head><meta charset='utf-8'>"
+        << UiKit::head().c_str() << "</head><body>"
+        << UiKit::shell("/ai", "对话", "").c_str()
+        << "</main></div></div><script src='/shell.js'></script></body></html>";
+}
+"""
+
+
+def build(tmp):
+    (tmp / "main.cpp").write_text(MAIN, encoding="utf8")
+    (tmp / "UserService.h").write_text("""
+constexpr int AUTH_ROLE_ADMIN = 1;
+namespace UserService { int currentUser(){return 1;} int role(int){return 1;} }
+""")
+    subprocess.run([
+        os.getenv("CXX", "g++"), "-std=c++20", "-DNATIVE_TEXT_HOST_TEST",
+        "-I.", "-I", ROOT / "include", ROOT / "src/DesktopPage.cpp",
+        ROOT / "src/UiKit.cpp", "main.cpp", "-o", "render"
+    ], cwd=tmp, check=True)
+    subprocess.run([tmp / "render"], cwd=tmp, check=True)
+
+
+def check(tmp, playwright):
+    browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+    page = browser.new_page(viewport={"width": 834, "height": 360},
+                            is_mobile=True, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    origin = "http://workspace.test/"
+
+    def serve(route):
+        path = route.request.url.split("?")[0].removeprefix(origin)
+        if path in ("api/status", "api/html"):
+            route.fulfill(json=[] if path == "api/html" else {})
+        elif path in ("user", "admin", "shell", "shell.js", "ui.css"):
+            mime = {"shell.js": "text/javascript", "ui.css": "text/css"}
+            route.fulfill(path=tmp / path, content_type=mime.get(path, "text/html"))
+        else:
+            route.fulfill(body="<p>App</p>", content_type="text/html")
+
+    page.route("**/*", serve)
+    cdp = page.context.new_cdp_session(page)
+
+    def swipe(x, y):
+        for index in range(9):
+            cdp.send("Input.dispatchTouchEvent", {
+                "type": "touchMove" if index else "touchStart",
+                "touchPoints": [{"x": x, "y": y - 17 * index}]
+            })
+            page.wait_for_timeout(22)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    for role, count in (("user", 8), ("admin", 10)):
+        page.goto(origin + role)
+        assert page.locator(".desk-shortcuts a").count() == count
+        assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
+    page.tap("#deskStart")
+    swipe(340, 250)
+    page.wait_for_function("deskLauncher.open && document.querySelector('.desk-menu').scrollTop > 0")
+    page.tap("#deskStart")
+    for _ in range(4):
+        page.tap('.desk-shortcuts a[href="/ai"]')
+        page.tap("#homeLink")
+        page.tap('.desk-shortcuts a[href="/monitor"]')
+        page.tap("#closeApp")
+        page.wait_for_selector("body:not(.working)")
+        assert page.evaluate("workspaceStats.frames") == 1
+    page.evaluate("localStorage.setItem('ui-side','collapsed')")
+    page.goto(origin + "shell")
+    page.tap("#drawerBtn")
+    page.wait_for_selector(".nav-t")
+    page.wait_for_timeout(180)
+    swipe(110, 300)
+    page.wait_for_function("document.querySelector('.side-inner').scrollTop > 0")
+    page.touchscreen.tap(420, 160)
+    page.wait_for_selector(".drawer-backdrop", state="hidden", timeout=2000)
+    page.tap("#drawerBtn")
+    page.wait_for_selector(".drawer-backdrop")
+    page.evaluate("window.dispatchEvent(new Event('pageshow'))")
+    page.wait_for_selector(".drawer-backdrop", state="hidden")
+    assert not errors, errors
+    browser.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory, sync_playwright() as pw:
+        build(Path(directory))
+        check(Path(directory), pw)
+        print("Workspace touch checks passed")

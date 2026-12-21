@@ -68,7 +68,10 @@ button,input,select,textarea{font:inherit;color:inherit}
   position:sticky;top:0;height:100vh;height:var(--view,100vh);min-height:0;overflow:hidden}
 .side-inner>*{flex-shrink:0}
 .side-inner{min-height:0;overscroll-behavior:contain;display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--s-3);
-  height:100%;overflow-y:auto;scrollbar-width:thin}
+  height:100%;overflow-y:auto;overflow-x:hidden;touch-action:pan-y;scrollbar-width:thin}
+.side-inner::-webkit-scrollbar{width:4px}
+.side-inner::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+.side-inner .nav-link,.top .icon-btn{touch-action:manipulation}
 .brand{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-1) var(--s-1)}
 .brand-link{display:flex;align-items:center;gap:10px;min-width:0;color:inherit;text-decoration:none}
 .brand-link:hover{text-decoration:none}
@@ -205,7 +208,7 @@ input[type="checkbox"],input[type="radio"]{width:18px;height:18px;min-width:18px
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.bad{border-color:color-mix(in srgb,var(--bad) 50%,var(--line));color:var(--bad)}
 
-.drawer-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(6,8,11,.55);z-index:40;display:none}
+.drawer-backdrop{touch-action:none;position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(6,8,11,.55);z-index:40;display:none}
 @media(max-width:1024px){body[data-drawer="open"] .drawer-backdrop{display:block}}
 
 /* ------------------------------------------------------------ responsive */
@@ -213,9 +216,9 @@ input[type="checkbox"],input[type="radio"]{width:18px;height:18px;min-width:18px
 @media (max-width:1024px){
   .shell{grid-template-columns:minmax(0,1fr)}
   .side{position:fixed;left:0;top:0;bottom:0;width:var(--side-w);z-index:50;
-    transform:translateX(-100%);visibility:hidden;transition:transform .18s ease,visibility .18s;
+    transform:translateX(-100%);visibility:hidden;pointer-events:none;transition:transform .15s ease;
     box-shadow:var(--shadow)}
-  body[data-drawer="open"] .side{transform:none;visibility:visible}
+  body[data-drawer="open"] .side{transform:none;visibility:visible;pointer-events:auto}
   #drawerBtn{display:inline-grid}
   .side-toggle{display:none}
   .top{padding:8px var(--s-4)}
@@ -230,6 +233,7 @@ input[type="checkbox"],input[type="radio"]{width:18px;height:18px;min-width:18px
   .toast.show{transform:none}
 }
 /* 侧栏折叠：只留图标，提示用 title；窄屏不折叠（改用抽屉） */
+@media(min-width:1025px){
 html[data-side="collapsed"] .shell{grid-template-columns:var(--side-w-min) minmax(0,1fr)}
 html[data-side="collapsed"] .brand-t,
 html[data-side="collapsed"] .nav-h,
@@ -240,7 +244,7 @@ html[data-side="collapsed"] .new{min-height:40px;padding:0}
 html[data-side="collapsed"] .side-inner{padding:var(--s-4) 8px;align-items:stretch}
 html[data-side="collapsed"] .nav-link{justify-content:center;padding:0}
 html[data-side="collapsed"] .side-foot{flex-direction:column;gap:6px}
-@media (max-width:1024px){ html[data-side="collapsed"] .shell{grid-template-columns:minmax(0,1fr)} }
+}
 html[data-embedded] .shell{display:block}
 html[data-embedded] .shell>.side,html[data-embedded] .shell>.body>.top{display:none}
 html[data-embedded] .shell>.body>.main{max-width:none}
@@ -309,7 +313,7 @@ function setDrawer(open,returnFocus){
   else{delete document.body.dataset.drawer;}
   var btn=document.getElementById('drawerBtn');
   if(btn) btn.setAttribute('aria-expanded',open?'true':'false');
-  if(open){var entry=document.querySelector('.nav-link[aria-current],.nav-link');if(entry)entry.focus();}
+  if(open){var entry=document.querySelector('.nav-link[aria-current]')||document.querySelector('.nav-link');if(entry)entry.focus();}
   else if(returnFocus&&btn)btn.focus();
 }
 
@@ -323,6 +327,7 @@ function init(){
   }
   viewport();
   window.addEventListener('resize',viewport);
+  window.addEventListener('pageshow',viewport);
   if(window.visualViewport)window.visualViewport.addEventListener('resize',viewport);
   ['workspace:suspend','workspace:destroy','pagehide','pageshow','blur'].forEach(function(type){
     window.addEventListener(type,function(){setDrawer(false);});
@@ -341,7 +346,16 @@ function init(){
     if(e.key==='Escape'&&document.body.dataset.drawer==='open'){setDrawer(false,true);}
   });
   var bd=document.querySelector('.drawer-backdrop');
-  if(bd) bd.addEventListener('click',function(){setDrawer(false,true);});
+  if(bd){
+    // Chromium 80 can suppress the click that stops a drawer fling.
+    // Consume the touch before hiding the backdrop to avoid click-through.
+    bd.addEventListener('touchend',function(e){
+      if(e.touches.length||!e.cancelable)return;
+      e.preventDefault();
+      setDrawer(false,true);
+    },{passive:false});
+    bd.addEventListener('click',function(){setDrawer(false,true);});
+  }
 }
 
 // 侧栏底部那一个状态点：一次 /api/status，之后页面可见时每 60 s 一次。
@@ -456,10 +470,11 @@ const char* iconPath(const char* name) {
   if (!strcmp(name, "tasks")) return "M5 7h14 M5 12h9 M5 17h11";
   if (!strcmp(name, "page")) return "M7 4h7l4 4v12H7z M14 4v4h4 M10 13h4 M10 16h4";
   if (!strcmp(name, "skill")) return "M13 4l-6 9h4l-1 7 6-9h-4z";
+  if (!strcmp(name, "blackmi")) return "M5 18V6l7 8 7-8v12 M9 18h6";
   if (!strcmp(name, "apps")) return "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";
   if (!strcmp(name, "cloud")) return "M7 18h10a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1.4A3.8 3.8 0 0 0 7 18z";
   if (!strcmp(name, "room")) return "M9 11a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z M4 19c0-2.6 2.2-4.2 5-4.2s5 1.6 5 4.2 M16 11a2 2 0 1 0 0-4 M15 19c0-2 1-3.4 3-3.4 1.8 0 3 1.2 3 3.4";
-  if (!strcmp(name, "play")) return "M7 10h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8z M9.5 14h.01 M14.5 14h.01 M12 12.2v3.6";
+  if (!strcmp(name, "play")) return "M8 6h8q4 0 5 10 .3 5-5 0l-1-1H9l-1 1q-5.3 5-5 0Q4 6 8 6z M6.5 11h4 M8.5 9v4 M15 12h.1 M17 10h.1";
   if (!strcmp(name, "music")) return "M9 18V6l9-2v11 M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0z M18 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0z";
   if (!strcmp(name, "config")) return "M5 7h9 M18 7h1 M5 12h3 M12 12h7 M5 17h7 M16 17h3 M14 5v4 M8 10v4 M12 15v4";
   if (!strcmp(name, "user")) return "M12 11a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z M5 20c0-3.2 3.1-5.3 7-5.3s7 2.1 7 5.3";
@@ -536,7 +551,7 @@ String themeHead() {
 
 String head() {
   String out = themeHead();
-  out += F("<link rel=\"stylesheet\" href=\"/ui.css?v=3\">");
+  out += F("<link rel=\"stylesheet\" href=\"/ui.css?v=4\">");
   return out;
 }
 
