@@ -176,12 +176,29 @@ html.pad-gap .desk-shortcuts .desk-app > *:not(:last-child){margin-bottom:8px}
 }
 @media(max-width:450px){.desk-foot:has(.desk-task[data-open]) .desk-device{display:none}}
 @media(max-width:360px){.desk-foot .desk-device{display:none}}
+#rail{display:none}
+@media(max-width:1024px),(pointer:coarse){
+  body.desktop{--rail:52px;--bar:40px;height:var(--view,100vh);min-height:0;overflow:hidden;padding-left:var(--rail)}
+  body.wideRail{--rail:160px}
+  .desk-foot,.desk-wall,.desk-orbit,.desk-heading,.desk-winbar{display:none}
+  #rail{display:block;position:fixed;top:0;left:0;width:var(--rail);height:var(--view,100vh);
+    overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;border-right:1px solid var(--line);background:var(--side)}
+  #rail a,#expand{width:100%;min-height:44px;display:flex;align-items:center;padding:4px 7px}
+  #expand{justify-content:center;border:0;background:transparent;color:var(--text);font-size:20px}
+  #rail a[aria-current]{background:var(--surface-2)}
+  body:not(.wideRail) #rail .app-label{display:none}
+  .desktop .desk-stage{min-height:0;padding:0;display:block;overflow:auto;background:var(--bg)}
+  .desk-content{margin:auto;padding:16px}
+  .working .desk-content{display:none}
+  .desktop .desk-window{position:absolute;left:0;top:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
+  .desktop .desk-window.front iframe{pointer-events:auto}
+}
 </style>)CSS";
 
 const char kDesktop[] = R"HTML(</head><body class="desktop">
 <a class="skip" href="#workspace">跳到桌面</a>
 <header class="desk-bar">
-  <a class="desk-brand" href="/"><span class="mark">@@CHIP@@</span><span>ESP32 工作空间</span></a>
+  <a id="homeLink" class="desk-brand" href="/"><span class="mark">@@CHIP@@</span><span>ESP32 工作空间</span></a>
   <div class="desk-tray">
     <span class="dev" id="dev" data-state="warn" role="status"><i></i><span id="devTxt">正在连接</span></span>
     <time id="clock" aria-label="本地时间"></time>
@@ -249,7 +266,38 @@ const char kDesktopScript[] = R"JS(<script>
   const template=document.getElementById('deskTemplate');
   const draftForm=document.getElementById('deskPrompt');
   const draft=document.getElementById('deskDraft');
-  const small=window.matchMedia('(max-width:640px)');
+  const small=window.matchMedia('(max-width:1024px), (pointer:coarse)');
+  const rail=document.createElement('nav');
+  rail.id='rail';
+  rail.setAttribute('aria-label','应用导航');
+  rail.innerHTML='<button type="button" id="expand" aria-expanded="false" aria-label="展开导航">☰</button>';
+  document.querySelectorAll('.desk-menu-apps a,.desk-menu-top a').forEach(function(a){
+    const link=a.cloneNode(true);
+    link.setAttribute('aria-label',a.textContent);
+    rail.appendChild(link);
+  });
+  document.body.appendChild(rail);
+  const toggle=rail.firstChild;
+  toggle.onclick=function(){
+    toggle.setAttribute('aria-expanded',String(document.body.classList.toggle('wideRail')));
+  };
+  const diag=window.workspaceStats={interruptions:0,switches:0,frames:0};
+  function lifecycle(app,state){
+    try{app.frame.contentWindow.dispatchEvent(new Event('workspace:'+state));}catch(e){}
+  }
+  function recover(){
+    if(layer.classList.contains('dragging'))diag.interruptions++;
+    opened.forEach(function(app){if(app.release)app.release();});
+    layer.classList.remove('dragging');
+    launcher.open=false;
+  }
+  ['blur','pagehide','pageshow','touchcancel','pointercancel'].forEach(function(type){
+    window.addEventListener(type,recover);
+  });
+  document.addEventListener('visibilitychange',function(){
+    recover();
+    if(front)lifecycle(front,document.hidden?'suspend':'resume');
+  });
   // The firmware serves AI and Agent over HTTP. Keep their full-page
   // behavior when opened from HTTPS, where the redirect cannot frame.
   const canFrameChat=location.protocol==='http:';
@@ -264,6 +312,12 @@ const char kDesktopScript[] = R"JS(<script>
     clearNotice=setTimeout(function(){notice.textContent='';},5500);
   }
   function paint(){
+    diag.frames=opened.size;
+    document.body.classList.toggle('working',!!front);
+    rail.querySelectorAll('a').forEach(function(a){
+      if(front&&front.path===a.pathname)a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    });
     opened.forEach(function(app){
       const active=app===front;
       app.box.classList.toggle('front',active);
@@ -273,11 +327,22 @@ const char kDesktopScript[] = R"JS(<script>
     });
   }
   function focusWindow(app,focus){
+    if(small.matches&&app!==front){
+      recover();
+      opened.forEach(function(other){
+        if(other===app)return;
+        if(!other.box.hidden)lifecycle(other,'suspend');
+        other.box.hidden=true;
+        if(!['/ai','/agent','/studio'].includes(other.path))hideWindow(other,true);
+      });
+      diag.switches++;
+    }
     front=app;
     app.rank=++order;
     app.box.style.zIndex=app.rank;
     app.box.hidden=false;
     paint();
+    lifecycle(app,'activate');
     if(focus) app.title.focus({preventScroll:true});
   }
   function sendDraft(app){
@@ -292,6 +357,8 @@ const char kDesktopScript[] = R"JS(<script>
     }catch(e){say('AI 对话未就绪，草稿仍在桌面。');}
   }
   function hideWindow(app,close){
+    if(app.release)app.release();
+    lifecycle(app,close?'destroy':'suspend');
     if(close){
       app.box.remove();
       opened.delete(app.path);
@@ -333,9 +400,15 @@ const char kDesktopScript[] = R"JS(<script>
     bar.addEventListener('pointermove',function(e){
       if(grab&&grab.id===e.pointerId) place(app,e.clientX-grab.x,e.clientY-grab.y);
     });
-    bar.addEventListener('lostpointercapture',function(){
+    app.release=function(){
+      if(!grab)return;
+      const id=grab.id;
       grab=null;
+      if(bar.hasPointerCapture(id))bar.releasePointerCapture(id);
       layer.classList.remove('dragging');
+    };
+    ['lostpointercapture','pointerup','pointercancel'].forEach(function(type){
+      bar.addEventListener(type,function(e){if(grab&&e.pointerId===grab.id)app.release();});
     });
     bar.addEventListener('dblclick',function(){maximize(app);});
   }
@@ -366,7 +439,7 @@ const char kDesktopScript[] = R"JS(<script>
       if(text){existing.pendingDraft=text;sendDraft(existing);}
       return true;
     }
-    if(opened.size>=limit){
+    if(!small.matches&&opened.size>=limit){
       say('已打开 3 个窗口。关闭一个窗口后再试。');
       return false;
     }
@@ -397,9 +470,11 @@ const char kDesktopScript[] = R"JS(<script>
       hideWindow(app,true);
     };
     max.onclick=function(){maximize(app);};
-    drag(app,caption);
+    if(!small.matches)drag(app,caption);
     frame.addEventListener('load',function(){
       app.ready=true;
+      lifecycle(app,'mount');
+      lifecycle(app,app===front?'activate':'suspend');
       try{
         const here=frame.contentWindow.location;
         if(here.origin===location.origin&&here.pathname==='/'){
@@ -432,6 +507,10 @@ const char kDesktopScript[] = R"JS(<script>
     if(e.key==='Escape'&&launcher.open){launcher.open=false;start.focus();}
   });
   window.addEventListener('resize',function(){
+    if(small.matches){
+      recover();
+      opened.forEach(function(app){if(app!==front&&!app.box.hidden){app.box.hidden=true;lifecycle(app,'suspend');}});
+    }
     if(!small.matches) opened.forEach(function(app){
       if(!app.box.hidden&&!app.box.classList.contains('max')) place(app,app.box.offsetLeft,app.box.offsetTop);
     });
@@ -452,6 +531,9 @@ const char kDesktopScript[] = R"JS(<script>
     const link=document.querySelector('.desk-shortcuts a[href="'+path+'"]');
     if(link&&canFrameChat) pins.set(path,createTask(link));
   });
+  document.getElementById('homeLink').onclick=function(e){
+    if(small.matches&&front){e.preventDefault();hideWindow(front,!['/ai','/agent','/studio'].includes(front.path));}
+  };
   draftForm.hidden=!canFrameChat;
   const clock=document.getElementById('clock');
   function updateClock(){

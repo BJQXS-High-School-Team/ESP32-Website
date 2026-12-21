@@ -65,8 +65,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* ------------------------------------------------------------ app shell */
 .shell{display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);min-height:100vh;min-height:100dvh}
 .side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;
-  position:sticky;top:0;height:100vh;height:100dvh;overflow:hidden}
-.side-inner{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--s-3);
+  position:sticky;top:0;height:100vh;height:var(--view,100vh);min-height:0;overflow:hidden}
+.side-inner>*{flex-shrink:0}
+.side-inner{min-height:0;overscroll-behavior:contain;display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--s-3);
   height:100%;overflow-y:auto;scrollbar-width:thin}
 .brand{display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-1) var(--s-1)}
 .brand-link{display:flex;align-items:center;gap:10px;min-width:0;color:inherit;text-decoration:none}
@@ -205,7 +206,7 @@ input[type="checkbox"],input[type="radio"]{width:18px;height:18px;min-width:18px
 .toast.bad{border-color:color-mix(in srgb,var(--bad) 50%,var(--line));color:var(--bad)}
 
 .drawer-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(6,8,11,.55);z-index:40;display:none}
-body[data-drawer="open"] .drawer-backdrop{display:block}
+@media(max-width:1024px){body[data-drawer="open"] .drawer-backdrop{display:block}}
 
 /* ------------------------------------------------------------ responsive */
 @media (max-width:1180px){ :root{--main-max:920px} }
@@ -305,6 +306,17 @@ function setDrawer(open,returnFocus){
 function on(id,ev,fn){var el=document.getElementById(id); if(el) el.addEventListener(ev,fn);}
 
 function init(){
+  function viewport(){
+    var h=window.visualViewport?window.visualViewport.height:window.innerHeight;
+    if(h>0)root.style.setProperty('--view',Math.round(h)+'px');
+    if(window.innerWidth>1024)setDrawer(false);
+  }
+  viewport();
+  window.addEventListener('resize',viewport);
+  if(window.visualViewport)window.visualViewport.addEventListener('resize',viewport);
+  ['workspace:suspend','workspace:destroy','pagehide','pageshow','blur'].forEach(function(type){
+    window.addEventListener(type,function(){setDrawer(false);});
+  });
   setTheme(theme()); paintSideBtn(); setDrawer(false);
   on('themeBtn','click',function(){var i=THEMES.indexOf(theme()); setTheme(THEMES[(i+1)%THEMES.length]);});
   window.addEventListener('storage',function(e){

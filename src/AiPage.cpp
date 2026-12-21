@@ -134,7 +134,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .drawer-head strong{font-size:13px;letter-spacing:.06em;white-space:nowrap}
 .drawer-head input{flex:1;min-width:0;font:inherit;font-size:12px;background:var(--panel);
   color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 9px;outline:none}
-.slist{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+.slist>*{flex-shrink:0}
+.slist{min-height:0;overscroll-behavior:contain;flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
 .srow{border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:9px 11px}
 .srow.on{border-color:var(--cyan)}
 .srow .t{font-size:13px;overflow-wrap:anywhere;cursor:pointer}
@@ -532,8 +533,8 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   // ---- 会话抽屉 (Phase 3.2) ----
   // Everything here reads from the board: the list, the turns, the actions. The
   // page holds no copy, so two tabs cannot disagree about what a thread says.
-  function sessApi(method,url,payload){
-    var opts={method:method,cache:'no-store',credentials:'same-origin'};
+  function sessApi(method,url,payload,signal){
+    var opts={signal:signal,method:method,cache:'no-store',credentials:'same-origin'};
     if(payload!==undefined){
       opts.headers={'Content-Type':'application/json'};
       opts.body=JSON.stringify(payload);
@@ -608,16 +609,20 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     return row;
   }
 
+  var search;
   function loadSessions(){
+    if(search)search.abort();
+    var current=search=new AbortController();
     var q=sessQ.value.trim();
-    sessApi('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''))
+    sessApi('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''),undefined,current.signal)
       .then(function(d){
+        if(current.signal.aborted)return;
         sessList.innerHTML='';
         if(!d.count){ sessList.appendChild(el('div','m','还没有存下来的对话。')); }
         (d.sessions||[]).forEach(function(s){ sessList.appendChild(sessRow(s)); });
         say(d.persistent?'会话存在 LittleFS 上，重启也在。':'这一版没有文件系统，会话只在本次开机内有效。');
       })
-      .catch(function(e){ say(e.message); });
+      .catch(function(e){ if(!current.signal.aborted)say(e.message); });
   }
 
   function openSess(id){
@@ -651,7 +656,13 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     loadSessions();
   });
   document.getElementById('sessClose').addEventListener('click',function(){ drawer.hidden=true; });
-  sessQ.addEventListener('input',function(){ loadSessions(); });
+  window.addEventListener('workspace:suspend',function(){drawer.hidden=true;sessQ.blur();});
+  var searchTimer;
+  sessQ.addEventListener('input',function(){
+    clearTimeout(searchTimer);
+    if(search)search.abort();
+    searchTimer=setTimeout(loadSessions,250);
+  });
   var composing=false;field.addEventListener('compositionstart',function(){composing=true});field.addEventListener('compositionend',function(){composing=false});field.addEventListener('keydown',function(e){
     if(e.key==='Enter'&&!e.shiftKey&&!composing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}
   });

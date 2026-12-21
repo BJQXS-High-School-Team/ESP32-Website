@@ -140,6 +140,8 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .drawer{position:fixed;top:0;bottom:0;left:0;right:auto;z-index:45;display:flex;flex-direction:column;
   background:var(--surface);border-right:1px solid var(--line);box-shadow:8px 0 24px rgba(0,0,0,.14);
   transform:translateX(-102%);transition:transform .16s ease;width:340px;max-width:88vw}
+.agwrap .drawer:not(.open),.agwrap .insp:not(.open){visibility:hidden;pointer-events:none}
+.agwrap .drawer .ilist>*{flex-shrink:0}
 .agwrap .drawer.open{transform:none}
 .agwrap .drawer>header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--text)}
 .agwrap .drawer>header input{flex:1 1 auto;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 8px;color:var(--fg);font:inherit;font-size:12px}
@@ -236,6 +238,7 @@ const char kScript[] =
     "var drawer=document.getElementById('drawer'),sessionsBtn=document.getElementById('sessionsBtn'),"
     "sessX=document.getElementById('sessX'),sessQ=document.getElementById('sessQ'),"
     "sessList=document.getElementById('sessList'),sessNote=document.getElementById('sessNote');"
+    "window.addEventListener('workspace:suspend',function(){sessToggle(false);insp.classList.remove('open');insp.setAttribute('aria-hidden','true')});"
     "function sessToggle(open){var v=(open===undefined)?!drawer.classList.contains('open'):open;"
     "drawer.classList.toggle('open',v);drawer.setAttribute('aria-hidden',v?'false':'true');"
     "sessionsBtn.setAttribute('aria-expanded',v?'true':'false');"
@@ -659,7 +662,7 @@ const char kScript[] =
     "if(window.EventSource){var es=new EventSource('/api/events');"
     "es.addEventListener('agent',function(){refreshState(false)});"
     "es.addEventListener('restart',function(){refreshState(true)});"
-    "}else{setInterval(function(){refreshState(false)},3000)}"
+    "}else{setInterval(function(){if(!document.hidden&&(!window.frameElement||window.frameElement.dataset.desktopActive!=='false'))refreshState(false)},3000)}"
     "if(!document.documentElement.dataset.embedded)q.focus()})();</script></div></main></div></div>"
     "<script src=\"/shell.js?v=3\"></script></body></html>";
 
