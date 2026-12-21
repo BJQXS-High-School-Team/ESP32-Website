@@ -525,11 +525,23 @@ const char kMusic[] = R"HTML(<!doctype html>
     });
   }
   function stopTrack(){
-    ++st.seq; clearTimeout(st.timer);
+    ++st.seq; clearTimeout(st.timer); clearTimeout(leaseTimer);
     audio.pause(); audio.removeAttribute('src'); audio.load();
     $('lrcTitle').textContent = ''; paintLrc([]);
   }
+  window.addEventListener('pagehide',stopTrack);
+  window.addEventListener('workspace:suspend',stopTrack);
+  var leaseTimer;
+  function keepAudio(id,seq){
+    clearTimeout(leaseTimer);
+    leaseTimer=setTimeout(function(){
+      if(seq!==st.seq||!audio.hasAttribute('src'))return;
+      if(!document.hidden)api('/api/music/cache?keep='+encodeURIComponent(id)).catch(function(){});
+      keepAudio(id,seq);
+    },45000);
+  }
   function startPlayback(id, seq){
+    keepAudio(id,seq);
     show($('playMsg'), '');
     audio.src = '/api/music/file?id=' + encodeURIComponent(id) + '&v=' + Date.now();
     audio.play().catch(function(e){

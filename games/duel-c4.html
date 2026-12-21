@@ -350,7 +350,7 @@ g.arcTo(x,y,x+w,y,r);
 g.closePath();
 }
 function layout(){
-DPR=Math.min(3,window.devicePixelRatio||1);
+DPR=Math.min(2,window.devicePixelRatio||1);
 var aw=Math.max(220,stage.clientWidth-16),ah=Math.max(180,stage.clientHeight-8);
 var f=.4,c=Math.min(aw/(COLS+2*f),ah/(ROWS+2*f));
 c=clamp(c,24,78);

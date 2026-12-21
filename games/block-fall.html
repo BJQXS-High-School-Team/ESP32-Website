@@ -96,12 +96,12 @@ footer{flex:0 0 auto;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 #overlay{
   position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:18px;
   background:radial-gradient(90% 65% at 50% 30%,rgba(9,18,36,.82),rgba(2,4,9,.94));
-  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+
   transition:opacity .18s ease;
 }
 #overlay.hide{opacity:0;visibility:hidden;pointer-events:none}
 .card{
-  position:relative;width:min(360px,100%);max-height:calc(100dvh - 36px);overflow:auto;scrollbar-width:none;
+  position:relative;width:min(360px,100%);max-height:calc(100vh - 36px);max-height:calc(100dvh - 36px);overflow:auto;scrollbar-width:none;
   padding:22px 20px 18px;border-radius:18px;text-align:center;
   background:linear-gradient(158deg,rgba(22,37,64,.94),rgba(7,13,25,.96));
   border:1px solid rgba(125,190,255,.18);
@@ -1128,9 +1128,13 @@ for(var pi=0;pi<pads.length;pi++){
     });
   })(pads[pi]);
 }
-window.addEventListener('pointerup',function(){
+function releaseControls(){
+  gest=null;G.soft=false;
   for(var i=0;i<pads.length;i++)pads[i].classList.remove('on');
   stopRep();
+}
+['pointerup','pointercancel','lostpointercapture','touchcancel','blur','pagehide'].forEach(function(type){
+  window.addEventListener(type,releaseControls);
 });
 
 var gest=null;

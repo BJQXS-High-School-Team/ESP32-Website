@@ -15,7 +15,7 @@ const char kChatTemplate[] = R"HTML(<!doctype html>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 @@UIHEAD@@
 <style>
-.chat-room{width:100%;max-width:920px;height:calc(100dvh - 104px);min-height:420px;margin:0 auto;
+.chat-room{width:100%;max-width:920px;height:calc(100vh - 104px);height:calc(100dvh - 104px);min-height:420px;margin:0 auto;
   display:flex;flex-direction:column;overflow:hidden;background:var(--surface);
   border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
 .chat-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);padding:var(--s-3) var(--s-4);
@@ -62,6 +62,12 @@ const char kChatTemplate[] = R"HTML(<!doctype html>
   .chat-form .send{min-width:64px;padding:0 12px}
   .chat-hint{padding-bottom:6px}
 }
+@media(max-height:640px){
+  .chat-room{height:calc(var(--view,100vh) - 60px);min-height:0}
+  .chat-bar,.chat-form{padding:4px 10px}
+  .chat-sub,.chat-hint{display:none}
+}
+.chat-log>*{flex-shrink:0}
 </style>
 </head>
 <body>
@@ -216,7 +222,10 @@ const char kChatTemplate[] = R"HTML(<!doctype html>
   // slept through a message catches up on wake. `restart` means the board has
   // forgotten what we missed: re-read from zero rather than diff.
   if(window.EventSource){
-    var es=new EventSource('/api/events');
+    var es,backup;
+    function connect(){
+    if(document.hidden||es)return;
+    es=new EventSource('/api/events');
     es.addEventListener('chat',function(){ poll(false); });
     es.addEventListener('restart',function(){
       // The board has forgotten what we missed, and the cleared room is the case
@@ -229,11 +238,23 @@ const char kChatTemplate[] = R"HTML(<!doctype html>
       lastId=0; seen=0; stick=true; jump.classList.remove('show');
       poll(true);
     });
-    es.onerror=function(){ setState(false,'事件流断开，正在重连'); };
+    es.onerror=function(){
+      disconnect();
+      setState(false,'切换到定时同步');
+      if(!document.hidden)backup=setInterval(function(){poll(false)},3500);
+    };
     es.onopen=function(){ setState(true,'已连接'); };
+    }
+    function disconnect(){clearInterval(backup);if(es)es.close();es=null}
+    document.addEventListener('visibilitychange',function(){
+      disconnect();if(!document.hidden){poll(false);connect()}
+    });
+    window.addEventListener('pagehide',disconnect);
+    window.addEventListener('pageshow',connect);
+    connect();
   }else{
     // No EventSource (ancient browser): keep the timer rather than a dead page.
-    setInterval(function(){poll(false);},1500);
+    setInterval(function(){if(!document.hidden)poll(false);},3500);
   }
   field.focus();
 })();

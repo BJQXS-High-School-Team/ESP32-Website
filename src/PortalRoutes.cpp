@@ -656,6 +656,8 @@ void resolve(const String& method,const String& path,const String& query,const S
     return;
   }
   if (path == "/api/music/cache") {
+    const String keep = formValue(query, "keep");
+    if (!post && !keep.isEmpty()) MusicApi::audioView(keep);
     if (post) {
       String err;
       String trackId = jsonField(body, "id");
