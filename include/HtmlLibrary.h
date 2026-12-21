@@ -106,6 +106,14 @@ inline constexpr char htmlLibrary[]=R"LIB(
     var owner=host.defaultView;
     function message(e){
       if(e.source!==frame.contentWindow||!e.data)return;
+      if(trusted&&typeof e.data.lan==='string'&&e.data.lan.length<=18128&&e.ports.length===1){
+        var port=e.ports[0],c=new AbortController(),timer=setTimeout(function(){c.abort()},6000);
+        fetch('/api/lan',{method:'POST',body:e.data.lan,signal:c.signal}).then(function(r){
+          if(!r.ok)throw Error();
+          return r.text();
+        }).then(function(s){port.postMessage(s)},function(){port.postMessage('network')})
+        .finally(function(){clearTimeout(timer);port.close()});
+      }
       if(typeof e.data.htmlError==='string')note.textContent=e.data.htmlError.slice(0,300);
     }
     function close(){
