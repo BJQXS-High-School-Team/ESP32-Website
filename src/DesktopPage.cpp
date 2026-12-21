@@ -25,6 +25,7 @@ const App kApps[] = {
     {"/chat", "聊天室", "room", "mint", false, true, false},
     {"/p", "已发布网页", "page", "blue", false, false, false},
     {"/play", "街机厅", "play", "violet", false, true, false},
+    {"/apps#run0", "Blackmi OS", "apps", "blue", false, true, false},
     {"/apps", "应用管理", "apps", "violet", false, false, true},
     {"/skills", "Skills", "skill", "amber", true, false, true},
     {"/web", "网页阅读", "page", "mint", true, false, true},
@@ -475,7 +476,7 @@ const char kDesktopScript[] = R"JS(<script>
     box.querySelector('[data-action=close]').onclick=function(){
       if(path==='/studio'){
         const editor=frame.contentDocument;
-        if(editor&&editor.documentElement.dataset.studioDirty==='true'&&
+        if(editor&&(editor.documentElement.dataset.studioDirty==='true'||editor.documentElement.dataset.htmlDirty==='true')&&
            !window.confirm('关闭应用工作台并放弃未保存的更改？')) return;
       }
       hideWindow(app,true);
