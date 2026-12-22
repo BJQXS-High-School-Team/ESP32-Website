@@ -80,7 +80,9 @@ inline constexpr char htmlLibrary[]=R"LIB(
   };
   lib.addEventListener('click',function(e){
     var op=e.target.dataset.op;
-    if(!op||!confirm('确认对应用 '+selected+' 执行「'+e.target.textContent+'」？'))return;
+    if(busy||!op)return;
+    if((op==='delete'||op==='rollback')&&!discard())return;
+    if(!confirm('确认对应用 '+selected+' 执行「'+e.target.textContent+'」？'))return;
     action(async function(){
       var encoded=encodeURIComponent(label.value).replace(/[!'()*]/g,function(ch){return '%'+ch.charCodeAt(0).toString(16)});
       var suffix='&action='+op+'&icon='+get('htmlIcon').selectedIndex+'&label='+encodeURIComponent(encoded);
