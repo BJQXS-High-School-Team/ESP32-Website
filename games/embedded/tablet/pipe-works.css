@@ -1,0 +1,8 @@
+@media(orientation:landscape){
+  .hud,.hint,.tbar,.toast{left:60%;width:38%;right:auto}
+  .hud{top:19%;padding:0 6px}
+  .tbar{top:calc(19% + 56px)}
+  .hint{bottom:22%;font-size:12px}
+  .toast{top:46%;padding:8px 4px}
+  .toast b{font-size:18px}
+}

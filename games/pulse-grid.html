@@ -184,7 +184,7 @@ h1{font-size:26px;margin-bottom:8px}
     cv.width = Math.round(w * DPR);
     cv.height = Math.round(h * DPR);
     var pad = Math.max(6, Math.min(16, w * 0.028));
-    var maxFw = Math.min(w - pad * 2, w > h ? 400 : 396);
+    var maxFw = Math.min(w - pad * 2, w > h ? Math.min(600, w * 0.72) : 396);
     L.pad = pad; L.fw = maxFw; L.fx = (w - maxFw) / 2; L.laneW = maxFw / 4;
     var zone = Math.max(128, Math.min(210, h * 0.235));
     L.judgeY = Math.round(h - zone);
@@ -737,8 +737,10 @@ h1{font-size:26px;margin-bottom:8px}
     e.preventDefault();
     initAudio();
     if (G.state !== 'play') return;
-    if (e.clientY < L.inputTop) return;
-    var i = Math.floor((e.clientX - L.fx) / L.laneW);
+    var r = cv.getBoundingClientRect();
+    if (!r.width || !r.height || (e.clientY - r.top) * L.h / r.height < L.inputTop) return;
+    var x = (e.clientX - r.left) * L.w / r.width;
+    var i = Math.floor((x - L.fx) / L.laneW);
     if (i < 0 || i > 3) return;
     hitLane(i);
   });

@@ -140,6 +140,8 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap .drawer{position:fixed;top:0;bottom:0;left:0;right:auto;z-index:45;display:flex;flex-direction:column;
   background:var(--surface);border-right:1px solid var(--line);box-shadow:8px 0 24px rgba(0,0,0,.14);
   transform:translateX(-102%);transition:transform .16s ease;width:340px;max-width:88vw}
+.agwrap .drawer:not(.open),.agwrap .insp:not(.open){visibility:hidden;pointer-events:none}
+.agwrap .drawer .ilist>*{flex-shrink:0}
 .agwrap .drawer.open{transform:none}
 .agwrap .drawer>header{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--text)}
 .agwrap .drawer>header input{flex:1 1 auto;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 8px;color:var(--fg);font:inherit;font-size:12px}
@@ -236,6 +238,7 @@ const char kScript[] =
     "var drawer=document.getElementById('drawer'),sessionsBtn=document.getElementById('sessionsBtn'),"
     "sessX=document.getElementById('sessX'),sessQ=document.getElementById('sessQ'),"
     "sessList=document.getElementById('sessList'),sessNote=document.getElementById('sessNote');"
+    "window.addEventListener('workspace:suspend',function(){sessToggle(false);insp.classList.remove('open');insp.setAttribute('aria-hidden','true')});"
     "function sessToggle(open){var v=(open===undefined)?!drawer.classList.contains('open'):open;"
     "drawer.classList.toggle('open',v);drawer.setAttribute('aria-hidden',v?'false':'true');"
     "sessionsBtn.setAttribute('aria-expanded',v?'true':'false');"
@@ -282,7 +285,7 @@ const char kScript[] =
     "inspTabTo(i)})})(ti);"
     "sessionsBtn.addEventListener('click',function(){sessToggle()});"
     "sessX.addEventListener('click',function(){sessToggle(false)});"
-    "sessQ.addEventListener('input',function(){loadSessions()});"
+    "var searchTimer,searchCtl;sessQ.addEventListener('input',function(){clearTimeout(searchTimer);if(searchCtl)searchCtl.abort();searchTimer=setTimeout(loadSessions,250)});"
     "inspBtn.addEventListener('click',function(){inspToggle()});"
     "inspX.addEventListener('click',function(){inspToggle(false)});"
     "document.addEventListener('keydown',function(e){if(e.key==='Escape'){inspToggle(false);sessToggle(false)}});"
@@ -361,12 +364,12 @@ const char kScript[] =
     // ---- 会话 (SessionStore) ----
     // The list, the turns and the actions all read from the board: the page keeps
     // no copy, so two tabs cannot disagree about what a thread says.
-    "function sessReq(method,url,payload){var o={method:method,cache:'no-store',credentials:'same-origin'};"
+    "function sessReq(method,url,payload,ctl){ctl=ctl||new AbortController();var timeout=setTimeout(function(){ctl.abort()},12000);var o={signal:ctl.signal,method:method,cache:'no-store',credentials:'same-origin'};"
     "if(payload!==undefined){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(payload)}"
     "return fetch(url,o).then(function(r){return r.text().then(function(t){"
     "var d=null;try{d=JSON.parse(t)}catch(e){}"
     "if(!r.ok||!d||d.ok===false)throw new Error((d&&d.message)||('HTTP '+r.status));"
-    "return d})})}"
+    "return d})}).finally(function(){clearTimeout(timeout)})}"
     "function sessSay(t){sessNote.textContent=String(t).slice(0,160)}"
     // The list is only fetched when it is shown; switching threads just moves the
     // highlight, so opening ten conversations costs one list read, not eleven.
@@ -411,8 +414,8 @@ const char kScript[] =
     "row.appendChild(acts);"
     "row.addEventListener('click',function(){openSess(s.id)});"
     "return row}"
-    "function loadSessions(){var q=sessQ.value.trim();"
-    "sessReq('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):'')).then(function(d){"
+    "function loadSessions(){if(searchCtl)searchCtl.abort();var current=searchCtl=new AbortController(),q=sessQ.value.trim();"
+    "sessReq('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''),undefined,current).then(function(d){if(current!==searchCtl||current.signal.aborted)return;"
     "sessList.innerHTML='';"
     "var add=el('div','srow new');add.setAttribute('role','button');"
     "add.appendChild(el('div','t','＋ 新建会话'));"
@@ -423,7 +426,7 @@ const char kScript[] =
     "if(!d.count)sessList.appendChild(el('div','iempty',"
     "d.persistent?'还没有存下来的对话。发一句话就会建一条。':'这一版没有文件系统，会话只在本次开机内有效。'));"
     "sessSay((d.count||0)+' 条对话 · '+(d.persistent?'存在板子上，重启也在':'只在本次开机内有效'))"
-    "}).catch(function(e){sessSay('读不到会话列表：'+String(e.message||e))})}"
+    "}).catch(function(e){if(current===searchCtl&&!current.signal.aborted)sessSay('读不到会话列表：'+String(e.message||e))})}"
     "function clearLog(){"
     "log.querySelectorAll('.turn,.step,.tick,.askcard,.hint').forEach(function(n){n.remove()});"
     "shown=0}"
@@ -549,7 +552,7 @@ const char kScript[] =
     "queueLine.textContent=ev.d||'排队中';setState('排队中','wait');note('wait','排队',ev.d||'')}"
     "else{if(queueLine){queueLine.remove();queueLine=null}"
     "if(ev.t==='text'){if(think&&think.box.parentNode){think.box.style.display='none';think=null}"
-    "ans+=ev.d||'';if(!frame)frame=requestAnimationFrame(function(){paintAnswer(true)})}"
+    "ans+=ev.d||'';if(!frame)frame=setTimeout(function(){paintAnswer(true)},125)}"
     "else if(ev.t==='think'){if(!think){think=thinkCard();body.insertBefore(think.box,txt)}"
     // Keep only the tail: the ticker shows the last words, and the runaway
     // reasoning never piles up in the DOM (a reasoner step used to add 30+ cards).
@@ -580,7 +583,7 @@ const char kScript[] =
     "else if(ev.t==='err'){setState('失败','bad');note('bad','错误',ev.d||'');"
     "var e=el('div','bubble err','出错了：'+ev.d);body.appendChild(e)}"
     "else if(ev.t==='end'){done()}}"
-    "scroll()})}return pump()})}return pump()})"
+    "if(ev.t!=='text')scroll()})}return pump()})}return pump()})"
     ".catch(function(e){"
     "if(ended)return;if(e&&e.name==='AbortError'){if(caret.parentNode)caret.remove();"
     "setState('已停止','idle');"
@@ -596,7 +599,7 @@ const char kScript[] =
     "done();heal();return}"
     "setState('失败','bad');"
     "body.textContent='';body.appendChild(el('div','bubble err',msg.slice(0,300)));done()});"
-    "function done(){if(ended)return;ended=true;if(ans){cancelAnimationFrame(frame);paintAnswer(false)}if(caret.parentNode)caret.remove();setBusy(false);timerStop();"
+    "function done(){if(ended)return;ended=true;if(ans){clearTimeout(frame);paintAnswer(false)}if(caret.parentNode)caret.remove();setBusy(false);timerStop();"
     "if(stState.textContent!=='失败'&&stState.textContent!=='已停止'&&stState.textContent!=='重连中'){setState('完成','ok');"
     // The board has read the pictures by now; leaving them would attach them to
     // the next question as well.
@@ -656,10 +659,18 @@ const char kScript[] =
     // The run's progress arrives on its own SSE stream (/api/agent), so the timer
     // here was only ever watching for another client's turns and for the run
     // ending. An event does that job the moment it happens.
-    "if(window.EventSource){var es=new EventSource('/api/events');"
+    "var es=null,pollTimer=0;"
+    "function suspend(){if(es)es.close();es=null;clearInterval(pollTimer);pollTimer=0}"
+    "function fallback(){suspend();pollTimer=setInterval(function(){if(!busy&&!document.hidden)refreshState(false)},4500)}"
+    "function activate(){if(es||pollTimer||document.hidden||(window.frameElement&&window.frameElement.dataset.desktopActive==='false'))return;"
+    "if(!window.EventSource){fallback();return}"
+    "es=new EventSource('/api/events');"
     "es.addEventListener('agent',function(){refreshState(false)});"
     "es.addEventListener('restart',function(){refreshState(true)});"
-    "}else{setInterval(function(){refreshState(false)},3000)}"
+    "es.onerror=function(e){if(e.target===es)fallback()}}"
+    "window.addEventListener('workspace:suspend',suspend);window.addEventListener('workspace:activate',activate);"
+    "window.addEventListener('pagehide',suspend);window.addEventListener('pageshow',activate);"
+    "document.addEventListener('visibilitychange',function(){if(document.hidden)suspend();else activate()});activate();"
     "if(!document.documentElement.dataset.embedded)q.focus()})();</script></div></main></div></div>"
     "<script src=\"/shell.js?v=3\"></script></body></html>";
 

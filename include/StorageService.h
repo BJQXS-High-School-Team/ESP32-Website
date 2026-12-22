@@ -4,15 +4,12 @@
 // the part that cannot be: mounting, real files, and the mutex that makes the
 // whole thing safe to call from two cores at once.
 //
-// Mounting is deliberately non-fatal. A board whose littlefs partition is
-// damaged still boots, still serves the portal, and reports storage as
-// unavailable rather than rebooting in a loop. formatOnFail=true is set
-// anyway: a corrupt filesystem with no data worth keeping is worth
-// reformatting once, and the alternative is a device that needs a USB cable
-// and a serial console to come back.
+// A mount failure on a non-erased partition preserves the volume. Only
+// factory-erased media are eligible for first-time initialization.
 #pragma once
 
 #include "NativeText.h"
+#include <atomic>
 
 #include "Config.h"
 #include "storage_core.h"
@@ -150,7 +147,7 @@ class StorageService {
   mutable size_t usage_free_ = 0;
   mutable size_t usage_used_ = 0;
   mutable uint32_t usage_at_ = 0;
-  mutable bool usage_valid_ = false;
+  mutable std::atomic<bool> usage_valid_ = false;
 
   static constexpr size_t kListCacheMax = 16384;
   CacheSlot* cache_ = nullptr;   // kCacheSlots entries, allocated on first use

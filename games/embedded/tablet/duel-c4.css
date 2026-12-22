@@ -1,0 +1,9 @@
+#app{padding-bottom:4px}
+.screen{padding-bottom:12px}
+@media(orientation:landscape){
+  #hud{padding-right:54px}
+  .screen{padding:12px 38px}
+  .wrap{max-height:100%;overflow:auto}
+  .btnrow .ghost{min-height:40px;margin:0 4px}
+  .toast{bottom:8px;left:14%;font-size:10px}
+}

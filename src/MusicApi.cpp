@@ -118,6 +118,7 @@ using CacheLock = std::lock_guard<std::recursive_mutex>;
 std::shared_ptr<uint8_t> g_audio;
 uint32_t g_generation = 0;
 size_t g_audioCap = 0;
+uint32_t lastAudioUse = 0;
 
 void freeAudio() {
   g_audio.reset();
@@ -130,7 +131,7 @@ bool allocAudio(size_t bytes) {
   freeAudio();
   // Keep room for a maximum portal upload, JSON and task-owned snapshots.
   const size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-  if (bytes > available || available - bytes < 512 * 1024) return false;
+  if (bytes > heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) || bytes > available || available - bytes < 512 * 1024) return false;
   g_audio.reset(static_cast<uint8_t*>(ps_malloc(bytes)), free);
   if (!g_audio) return false;
   g_audioCap = bytes;
@@ -1331,6 +1332,7 @@ AudioView audioView(const String& id) {
   AudioView view;
   if ((g_job.state == kDownloading || g_job.state == kReady) &&
       (id.isEmpty() || g_job.id == id)) {
+    lastAudioUse = millis();
     view.data = g_audio;
     view.received = g_job.got;
     view.total = g_job.total;
@@ -1474,7 +1476,11 @@ bool resumeCache() {
 
 bool poll() {
   std::unique_lock<std::recursive_mutex> lock(g_cacheMutex, std::try_to_lock);
-  if (!lock.owns_lock() || g_job.state != kDownloading || !g_job.client) return false;
+  if (!lock.owns_lock()) return false;
+  // Active Range responses retain their shared_ptr across cache replacement.
+  if (g_job.state == kReady && g_audio.use_count() == 1 &&
+      millis() - lastAudioUse > 120000u) dropCache();
+  if (g_job.state != kDownloading || !g_job.client) return false;
   if (!g_audio || g_job.total > g_audioCap) {
     failCache("缓存越界");
     return false;
@@ -1506,6 +1512,7 @@ bool poll() {
       g_job.client->stop();
       delete g_job.client;
       g_job.client = nullptr;
+      lastAudioUse = millis();
       g_job.state = kReady;
       return false;
     }

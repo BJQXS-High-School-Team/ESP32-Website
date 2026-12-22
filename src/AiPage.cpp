@@ -55,7 +55,10 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
     -webkit-mask-image:linear-gradient(to right,#000 90%,transparent)}
   .ap .toolbar::-webkit-scrollbar{display:none}
   .ap .toolbar>*{flex:0 0 auto}
-  .ap .tb-title{margin-right:0}
+  .ap .tb-title{display:none}
+  .ap #sessionsBtn,.ap #new{order:-1}
+  .ap .toolbar select{max-width:128px}
+  .ap footer .hint{display:none}
   #aiMain .hero{margin:0 auto}
   #aiMain .hero h2{font-size:18px;margin-bottom:4px}
   #aiMain .hero p{font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:1;
@@ -134,7 +137,8 @@ button.primary:disabled{opacity:.45;cursor:not-allowed;filter:none}
 .drawer-head strong{font-size:13px;letter-spacing:.06em;white-space:nowrap}
 .drawer-head input{flex:1;min-width:0;font:inherit;font-size:12px;background:var(--panel);
   color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 9px;outline:none}
-.slist{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+.slist>*{flex-shrink:0}
+.slist{min-height:0;overscroll-behavior:contain;flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
 .srow{border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:9px 11px}
 .srow.on{border-color:var(--cyan)}
 .srow .t{font-size:13px;overflow-wrap:anywhere;cursor:pointer}
@@ -354,7 +358,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   }
 
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
-  function atBottom(){return main.scrollHeight-window.scrollY-window.innerHeight<120;}
+  function atBottom(){return document.documentElement.scrollHeight-window.scrollY-window.innerHeight<80;}
 
   var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sessionId;},sendText);
   function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,uiToggle.checked?mountUi:null,streaming,desk):document.createTextNode(text);}
@@ -408,6 +412,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
 
   function sendText(text){
     if(busy||!text) return;
+    loadGeneration++;
     var prompt=text;
     turns.push({role:'user',text:text});
     addTurn('user',text);
@@ -418,13 +423,15 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     out.appendChild(answer);out.appendChild(caret);
     function paintAnswer(streaming){
       frame=0;
+      if(ctrl!==request)return;
       var follow=atBottom();
       if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,uiToggle.checked?mountUi:null,desk);else answer.textContent=buffer;
       if(follow)window.scrollTo(0,document.body.scrollHeight);
     }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
 
-    ctrl=new AbortController();
+    var request=ctrl=new AbortController(),finished=false;
+    var watchdog=setTimeout(function(){request.abort();},180000);
     setBusy(true);
 
     fetch('/api/ai',{
@@ -441,6 +448,9 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       var reader=r.body.getReader(), dec=new TextDecoder(), tail='';
       function pump(){
         return reader.read().then(function(res){
+          if(finished||ctrl!==request){reader.cancel().catch(function(){});return;}
+          clearTimeout(watchdog);
+          watchdog=setTimeout(function(){request.abort();},90000);
           if(res.done){
             finish(); return;
           }
@@ -449,6 +459,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
           while((idx=tail.indexOf('\n\n'))>=0){
             var raw=tail.slice(0,idx); tail=tail.slice(idx+2);
             raw.split('\n').forEach(function(line){
+              if(finished)return;
               if(line.indexOf('data:')!==0) return;
               var payload=line.slice(5).trim();
               if(!payload) return;
@@ -472,7 +483,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
               }else if(evt.t==='text'){
                 if(queueLine){ queueLine.remove(); queueLine=null; }
                 buffer+=evt.d||'';
-                if(!frame)frame=requestAnimationFrame(function(){paintAnswer(true);});
+                if(!frame)frame=setTimeout(function(){paintAnswer(true);},125);
               }else if(evt.t==='queue'){
                 // Another device is using the board: this turn waits in line.
                 if(!queueLine){ queueLine=el('div','tool'); out.insertBefore(queueLine,caret); }
@@ -490,14 +501,17 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
               }else if(evt.t==='end'){
                 finish();
               }
-              if(atBottom()) window.scrollTo(0,document.body.scrollHeight);
+
             });
           }
+          if(finished){reader.cancel().catch(function(){});return;}
           return pump();
         });
       }
       return pump();
     }).catch(function(err){
+      clearTimeout(watchdog);
+      if(ctrl!==request||finished)return;
       if(err&&err.name==='AbortError'){ finish(true); return; }
       out.textContent='';
       out.appendChild(el('div','err','请求失败：'+(err&&err.message?err.message:String(err))));
@@ -505,7 +519,11 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     });
 
     function finish(aborted){
-      if(frame||answer.querySelector('.md-pending')){cancelAnimationFrame(frame);paintAnswer(false);}
+      clearTimeout(watchdog);
+      clearTimeout(frame);
+      if(finished||ctrl!==request)return;
+      finished=true;
+      if(buffer)paintAnswer(false);
       if(caret.parentNode) caret.parentNode.removeChild(caret);
       if(thinkBox&&!think.trim()) thinkBox.remove();
       if(thinkBox&&think.trim()) thinkBox.open=false;
@@ -532,8 +550,11 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   // ---- 会话抽屉 (Phase 3.2) ----
   // Everything here reads from the board: the list, the turns, the actions. The
   // page holds no copy, so two tabs cannot disagree about what a thread says.
-  function sessApi(method,url,payload){
-    var opts={method:method,cache:'no-store',credentials:'same-origin'};
+  function sessApi(method,url,payload,signal){
+    var controller=new AbortController();
+    if(signal)signal.addEventListener('abort',function(){controller.abort();},{once:true});
+    var timer=setTimeout(function(){controller.abort();},12000);
+    var opts={signal:controller.signal,method:method,cache:'no-store',credentials:'same-origin'};
     if(payload!==undefined){
       opts.headers={'Content-Type':'application/json'};
       opts.body=JSON.stringify(payload);
@@ -545,7 +566,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
         if(!r.ok||!d||d.ok===false) throw new Error((d&&d.message)||('设备回了 HTTP '+r.status));
         return d;
       });
-    });
+    }).finally(function(){clearTimeout(timer);});
   }
 
   function say(text){
@@ -608,25 +629,38 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     return row;
   }
 
+  var search;
   function loadSessions(){
+    if(search)search.abort();
+    var current=search=new AbortController();
     var q=sessQ.value.trim();
-    sessApi('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''))
+    sessApi('GET','/api/sessions'+(q?'?q='+encodeURIComponent(q):''),undefined,current.signal)
       .then(function(d){
+        if(current.signal.aborted)return;
         sessList.innerHTML='';
         if(!d.count){ sessList.appendChild(el('div','m','还没有存下来的对话。')); }
         (d.sessions||[]).forEach(function(s){ sessList.appendChild(sessRow(s)); });
         say(d.persistent?'会话存在 LittleFS 上，重启也在。':'这一版没有文件系统，会话只在本次开机内有效。');
       })
-      .catch(function(e){ say(e.message); });
+      .catch(function(e){ if(!current.signal.aborted)say(e.message); });
   }
 
+  var loadGeneration=0;
+  function cancelTurn(){
+    if(ctrl){ctrl.abort();ctrl=null;setBusy(false);}
+  }
   function openSess(id){
+    var generation=++loadGeneration;
     sessApi('GET','/api/sessions/turns?id='+encodeURIComponent(id)).then(function(d){
-      if(busy&&ctrl) ctrl.abort();
+      if(generation!==loadGeneration)return;
+      cancelTurn();
       sessionId=id; if(desk)desk.switched();
       try{ sessionStorage.setItem('ai-session',id); }catch(e){}
       turns=[]; main.innerHTML=''; main.appendChild(hero);
-      (d.turns||[]).forEach(function(t){
+      var history=d.turns||[],offset=0;
+      function batch(){
+        if(generation!==loadGeneration||sessionId!==id||busy)return;
+        history.slice(offset,offset+8).forEach(function(t){
         var out=addTurn(t.role==='user'?'user':'bot',t.role==='user'?t.text:'');
         if(t.role!=='user'){
           out.textContent='';
@@ -634,10 +668,15 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
         }
         turns.push({role:t.role==='user'?'user':'bot',text:t.text||''});
       });
+        offset+=8;
+        if(offset<history.length){requestAnimationFrame(batch);return;}
+        drawer.hidden=true;
+        window.scrollTo(0,document.body.scrollHeight);
+      }
+      batch();
       if(d.truncated) say('这个会话太长，早期的轮次已经被丢掉了（保留最近的部分）。');
-      drawer.hidden=true;
-      window.scrollTo(0,document.body.scrollHeight);
     }).catch(function(e){
+      if(generation!==loadGeneration)return;
       // A stored id that the board no longer has (another account, wiped flash):
       // forget it instead of retrying against a thread that is not there.
       sessionId=''; if(desk)desk.switched();
@@ -651,7 +690,13 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     loadSessions();
   });
   document.getElementById('sessClose').addEventListener('click',function(){ drawer.hidden=true; });
-  sessQ.addEventListener('input',function(){ loadSessions(); });
+  window.addEventListener('workspace:suspend',function(){drawer.hidden=true;sessQ.blur();});
+  var searchTimer;
+  sessQ.addEventListener('input',function(){
+    clearTimeout(searchTimer);
+    if(search)search.abort();
+    searchTimer=setTimeout(loadSessions,250);
+  });
   var composing=false;field.addEventListener('compositionstart',function(){composing=true});field.addEventListener('compositionend',function(){composing=false});field.addEventListener('keydown',function(e){
     if(e.key==='Enter'&&!e.shiftKey&&!composing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}
   });
@@ -664,7 +709,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     field.value=b.textContent; field.focus(); send();
   });
   newBtn.addEventListener('click',function(){
-    if(busy&&ctrl) ctrl.abort();
+    loadGeneration++;cancelTurn();
     turns=[]; main.innerHTML='';
     main.appendChild(hero);
     // Forgetting the id is what makes the next send a NEW thread: the board

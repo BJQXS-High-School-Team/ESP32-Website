@@ -1,3 +1,4 @@
+#include "HtmlLibrary.h"
 #include "UiKit.h"
 #include "StudioPage.h"
 
@@ -44,6 +45,7 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
 </style>
 </head><body>
 @@SHELL@@
+@@HTMLLIB@@
 <div class="wrap">
 <div class="bar">
   <select id="proj" aria-label="项目"></select>
@@ -390,6 +392,12 @@ iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;ba
   $('snapshot').onclick = snapshot;
   $('publish').onclick = publishLatest;
 
+  window.addEventListener('workspace:suspend',function(){
+    if(pv.hasAttribute('src')){pv.dataset.suspended='1';pv.removeAttribute('src')}
+  });
+  window.addEventListener('workspace:activate',function(){
+    if(pv.dataset.suspended){delete pv.dataset.suspended;refreshPreview()}
+  });
   loadProjects().then(refreshPreview);
 })();
 </script>
@@ -406,6 +414,7 @@ String html(const String& apIp) {
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
   page.replace("@@SHELL@@", UiKit::shell("/studio", "工作台", ""));
+  page.replace("@@HTMLLIB@@",htmlLibrary);
   return page;
 }
 

@@ -118,7 +118,7 @@ function html(name) {
       if(name==='Agent'){
         await page.fill('#q','做一个进度面板');
         await page.selectOption('#skillPick','intelligent-ui');
-        assert.equal(await page.inputValue('#q'),'请加载技能 intelligent-ui。做一个进度面板');
+        assert.equal(await page.inputValue('#q'),'做一个进度面板');
       }
       await page.evaluate(name=>{
         const render=window[name+'Markdown'];
@@ -240,6 +240,7 @@ function html(name) {
       assert.equal(await page.locator('msup').count(),1);
       assert.deepEqual(errors,[]);
       if(name==='Agent'){
+        assert.equal(request.skill,'intelligent-ui');
         assert.equal(await page.locator('.tool-name').first().innerText(),'已加载技能');
         assert.match(await page.locator('.tool-args').first().innerText(),/智能界面 · intelligent-ui/);
         assert.equal(await page.locator('details.tool[open] .tool-badge.bad').count(),1);
@@ -317,9 +318,9 @@ function html(name) {
       await native.getByText('当前 n = 1').waitFor();
       await page.evaluate(()=>document.documentElement.dataset.theme='light');
       await native.locator('html[data-theme=light]').waitFor();
-      assert.equal(await canvas(native),'rgb(237, 243, 242)');
-      assert.equal(await fill(native,'svg text'),'rgb(23, 48, 55)');
-      assert.equal(await fill(native,'.openui-line-chart-svg text'),'rgb(70, 95, 101)');
+      assert.equal(await canvas(native),'rgb(243, 245, 249)');
+      assert.equal(await fill(native,'svg text'),'rgb(24, 36, 57)');
+      assert.equal(await fill(native,'.openui-line-chart-svg text'),'rgb(70, 87, 115)');
       await page.evaluate(()=>document.documentElement.dataset.theme='auto');
       await page.emulateMedia({colorScheme:'dark'});
       await native.locator('html[data-theme=dark]').waitFor();

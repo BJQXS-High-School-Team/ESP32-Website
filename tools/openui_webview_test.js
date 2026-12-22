@@ -61,7 +61,7 @@ async function test(){
           getComputedStyle(document.querySelector('.openui-line-chart-svg text')).fill]);
         console.log(mode,theme,colors);
         assert.deepEqual(colors,theme==='light'
-          ?['rgb(237, 243, 242)','rgb(23, 48, 55)','rgb(70, 95, 101)']
+          ?['rgb(243, 245, 249)','rgb(24, 36, 57)','rgb(70, 87, 115)']
           :['rgb(17, 26, 32)','rgb(234, 243, 244)','rgb(167, 186, 194)']);
       }
       await page.evaluate(()=>{

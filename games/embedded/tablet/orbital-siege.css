@@ -1,0 +1,8 @@
+@media(orientation:landscape) and (pointer:coarse){
+  .keys{display:none}
+  .touchline{display:block;font-size:12px;letter-spacing:.04em;color:#adc8de;text-align:center;white-space:normal}
+  .foot{justify-content:center;font-size:11px}
+  #home{min-height:40px;margin-top:4px;padding:4px 18px}
+  #over{padding:6px 10px}
+  #over .panel{max-height:100%;overflow:auto}
+}

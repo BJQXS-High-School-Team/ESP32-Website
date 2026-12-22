@@ -1,0 +1,15 @@
+.tools button{width:40px;height:38px;margin-left:5px}
+.top{height:40px}
+#rail{margin-left:6px}
+@media(orientation:landscape) and (min-width:490px){
+  #app{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);
+    grid-template-rows:auto 1fr;grid-template-areas:"stage head" "stage foot";
+    max-width:800px;padding:7px 12px;gap:8px 16px}
+  header{grid-area:head}
+  main{grid-area:stage;min-width:0;padding:0}
+  .stats{grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+  .stat i{font-size:11px}
+  footer{grid-area:foot;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;align-self:end;height:min(100%,32vh)}
+  footer .pad{min-height:0;height:100%}
+}
+@media(max-height:335px){.card{padding:10px}.card .help{font-size:10px}}

@@ -1,3 +1,4 @@
+#include "HtmlLibrary.h"
 #include "UiKit.h"
 #include "AppsPage.h"
 
@@ -49,6 +50,7 @@ const char kPage[] = R"PAGE(<!doctype html>
 </style>
 </head><body>
 @@SHELL@@
+@@HTMLLIB@@
 <div class="apps-view stack">
 <p class="hint apps-intro">每个应用占了多少、上线了哪一版、存了多少数据、最近错在哪。统计是每次打开这页重新数的，不是累加出来的。</p>
 
@@ -232,6 +234,7 @@ String html(const String& apIp) {
   String page(kPage);
   page.replace("@@UIHEAD@@", UiKit::head());
   page.replace("@@SHELL@@", UiKit::shell("/apps", "应用", ""));
+  page.replace("@@HTMLLIB@@",htmlLibrary);
   return page;
 }
 

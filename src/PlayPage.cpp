@@ -14,6 +14,7 @@ struct GameLabel {
 
 const GameLabel kLabels[] = {
     {"arcade", "街机厅"},
+    {"archers", "弓箭手们"},
     {"neon-drift", "NEON DRIFT"},
     {"orbital-siege", "ORBITAL SIEGE"},
     {"stack-tower", "STACK TOWER"},
@@ -58,11 +59,11 @@ const char kArcadeCss[] = R"CSS(
   background:radial-gradient(closest-side,var(--c),transparent 72%);opacity:.12;pointer-events:none}
 .arcade .art{height:82px;border-radius:var(--r-sm);border:1px solid var(--line);
   position:relative;overflow:hidden;background:#070b14}
-.arcade .art i{position:absolute;inset:0;display:block}
+.arcade .art i{position:absolute;left:0;right:0;top:0;bottom:0;inset:0;display:block}
 .arcade .name{font-size:var(--fs);font-weight:700;letter-spacing:.02em;display:flex;
   align-items:baseline;gap:var(--s-2);color:var(--text)}
 .arcade .name em{font-style:normal;font-size:11px;letter-spacing:.16em;font-weight:600;
-  color:color-mix(in srgb,var(--c) 58%,var(--text))}
+  margin-left:5px;color:var(--dim);color:color-mix(in srgb,var(--c) 58%,var(--text))}
 .arcade .blurb{color:var(--dim);font-size:var(--fs-sm);line-height:1.65;margin:0;min-height:3.3em}
 .arcade .meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
   font-size:var(--fs-xs);color:var(--dim)}
@@ -83,19 +84,25 @@ const char kArcadeCss[] = R"CSS(
   padding:var(--s-4);background:var(--surface);color:var(--dim);
   font-size:var(--fs-sm);line-height:1.8}
 .arcade .note b{color:var(--text)}
+@media(max-height:640px){
+  .arcade .lead,.arcade .blurb,.arcade .meta,.arcade .card:after{display:none}
+  .arcade .grid{grid-template-columns:repeat(auto-fit,minmax(178px,1fr));gap:8px}
+  .arcade .card{padding:8px;gap:4px}
+  .arcade .name{font-size:13px;min-height:24px;flex-wrap:wrap}
+  .arcade .art{height:42px}
+  .arcade .sec{margin:4px 0 8px}
+  .arcade a.play{width:100%;min-height:40px;justify-content:center}
+}
 @media (prefers-reduced-motion:reduce){.arcade .card{transition:none}.arcade .card:hover{transform:none}}
 )CSS";
 
 const char kFrameCss[] = R"CSS(
-.main.wide{max-width:none;padding:var(--s-3) var(--s-4);display:flex;flex-direction:column}
-.play-stage{width:100%;max-width:1100px;margin:0 auto;height:calc(100dvh - 56px - var(--s-3)*2);
-  min-height:320px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;
-  background:#04060b;box-shadow:var(--shadow)}
-.play-stage iframe{display:block;width:100%;height:100%;border:0;background:#04060b}
-@media(max-width:860px){
-  .main.wide{padding:var(--s-3)}
-  .play-stage{height:calc(100dvh - 52px - var(--s-3)*2);min-height:260px;border-radius:var(--r-sm)}
-}
+body{overflow:hidden}
+.play-stage{position:fixed;left:0;right:44px;top:0;height:var(--view,100vh);background:#04060b}
+.play-stage iframe{display:block;width:100%;height:100%;border:0}
+.play-exit{position:fixed;right:0;top:0;width:44px;height:var(--view,100vh);display:flex;
+  align-items:center;justify-content:center;writing-mode:vertical-rl;letter-spacing:4px;
+  background:var(--surface);color:var(--text);text-decoration:none;font-size:14px}
 )CSS";
 
 }  // namespace
@@ -144,15 +151,13 @@ String frame(const BuiltinGame& game) {
   out += F(" · 街机厅</title><link rel=\"icon\" href=\"/favicon.svg\"><style>");
   out += F(kFrameCss);
   out += F("</style></head><body>");
-  String chrome = UiKit::shell("/play", title, "<a class=\"btn ghost sm\" href=\"/play\">← 返回街机厅</a>");
-  chrome.replace("<main class=\"main\" id=\"main\">", "<main class=\"main wide\" id=\"main\">");
-  out += chrome;
+  out += F("<a class=\"play-exit\" href=\"/play\">返回街机厅</a>");
   out += F("<div class=\"play-stage\"><iframe src=\"/play/");
   out += game.name;
   out += F("/raw\" title=\"");
   out += title;
   out += F("\" allow=\"autoplay; fullscreen\" allowfullscreen loading=\"eager\"></iframe></div>"
-           "</main></div></div><script src=\"/shell.js\"></script></body></html>");
+           "<script src=\"/shell.js\"></script></body></html>");
   return out;
 }
 

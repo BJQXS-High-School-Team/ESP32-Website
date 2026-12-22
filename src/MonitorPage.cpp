@@ -262,7 +262,7 @@ function load() {
 
 build();
 load();
-setInterval(load, 2000);
+setInterval(function(){if(!document.hidden)load()}, 2000);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
 </script>
 </main></div></div>

@@ -1,0 +1,30 @@
+/* Reserve the tap area and scoreboard even when dvh is unsupported. */
+.arena{bottom:clamp(210px,40vh,360px)}
+#tapBtn{height:clamp(210px,40vh,360px)}
+@media(orientation:landscape) and (min-width:490px){
+  .err{left:25%;right:12%;top:6px;padding:6px 9px;font-size:10px;justify-content:center}
+  .err b{display:none}
+  .top{padding-right:14px}
+  #s-intro,body.netdown #s-intro{display:grid;grid-template-columns:1fr 1fr;
+    align-items:center;padding:8px 5%;column-gap:5%;max-width:930px;margin:auto}
+  .intro-top{justify-content:center}
+  .intro-bot{padding:0}
+  .intro-bot>*+*,.intro-top>*+*{margin-top:10px}
+  .hero{width:100%}
+  .arena,body.netdown .arena{right:34%;bottom:0;padding:4vh 4vw}
+  body.playmode #tapBtn{position:absolute;top:4vh;right:3vw;bottom:4vh;left:67%;width:30%;height:auto;border-radius:22px}
+  .ropeblock{padding:0}
+  .track{margin:8px 0}
+  .mine{margin:6px 0}
+  #s-wait,#s-result{padding:6px 18px}
+  .card{max-height:100%;padding:12px}
+  .score{padding:6px;margin:7px 0}
+}
+@media(orientation:landscape) and (max-height:435px){
+  .hero,.radar,.card .kicker{display:none}
+  .card h2{font-size:26px;margin:0}
+  .card .hint{display:none}
+  .card .cta{height:42px}
+  .card .reason{margin:4px 0}
+  .arena,body.netdown .arena{padding:1vh 3vw 2vh}
+}

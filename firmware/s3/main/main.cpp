@@ -1,4 +1,6 @@
 #include "Config.h"
+#include "lan_signal.h"
+static LanSignal pairing;
 #include "ap_router.h"
 #include "update.h"
 #include "music_service.h"
@@ -258,6 +260,29 @@ esp_err_t handle(httpd_req_t* req){
         }
         if(!policy::member(path.c_str()) && UserService::role(user)!=AUTH_ROLE_ADMIN)return error("403 Forbidden","{}");
     }
+    if(path=="/api/lan"){
+        if(strcmp(address,ip)||req->method!=HTTP_POST||req->content_len>18128||!req->content_len)
+            return error("400 Bad Request","{}");
+        if(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)<196608)return error("503 Busy","{}");
+        std::string data(req->content_len,'\0');
+        for(size_t off=0;off<data.size();){
+            int n=httpd_req_recv(req,data.data()+off,data.size()-off);
+            if(n<=0||millis()-timing.start>3000)return error("408 Request Timeout","{}");
+            off+=n;
+        }
+        auto result=pairing.run(data,user,millis());
+        httpd_resp_set_type(req,"text/plain");
+        httpd_resp_set_hdr(req,"Cache-Control","no-store");
+        return httpd_resp_send(req,result.data(),result.size());
+    }
+    if(path=="/api/html"){
+        if(req->method!=HTTP_GET && UserService::role(user)!=AUTH_ROLE_ADMIN)return error("403 Forbidden","{}");
+        if(req->content_len>(req->method==HTTP_PUT?2097152u:0u))return error("413 Payload Too Large","{}");
+        UserService::setCurrentUser(user);UserService::setCurrentToken(token);
+        Identity clear;
+        timing.transferred=true;
+        return serveAsync(req,verb,path,q?q+1:"",String(),ssid,reused,requestTls);
+    }
     const bool ota=path=="/api/ota" && req->method==HTTP_POST;
     const bool proxyPath=WebProxy::matches(path) || path=="/web" || path.startsWith("/web/") ||
                          CapturePortal::isGatewayPath(path);
@@ -417,6 +442,7 @@ extern "C" void app_main(){
     bool timeUplink=false;
     uint32_t timeLease=0;
     while(storageReady){
+        pairing.expire(millis());
         vTaskDelay(pdMS_TO_TICKS(1000));
         if(restartAt && (int32_t)(millis()-restartAt.load())>=0)esp_restart();
         const auto upstream=uplinkSnapshot();

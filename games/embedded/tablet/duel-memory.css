@@ -1,0 +1,28 @@
+/* Explicit row height also works before CSS aspect-ratio. */
+.board{grid-template-rows:repeat(4,1fr);height:100%}
+.card{height:100%;min-height:0;aspect-ratio:auto}
+.gamewrap{--size:min(430px,calc(100vw - 28px),calc(100vh - 280px));max-width:var(--size)}
+.boardwrap{width:var(--size);height:var(--size);flex:none}
+.foot{justify-content:center;height:22px}
+@media(orientation:landscape) and (min-width:490px){
+  .netbar{position:absolute;left:23%;right:12%;top:6px;height:32px;z-index:31;justify-content:center}
+  #s-game{padding:4px 8px}
+  .gamewrap{--size:min(50vw,calc(100vh - 84px),490px);max-width:none;width:auto;
+    display:grid;grid-template-columns:var(--size) min(37vw,288px);
+    grid-template-rows:1fr auto 1fr;gap:14px 24px}
+  .boardwrap{grid-area:1/1/4/2;padding:6px}
+  .board{gap:5px}
+  .turnrow{align-self:end}
+  .tip{align-self:start;font-size:12px;white-space:normal}
+  #s-intro{display:grid;grid-template-columns:1fr 1fr;align-items:center;max-width:760px;margin:auto}
+  .hero{margin-top:12px}
+  .intro-bot .hint{margin-top:12px}
+  .waitbox{overflow:auto;max-height:100%}
+  .rpanel{padding:10px 16px}
+  .rscore{margin:6px 0;padding:6px 0}
+}
+@media(orientation:landscape) and (max-height:430px){
+  .hero,.radar,.rburst,.rpanel .kick{display:none}
+  .rpanel .cta{height:42px}
+  #s-wait{padding:4px}
+}

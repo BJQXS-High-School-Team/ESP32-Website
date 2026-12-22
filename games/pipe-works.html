@@ -62,6 +62,12 @@ h2{font-size:clamp(28px,8vw,36px);line-height:1.2;font-weight:600;letter-spacing
 #clear{z-index:5;background:radial-gradient(ellipse at 50% 50%,rgba(6,16,26,.25),rgba(3,7,12,.72));pointer-events:none}
 #pause{background:rgba(3,7,12,.8)}
 @media (max-height:600px){h1{font-size:48px}.panel{gap:11px}.hint{bottom:14px}}
+@media(orientation:landscape){
+  .wrap .stage{width:96vw;max-width:820px;height:100vh}
+  .hud{left:auto;width:38%;right:2%;top:20%}
+  .panel{padding:12px;max-height:96vh;overflow:auto}
+  h1{font-size:42px}
+}
 </style>
 </head>
 <body>
@@ -460,11 +466,12 @@ window.PIPES = (function () {
   function layoutFor() {
     var n = board ? board.n : 6;
     var m = Math.max(15, Math.round(W * 0.055));
-    var top = 86, bottom = 52;
+    var wide=W>H;
+    var top = wide?4:86, bottom = wide?6:52;
     var avail = H - top - bottom;
-    var S = Math.floor(Math.max(120, Math.min(W - m * 2, avail - 82)));
+    var S = Math.floor(Math.max(120, Math.min(wide ? W * 0.58 - 24 : W - m * 2, avail - 82)));
     L.S = S; L.cell = S / n;
-    L.bx = Math.round((W - S) / 2);
+    L.bx = Math.round(((wide?W*.58:W) - S) / 2);
     L.by = top + Math.round((avail - S) / 2);
     L.sx = L.bx + ((board ? board.sc : (n / 2 | 0)) + 0.5) * L.cell;
     L.kx = L.bx + ((board ? board.tc : (n / 2 | 0)) + 0.5) * L.cell;
@@ -817,7 +824,7 @@ window.PIPES = (function () {
     if (state !== 'playing') return;
     if (e.button !== undefined && e.button > 0) return;
     var r = cv.getBoundingClientRect();
-    var x = e.clientX - r.left, y = e.clientY - r.top, i = cellAt(x, y);
+    var x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height, i = cellAt(x, y);
     if (i < 0) return;
     cancelPress();
     press = { id: e.pointerId, i: i, x: x, y: y, t0: performance.now(), fired: false, timer: 0 };
@@ -834,7 +841,7 @@ window.PIPES = (function () {
   function onMove(e) {
     if (!press || e.pointerId !== press.id) return;
     var r = cv.getBoundingClientRect();
-    if (Math.abs(e.clientX - r.left - press.x) > 14 || Math.abs(e.clientY - r.top - press.y) > 14) cancelPress();
+    if (Math.abs((e.clientX - r.left) * W / r.width - press.x) > 14 || Math.abs((e.clientY - r.top) * H / r.height - press.y) > 14) cancelPress();
   }
 
   function onUp(e) {
