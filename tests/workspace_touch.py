@@ -7,6 +7,8 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+from urllib.parse import parse_qs, urlsplit, unquote
+import zlib
 
 from playwright.sync_api import sync_playwright
 
@@ -14,11 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = r"""
 #include "DesktopPage.h"
 #include "UiKit.h"
+#include "HtmlLibrary.h"
 #include <fstream>
 int main() {
     std::ofstream("user") << DesktopPage::html(false).c_str();
     std::ofstream("admin") << DesktopPage::html(true).c_str();
     std::ofstream("shell.js") << UiKit::script();
+    std::ofstream("apps") << "<!doctype html><html><head><meta charset='utf-8'>"
+        << UiKit::head().c_str() << "</head><body>" << htmlLibrary << "</body></html>";
     std::ofstream("ui.css") << UiKit::css();
     std::ofstream("shell") << "<!doctype html><html><head><meta charset='utf-8'>"
         << UiKit::head().c_str() << "</head><body>"
@@ -50,11 +55,32 @@ def check(tmp, playwright):
     page.on("pageerror", lambda error: errors.append(str(error)))
     origin = "http://workspace.test/"
 
+    uploads = {}
+
     def serve(route):
         path = route.request.url.split("?")[0].removeprefix(origin)
-        if path in ("api/status", "api/html"):
-            route.fulfill(json=[] if path == "api/html" else {})
-        elif path in ("user", "admin", "shell", "shell.js", "ui.css"):
+        if path == "api/html":
+            args = parse_qs(urlsplit(route.request.url).query)
+            if args.get("action") == ["list"]:
+                route.fulfill(json=[[k, v["label"], v["icon"]] for k, v in uploads.items()])
+                return
+            key = int(args["id"][0])
+            if route.request.method == "PUT":
+                data = route.request.post_data_buffer
+                crc = zlib.crc32(data)
+                assert int(args["crc"][0]) == crc and 1 <= key <= 7
+                uploads[key] = dict(label=args["label"][0], icon=int(args["icon"][0]),
+                                    size=len(data), crc=crc, data=data)
+                route.fulfill(json={})
+            elif args.get("action") == ["info"]:
+                meta = dict(uploads.get(key, {"size": 0}))
+                meta.pop("data", None)
+                route.fulfill(json=dict(meta, admin=True))
+            else:
+                route.fulfill(body=uploads[key]["data"], content_type="text/plain")
+        elif path == "api/status":
+            route.fulfill(json={})
+        elif path in ("user", "admin", "shell", "shell.js", "ui.css", "apps"):
             mime = {"shell.js": "text/javascript", "ui.css": "text/css"}
             route.fulfill(path=tmp / path, content_type=mime.get(path, "text/html"))
         else:
@@ -102,6 +128,35 @@ def check(tmp, playwright):
     page.wait_for_selector(".drawer-backdrop")
     page.evaluate("window.dispatchEvent(new Event('pageshow'))")
     page.wait_for_selector(".drawer-backdrop", state="hidden")
+    # Use the real upload form, a mock device endpoint and an exact 460 KiB payload.
+    page.goto(origin + "admin")
+    page.locator('.desk-menu a[href="/apps"]').evaluate("link => link.click()")
+    editor = page.frame_locator(".desk-window.front iframe")
+    editor.locator("#library summary").click()
+    editor.locator("#htmlAdmin").wait_for()
+    payload = '<!doctype html><p id="result">启动成功</p>'.encode().ljust(460 * 1024)
+    editor.locator("#htmlFile").set_input_files(
+        {"name": "sample.html", "mimeType": "text/html", "buffer": payload})
+    editor.locator("#htmlLabel").fill("示例")
+    page.once("dialog", lambda dialog: dialog.accept())
+    editor.locator('[data-op="put"]').click()
+    editor.locator("#htmlNote").get_by_text("471040 B").wait_for()
+    assert uploads[1]["data"] == payload and unquote(uploads[1]["label"]) == "示例"
+    page.tap("#homeLink")
+    shortcut = page.locator('.desk-shortcuts a[href="/apps#run1"]')
+    shortcut.wait_for()
+    assert shortcut.inner_text().strip() == "示例"
+    page.evaluate("window.dispatchEvent(new Event('workspace:catalog'))")
+    page.wait_for_load_state("networkidle")
+    assert shortcut.count() == 1
+    assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
+    page.goto(origin + "user")
+    shortcut.wait_for()
+    assert page.locator(".desk-shortcuts a").count() == 9
+    assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
+    shortcut.click()
+    page.frame_locator("iframe").locator("#result").wait_for()
+    assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
     # File previewers may render the initial HTML without running scripts.
     static = browser.new_page(viewport={"width": 1024, "height": 560},
                               java_script_enabled=False)

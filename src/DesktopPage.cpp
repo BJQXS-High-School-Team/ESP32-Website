@@ -62,6 +62,10 @@ html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9e
 .desk-shortcuts{width:100%;max-width:900px;margin:auto;display:flex;flex-wrap:wrap;justify-content:center;
   --cols:5;--tile:6.9vw;padding:0 2.5vw}
 .desk-shortcuts.standard{--cols:4;--tile:7.2vw}
+@media(min-width:760px) and (orientation:landscape){
+  .desk-shortcuts.compact{--cols:6;--tile:6vw}
+  .desk-shortcuts.compact .desk-app{font-size:12px}
+}
 .desk-app{display:flex;align-items:center;min-width:0;touch-action:manipulation;color:var(--text);font-size:14px}
 .desk-app:hover{text-decoration:none}
 .desk-shortcuts .desk-app{width:calc(100% / var(--cols));flex-direction:column;padding:4vh 2px;line-height:1.4;font-size:15px;font-weight:500}
@@ -76,7 +80,10 @@ html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9e
 .desk-menu-apps .desk-app:hover{background:var(--surface-2)}
 .desk-menu-apps .app-symbol{width:32px;height:32px;border-radius:9px;margin-right:9px;background:var(--surface-2);color:var(--accent)}
 .desk-menu-apps svg{width:22px}
-.desk-shortcuts a:not([data-art]) .app-symbol{background:var(--surface-2);color:var(--accent)}
+.desk-shortcuts a[data-slot] .app-symbol{background:linear-gradient(155deg,#749fff,#4058bf);color:white}
+.desk-shortcuts a[data-kind="1"] .app-symbol{background:linear-gradient(155deg,#ac8bff,#6946d4)}
+.desk-shortcuts a[data-kind="2"] .app-symbol{background:linear-gradient(155deg,#ff977f,#d54163)}
+.desk-shortcuts a[data-kind="3"] .app-symbol{background:linear-gradient(155deg,#50c7b3,#097873)}
 .desk-shortcuts a:not([data-art]) svg{width:60%}
 .desk-prompt{display:flex;align-items:center;gap:8px;width:100%;padding:7px;border:1px solid var(--line);
   background:var(--side);border-radius:12px}
@@ -593,22 +600,60 @@ const char kDesktopScript[] = R"JS(<script>
     else document.getElementById('desktopContent').scrollTop=0;
   };
   draftForm.hidden=!canFrameChat;
-  const catalogController=new AbortController();
-  const deadline=setTimeout(function(){catalogController.abort();},8000);
-  fetch('/api/html?action=list',{signal:catalogController.signal}).then(function(r){return r.json();}).then(function(items){
-    if(!Array.isArray(items))return;
-    items.forEach(function(item){
-      if(!Number.isInteger(item[0])||item[0]<1||item[0]>7)return;
-      const icon=['/apps','/play','/music','/p'][item[2]]||'/apps';
-      const a=catalog.querySelector('a[href="'+icon+'"]').cloneNode(true);
-      a.href='/apps#run'+item[0];a.removeAttribute('data-window');a.removeAttribute('aria-current');
-      let label='应用 '+item[0];
-      try{label=decodeURIComponent(item[1])||label;}catch(e){}
-      a.setAttribute('aria-label',label);a.querySelector('.app-label').textContent=label;
-      catalog.appendChild(a.cloneNode(true));
-      document.querySelector('.desk-shortcuts').appendChild(a);
-    });
-  }).catch(function(){}).finally(function(){clearTimeout(deadline)});
+  const shortcuts=document.querySelector('.desk-shortcuts');
+  let catalogController, catalogTime=0, lastCatalog;
+  async function refreshCatalog(){
+    if(catalogController)catalogController.abort();
+    const controller=new AbortController();
+    catalogController=controller;
+    const deadline=setTimeout(function(){controller.abort();},8000);
+    try{
+      const r=await fetch('/api/html?action=list',{signal:controller.signal,cache:'no-store'});
+      if(!r.ok||r.redirected)throw Error();
+      const items=await r.json();
+      if(controller.signal.aborted)return;
+      if(!Array.isArray(items))throw Error();
+      catalogTime=Date.now();
+      const current=JSON.stringify(items);
+      if(current===lastCatalog)return;
+      const links=document.createDocumentFragment();
+      items.forEach(function(item){
+        if(!Array.isArray(item)||!Number.isInteger(item[0])||item[0]<1||item[0]>7)return;
+        const icon=['/apps','/play','/music','/p'][item[2]]||'/apps';
+        const a=catalog.querySelector('a[href="'+icon+'"]').cloneNode(true);
+        a.href='/apps#run'+item[0];
+        a.removeAttribute('data-window');
+        a.dataset.slot=String(item[0]);
+        a.dataset.kind=String(item[2]);
+        let label='应用 '+item[0];
+        try{label=decodeURIComponent(item[1]||'')||label;}catch(e){}
+        a.setAttribute('aria-label',label);
+        a.querySelector('.app-label').textContent=label;
+        links.appendChild(a);
+      });
+      [catalog,shortcuts].forEach(function(list){
+        list.querySelectorAll('a[data-slot]').forEach(function(a){a.remove();});
+      });
+      catalog.appendChild(links.cloneNode(true));
+      shortcuts.appendChild(links);
+      lastCatalog=current;
+      shortcuts.classList.toggle('standard',shortcuts.children.length===8);
+      shortcuts.classList.toggle('compact',shortcuts.children.length>10);
+    }catch(e){
+      if(catalogController===controller){
+        catalogTime=0;
+        say('应用列表未更新，请重新打开全部应用。');
+      }
+    }finally{
+      clearTimeout(deadline);
+      if(catalogController===controller)catalogController=null;
+    }
+  }
+  window.addEventListener('workspace:catalog',refreshCatalog);
+  launcher.addEventListener('toggle',function(){
+    if(launcher.open&&!catalogController&&Date.now()-catalogTime>30000)refreshCatalog();
+  });
+  refreshCatalog();
   const clock=document.getElementById('clock');
   function updateClock(){
     if(document.hidden)return;

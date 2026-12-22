@@ -91,6 +91,9 @@ inline constexpr char htmlLibrary[]=R"LIB(
         suffix+='&crc='+crc(bytes);
       }
       await api(suffix,op==='put'?'PUT':op==='delete'?'DELETE':'POST',bytes);
+      // Only refresh the containing workspace after a committed write.
+      if(window.frameElement&&window.frameElement.hasAttribute('data-desktop-app'))
+        parent.dispatchEvent(new parent.Event('workspace:catalog'));
       if(op==='delete')change('',false);
       if(op==='put')change(src.value,false);
       if(op==='rollback')change(await api(''),false);
