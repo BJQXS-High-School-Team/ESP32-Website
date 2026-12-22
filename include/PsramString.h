@@ -10,6 +10,18 @@
 // that were tuned to "do not crash" can go up by an order of magnitude.
 namespace Psram {
 
+// Protect the network reserve while constructing a model request or reply.
+// Other tasks keep their usual allocation policy.
+class ExternalOnly {
+ public:
+  ExternalOnly();
+  ~ExternalOnly();
+  ExternalOnly(const ExternalOnly&) = delete;
+  ExternalOnly& operator=(const ExternalOnly&) = delete;
+ private:
+  bool previous_;
+};
+
 // Octal PSRAM first, internal heap as the fallback: on a board without PSRAM
 // the feature still works, it just keeps the old, smaller ceiling.
 void* alloc(size_t bytes);
@@ -55,6 +67,8 @@ class PsramString {
   size_t length() const { return length_; }
   size_t capacity() const { return capacity_; }
   bool empty() const { return length_ == 0; }
+  // Sticky until clear(), including when a chained += ignored an error.
+  bool failed() const { return failed_; }
   char operator[](size_t i) const { return i < length_ ? data_[i] : '\0'; }
 
   size_t indexOf(const char* needle, size_t from = 0) const;
@@ -89,4 +103,5 @@ class PsramString {
   char* data_ = nullptr;
   size_t length_ = 0;
   size_t capacity_ = 0;
+  bool failed_ = false;
 };

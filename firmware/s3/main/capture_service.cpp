@@ -7,6 +7,7 @@
 #include "RelayGateway.h"
 #include "WebProxy.h"
 #include "RoutePolicy.h"
+#include "DomainPolicy.h"
 #include "device_routes.h"
 #include "native_io.h"
 #include "ap_router.h"
@@ -41,6 +42,7 @@ void tlsTask(void*) {
 bool startCaptureServices(const String& ssid, bool allowTlsPortal) {
     if (gStarted) return true;
     RoutePolicy::begin();
+    DomainPolicy::begin();
     WebProxy::begin();
     CaptureLog* log = deviceLog();
     if (!log) {

@@ -9,6 +9,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "CaptureLog.h"
+#include "WebProxy.h"
 #include "native_io.h"
 
 // Offline HTTPS portal. The sniffer has already read the ClientHello, so this
@@ -37,7 +38,8 @@ class TlsPortal {
   static int bioRecv(void* ctx, unsigned char* buf, size_t len);
   void answer(mbedtls_ssl_context* ssl, WiFiClient& client, const String& method,
               const String& host, const String& path, const String& query, const String& agent,
-              const String& body);
+              const String& body, const String& cookie, const String& origin,
+              bool bodyTooLarge, const WebProxy::ClientInfo& info);
   void logRequest(const String& host, const String& method, const String& path,
                   const String& agent, const String& peer);
 

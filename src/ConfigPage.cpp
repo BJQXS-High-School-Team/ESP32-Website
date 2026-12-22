@@ -239,6 +239,20 @@ const char kTemplate[] = R"HTML(<!doctype html>
   </form>
   <p class="hint">C5 仍是 AP 客户端上网与 DNS 转发的数据面。S3 STA 仅承载命中 default 规则的出站连接；STA 凭据保存在本机 NVS。敏感配置请只在可信热点下操作。</p>
 </div>
+
+<h2>可选：域名白名单代理（domain 模式）</h2><div class="card">
+  <p id="domainState" class="hint">正在读取域名策略…</p>
+  <p class="hint">开启后，仅列表中的域名及其子域名的 DNS A 查询会返回本机地址，其余域名仍按上游 DNS 解析。对于到达本机 443/853 端口的 TLS 连接，白名单 SNI 原样中继到真实服务器、使用原站证书；其他 SNI 和无法识别的 ClientHello 会被断开。www.iflytek.com 始终保留为本机门户别名。关闭后只劫持该门户别名。规则最多 32 条，保存在 NVS。</p>
+  <p class="hint">注意：若已配置原生 HTTPS 证书，443 由原生服务器占用，此嗅探器只能观察独立的 DoT 853；白名单 HTTP 由本机给出跳转，HTTPS 仍须使用 <a href="/__ifly/web">网页访问</a> 同源网关或自行安装 /ca.crt 的旧门户证书。此策略不会代理 Windows 出口，也不解密放行的 TLS。</p>
+  <button class="btn p" type="button" id="domainToggle">切换策略</button>
+  <ul id="domainRules" style="padding-left:1.25em"></ul>
+  <form id="domainRuleForm" autocomplete="off">
+    <label for="domainName">域名或后缀（不带协议和路径，例如 example.com）</label>
+    <input id="domainName" name="domain" placeholder="example.com" maxlength="95" required spellcheck="false">
+    <button class="btn p" type="submit">加入白名单</button>
+    <button class="btn" type="button" id="domainClear">清空名单</button>
+  </form>
+</div>
 <footer>
   <span>ESP32-S3 · ESP-IDF</span>
   <span>本机管理 · @@IP@@</span>
@@ -737,6 +751,34 @@ const char kTemplate[] = R"HTML(<!doctype html>
   $('staEgressForget').onclick=async function(){if(!confirm('清除第二出口 S3 STA 的 Wi-Fi 凭据？C5 主出口不受影响。'))return;try{var res=await api('/api/net/sta',{method:'POST',body:new URLSearchParams({action:'forget'})});toast(res.message||'STA 已忘记');loadEgress()}catch(e){toast(e.message,true)}};
   loadEgress();
   setInterval(loadEgress,15000);
+  function renderDomain(payload){
+    var p=payload&&payload.policy?payload.policy:payload;
+    if(!p||!p.domains)return;
+    $('domainState').textContent='域名白名单模式：'+(p.enabled?'已开启':'已关闭')+' · '+p.count+'/'+p.max+' 条 · 仅命中列表的 DNS A 被引到本机，TLS 放行后原样中继';
+    $('domainToggle').textContent=p.enabled?'关闭域名策略':'开启域名策略';
+    var ul=$('domainRules');ul.textContent='';
+    if(!p.domains.length){
+      var empty=document.createElement('li');empty.className='hint';empty.textContent='白名单为空（www.iflytek.com 门户别名始终可用）';ul.appendChild(empty);
+    }
+    p.domains.forEach(function(name){
+      var li=document.createElement('li');li.appendChild(document.createTextNode(name));
+      var b=document.createElement('button');b.type='button';b.className='btn';b.textContent='移除';
+      b.onclick=async function(){b.disabled=true;try{var r=await api('/api/net/domain',{method:'DELETE',body:new URLSearchParams({domain:name})});renderDomain(r);toast(r.message||'已移除')}catch(e){toast(e.message,true)}finally{b.disabled=false}};
+      li.appendChild(document.createTextNode(' '));li.appendChild(b);ul.appendChild(li);
+    });
+  }
+  var lastDomain=null;
+  async function loadDomain(){try{lastDomain=await api('/api/net/domain');renderDomain(lastDomain)}catch(e){}}
+  $('domainToggle').onclick=async function(){
+    var p=lastDomain&&lastDomain.enabled;
+    if(!p&&!confirm('开启域名白名单模式？只有名单内后缀的 DNS A 会返回本机地址；其他域名仍走上游 DNS。'))return;
+    this.disabled=true;
+    try{var r=await api('/api/net/domain',{method:'POST',body:new URLSearchParams({enabled:p?0:1})});lastDomain=r.policy;renderDomain(r);toast(r.message||'域名策略已更新')}catch(e){toast(e.message,true)}finally{this.disabled=false}
+  };
+  $('domainRuleForm').onsubmit=async function(e){e.preventDefault();var data=new URLSearchParams(new FormData(this));try{var r=await api('/api/net/domain',{method:'POST',body:data});lastDomain=r.policy;renderDomain(r);this.reset();toast(r.message||'域名已加入')}catch(e){toast(e.message,true)}};
+  $('domainClear').onclick=async function(){if(!confirm('清空全部域名白名单？www.iflytek.com 门户别名不受影响。'))return;try{var r=await api('/api/net/domain',{method:'POST',body:new URLSearchParams({action:'clear'})});lastDomain=r.policy;renderDomain(r);toast(r.message||'名单已清空')}catch(e){toast(e.message,true)}};
+  loadDomain();
+  setInterval(loadDomain,20000);
   setInterval(function () { if (!busy) refresh(); }, 15000);
 })();
 </script>

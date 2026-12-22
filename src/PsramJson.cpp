@@ -199,26 +199,27 @@ bool boolValue(const char* json, size_t len, const char* quotedKey, bool& out) {
 
 bool escapeAppend(PsramString& out, const char* text, size_t len) {
   if (text == nullptr) return true;
+  size_t start = 0;
   for (size_t i = 0; i < len; ++i) {
     const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c >= 0x20 && c != '"' && c != '\\') continue;
+    if (!out.append(text + start, i - start)) return false;
+    start = i + 1;
     switch (c) {
-      case '"': out.append("\\\"", 2); break;
-      case '\\': out.append("\\\\", 2); break;
-      case '\n': out.append("\\n", 2); break;
+      case '"': if (!out.append("\\\"", 2)) return false; break;
+      case '\\': if (!out.append("\\\\", 2)) return false; break;
+      case '\n': if (!out.append("\\n", 2)) return false; break;
       case '\r': break;
-      case '\t': out.append("\\t", 2); break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          snprintf(buf, sizeof(buf), "\\u%04x", c);
-          out.append(buf);
-        } else {
-          out.append(static_cast<char>(c));
-        }
+      case '\t': if (!out.append("\\t", 2)) return false; break;
+      default: {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "\\u%04x", c);
+        if (!out.append(buf)) return false;
         break;
+      }
     }
   }
-  return true;
+  return out.append(text + start, len - start);
 }
 
 size_t objectSpans(const char* array, size_t len, Span* spans, size_t max) {

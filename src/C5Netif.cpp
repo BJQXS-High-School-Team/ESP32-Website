@@ -2,6 +2,7 @@
 #include "C5Netif.h"
 
 #include <string.h>
+#include <stdio.h>
 #include <atomic>
 #include "esp_attr.h"
 
@@ -679,6 +680,17 @@ bool C5Netif::localAddr(uint32_t* addr) const {
   if (v == 0) return false;
   if (addr != nullptr) *addr = v;
   return true;
+}
+
+bool C5Netif::deviceName(char* name, size_t cap) const {
+  if (name == nullptr || cap < NETIF_NAMESIZE || !started_ || netif_ == nullptr) return false;
+  const struct netif* const nif = static_cast<const struct netif*>(netif_);
+  // lwIP's netif_find() parses the numeric suffix after the two name bytes.
+  // Passing only "c5" returns ENODEV, so a source-address-only bind would
+  // leave the socket to the kernel's default route (which can be the S3 STA).
+  const int n = snprintf(name, cap, "%c%c%u", nif->name[0], nif->name[1],
+                         static_cast<unsigned>(nif->num));
+  return n > 0 && static_cast<size_t>(n) < cap;
 }
 
 bool C5Netif::isDefaultRoute() const {

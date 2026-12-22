@@ -220,9 +220,7 @@ bool bindSocket(int fd, RouteEgress egress, char* source, size_t sourceCap) {
 bool deviceName(RouteEgress egress, char* name, size_t cap) {
   if (!name || cap < 3) return false;
   if (egress == RouteEgress::C5) {
-    if (!c5netifInstance().started()) return false;
-    name[0] = 'c'; name[1] = '5'; name[2] = '\0';
-    return true;
+    return c5netifInstance().deviceName(name, cap);
   }
   return staEgressDeviceName(name, cap);
 }

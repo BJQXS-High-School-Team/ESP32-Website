@@ -5,6 +5,7 @@
 // old code used: Client::available/read/write, WiFiClientSecure, WiFiServer.
 #include "NativeText.h"
 #include "native_io.h"
+#include "RoutePolicy.h"
 #include <memory>
 #include <stdarg.h>
 #include <stdio.h>
@@ -56,6 +57,8 @@ class WiFiClient : public Client {
   bool operator!() const { return !alive(); }
   explicit operator bool() const { return alive(); }
   bool connect(const char* host, uint16_t port, uint32_t ms = 5000);
+  // Explicit egress, with no RouteTable lookup and no STA fallback.
+  bool connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress);
   void setNoDelay(bool on);
   IPAddress remoteIP() const { return peer_; }
   int available() override;
@@ -77,6 +80,8 @@ class WiFiClientSecure : public Client {
   void setInsecure() { insecure_ = true; }
   void setHandshakeTimeout(unsigned) {}
   bool connect(const char* host, uint16_t port, uint32_t ms = 5000);
+  // Explicit egress, with no RouteTable lookup and no STA fallback.
+  bool connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress);
   int available() override;
   bool connected() override { return connected_; }
   int read(uint8_t* b, size_t n) override;

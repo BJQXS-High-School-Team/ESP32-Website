@@ -10,8 +10,10 @@
 #include "device_routes.h"
 #include "native_stream.h"
 #include "capture_service.h"
-#include "CapturePortal.h"
+#include "PortalHost.h"
 #include "WebProxy.h"
+#include "CapturePortal.h"
+#include "DomainPolicy.h"
 #include "sta_egress.h"
 #include "native_io.h"
 #include "AiClient.h"
@@ -198,35 +200,49 @@ esp_err_t handle(httpd_req_t* req){
     };
     char address[16]{};
     if(!portalAddress(fd,address))return ESP_FAIL;
-    char host[48]={},origin[64]={};
+    char host[128]={},origin[64]={};
     if(httpd_req_get_hdr_value_str(req,"Host",host,sizeof host)!=ESP_OK)return error("400 Bad Request","{}");
     const bool requestTls=req->handle==secureHttpd;
-    // Only the plain-HTTP captured origin is public. The native HTTPS server
-    // keeps its local portal and never becomes an unauthenticated relay.
-    const bool captureHost=!requestTls && !strcmp(address,ip) && CapturePortal::allowedHost(host);
-    const String authority=String(address)+(requestTls?":443":":80");
-    const bool localHost=!strcmp(host,address) || authority==host;
-    if(!localHost && !captureHost)return error("400 Bad Request","{}");
+    // www.iflytek.com and 192.168.4.x are names for this same portal. They do
+    // not select a proxy landing page: every path goes through the normal
+    // account and role checks below, exactly like the AP address.
+    const auto hostKind=PortalHost::classify(host,address,requestTls);
+    if(hostKind==PortalHost::Kind::Invalid && !requestTls && DomainPolicy::enabled()){
+        // Optional whitelist mode: an allowlisted HTTP hostname resolves to
+        // the AP. Send that navigation to the same-origin gateway on the
+        // portal's persistent alias instead of trying to serve its markup as
+        // our own root. HTTPS never reaches here unencrypted; it is either
+        // relayed unchanged by the SNI sniffer or left to the browser.
+        String domainHost(host);
+        const int colon=domainHost.indexOf(':');
+        if(colon>=0){
+            if(domainHost.substring(colon+1)!="80")return error("400 Bad Request","{}");
+            domainHost=domainHost.substring(0,colon);
+        }
+        domainHost.toLowerCase();
+        if(DomainPolicy::allowed(domainHost)){
+            if(req->method!=HTTP_GET && req->method!=HTTP_HEAD)
+                return error("405 Method Not Allowed","{}");
+            const String target=String("http://")+domainHost+String(req->uri);
+            const String location=String("http://www.iflytek.com")+WebProxy::gatewayFor(target);
+            httpd_resp_set_status(req,"302 Found");
+            httpd_resp_set_hdr(req,"Location",location.c_str());
+            httpd_resp_set_hdr(req,"Cache-Control","no-store");
+            httpd_resp_set_hdr(req,"Connection","close");
+            return httpd_resp_send(req,nullptr,0);
+        }
+    }
+    if(hostKind==PortalHost::Kind::Invalid)return error("400 Bad Request","{}");
     const char* q=strchr(req->uri,'?');
     String path(req->uri,q?size_t(q-req->uri):strlen(req->uri));
     bool appdata=path=="/api/appdata";
     if(req->method!=HTTP_GET && httpd_req_get_hdr_value_len(req,"Origin")){
         const bool read=httpd_req_get_hdr_value_str(req,"Origin",origin,sizeof origin)==ESP_OK;
-        const bool expected=captureHost ?
-            (read && (!strcmp(origin,"http://www.iflytek.com") || !strcmp(origin,"http://www.iflytek.com:80"))) :
-            (read && (String(origin)==String(requestTls?"https://":"http://")+address ||
-                      String(origin)==String(requestTls?"https://":"http://")+authority));
+        const bool expected=read && PortalHost::sameOrigin(origin,host,requestTls);
         if(!expected && !(appdata && read && !strcmp(origin,"null")))return error("403 Forbidden","{}");
     }
     if(req->method==HTTP_OPTIONS && !appdata)return httpd_resp_send(req,nullptr,0);
-    const char* verb = req->method==HTTP_GET ? "GET" : req->method==HTTP_POST ? "POST" : req->method==HTTP_PUT ? "PUT" : req->method==HTTP_PATCH ? "PATCH" : req->method==HTTP_DELETE ? "DELETE" : "OPTIONS";
-    if(captureHost){
-        if(req->method!=HTTP_GET && req->method!=HTTP_POST)return error("405 Method Not Allowed","{}");
-        if(req->content_len>8192u)return error("413 Payload Too Large","{}");
-        if(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)<req->content_len+131072)return error("503 Unavailable","{}");
-        timing.transferred=true;
-        return serveAsync(req,verb,path,q?q+1:"",String(),"",reused,String(host));
-    }
+    const char* verb = req->method==HTTP_GET ? "GET" : req->method==HTTP_HEAD ? "HEAD" : req->method==HTTP_POST ? "POST" : req->method==HTTP_PUT ? "PUT" : req->method==HTTP_PATCH ? "PATCH" : req->method==HTTP_DELETE ? "DELETE" : "OPTIONS";
     if(strcmp(address,ip) && path=="/api/setup")return error("403 Forbidden",R"({"message":"首次设置仅限热点"})");
     if(!storageReady)return error("503 Unavailable",R"({"message":"存储或账户初始化失败，管理入口已锁定"})");
     char cookies[768]={};
@@ -243,7 +259,13 @@ esp_err_t handle(httpd_req_t* req){
         if(!policy::member(path.c_str()) && UserService::role(user)!=AUTH_ROLE_ADMIN)return error("403 Forbidden","{}");
     }
     const bool ota=path=="/api/ota" && req->method==HTTP_POST;
-    if(!ota && req->content_len>(path=="/api/image"?320u*1024:65536u))return error("413 Payload Too Large","{}");
+    const bool proxyPath=WebProxy::matches(path) || path=="/web" || path.startsWith("/web/") ||
+                         CapturePortal::isGatewayPath(path);
+    // Gateway forms and API calls can legitimately be larger than a local
+    // settings write. Media uploads use the streaming path and never come this
+    // far with a body. Keep a finite cap to protect the portal worker's heap.
+    const size_t bodyCap=path=="/api/image"?320u*1024:(proxyPath?262144u:65536u);
+    if(!ota && req->content_len>bodyCap)return error("413 Payload Too Large","{}");
     if(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)<(ota?0:req->content_len)+131072)return error("503 Unavailable","{}");
     Identity identity;
     UserService::setCurrentUser(user);UserService::setCurrentToken(user<0?String():token);
@@ -257,14 +279,13 @@ esp_err_t handle(httpd_req_t* req){
     // "device busy" response from the async worker admission gate.
     const bool fastControl=policy::control(path.c_str());
     if(fastControl && req->content_len>4096)return error("413 Payload Too Large","{}");
-    const bool proxyPath=WebProxy::matches(path) || path=="/web" || path.startsWith("/web/");
     const bool slow=ota || model || path=="/web/r" || path=="/api/c5/fetch" || proxyPath || path=="/api/net/probe" ||
         path=="/api/events" || path=="/api/ai/ping" || path.startsWith("/api/music/") ||
         path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") ||
         (user>=0 && req->content_len>0 && !fastControl);
     if(slow){
         timing.transferred=true;
-        return serveAsync(req,verb,path,q?q+1:"",String(),ssid,reused,String(),requestTls);
+        return serveAsync(req,verb,path,q?q+1:"",String(),ssid,reused,requestTls);
     }
     String body;body.resize(req->content_len);
     for(size_t pos=0;pos<body.length();){
@@ -374,7 +395,7 @@ extern "C" void app_main(){
     ESP_LOGI("desk","%s http://%s/ active",ssid,ip);
     if(securePortal)ESP_LOGI("desk","%s https://%s/ active",ssid,ip);
     auto mount=[](httpd_handle_t server){
-        for(auto method:{HTTP_GET,HTTP_POST,HTTP_PUT,HTTP_PATCH,HTTP_DELETE,HTTP_OPTIONS}){
+        for(auto method:{HTTP_GET,HTTP_HEAD,HTTP_POST,HTTP_PUT,HTTP_PATCH,HTTP_DELETE,HTTP_OPTIONS}){
             httpd_uri_t route{};route.uri="/*";route.method=method;route.handler=handle;
             ESP_ERROR_CHECK(httpd_register_uri_handler(server,&route));
         }

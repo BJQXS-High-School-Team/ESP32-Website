@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "Config.h"
+#include "DomainPolicy.h"
 
 namespace {
 
@@ -52,8 +53,11 @@ bool DnsServer::begin(CaptureLog* log) {
   if (!hijackHosts()) {
     Serial.printf("[dns] no hijacking, every query goes upstream\n");
   } else if (forwardsUpstream()) {
-    Serial.printf("[dns] only www.iflytek.com -> %s, everything else upstream on udp/%u\n",
+    Serial.printf("[dns] portal names -> %s, everything else upstream on udp/%u\n",
                   WiFi.softAPIP().toString().c_str(), DNS_PORT);
+    Serial.printf("[dns] domain policy currently %s\n",
+                  DomainPolicy::enabled() ? "enabled: allowlisted suffixes + www.iflytek.com -> portal, others forwarded"
+                                          : "disabled: www.iflytek.com only");
   } else {
     Serial.printf("[dns] wildcard A -> %s (this build has no lwIP forward), others relayed via udp/%u\n",
                   WiFi.softAPIP().toString().c_str(), DNS_PORT);
@@ -107,7 +111,10 @@ void DnsServer::handle(const uint8_t* packet, size_t length, IPAddress peer, uin
     // Upstream stayed silent. In hijack mode fall back to the wildcard answer so
     // the captive portal still opens when the uplink is down; in LAN mode answering
     // with our address would be a lie, so report SERVFAIL.
-    if (!hijackHosts()) {
+    // A quiet/probe name that was forwarded must not suddenly resolve to this
+    // captive portal just because the optional domain policy is enabled.
+    const bool policyForwardOnly = DomainPolicy::enabled() && !isHijackHost(qname);
+    if (!hijackHosts() || policyForwardOnly) {
       memcpy(response_, packet, 12);
       response_[2] = 0x81;  // QR=1, RD=1
       response_[3] = 0x82;  // RA=1, RCODE=2 SERVFAIL
@@ -253,9 +260,18 @@ bool DnsServer::isQuietHost(const char* name) {
 }
 
 bool DnsServer::isHijackHost(const char* name) {
-  // Same rule as PortalPages::isIflytekHost: exactly one name is answered with
-  // the AP address. Every other name — including mail./sso./apex iflytek ones —
-  // is resolved upstream, so this demo only ever touches www.iflytek.com.
+  if (DomainPolicy::enabled()) {
+    // Domain mode steers only explicitly allowlisted suffixes to the board;
+    // everything else keeps resolving through the upstream. TLS is relayed
+    // unchanged for the same suffixes (plus the portal alias), and refused
+    // otherwise by TlsSniffer. Never shadow captive-portal probe names.
+    if (name == nullptr || name[0] == '\0' || isQuietHost(name)) return false;
+    if (DomainPolicy::allowed(String(name))) return true;
+    // Fall through: www.iflytek.com remains the portal alias even when it is
+    // not listed in the user's domain rules.
+  }
+  // Same rule as PortalPages::isIflytekHost when the optional domain policy is
+  // off: exactly one name is answered with the AP address.
   if (name == nullptr || name[0] == '\0') return false;
   static const char kWanted[] = "www.iflytek.com";
   const size_t wantLen = sizeof(kWanted) - 1;

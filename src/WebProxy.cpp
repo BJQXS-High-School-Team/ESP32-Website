@@ -5,6 +5,7 @@
 #include <esp_heap_caps.h>
 
 #include "Config.h"
+#include "GatewayCookies.h"
 #include "PortalPages.h"
 #include "Prefetch.h"
 #include "ProxyCache.h"
@@ -32,6 +33,7 @@
 namespace {
 
 enum Mode { kPage = 0, kRaw = 1, kText = 2 };
+const char* const kGatewayPath = "/__ifly/web";
 
 // Which scheme the client used to reach us. Only the proxy's own pages care:
 // a browser that loaded https://www.iflytek.com/web should keep its links on
@@ -39,6 +41,78 @@ enum Mode { kPage = 0, kRaw = 1, kText = 2 };
 bool gSecure = false;
 String gSiteHost;
 std::mutex gProxyMutex;
+
+String percentEncode(const String& absolute) {
+  static const char* kHex = "0123456789ABCDEF";
+  String out;
+  for (size_t i = 0; i < absolute.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(absolute[i]);
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out += static_cast<char>(c);
+    } else {
+      out += '%';
+      out += kHex[c >> 4];
+      out += kHex[c & 0x0f];
+    }
+  }
+  return out;
+}
+
+String gatewayUrl(const String& absolute) {
+  return String(kGatewayPath) + "?u=" + percentEncode(absolute);
+}
+
+String jsQuote(const String& value) {
+  String out("\"");
+  for (size_t i = 0; i < value.length(); ++i) {
+    const char c = value[i];
+    if (c == '\\' || c == '"') { out += '\\'; out += c; }
+    else if (c == '<') out += F("\\x3c");
+    else if (c == '\n' || c == '\r') out += F("\\n");
+    else out += c;
+  }
+  out += '"';
+  return out;
+}
+
+int hexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+String urlDecode(const String& in, bool plusIsSpace) {
+  String out;
+  out.reserve(in.length());
+  for (size_t i = 0; i < in.length(); ++i) {
+    char c = in[i];
+    if (c == '+' && plusIsSpace) c = ' ';
+    else if (c == '%' && i + 2 < in.length()) {
+      const int hi = hexValue(in[i + 1]);
+      const int lo = hexValue(in[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out += static_cast<char>((hi << 4) | lo);
+        i += 2;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out;
+}
+
+String gatewaySlug(const String& target) {
+  // A readable generated path for a form action.  Unlike ?__gw_u=..., a GET
+  // form cannot overwrite this target when the browser builds the query.
+  return String(kGatewayPath) + "/" + percentEncode(target);
+}
+
+bool startsGatewayPath(const String& path) {
+  return path == kGatewayPath || path == "/web/gateway" || path.startsWith("/web/gateway?") ||
+         path == "/__ifly/go" || path == "/web/gateway/" || path.startsWith("/__ifly/web/");
+}
 
 String siteOrigin() {
   if (gSecure) return String("https://") + (gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
@@ -126,6 +200,8 @@ bool parseUrl(const String& in, Url& url) {
   String authority = slash < 0 ? rest : rest.substring(0, slash);
   url.path = slash < 0 ? String("/") : rest.substring(slash);
   if (url.path.isEmpty()) url.path = "/";
+  const int hash = url.path.indexOf('#');
+  if (hash >= 0) url.path = url.path.substring(0, hash);
   const int colon = authority.lastIndexOf(':');
   if (colon > 0 && authority.indexOf(']') < colon) {
     url.host = authority.substring(0, colon);
@@ -235,6 +311,7 @@ String joinUrl(const Url& base, const String& ref) {
   String target = hash >= 0 ? ref.substring(0, hash) : ref;
   const String fragment = hash >= 0 ? ref.substring(hash) : String();
   if (target.isEmpty()) return origin + base.path + fragment;
+  if (target[0] == '?') return origin + base.path + target + fragment;
   const int q = target.indexOf('?');
   const String queryPart = q >= 0 ? target.substring(q) : String();
   String pathPart = q >= 0 ? target.substring(0, q) : target;
@@ -472,8 +549,21 @@ struct Fetched {
   String location;
   String etag;
   String encoding;  // content-encoding, "identity" when absent
+  String setCookies;
+  String contentRange;
+  String acceptRanges;
+  String disposition;
+  String cacheControl;
   Body body;
   bool truncated = false;
+};
+
+struct FetchInput {
+  String client;
+  String contentType;
+  String accept;
+  String authorization;
+  String referer;
 };
 
 void fetchedReset(Fetched& f) {
@@ -483,11 +573,17 @@ void fetchedReset(Fetched& f) {
   f.location = "";
   f.etag = "";
   f.encoding = "";
+  f.setCookies = "";
+  f.contentRange = "";
+  f.acceptRanges = "";
+  f.disposition = "";
+  f.cacheControl = "";
   f.truncated = false;
 }
 
 bool fetchOnce(const Url& url, const String& method, const String& body, const String& referer,
-               uint32_t deadline, size_t limit, Fetched& out, String& err) {
+               uint32_t deadline, size_t limit, Fetched& out, String& err,
+               const FetchInput* input = nullptr) {
   Client* client = nullptr;
   WiFiClient plain;
   WiFiClientSecure tls;
@@ -497,13 +593,13 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
   if (url.tls) {
     tls.setInsecure();  // no RTC on the board: pinning a chain would just fail
     tls.setHandshakeTimeout(10);
-    if (!tls.connect(url.host.c_str(), url.port, connectMs)) {
+    if (!tls.connectPinned(url.host.c_str(), url.port, connectMs, RouteEgress::C5)) {
       err = String(F("连不上 ")) + host;
       return false;
     }
     client = &tls;
   } else {
-    if (!plain.connect(url.host.c_str(), url.port, connectMs)) {
+    if (!plain.connectPinned(url.host.c_str(), url.port, connectMs, RouteEgress::C5)) {
       err = String(F("连不上 ")) + host;
       return false;
     }
@@ -512,8 +608,14 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
 
   String request;
   request.reserve(420 + body.length());
-  const bool isPost = method == "POST" && body.length() > 0;
-  request += isPost ? F("POST ") : F("GET ");
+  // Gateway forwards form/API verbs.  Only the bounded worker buffer reaches
+  // this function; streaming uploads are outside the board's memory budget.
+  String verb = method;
+  verb.toUpperCase();
+  if (verb.isEmpty()) verb = "GET";
+  const bool sendsBody = verb != "GET" && verb != "HEAD";
+  request += verb;
+  request += ' ';
   request += url.path;
   request += F(" HTTP/1.1\r\nHost: ");
   request += host;
@@ -521,24 +623,53 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
   // is the shape a desktop browser sends.
   request += F("\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\r\n");
-  request += F("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,"
-               "image/webp,*/*;q=0.8\r\n");
+  if (input != nullptr && !input->accept.isEmpty()) {
+    request += F("Accept: ");
+    request += input->accept;
+    request += F("\r\n");
+  } else {
+    request += F("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,"
+                 "image/webp,*/*;q=0.8\r\n");
+  }
   request += F("Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n");
-  if (referer.length() > 0) {
+  const String effectiveReferer =
+      input != nullptr && !input->referer.isEmpty() ? input->referer : referer;
+  if (effectiveReferer.length() > 0) {
     request += F("Referer: ");
-    request += referer;
+    request += effectiveReferer;
     request += F("\r\n");
   }
-  if (isPost) {
-    request += F("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ");
+  if (input != nullptr && input->client.length() > 0) {
+    const String cookie = GatewayCookies::requestHeader(input->client, url.host, url.path, url.tls);
+    if (!cookie.isEmpty()) {
+      request += cookie;  // already ends with CRLF
+    }
+  }
+  if (input != nullptr && !input->authorization.isEmpty()) {
+    request += F("Authorization: ");
+    request += input->authorization;
+    request += F("\r\n");
+  }
+  if (sendsBody || !body.isEmpty()) {
+    String contentType = input != nullptr && !input->contentType.isEmpty()
+                             ? input->contentType
+                             : String("application/x-www-form-urlencoded");
+    request += F("Content-Type: ");
+    request += contentType;
+    request += F("\r\nContent-Length: ");
     request += String(body.length());
     request += F("\r\n");
+    if (sendsBody) {
+      request += F("Origin: ");
+      request += originOf(url);
+      request += F("\r\n");
+    }
   }
   // We never inflate: markup has to be readable to be rewritten, and a resource
   // we hand on untouched keeps its Content-Encoding for the browser. Asking for
   // identity is the only way to get plain text out of every origin.
   request += F("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
-  if (isPost) request += body;
+  if (sendsBody || !body.isEmpty()) request += body;
   if (client->print(request) != request.length()) {
     err = F("把请求发给上游时断了");
     client->stop();
@@ -584,6 +715,28 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
     } else if (name == "transfer-encoding") {
       value.toLowerCase();
       chunked = value.indexOf("chunked") >= 0;
+    } else if (name == "set-cookie") {
+      if (!out.setCookies.isEmpty()) out.setCookies += '\n';
+      out.setCookies += value;
+    } else if (name == "content-range") {
+      out.contentRange = value;
+    } else if (name == "accept-ranges") {
+      out.acceptRanges = value;
+    } else if (name == "content-disposition") {
+      out.disposition = value;
+    } else if (name == "cache-control") {
+      out.cacheControl = value;
+    }
+  }
+
+  if (input != nullptr && input->client.length() > 0 && !out.setCookies.isEmpty()) {
+    int at = 0;
+    while (at < static_cast<int>(out.setCookies.length())) {
+      int nl = out.setCookies.indexOf('\n', static_cast<size_t>(at));
+      if (nl < 0) nl = static_cast<int>(out.setCookies.length());
+      const String one = out.setCookies.substring(at, nl);
+      if (!one.isEmpty()) GatewayCookies::store(input->client, url.host, url.path, url.tls, one);
+      at = nl + 1;
     }
   }
 
@@ -596,7 +749,8 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
   const bool isMarkup = type.isEmpty() || type.indexOf("html") >= 0 || type.indexOf("xml") >= 0 ||
                         type.indexOf("css") >= 0;
   const size_t cap = isMarkup ? WEB_PROXY_MAX_SOURCE_BYTES : limit;
-  const bool bodyExpected = !(out.status == 204 || out.status == 304);
+  const bool bodyExpected = !(out.status == 204 || out.status == 304 || verb == "HEAD" ||
+                              (out.status >= 300 && out.status < 400));
 
   if (bodyExpected && out.encoding.isEmpty() && !out.body.ensure(4096)) {
     err = F("PSRAM 里腾不出缓冲");
@@ -728,7 +882,8 @@ bool skipRef(const String& value) {
   }
   // Already ours - a page that copied our markup must not be wrapped twice.
   return value.startsWith("/https://") || value.startsWith("/http://") ||
-         value.startsWith("/raw/") || value.startsWith("/text/") || value.startsWith("/fresh/");
+         value.startsWith("/raw/") || value.startsWith("/text/") || value.startsWith("/fresh/") ||
+         value.startsWith("/__ifly/") || value.startsWith("/web/gateway");
 }
 
 // Only absolute references need work: relative ones resolve against the <base>
@@ -740,12 +895,19 @@ bool needsRewrite(const String& value) {
   return value[0] == '/';
 }
 
-String rewriteRef(const String& raw, const Url& base) {
+String rewriteRef(const String& raw, const Url& base, bool gatewayMode = false,
+                  bool navigation = false, bool formAction = false) {
   String value = raw;
   value.trim();
-  if (!needsRewrite(value)) return raw;
+  if (skipRef(value)) return raw;
+  if (!gatewayMode && !needsRewrite(value)) return raw;
   String absolute = joinUrl(base, value);
   if (absolute.isEmpty()) return raw;
+  if (gatewayMode && navigation) {
+    // Same-origin gateway navigation. Forms use a path-shaped target so a GET
+    // submission can never replace the destination with the form fields.
+    return formAction ? gatewaySlug(absolute) : gatewayUrl(absolute);
+  }
   // A bare "#fragment" stays on the page; a reference to the same origin keeps
   // its fragment so in-page anchors do not jump.
   return proxyLink(absolute);
@@ -842,7 +1004,7 @@ String rewriteCss(const String& css, const Url& base, bool* cut) {
 }
 
 void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
-                 String* resources, size_t* resourceCount, Out& out);
+                 String* resources, size_t* resourceCount, Out& out, bool gatewayMode = false);
 
 // Same insertion the String version below performs, on the PSRAM buffer.
 void injectBaseInto(Out& out, const String& href) {
@@ -867,15 +1029,20 @@ void injectBaseInto(Out& out, const String& href) {
   out.insert(0, tag.c_str(), tag.length());
 }
 
-String barHtml(const Url& base, int mode, bool truncated, size_t cached) {
+String barHtml(const Url& base, int mode, bool truncated, size_t cached, bool gatewayMode = false) {
   String bar;
   bar.reserve(760);
   bar += F("<div style=\"position:fixed;left:0;right:0;bottom:0;z-index:2147483647;"
            "display:flex;gap:10px;align-items:center;padding:8px 14px;"
            "font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;"
-           "background:rgba(11,18,32,.95);color:#dbe6f5;border-top:1px solid #22304a\">"
-           "<a href=\"/web\" style=\"color:#7cc4ff;text-decoration:none;"
-           "white-space:nowrap\">&#8592; 代理首页</a>");
+           "background:rgba(11,18,32,.95);color:#dbe6f5;border-top:1px solid #22304a\">");
+  if (gatewayMode) {
+    bar += F("<a href=\"/__ifly/web\" style=\"color:#7cc4ff;text-decoration:none;"
+             "white-space:nowrap\">&#8592; 网页访问</a>");
+  } else {
+    bar += F("<a href=\"/web\" style=\"color:#7cc4ff;text-decoration:none;"
+             "white-space:nowrap\">&#8592; 代理首页</a>");
+  }
   bar += F("<span style=\"opacity:.75;overflow:hidden;text-overflow:ellipsis;"
            "white-space:nowrap;font-family:ui-monospace,monospace\">");
   bar += PortalPages::escape(originOf(base) + base.path);
@@ -982,6 +1149,198 @@ const char* const kFormFixer =
     "var n=P(a);if(n)f[i].setAttribute('action',n);}"
     "})();</script>";
 
+// Same-origin gateway shim. Injected immediately after <base>, before any page
+// script executes. Everything the browser would send to an upstream origin is
+// mapped to the portal: documents stay in /__ifly/web?u=..., resources and APIs
+// use the path-shaped /https://... proxy, forms use a path-shaped target, and
+// fetch/XHR/beacon keep their method/body. The board replays the request with
+// the server-side cookie jar.
+const char* const kGatewayShim = R"GATEWAY(<script>(function(){
+var GW="/__ifly/web";
+function dec(s){try{return decodeURIComponent(s.replace(/\+/g," "));}catch(e){return "";}}
+function gwTarget(p,s){
+ try{
+  if(p===GW||p==="/web/gateway"||p===GW+"/"){
+   var q=s.charAt(0)==="?"?s.substring(1):"";if(!q)return null;
+   var ps=q.split("&");for(var i=0;i<ps.length;i++){var j=ps[i].indexOf("=");if(j<1)continue;
+    var k=dec(ps[i].substring(0,j));if(k==="u"||k==="__gw_u")return dec(ps[i].substring(j+1));}
+   return null;
+  }
+  if(p.indexOf(GW+"/")===0)return dec(p.substring(GW.length+1));
+ }catch(e){}return null;
+}
+function up(h){
+ if(h===undefined||h===null)return null;
+ try{
+  h=String(h);
+  if(/^(#|javascript:|data:|mailto:|tel:|about:|blob:|cid:)/i.test(h))return null;
+  if(/^\/(?:(?:raw|text|fresh)\/)*(?:https?:)\/\//i.test(h))return new URL(h.substring(1));
+  // Our own gateway links are root-relative on the portal. They must be
+  // resolved against location, not window.__gwUp (which is the upstream
+  // site): otherwise a rewritten link looks like an upstream path and gets
+  // wrapped again on every MutationObserver pass, growing without bound.
+  if(/^\/(?:__ifly\/(?:web|go)(?:[\/?]|$)|web\/gateway(?:[\/?]|$))/i.test(h)){
+   var g=new URL(h,location.href);
+   if(g.origin===location.origin){var t=gwTarget(g.pathname,g.search);if(t)return new URL(t);}
+   return null;
+  }
+  var u;
+  if(/^[a-z][a-z0-9+.-]*:/i.test(h)||h.indexOf("//")===0)u=new URL(h,window.__gwUp||location.href);
+  else u=new URL(h,window.__gwUp||document.baseURI);
+  if(u.origin===location.origin){
+   var t=gwTarget(u.pathname,u.search);
+   if(t)return new URL(t);
+   var m=u.pathname.match(/^\/(?:(?:raw|text|fresh)\/)*(https?:)\/\//i);
+   if(m)return new URL(u.pathname.substring(1)+(u.search||""));
+   return null;
+  }
+  return (u.protocol==="http:"||u.protocol==="https:")?u:null;
+ }catch(e){return null;}
+}
+function px(u){return "/"+u.protocol+"//"+u.host+u.pathname+u.search;}
+function gw(u){return GW+"?u="+encodeURIComponent(u.href);}
+function formUrl(u){return GW+"/"+encodeURIComponent(u.href);}
+function set(el,a,n){if(el&&n&&el.getAttribute(a)!==n)el.setAttribute(a,n);}
+function ownGateway(u){return /^\/(?:__ifly\/(?:web|go)(?:[\/?]|$)|web\/gateway(?:[\/?]|$))/i.test(u.pathname);}
+function sameDoc(a){try{var b=new URL(window.__gwUp||location.href);a=new URL(a);
+ return a.protocol===b.protocol&&a.host===b.host&&a.pathname===b.pathname&&a.search===b.search;
+}catch(e){return false;}}
+// Sites such as music.163.com inspect location.pathname and rewrite or route
+// with location.href / location.replace. A gateway page has the portal's path,
+// not the upstream path, so those navigation APIs need a small adapter. Keep
+// the gateway and every same-document hash route local; send real page changes
+// back through the gateway. Re-evaluate every destination, including those
+// produced by this adapter, so it can never wrap a gateway URL recursively.
+if(window.navigation&&window.navigation.addEventListener){
+ window.navigation.addEventListener("navigate",function(e){
+  try{
+   if(!e.cancelable||!e.destination)return;
+   var d=new URL(e.destination.url,location.href);
+   if(d.protocol!=="http:"&&d.protocol!=="https:")return;
+   var here=new URL(location.href);
+   if(d.origin===location.origin){
+    var h=d.hash||"";
+    if(/^#\/?(?:__ifly\/(?:web|go)|web\/gateway)(?:[\/?]|$)/i.test(h)){e.preventDefault();return;}
+    // Query/hash edits and native history routing do not reload the document.
+    if(d.pathname===here.pathname&&d.search===here.search)return;
+    if(ownGateway(d))return;
+    // The music site's desktop fallback executes location.replace(origin+'/#/...').
+    // It only wants a hash view of this already-loaded document. Do not reload
+    // the portal root (or rewrap it as another upstream page): update the hash
+    // on the current gateway route instead.
+    if((d.pathname==="/"||d.pathname==="/index.html")&&/^#\//.test(h)){
+     e.preventDefault();
+     var local=here.pathname+here.search+h;
+     if(local!==here.pathname+here.search+here.hash)location.replace(local);
+     return;
+    }
+    var a=up(d.pathname+d.search+d.hash);
+    if(a){
+     if(sameDoc(a)){e.preventDefault();return;}
+     e.preventDefault();location.href=gw(a);
+    }
+    return;
+   }
+   var a=up(d.href);
+   if(a){
+    if(sameDoc(a)){e.preventDefault();return;}
+    e.preventDefault();location.href=gw(a);
+   }
+  }catch(err){}
+ });
+}
+function fixMeta(m){
+ if(!m||!m.getAttribute)return;
+ var he=String(m.getAttribute("http-equiv")||"").toLowerCase();if(he!=="refresh")return;
+ var v=m.getAttribute("content")||"",g=v.split(/url\s*=/i);if(g.length<2)return;
+ var raw=g[1].replace(/^[\s'"]+|[\s'"]+$/g,""),u=up(raw);if(u)set(m,"content",g[0]+"url="+gw(u));
+}
+function fixForm(f){
+ if(!f||!f.getAttribute)return;
+ var v=f.getAttribute("action");
+ var u=v?up(v):(window.__gwUp?new URL(window.__gwUp):null);
+ if(!u)return;
+ // A path-shaped target survives a GET form's query string unchanged.
+ set(f,"action",formUrl(u));
+}
+function fixLink(a){
+ if(!a||!a.getAttribute)return;
+ var u=up(a.getAttribute("href"));if(!u)return;
+ set(a,"href",a.hasAttribute("download")?px(u):gw(u));
+}
+function srcset(v){
+ var out=[],p=String(v).split(",");
+ for(var i=0;i<p.length;i++){
+  var t=p[i].replace(/^\s+|\s+$/g,"").split(/\s+/),u=up(t[0]);
+  if(u)t[0]=px(u);out.push(t.join(" "));
+ }
+ return out.join(", ");
+}
+function fixResource(e){
+ if(!e||e.nodeType!==1||!e.getAttribute)return;
+ var tag=e.tagName?e.tagName.toLowerCase():"";
+ var attrs=["src","poster","data","data-src"];
+ for(var k=0;k<attrs.length;k++){
+  var a=attrs[k],v=e.getAttribute(a);if(!v)continue;var u=up(v);if(!u)continue;
+  set(e,a,(tag==="iframe"||tag==="frame")&&a==="src"?gw(u):px(u));
+ }
+ var s=e.getAttribute("srcset");if(s){set(e,"srcset",srcset(s));}
+ var ds=e.getAttribute("data-srcset");if(ds){set(e,"data-srcset",srcset(ds));}
+ if(tag==="link"){var h=e.getAttribute("href");if(h){var u=up(h);if(u)set(e,"href",px(u));}}
+}
+function scan(r){
+ if(!r||!r.querySelectorAll)return;
+ var a=r.querySelectorAll("a[href],area[href]");for(var i=0;i<a.length;i++)fixLink(a[i]);
+ var f=r.querySelectorAll("form");for(var i=0;i<f.length;i++)fixForm(f[i]);
+ var m=r.querySelectorAll("meta[http-equiv]");for(var i=0;i<m.length;i++)fixMeta(m[i]);
+ var l=r.querySelectorAll("img,script,link,iframe,frame,video,audio,source,embed,object,input");
+ for(var i=0;i<l.length;i++)fixResource(l[i]);
+}
+function fixNode(n){
+ if(!n||n.nodeType!==1)return;
+ var t=n.tagName?n.tagName.toLowerCase():"";
+ if(t==="a"||t==="area")fixLink(n);
+ if(t==="form")fixForm(n);if(t==="meta")fixMeta(n);fixResource(n);scan(n);
+}
+scan(document);
+if(window.MutationObserver)new MutationObserver(function(ms){
+ for(var i=0;i<ms.length;i++){
+  var m=ms[i];
+  if(m.type==="attributes"){fixNode(m.target);continue;}
+  for(var j=0;j<m.addedNodes.length;j++)fixNode(m.addedNodes[j]);
+ }
+}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,
+  attributeFilter:["href","action","src","data","poster","data-src","srcset","data-srcset","content"]});
+if(window.fetch){var F=window.fetch;window.fetch=function(i,n){
+ try{
+  if(typeof i==="string"||(window.URL&&i instanceof URL)){var u=up(String(i));if(u)i=px(u);}
+  else if(i&&i.url){var u=up(i.url);if(u)i=new Request(px(u),i);}
+ }catch(e){}
+ return F.call(this,i,n);
+};}
+if(window.XMLHttpRequest){var X=XMLHttpRequest.prototype,XO=X.open;
+ X.open=function(m,u){try{var a=up(String(u));if(a)u=px(a);}catch(e){}return XO.call(this,m,u);};}
+if(navigator.sendBeacon){var SB=navigator.sendBeacon;navigator.sendBeacon=function(u,d){
+ var a=up(String(u));if(a){try{return SB.call(navigator,px(a),d);}catch(e){}}
+ return SB.call(navigator,u,d);};}
+if(window.History){["pushState","replaceState"].forEach(function(k){
+ var o=history[k];if(!o)return;history[k]=function(s,t,u){
+   if(u!==undefined&&u!==null){
+    try{
+     var v=String(u),here=new URL(location.href),n=new URL(v,here);
+     if(n.origin===here.origin&&ownGateway(n))u=v;
+     else if(n.origin===here.origin&&(n.pathname==="/"||n.pathname==="/index.html")&&/^#\//.test(n.hash||""))
+      u=here.pathname+here.search+n.hash;
+     else{var a=up(v);if(a)u=gw(a);}
+    }catch(e){}
+   }
+  return o.call(this,s,t,u);
+ };});
+}
+if(window.open){var WO=window.open;window.open=function(u){var a=up(String(u));if(a)u=gw(a);
+ return WO.call(window,u);};}
+})();</script>)GATEWAY";
+
 // --- slimming --------------------------------------------------------------
 
 int findNoCase(const char* buf, size_t len, const char* needle) {
@@ -1073,7 +1432,7 @@ void rememberResource(String* resources, size_t* count, const String& absolute, 
 }
 
 void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
-                 String* resources, size_t* resourceCount, Out& out) {
+                 String* resources, size_t* resourceCount, Out& out, bool gatewayMode) {
   const String src = stripBaseTags(html);
   const bool slim = mode == kPage;
   out.reserve(src.length() + src.length() / 3 + 1800);
@@ -1083,6 +1442,7 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
   size_t i = 0;
   size_t images = 0;
   size_t scripts = 0;
+  String currentTag;
   const size_t n = src.length();
   // A fat <head> is a bandwidth tax with no content in it: a search page spends
   // tens of KB of inlined CSS and bootstrap JS there, which used to eat the whole
@@ -1120,6 +1480,16 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
     }
     const char c = src[i];
     if (c == '<') {
+      currentTag = "";
+      if (i + 1 < n && ((src[i + 1] >= 'a' && src[i + 1] <= 'z') ||
+                         (src[i + 1] >= 'A' && src[i + 1] <= 'Z'))) {
+        size_t e = i + 1;
+        while (e < n && ((src[e] >= 'a' && src[e] <= 'z') || (src[e] >= 'A' && src[e] <= 'Z') ||
+                         (src[e] >= '0' && src[e] <= '9'))) {
+          currentTag += static_cast<char>(lowerAscii(src[e]));
+          ++e;
+        }
+      }
       // Slimming happens before the tag is copied: the shapes below are the ones
       // that cost the most bandwidth and add the least to a phone view.
       if (slim) {
@@ -1278,8 +1648,17 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
             } else if (value.length() > 400) {
               out += value;
             } else {
-              const String rewritten = isSrcset ? rewriteSrcset(value, base)
-                                                : rewriteRef(value, base);
+              const bool formAction = startsWithNoCase(src, i, "action") ||
+                                      startsWithNoCase(src, i, "formaction");
+              const bool anchorHref =
+                  (currentTag == "a" || currentTag == "area") && startsWithNoCase(src, i, "href");
+              const bool frameSrc = (currentTag == "iframe" || currentTag == "frame") &&
+                                    startsWithNoCase(src, i, "src");
+              const bool navigation = gatewayMode && (formAction || anchorHref || frameSrc);
+              const String rewritten = isSrcset
+                                           ? rewriteSrcset(value, base)
+                                           : rewriteRef(value, base, gatewayMode, navigation,
+                                                        formAction);
               out += rewritten;
               // Feed the prefetcher: what the browser asks for next is exactly
               // what we just rewrote.
@@ -1306,15 +1685,34 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
   // The base carries the page's own directory, so relative references that we
   // never touched still resolve to the right place - through the proxy.
   injectBaseInto(out, proxyLink(originOf(base) + dirOf(base.path)));
+  if (gatewayMode) {
+    const int baseAt = out.indexOfNoCase("<base");
+    if (baseAt >= 0) {
+      const char* gt = static_cast<const char*>(memchr(out.data + baseAt, '>', out.len - baseAt));
+      const String boot = String(F("<script>window.__gwUp=")) + jsQuote(originOf(base) + base.path) +
+                          F(";</script>");
+      if (gt != nullptr) {
+        // Inject before any page script runs, so early fetch/XHR/history calls
+        // are already captured. The visual bar is appended at the body end.
+        const size_t at = static_cast<size_t>(gt - out.data) + 1;
+        String injected = boot;
+        injected += kGatewayShim;
+        out.insert(at, injected.c_str(), injected.length());
+      }
+    }
+  }
   if (out.length() > WEB_PROXY_MAX_BYTES) {
     out.len = WEB_PROXY_MAX_BYTES;
     if (out.data != nullptr) out.data[out.len] = '\0';
     cut = true;
   }
-  String tail = barHtml(base, mode, cut, resourceCount != nullptr ? *resourceCount : 0);
-  tail += kLinkFixer;
-  tail += kResourceGuard;
-  tail += kFormFixer;
+  String tail = barHtml(base, mode, cut, resourceCount != nullptr ? *resourceCount : 0,
+                        gatewayMode);
+  if (!gatewayMode) {
+    tail += kLinkFixer;
+    tail += kResourceGuard;
+    tail += kFormFixer;
+  }
   const int bodyEnd = out.indexOfNoCase("</body>");
   if (bodyEnd >= 0) {
     out.insert(static_cast<size_t>(bodyEnd), tail.c_str(), tail.length());
@@ -1461,7 +1859,7 @@ String textPage(const String& html, const Url& base, bool truncated) {
 
 String chip(const char* label, const char* url) {
   String s = F("<a class=\"chip\" href=\"");
-  s += proxyLink(String(url));
+  s += gatewayUrl(String(url));
   s += F("\">");
   s += label;
   s += F("</a>");
@@ -1476,11 +1874,12 @@ struct Busy {
 // Follows 3xx by hand: only the first hop carries the browser's method and body,
 // exactly like a browser does it.
 bool fetchFollowing(Url& url, const String& method, const String& body, size_t limit,
-                    String& referer, Fetched& out, String& err) {
+                    String& referer, Fetched& out, String& err,
+                    const FetchInput* input = nullptr) {
   for (int hops = 0;; ++hops) {
-    fetchedReset(out);
-    if (!fetchOnce(url, hops == 0 ? method : String("GET"), hops == 0 ? body : String(""), referer,
-                   millis() + WEB_PROXY_TIMEOUT_MS, limit, out, err)) {
+      fetchedReset(out);
+      if (!fetchOnce(url, hops == 0 ? method : String("GET"), hops == 0 ? body : String(""), referer,
+                   millis() + WEB_PROXY_TIMEOUT_MS, limit, out, err, input)) {
       return false;
     }
     if (out.status < 300 || out.status >= 400 || out.location.isEmpty()) return true;
@@ -1508,8 +1907,10 @@ void prefetchFetch(const String& absolute, int mode) {
   if (ESP.getFreeHeap() < WEB_PROXY_MIN_FREE_HEAP) return;
   if (ProxyCache::usedBytes() >= WEB_PROXY_CACHE_BYTES) return;
   const String key = cacheKey(url, mode);
+  {
       ProxyCache::Hit hit;
       if (ProxyCache::lookup(key, hit)) return;
+  }
 
   Fetched fetched;
   String err;
@@ -1545,9 +1946,47 @@ void prefetchFetch(const String& absolute, int mode) {
   (void)stored;  // store() consumes and frees `data` on both success and failure.
 }
 
+bool gatewayTarget(const String& path, const String& query, String& target, String* extra = nullptr) {
+  target = "";
+  if (extra != nullptr) extra->clear();
+  if (path == kGatewayPath || path == "/web/gateway" || path == "/web/gateway/" ||
+      path == "/__ifly/go") {
+    int at = 0;
+    String fields;
+    while (at < static_cast<int>(query.length())) {
+      int amp = query.indexOf('&', static_cast<size_t>(at));
+      if (amp < 0) amp = static_cast<int>(query.length());
+      const String part = query.substring(at, amp);
+      const int eq = part.indexOf('=');
+      const String key = eq > 0 ? urlDecode(part.substring(0, eq), true) : String();
+      if ((key == "u" || key == "__gw_u") && eq >= 0) {
+        if (target.isEmpty()) target = urlDecode(part.substring(eq + 1), true);
+      } else if (!part.isEmpty()) {
+        // A GET form or a page script may append its own parameters after the
+        // gateway's ?u=. They belong to the upstream query, not to the portal.
+        if (!fields.isEmpty()) fields += '&';
+        fields += part;
+      }
+      at = amp + 1;
+    }
+    if (extra != nullptr) *extra = fields;
+  } else {
+    const String prefix(String(kGatewayPath) + "/");
+    if (path.startsWith(prefix)) target = urlDecode(path.substring(prefix.length()), false);
+  }
+  target.trim();
+  if (target.isEmpty()) return false;
+  if (!startsWithNoCase(target, 0, "http://") && !startsWithNoCase(target, 0, "https://")) {
+    target = String("https://") + target;
+  }
+  return true;
+}
+
 }  // namespace
 
 // --- public API ------------------------------------------------------------
+
+String WebProxy::gatewayFor(const String& target) { return gatewayUrl(target); }
 
 String WebProxy::canonical(const String& target, bool text, bool full) {
   String t = target;
@@ -1608,21 +2047,22 @@ String WebProxy::page(bool secure, const String& host) {
   html += F(
       "<!doctype html><meta charset=\"utf-8\">"
       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      "<title>网页代理 · IFLYTEK TRACE</title>");
+      "<title>网页访问 · IFLYTEK TRACE</title>");
   html += kPageStyle;
   html += F(
-      "<h1>网页代理</h1>"
-      "<p class=\"lead\">板子用自己的上行去取，再把内容改写后交给你。地址就是 ghproxy 那种形状："
-      "<code>www.iflytek.com/" );
+      "<h1>网页访问</h1>"
+      "<p class=\"lead\">同源网关：浏览器始终停在门户地址，页面导航、表单、动态资源和 "
+      "fetch/XHR 由板子改写并转交上游。也可以直接使用路径式代理 <code>/https://example.com/</code>。</p>"
+      "<p class=\"lead\">当前门户：<code>");
   html += pre;
+  html += F("://");
+  html += PortalPages::escape(gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
+  html += F("</code></p>");
   html += F(
-      "://example.com/</code>。页面里的图片、样式、表单都会继续走这个域名，浏览器不会离开它。</p>"
-      "<form class=\"bar\" action=\"/web\" method=\"get\">"
+      "<form class=\"bar\" action=\"/__ifly/web\" method=\"get\">"
       "<input type=\"text\" name=\"u\" placeholder=\"example.com 或 "
       "https://example.com/page\" autocomplete=\"off\" spellcheck=\"false\" inputmode=\"url\">"
-      "<button type=\"submit\">代理打开</button>"
-      "<label class=\"txt\"><input type=\"checkbox\" name=\"text\" value=\"1\">纯文本</label>"
-      "<label class=\"txt\"><input type=\"checkbox\" name=\"full\" value=\"1\">原样</label>"
+      "<button type=\"submit\">打开网页</button>"
       "</form>"
       "<h2>试一下</h2><div class=\"chips\">");
   html += chip("example.com", "https://example.com");
@@ -1680,7 +2120,7 @@ String WebProxy::page(bool secure, const String& host) {
 
 void WebProxy::handle(const String& method, const String& path, const String& query,
                       const String& body, bool secure, PortalRoutes::Response& out,
-                      const String& host) {
+                      const String& host, const String& client, const ClientInfo& info) {
   std::lock_guard<std::mutex> lock(gProxyMutex);
   gSecure = secure;
   gSiteHost = host;
@@ -1751,10 +2191,19 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
     return;
   }
 
-  const String key = cacheKey(url, mode);
+  // Signed-in users get their own namespace, and authenticated/non-GET
+  // responses never enter the shared PSRAM cache. Prefetch workers have no
+  // client id, so they only warm the anonymous public entries.
+  const bool bypassCache = fresh || mode == kRaw || method != "GET" ||
+                           !info.authorization.isEmpty();
+  String key = cacheKey(url, mode);
+  if (!client.isEmpty()) {
+    key += F("|u:");
+    key += client;
+  }
   // A hit is the whole point of the PSRAM cache: no uplink, no handshake, one
   // copy out to the socket.
-  if (!fresh && mode != kRaw) {
+  if (!bypassCache) {
     ProxyCache::Hit hit;
     if (ProxyCache::lookup(key, hit)) {
       out.code = 200;
@@ -1774,7 +2223,14 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   String referer = originOf(url);
   Fetched fetched;
   String err;
-  if (!fetchFollowing(url, method, body, WEB_PROXY_MAX_ASSET_BYTES, referer, fetched, err)) {
+  FetchInput input;
+  input.client = client;
+  input.contentType = info.contentType;
+  input.accept = info.accept;
+  input.authorization = info.authorization;
+  input.referer = info.referer;
+  if (!fetchFollowing(url, method, body, WEB_PROXY_MAX_ASSET_BYTES, referer, fetched, err,
+                      &input)) {
     errorPage(out, 502, "Bad Gateway", F("没抓到这一页"),
               String(F("目标是 <code>")) + PortalPages::escape(originOf(url) + url.path) +
                   F("</code>：") + PortalPages::escape(err));
@@ -1871,8 +2327,8 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   if (!fetched.encoding.isEmpty()) addHeader(out.extraHeader, "Content-Encoding", fetched.encoding);
   // 2026-12-08: 浏览器不再拿到可缓存的副本（no-store 由响应头那一层统一补上）。
   // 板子里的 PSRAM 缓存留着：它省的是回源，不是浏览器的事。
-  const bool cacheable = !fresh && !fetched.truncated && fetched.body.length >= 1024 &&
-                         fetched.body.length <= WEB_PROXY_CACHE_ITEM;
+  const bool cacheable = !bypassCache && fetched.setCookies.isEmpty() && !fetched.truncated &&
+                         fetched.body.length >= 1024 && fetched.body.length <= WEB_PROXY_CACHE_ITEM;
   bool cached = false;
   if (cacheable) {
     // Make an independent cache copy and leave the fetched allocation for this
@@ -1898,4 +2354,389 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   out.rawLen = fetched.body.length;
   addHeader(out.extraHeader, "X-Cache", cached ? "stored" : "bypass");
   fetchedReset(fetched);
+}
+
+void WebProxy::handleGateway(const String& method, const String& path, const String& query,
+                             const String& body, bool secure, PortalRoutes::Response& out,
+                             const String& host, const String& client, const ClientInfo& info) {
+  std::unique_lock<std::mutex> lock(gProxyMutex);
+  gSecure = secure;
+  gSiteHost = host;
+  Busy busy;
+  for (uint32_t waited = 0; Prefetch::fetching() && waited < 2500; waited += 20) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  String target;
+  String extraQuery;
+  if (!gatewayTarget(path, query, target, &extraQuery)) {
+    lock.unlock();
+    out.contentType = "text/html; charset=utf-8";
+    out.body = page(secure, host);
+    return;
+  }
+  Url url;
+  if (!parseUrl(target, url)) {
+    errorPage(out, 400, "Bad Request", F("网址看不懂"),
+              String(F("<code>")) + PortalPages::escape(target) + F("</code> 不是 http(s) 网址。"));
+    return;
+  }
+  // A GET form's fields arrive beside the gateway target, not inside ?u=.
+  // Fold them into the upstream query. Path-shaped actions keep the target
+  // separate from the appended fields; query-shaped URLs carry extra fields
+  // after u, which the parser returns as extraQuery without the control pair.
+  const bool getOrHead = method == "GET" || method == "HEAD";
+  const bool pathForm = path.startsWith(String(kGatewayPath) + "/");
+  const String& formFields = pathForm ? query : extraQuery;
+  if (getOrHead && !formFields.isEmpty()) {
+    url.path += url.path.indexOf('?') >= 0 ? "&" : "?";
+    url.path += formFields;
+  }
+  if (isBlockedHost(url.host)) {
+    errorPage(out, 400, "Bad Request", F("不打开板子自己"),
+              String(F("<code>")) + PortalPages::escape(url.host) +
+                  F("</code> 指向本机或内网地址，网关不会回环请求。"));
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    errorPage(out, 503, "Service Unavailable", F("上游还没连上"),
+              F("当前 C5 上行未连接。请检查热点凭据和上行网络后再试。"));
+    return;
+  }
+  if (ESP.getFreeHeap() < WEB_PROXY_MIN_FREE_HEAP || ESP.getMaxAllocHeap() < WEB_PROXY_MIN_BLOCK) {
+    errorPage(out, 503, "Service Unavailable", F("板子内存不够"),
+              F("改写这一页需要更多连续内存，等其他请求结束后再试。"));
+    return;
+  }
+
+  String referer = originOf(url) + url.path;
+  Fetched fetched;
+  String err;
+  FetchInput input;
+  input.client = client;
+  input.contentType = info.contentType;
+  input.accept = info.accept;
+  input.authorization = info.authorization;
+  // Browser Referer names the portal, not the upstream document. Use the
+  // target-derived referer instead of leaking the portal address upstream.
+  if (!fetchFollowing(url, method, body, WEB_PROXY_MAX_ASSET_BYTES, referer, fetched, err,
+                      &input)) {
+    String detail = String(F("目标是 <code>")) + PortalPages::escape(originOf(url) + url.path) +
+                    F("</code>：") + PortalPages::escape(err) +
+                    F("。点底部「网页访问」换一个网址或稍后重试。");
+    fetchedReset(fetched);
+    errorPage(out, 502, "Bad Gateway", F("没抓到这一页"), detail);
+    return;
+  }
+  if (fetched.status >= 400) {
+    const int code = fetched.status;
+    fetchedReset(fetched);
+    errorPage(out, code, code == 404 ? "Not Found" : "Bad Gateway",
+              String(F("上游回了 ")) + String(code),
+              F("目标站返回了错误。返回网关后可重新输入网址。"));
+    return;
+  }
+  addHeader(out.extraHeader, "X-Proxy-Host", hostHeader(url));
+  String type = fetched.contentType;
+  type.toLowerCase();
+  const bool isHtml = type.indexOf("html") >= 0 || type.isEmpty();
+  const bool isCss = type.indexOf("css") >= 0;
+  if ((isHtml || isCss) && !fetched.encoding.isEmpty()) {
+    errorPage(out, 502, "Bad Gateway", F("上游返回了压缩内容"),
+              F("目标无视 Accept-Encoding: identity，板子无法改写压缩的 HTML/CSS。可尝试使用旧的路径代理或原始地址。"));
+    fetchedReset(fetched);
+    return;
+  }
+  if (isHtml || isCss) {
+    // Gateway documents keep scripts, iframes and media elements: they are the
+    // application. kRaw only disables slimming; the gateway shim is still added.
+    const String text = fetched.body.data != nullptr
+                            ? String(fetched.body.data, fetched.body.length)
+                            : String();
+    String resources[WEB_PROXY_PREFETCH_MAX];
+    size_t resourceCount = 0;
+    bool cut = fetched.truncated;
+    if (isCss) {
+      out.contentType = fetched.contentType.isEmpty() ? String("text/css") : fetched.contentType;
+      Out cssOut;
+      rewriteCssInto(text, url, &cut, cssOut);
+      const size_t bytes = cssOut.length();
+      out.ownedRaw = cssOut.take();
+      out.raw = out.ownedRaw;
+      out.rawLen = bytes;
+    } else {
+      out.contentType = "text/html; charset=utf-8";
+      Out pageOut;
+      rewriteHtml(text, url, kRaw, cut, resources, &resourceCount, pageOut, true);
+      const size_t bytes = pageOut.length();
+      out.ownedRaw = pageOut.take();
+      out.raw = out.ownedRaw;
+      out.rawLen = bytes;
+    }
+    fetchedReset(fetched);
+    // A real gateway page loads its own scripts/images in parallel. Background
+    // speculative fetches would duplicate those upstream connections and keep
+    // the internal heap/TLS credits tied up for bytes the browser did not ask
+    // for yet, so gateway documents deliberately do not enqueue prefetch work.
+    (void)resources;
+    (void)resourceCount;
+    return;
+  }
+  out.contentType = fetched.contentType.isEmpty() ? String("application/octet-stream")
+                                                  : fetched.contentType;
+  if (!fetched.encoding.isEmpty()) addHeader(out.extraHeader, "Content-Encoding", fetched.encoding);
+  if (!fetched.disposition.isEmpty()) addHeader(out.extraHeader, "Content-Disposition", fetched.disposition);
+  if (!fetched.contentRange.isEmpty()) addHeader(out.extraHeader, "Content-Range", fetched.contentRange);
+  out.ownedRaw = fetched.body.data;
+  fetched.body.data = nullptr;
+  out.raw = out.ownedRaw;
+  out.rawLen = fetched.body.length;
+  addHeader(out.extraHeader, "X-Cache", "bypass");
+  fetchedReset(fetched);
+}
+
+bool WebProxy::wantsStream(const String& method, const String& path, const String& query,
+                           const ClientInfo& info) {
+  if (method != "GET" && method != "HEAD") return false;
+  if (!info.range.isEmpty()) return true;
+  String target;
+  if (!gatewayTarget(path, query, target) && !matches(path)) return false;
+  if (matches(path)) {
+    size_t start = 1;
+    for (;;) {
+      if (hasAt(path, start, "raw/")) { start += 4; continue; }
+      if (hasAt(path, start, "text/")) { start += 5; continue; }
+      if (hasAt(path, start, "fresh/")) { start += 6; continue; }
+      break;
+    }
+    target = path.substring(start);
+    if (!query.isEmpty()) { target += '?'; target += query; }
+  }
+  Url u;
+  if (!parseUrl(target, u)) return false;
+  String p = u.path;
+  const int q = p.indexOf('?');
+  if (q >= 0) p = p.substring(0, q);
+  p.toLowerCase();
+  static const char* const kExt[] = {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".mp3", ".m4a",
+                                     ".aac", ".flac", ".ogg", ".opus", ".wav"};
+  for (const char* ext : kExt) if (p.endsWith(ext)) return true;
+  return false;
+}
+
+bool WebProxy::tryStream(const String& method, const String& path, const String& query,
+                         bool secure, const String& host, const String& client,
+                         const ClientInfo& info, StreamSink& sink) {
+  (void)secure;
+  (void)host;
+  String target;
+  String extraQuery;
+  const bool gateway = gatewayTarget(path, query, target, &extraQuery);
+  if (!gateway) {
+    if (!matches(path)) return false;
+    size_t start = 1;
+    for (;;) {
+      if (hasAt(path, start, "raw/")) { start += 4; continue; }
+      if (hasAt(path, start, "text/")) { start += 5; continue; }
+      if (hasAt(path, start, "fresh/")) { start += 6; continue; }
+      break;
+    }
+    target = path.substring(start);
+    if (!query.isEmpty()) { target += '?'; target += query; }
+  }
+  Url url;
+  if (!parseUrl(target, url) || isBlockedHost(url.host)) return false;
+  const bool pathForm = path.startsWith(String(kGatewayPath) + "/");
+  const bool getOrHead = method == "GET" || method == "HEAD";
+  const String& formFields = pathForm ? query : extraQuery;
+  if (gateway && getOrHead && !formFields.isEmpty()) {
+    url.path += url.path.indexOf('?') >= 0 ? "&" : "?";
+    url.path += formFields;
+  }
+  if (!gateway && WiFi.status() != WL_CONNECTED) return false;
+
+  for (int hops = 0; hops <= 3; ++hops) {
+    WiFiClient plain;
+    WiFiClientSecure tls;
+    Client* c = nullptr;
+    if (url.tls) {
+      tls.setInsecure();
+      tls.setHandshakeTimeout(10);
+      if (!tls.connectPinned(url.host.c_str(), url.port, 6000, RouteEgress::C5)) return false;
+      c = &tls;
+    } else {
+      if (!plain.connectPinned(url.host.c_str(), url.port, 6000, RouteEgress::C5)) return false;
+      c = &plain;
+    }
+    String req;
+    req.reserve(720);
+    req += method;
+    req += ' ';
+    req += url.path;
+    req += F(" HTTP/1.1\r\nHost: ");
+    req += hostHeader(url);
+    req += F("\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\r\n");
+    req += F("Accept: ");
+    req += info.accept.isEmpty() ? String("*/*") : info.accept;
+    req += F("\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+    if (!info.range.isEmpty()) { req += F("Range: "); req += info.range; req += F("\r\n"); }
+    if (!info.ifRange.isEmpty()) { req += F("If-Range: "); req += info.ifRange; req += F("\r\n"); }
+    const String cookie = client.isEmpty() ? String() :
+        GatewayCookies::requestHeader(client, url.host, url.path, url.tls);
+    if (!cookie.isEmpty()) req += cookie;
+    if (!info.authorization.isEmpty()) {
+      req += F("Authorization: "); req += info.authorization; req += F("\r\n");
+    }
+    // Do not forward the portal Cookie header; the browser's portal session
+    // stays on the board. GatewayCookies supplies only upstream cookies.
+    req += F("\r\n");
+    if (c->print(req) != req.length()) { c->stop(); return false; }
+
+    uint32_t deadline = millis() + WEB_PROXY_TIMEOUT_MS;
+    const String statusLine = readLine(*c, deadline);
+    if (!statusLine.startsWith("HTTP/")) { c->stop(); return false; }
+    const int sp = statusLine.indexOf(' ');
+    if (sp <= 0) { c->stop(); return false; }
+    const int sp2 = statusLine.indexOf(' ', static_cast<size_t>(sp + 1));
+    const String codeText = sp2 < 0 ? statusLine.substring(sp + 1) : statusLine.substring(sp + 1, sp2);
+    const int status = static_cast<int>(strtol(codeText.c_str(), nullptr, 10));
+    String reason = sp2 < 0 ? String("OK") : statusLine.substring(sp2 + 1);
+    reason.trim();
+    if (reason.isEmpty()) reason = "OK";
+    if (status == 0) { c->stop(); return false; }
+    String contentType = "application/octet-stream";
+    String location;
+    String encoding;
+    String contentRange;
+    String acceptRanges;
+    String disposition;
+    size_t declared = 0;
+    bool chunked = false;
+    for (;;) {
+      const String line = readLine(*c, deadline);
+      if (line.isEmpty()) break;
+      const int colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      String name = line.substring(0, colon);
+      name.toLowerCase();
+      String value = line.substring(colon + 1);
+      value.trim();
+      if (name == "content-type") contentType = value;
+      else if (name == "location") location = value;
+      else if (name == "content-encoding") { value.toLowerCase(); if (value != "identity") encoding = value; }
+      else if (name == "content-range") contentRange = value;
+      else if (name == "accept-ranges") acceptRanges = value;
+      else if (name == "content-disposition") disposition = value;
+      else if (name == "content-length") declared = static_cast<size_t>(strtoul(value.c_str(), nullptr, 10));
+      else if (name == "transfer-encoding") { value.toLowerCase(); chunked = value.indexOf("chunked") >= 0; }
+      else if (name == "set-cookie" && !client.isEmpty()) {
+        GatewayCookies::store(client, url.host, url.path, url.tls, value);
+      }
+    }
+    if (status >= 300 && status < 400 && !location.isEmpty() && hops < 3) {
+      const String next = joinUrl(url, location);
+      Url hop;
+      c->stop();
+      if (!parseUrl(next, hop) || isBlockedHost(hop.host)) return false;
+      url = hop;
+      continue;
+    }
+    String typeLower = contentType;
+    typeLower.toLowerCase();
+    const bool exclude = typeLower.indexOf("text/") >= 0 || typeLower.indexOf("html") >= 0 ||
+                         typeLower.indexOf("javascript") >= 0 || typeLower.indexOf("json") >= 0 ||
+                         typeLower.indexOf("xml") >= 0;
+    const bool media = status == 206 || (!exclude && (typeLower.startsWith("video/") ||
+                       typeLower.startsWith("audio/") || typeLower.indexOf("octet-stream") >= 0 ||
+                       typeLower.indexOf("pdf") >= 0 || typeLower.indexOf("zip") >= 0 ||
+                       typeLower.indexOf("mpegurl") >= 0));
+    if (!media) {
+      // A configured media extension answered with an HTML/JSON error or login
+      // page: let the buffered gateway rewrite/display it instead of streaming
+      // opaque markup to a <video> element.
+      c->stop();
+      return false;
+    }
+    String extra;
+    if (!contentRange.isEmpty()) addHeader(extra, "Content-Range", contentRange);
+    if (!acceptRanges.isEmpty()) addHeader(extra, "Accept-Ranges", acceptRanges);
+    else addHeader(extra, "Accept-Ranges", "bytes");
+    if (!disposition.isEmpty()) addHeader(extra, "Content-Disposition", disposition);
+    if (!encoding.isEmpty()) addHeader(extra, "Content-Encoding", encoding);
+    if (!chunked && declared > 0) addHeader(extra, "Content-Length", String((unsigned long)declared));
+    addHeader(extra, "Cache-Control", "private, max-age=0");
+    if (!sink.begin(status, reason, contentType, extra)) { c->stop(); return true; }
+    if (method == "HEAD") { sink.end(); c->stop(); return true; }
+
+    uint8_t buf[3072];
+    uint32_t idle = millis();
+    bool ok = true;
+    if (chunked) {
+      for (;;) {
+        const String sizeLine = readLine(*c, millis() + 15000);
+        if (sizeLine.isEmpty()) break;
+        String digits = sizeLine;
+        const int semi = digits.indexOf(';');
+        if (semi >= 0) digits = digits.substring(0, semi);
+        digits.trim();
+        const unsigned long chunk = strtoul(digits.c_str(), nullptr, 16);
+        if (chunk == 0) break;
+        size_t left = static_cast<size_t>(chunk);
+        idle = millis();
+        while (left > 0 && ok) {
+          if (millis() - idle > 15000) { ok = false; break; }
+          const int avail = c->available();
+          if (avail <= 0) {
+            if (!c->connected()) break;
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+          }
+          size_t want = left < sizeof(buf) ? left : sizeof(buf);
+          const int got = c->read(buf, want);
+          if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
+          idle = millis();
+          ok = sink.write(buf, static_cast<size_t>(got));
+          left -= static_cast<size_t>(got);
+        }
+        if (!ok || left > 0) break;
+        (void)readLine(*c, millis() + 3000);
+      }
+    } else if (declared > 0) {
+      size_t left = declared;
+      idle = millis();
+      while (left > 0 && ok) {
+        if (millis() - idle > 15000) break;
+        const int avail = c->available();
+        if (avail <= 0) {
+          if (!c->connected()) break;
+          vTaskDelay(pdMS_TO_TICKS(2));
+          continue;
+        }
+        size_t want = left < sizeof(buf) ? left : sizeof(buf);
+        const int got = c->read(buf, want);
+        if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
+        idle = millis();
+        ok = sink.write(buf, static_cast<size_t>(got));
+        left -= static_cast<size_t>(got);
+      }
+    } else {
+      idle = millis();
+      while (ok && millis() - idle < 20000) {
+        const int avail = c->available();
+        if (avail <= 0) {
+          if (!c->connected()) break;
+          vTaskDelay(pdMS_TO_TICKS(2));
+          continue;
+        }
+        const int got = c->read(buf, sizeof(buf));
+        if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
+        idle = millis();
+        ok = sink.write(buf, static_cast<size_t>(got));
+      }
+    }
+    sink.end();
+    c->stop();
+    return true;
+  }
+  return false;
 }
