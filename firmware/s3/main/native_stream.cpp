@@ -1,10 +1,12 @@
 #include "native_stream.h"
+#include "model_worker.h"
 #include "native_io.h"
 #include "music_service.h"
 #include "device_routes.h"
 #include "http_metrics.h"
 #include "update.h"
 #include "AiClient.h"
+#include "AiMemory.h"
 #include "AiServer.h"
 #include "AgentServer.h"
 #include "EventBus.h"
@@ -22,6 +24,7 @@ enum Kind { MODEL, EVENTS, CLOUD, MUSIC, AUDIO, GENERAL, CAPTURE, KINDS };
 std::atomic<unsigned> active[KINDS]{};
 std::atomic<unsigned> totalActive{};
 std::atomic<unsigned> rejectedMemory{},rejectedLimit{},lastModelStack{};
+std::atomic<unsigned> lastFlashStack{},lastFlashCalls{};
 struct Job {
     Kind kind;
     int user;
@@ -29,8 +32,9 @@ struct Job {
     httpd_req_t* req=nullptr;
     uint32_t last=0,started=millis();
     bool reused=false;
-    String captureHost;  // Non-empty only for the unauthenticated captured origin.
     bool secure=false;
+    String host;
+    WebProxy::ClientInfo info;
 };
 struct Chunks final : StreamSink {
     httpd_req_t* req;
@@ -51,6 +55,60 @@ struct Chunks final : StreamSink {
         return ok?n:0;
     }
     void finish(){if(ok)ok=httpd_resp_send_chunk(req,nullptr,0)==ESP_OK;}
+};
+// WebProxy streams directly with chunked framing. This is deliberately a
+// different type from the AI StreamSink above: the web gateway has explicit
+// begin/write/end phases and a status line, while model/SSE streams are text
+// frames over an already-started response.
+struct GatewayChunks final : WebProxy::StreamSink {
+    httpd_req_t* req;
+    bool ok=true;
+    int code=200;
+    bool began=false;
+    // ESP-IDF borrows these pointers until the first chunk is sent.
+    char line[96]{};
+    String headers,contentType;
+    explicit GatewayChunks(httpd_req_t* r):req(r){}
+    bool begin(int status,const String& reason,const String& type,const String& extraHeader) override {
+        if(began)return false;
+        began=true;code=status;
+        contentType=type;
+        snprintf(line,sizeof line,"%d %s",status,reason.c_str());
+        if(httpd_resp_set_status(req,line)!=ESP_OK ||
+           httpd_resp_set_type(req,contentType.c_str())!=ESP_OK ||
+           httpd_resp_set_hdr(req,"X-Content-Type-Options","nosniff")!=ESP_OK ||
+           httpd_resp_set_hdr(req,"X-Frame-Options","SAMEORIGIN")!=ESP_OK){ok=false;return false;}
+        headers=extraHeader;
+        bool cache=false;
+        for(char* h=headers.data();*h;){
+            char* e=strstr(h,"\r\n");
+            if(e)*e=0;
+            char* v=strchr(h,':');
+            if(!v){ok=false;return false;}
+            *v++=0;
+            while(*v==' ')++v;
+            if(!strcasecmp(h,"Cache-Control"))cache=true;
+            // httpd_resp_send_chunk frames with Transfer-Encoding: chunked.
+            // Advertising a fixed Content-Length alongside it would corrupt the
+            // browser's view of a 206 stream, so omit only that header.
+            if(!strcasecmp(h,"Content-Length")){
+                // Keep the upstream length out of the response; Content-Range
+                // still tells media clients exactly which bytes they received.
+            } else if(httpd_resp_set_hdr(req,h,v)!=ESP_OK){ok=false;return false;}
+            if(!e)break;
+            h=e+2;
+        }
+        if(!cache && httpd_resp_set_hdr(req,"Cache-Control","no-store")!=ESP_OK)ok=false;
+        return ok;
+    }
+    bool write(const uint8_t* data,size_t n) override {
+        if(n && ok)ok=httpd_resp_send_chunk(req,(const char*)data,n)==ESP_OK;
+        return ok;
+    }
+    void abortStream() override {ok=false;}
+    void end() override {
+        if(ok)ok=httpd_resp_send_chunk(req,nullptr,0)==ESP_OK;
+    }
 };
 void events(Job& job,Chunks& sink){
     // pump() may run on either subscriber task. Queue only IDs and topics,
@@ -91,8 +149,7 @@ int process(Job& j){
     char why[160]{};
     Chunks sink(j.req);
     UserService::setCurrentUser(j.user);UserService::setCurrentToken(j.token);
-    const bool publicCapture=!j.captureHost.isEmpty();
-    if(!publicCapture && (j.user<0 || UserService::check(j.token,why,sizeof why)!=j.user)){
+    if(j.user<0 || UserService::check(j.token,why,sizeof why)!=j.user){
         sink.start(401,"Unauthorized","application/json");sink.print("{}");
     }
     if(sink.code!=401 && j.path!="/api/ota" && j.req->content_len && j.body.isEmpty()){
@@ -119,13 +176,23 @@ int process(Job& j){
     } else if(j.kind==AUDIO){
         sink.ok=serveMusicAudio(j.req,j.query.c_str())==ESP_OK;
     } else if(j.kind==CAPTURE){
-        // The captured origin carries only the public proxy surface. It never
-        // takes the account/sync gate and never enters PortalRoutes.
+        // Authenticated gateway/proxy responses run outside the short HTTP
+        // receive window. Media requests are streamed before any buffered
+        // rewrite/allocation; everything else uses the gateway or path proxy.
         PortalRoutes::Response out;
-        if(publicCapture)CapturePortal::route(j.verb,j.path,j.query,j.body,false,j.captureHost,out);
-        else CapturePortal::localRoute(j.verb,j.path,j.query,j.body,j.secure,out);
-        sink.code=out.code;
-        sink.ok=sendReply(j.req,out)==ESP_OK;
+        bool streamed=false;
+        if(WebProxy::wantsStream(j.verb,j.path,j.query,j.info)){
+            GatewayChunks chunks(j.req);
+            if(WebProxy::tryStream(j.verb,j.path,j.query,j.secure,j.host,j.token,j.info,chunks)){
+                sink.code=chunks.code;sink.ok=chunks.ok;streamed=true;
+            }
+        }
+        if(!streamed){
+            CapturePortal::localRoute(j.verb,j.path,j.query,j.body,j.secure,out,
+                                      j.host,j.token,j.info);
+            sink.code=out.code;
+            sink.ok=sendReply(j.req,out)==ESP_OK;
+        }
     } else if(j.kind==CLOUD || j.kind==MUSIC || j.kind==GENERAL){
         PortalRoutes::Response out;
         std::unique_lock lock(cloudSyncGate,std::defer_lock);
@@ -149,16 +216,38 @@ int process(Job& j){
     if(!sink.ok || sink.code==401)shutdown(httpd_req_to_sockfd(j.req),SHUT_RDWR);
     return sink.ok?sink.code:500;
 }
+int modelRequest(Job& job){
+    struct Request { Job& job; int code; } request{job,503};
+    ModelWorker::Stats stats;
+    if(!ModelWorker::run([](void* arg){
+        auto& r=*static_cast<Request*>(arg);
+        r.code=process(r.job);
+    },&request,stats)){
+        ++rejectedMemory;
+        httpd_resp_set_status(job.req,"503 Busy");
+        httpd_resp_set_type(job.req,"application/json");
+        httpd_resp_set_hdr(job.req,"Connection","close");
+        httpd_resp_sendstr(job.req,R"({"ok":false,"reason":"memory","message":"模型任务创建失败，请检查 PSRAM 和内部堆"})");
+        shutdown(httpd_req_to_sockfd(job.req),SHUT_RDWR);
+    }
+    lastModelStack=stats.modelStackFree;
+    lastFlashStack=stats.flashStackFree;
+    lastFlashCalls=stats.flashCalls;
+    return request.code;
+}
 void worker(void* arg){
     auto j=static_cast<Job*>(arg);
-    const int code=process(*j);
-    if(j->kind==MODEL)lastModelStack=uxTaskGetStackHighWaterMark(nullptr);
+    const int code=j->kind==MODEL ? modelRequest(*j) : process(*j);
     recordHttpRequest(millis()-j->started,code>=500,j->reused);
     // IDF 5.5 excludes async sockets from select(). Completing the request
     // clears the flag but doesn't wake that select. Signal its control socket
     // so a lone keep-alive client can immediately issue the next request.
     const auto server=j->req->handle;
-    const bool external=j->kind==EVENTS;
+    // Browser pages open several resource requests at once. Capture work is
+    // network-bound, not an ISR/flash writer, so keep its 24 KiB stacks in the
+    // 8 MiB PSRAM instead of consuming the small internal-heap TLS/TCB reserve.
+    // Free through the allocator matching xTaskCreatePinnedToCoreWithCaps.
+    const bool external=j->kind==EVENTS || j->kind==CAPTURE;
     httpd_req_async_handler_complete(j->req);
     --active[j->kind];--totalActive;delete j;
     httpd_queue_work(server,[](void*){},nullptr);
@@ -167,21 +256,30 @@ void worker(void* arg){
 }
 }
 String httpWorkerStatus(){
-    char out[352];
-    snprintf(out,sizeof out,R"({"active":%u,"limit":6,"model":%u,"events":%u,"cloud":%u,"music":%u,"audio":%u,"general":%u,"capture":%u,"reject_memory":%u,"reject_limit":%u,"last_model_stack_free":%u})",
+    char out[448];
+    snprintf(out,sizeof out,R"({"active":%u,"limit":6,"model":%u,"events":%u,"cloud":%u,"music":%u,"audio":%u,"general":%u,"capture":%u,"reject_memory":%u,"reject_limit":%u,"last_model_stack_free":%u,"last_flash_stack_free":%u,"last_flash_calls":%u})",
         totalActive.load(),active[MODEL].load(),active[EVENTS].load(),active[CLOUD].load(),
         active[MUSIC].load(),active[AUDIO].load(),active[GENERAL].load(),active[CAPTURE].load(),
-        rejectedMemory.load(),rejectedLimit.load(),lastModelStack.load());
+        rejectedMemory.load(),rejectedLimit.load(),lastModelStack.load(),lastFlashStack.load(),lastFlashCalls.load());
     return out;
 }
 bool modelWorkerActive(){return active[MODEL].load()!=0;}
-esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const String& query,String&& body,const char* ssid,bool reused,const String& captureHost,bool secure){
+String headerCopy(httpd_req_t* r,const char* name,size_t max=2048){
+    const size_t len=httpd_req_get_hdr_value_len(r,name);
+    if(len==0 || len>max)return {};
+    String out;out.resize(len+1);
+    if(httpd_req_get_hdr_value_str(r,name,out.data(),len+1)!=ESP_OK)return {};
+    out.resize(len);
+    return out;
+}
+esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const String& query,String&& body,const char* ssid,bool reused,bool secure){
     Kind kind=path=="/api/events"?EVENTS:
         (path=="/api/ai" || path=="/api/agent")?MODEL:
         path=="/api/music/file"?AUDIO:path.startsWith("/api/music/")?MUSIC:
         (path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") || path=="/api/ai/ping" || path=="/web/r" || path=="/api/c5/fetch")?CLOUD:GENERAL;
-    const bool localProxy=path=="/web" || path=="/web/" || path=="/web/r" || WebProxy::matches(path);
-    if(!captureHost.isEmpty() || localProxy)kind=CAPTURE;
+    const bool localProxy=path=="/web" || path=="/web/" || path=="/web/r" ||
+                          WebProxy::matches(path) || CapturePortal::isGatewayPath(path);
+    if(localProxy)kind=CAPTURE;
     auto busy=[&](httpd_req_t* req,bool memory=false){
         if(memory)++rejectedMemory;else ++rejectedLimit;
         recordHttpRequest(0,true,reused);
@@ -198,23 +296,40 @@ esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const 
     if(totalActive.fetch_add(1)>=6){--totalActive;return busy(r);}
     const unsigned limit=(kind==EVENTS || kind==AUDIO)?2u:(kind==CAPTURE?3u:1u);
     if(active[kind].fetch_add(1)>=limit){--active[kind];--totalActive;return busy(r);}
-    const uint32_t stack=(kind==EVENTS || kind==AUDIO)?6144:24576;
+    const uint32_t stack=kind==MODEL?AiMemory::flashStack:(kind==EVENTS || kind==AUDIO)?6144:24576;
     constexpr auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
-    // Flash-writing tasks must retain internal stacks. Check contiguous
-    // stack space separately from the aggregate networking/TLS reserve.
-    // SSE notifications only touch the in-memory event bus and session
-    // table. Keep all workers capable of writing flash on internal stacks.
-    const uint32_t internalStack=kind==EVENTS?0:stack;
-    if(heap_caps_get_largest_free_block(caps)<internalStack || heap_caps_get_free_size(caps)<internalStack+24576){
+    const bool externalStack=kind==EVENTS || kind==CAPTURE;
+    const uint32_t internalStack=externalStack?0:stack;
+    // Preserve the existing guard for other request types.
+    AiMemory::Budget needed{internalStack+24*1024,internalStack,true};
+    if(kind==MODEL){
+#if CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+        constexpr bool externalTls=true;
+#else
+        constexpr bool externalTls=false;
+#endif
+        needed=AiMemory::beforeWorker(externalTls,heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    }
+    if(!needed.accepts(heap_caps_get_free_size(caps),heap_caps_get_largest_free_block(caps))){
         --active[kind];--totalActive;return busy(r,true);
     }
-    auto j=new(std::nothrow) Job{kind,UserService::currentUser(),UserService::currentToken(),path,verb,query,std::move(body),ssid,nullptr,0,millis(),reused,captureHost,secure};
+    WebProxy::ClientInfo info;
+    String host;
+    if(kind==CAPTURE){
+        info.contentType=headerCopy(r,"Content-Type");
+        info.accept=headerCopy(r,"Accept");
+        info.authorization=headerCopy(r,"Authorization");
+        info.range=headerCopy(r,"Range");
+        info.ifRange=headerCopy(r,"If-Range");
+        host=headerCopy(r,"Host",255);
+    }
+    auto j=new(std::nothrow) Job{kind,UserService::currentUser(),UserService::currentToken(),path,verb,query,std::move(body),ssid,nullptr,0,millis(),reused,secure,std::move(host),std::move(info)};
     char last[16]{};
-    if(j && captureHost.isEmpty() && kind==EVENTS && httpd_req_get_hdr_value_str(r,"Last-Event-ID",last,sizeof last)==ESP_OK)j->last=strtoul(last,nullptr,10);
+    if(j && kind==EVENTS && httpd_req_get_hdr_value_str(r,"Last-Event-ID",last,sizeof last)==ESP_OK)j->last=strtoul(last,nullptr,10);
     if(!j || httpd_req_async_handler_begin(r,&j->req)!=ESP_OK){--active[kind];--totalActive;delete j;return busy(r,true);}
-    const auto created=kind==EVENTS
-        ? xTaskCreatePinnedToCoreWithCaps(worker,"events",stack,j,3,nullptr,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)
-        : xTaskCreatePinnedToCore(worker,kind==MODEL?"inference":kind==AUDIO?"music_tx":kind==MUSIC?"music_req":kind==CAPTURE?"capture_req":"portal_req",
+    const auto created=externalStack
+        ? xTaskCreatePinnedToCoreWithCaps(worker,kind==EVENTS?"events":"capture_req",stack,j,3,nullptr,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)
+        : xTaskCreatePinnedToCore(worker,kind==MODEL?"model_flash":kind==AUDIO?"music_tx":kind==MUSIC?"music_req":"portal_req",
            stack,j,3,nullptr,1);
     if(created!=pdPASS){
         busy(j->req,true);httpd_sess_trigger_close(j->req->handle,httpd_req_to_sockfd(j->req));

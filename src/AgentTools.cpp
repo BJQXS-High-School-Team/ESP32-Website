@@ -654,7 +654,7 @@ void toolSearch(const char* args, size_t argsLen, PsramString& out) {
                 SEARCH_PATH, SEARCH_HOST, key.c_str(),
                 static_cast<unsigned>(payload.length()));
   client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-
+  
 
   int status = 0;
   PsramString body;
@@ -768,7 +768,7 @@ bool fetchViaApi(const String& url, size_t maxChars, PsramString& text, String& 
                 FETCH_API_PATH, SEARCH_HOST, key.c_str(),
                 static_cast<unsigned>(payload.length()));
   client.write(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
-
+  
 
   int status = 0;
   PsramString body;

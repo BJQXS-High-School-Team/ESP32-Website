@@ -582,3 +582,4 @@ void net_sta_counters(net_counters_t* out) {
     out->connect_attempts = s_connect_attempts;
     out->connect_failures = s_connect_failures;
 }
+

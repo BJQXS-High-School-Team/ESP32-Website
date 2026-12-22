@@ -10,7 +10,9 @@
 #include "PageStore.h"
 #include "PortalPages.h"
 #include "RoutePolicy.h"
+#include "DomainPolicy.h"
 #include "sta_egress.h"
+#include "PortalCerts.h"
 #include "UiKit.h"
 #include "UserService.h"
 #include <new>
@@ -68,7 +70,13 @@ bool deviceRoutes(const String& verb,const String& path,const String& query,cons
     if(path=="/ca.crt"){
         if(verb!="GET")return json("{}",405);
         nvs_handle_t handle=0;size_t length=0;
-        if(nvs_open("portal_tls",NVS_READONLY,&handle)!=ESP_OK)return json(R"({"ok":false,"message":"未配置本机 HTTPS 证书"})",404);
+        if(nvs_open("portal_tls",NVS_READONLY,&handle)!=ESP_OK){
+            // Without provisioned native HTTPS the capture portal owns 443.
+            // Its bootstrap CA remains downloadable before signing in so the
+            // alias can be trusted by a client that has not logged in yet.
+            out.body=PORTAL_CA_PEM;out.contentType="application/x-x509-ca-cert";
+            out.extraHeader="Content-Disposition: attachment; filename=esp32-capture-ca.crt\r\nCache-Control: no-store\r\n";return true;
+        }
         esp_err_t result=nvs_get_str(handle,"cert",nullptr,&length);
         String cert;
         if(result==ESP_OK && length>1 && length<=8192){
@@ -162,6 +170,46 @@ bool deviceRoutes(const String& verb,const String& path,const String& query,cons
         text+=",\"message\":\"";text+=PortalPages::jsonEscape(ok?"已保存 STA 凭据，正在连接":why);
         text+="\",\"sta\":";text+=staEgressJson();text+="}";
         return json(std::move(text),ok?202:400);
+    }
+    if(path=="/api/net/domain"){
+        // Optional whitelist mode.  The controls are administrator-only
+        // (policy::control, not policy::member) and persist in NVS.
+        if(verb=="GET")return json(DomainPolicy::statusJson());
+        if(verb!="POST" && verb!="PUT" && verb!="DELETE")
+            return json(R"({"ok":false,"message":"only GET/POST/PUT/DELETE"})",405);
+        String action=bodyValue(body,"action");if(action.isEmpty())action=formValue(query,"action");
+        String domain=bodyValue(body,"domain");if(domain.isEmpty())domain=formValue(query,"domain");
+        String enabled=bodyValue(body,"enabled");if(enabled.isEmpty())enabled=formValue(query,"enabled");
+        bool ok=false;
+        int status=200;
+        const char* message="";
+        if(action=="clear"){
+            ok=DomainPolicy::clear();
+            message=ok?"domain rules cleared":"failed to persist domain rules";
+            if(!ok)status=500;
+        }else if(!domain.isEmpty() && (verb=="DELETE" || action=="remove")){
+            ok=DomainPolicy::remove(domain);
+            message=ok?"domain removed":"domain not found";
+            if(!ok)status=404;
+        }else if(!domain.isEmpty()){
+            ok=DomainPolicy::add(domain);
+            message=ok?"domain saved":"invalid or full domain list";
+            if(!ok)status=400;
+        }else{
+            bool on=enabled=="1" || enabled=="true" || enabled=="on" || action=="enable";
+            bool off=enabled=="0" || enabled=="false" || enabled=="off" || action=="disable";
+            if(!on && !off){
+                ok=false;status=400;message="provide domain or enabled=0/1";
+            }else{
+                ok=DomainPolicy::setEnabled(on);
+                message=ok?(on?"domain policy enabled":"domain policy disabled"):"failed to persist policy state";
+                if(!ok)status=500;
+            }
+        }
+        String text="{\"ok\":";text+=ok?"true":"false";
+        text+=",\"message\":\"";text+=PortalPages::jsonEscape(message);
+        text+="\",\"policy\":";text+=DomainPolicy::statusJson();text+="}";
+        return json(std::move(text),status);
     }
     if(path=="/api/net/route"){
         if(verb!="GET")return json(R"({"ok":false,"message":"仅支持 GET"})",405);

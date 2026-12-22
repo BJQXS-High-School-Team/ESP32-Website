@@ -6,13 +6,17 @@ namespace Psram {
 namespace {
 
 constexpr size_t kMinBytes = 256;
+thread_local bool externalOnly = false;
 
 }  // namespace
+
+ExternalOnly::ExternalOnly() : previous_(externalOnly) { externalOnly = true; }
+ExternalOnly::~ExternalOnly() { externalOnly = previous_; }
 
 void* alloc(size_t bytes) {
   if (bytes < kMinBytes) bytes = kMinBytes;
   void* block = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (block == nullptr) block = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+  if (block == nullptr && !externalOnly) block = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
   return block;
 }
 
@@ -36,6 +40,7 @@ bool present() { return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0; }
 }  // namespace Psram
 
 bool PsramString::reserve(size_t bytes) {
+  if (bytes == SIZE_MAX) { failed_ = true; return false; }
   if (bytes + 1 <= capacity_) return true;
   // Grow geometrically, not to the exact size asked for. A JSON field is read
   // one character at a time, so exact growth turns a 192 KB page into 192,000
@@ -44,7 +49,7 @@ bool PsramString::reserve(size_t bytes) {
   size_t want = bytes + 1;
   if (capacity_ > 0 && want < capacity_ * 2) want = capacity_ * 2;
   char* fresh = static_cast<char*>(Psram::grow(data_, capacity_, want));
-  if (fresh == nullptr) return false;
+  if (fresh == nullptr) { failed_ = true; return false; }
   data_ = fresh;
   capacity_ = want;
   if (length_ == 0) data_[0] = '\0';
@@ -52,12 +57,14 @@ bool PsramString::reserve(size_t bytes) {
 }
 
 void PsramString::clear() {
+  failed_ = false;
   length_ = 0;
   if (data_ != nullptr) data_[0] = '\0';
 }
 
 bool PsramString::append(const char* text, size_t len) {
   if (len == 0) return true;
+  if (len > SIZE_MAX - length_) { failed_ = true; return false; }
   if (!reserve(length_ + len)) return false;
   memcpy(data_ + length_, text, len);
   length_ += len;

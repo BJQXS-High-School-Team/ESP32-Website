@@ -109,13 +109,13 @@ bool staEgressReady(uint32_t* ipBe) {
   return true;
 }
 bool staEgressDeviceName(char* name, size_t cap) {
-  if (!name || cap == 0 || !gNetif || !staEgressReady(nullptr)) return false;
-  // esp_netif's default Wi-Fi station attaches to lwIP's "st" netif
-  // (wlanif.c sets name = {'s','t'}); SO_BINDTODEVICE compares this
-  // two-character name.
-  if (cap < 3) return false;
-  name[0] = 's'; name[1] = 't'; name[2] = '\0';
-  return true;
+  if (!name || cap < 8 || !gNetif || !staEgressReady(nullptr)) return false;
+  // lwIP netif_find() expects the implementation name including its numeric
+  // suffix ("st0", etc.), not only the registered two-byte prefix. The
+  // esp-netif API formats exactly that name from the live lwIP interface.
+  if (esp_netif_get_netif_impl_name(gNetif, name) != ESP_OK) return false;
+  name[cap - 1] = '\0';
+  return name[0] != '\0';
 }
 bool staEgressBindSocket(int fd) {
   if (fd < 0) return false;

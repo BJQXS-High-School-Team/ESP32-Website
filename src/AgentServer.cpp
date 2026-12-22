@@ -82,14 +82,7 @@ void sendPlain(StreamSink& sink,int code,const char* reason,const String& body){
 }
 
 void sendEvent(StreamSink& sink, const char* type, const String& data) {
-  String frame;
-  frame.reserve(data.length() + 40);
-  frame += F("data: {\"t\":\"");
-  frame += type;
-  frame += F("\",\"d\":\"");
-  frame += PortalPages::jsonEscape(data);
-  frame += F("\"}\n\n");
-  sink.print(frame);
+  sink.event(type, data);
 }
 
 // Gives the account's run slot back at scope exit. The slot was reserved by the
@@ -173,16 +166,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
     return;
   }
-  // The request text is as big as the page's history (14 KB in the report that
-  // triggered this), it is a temporary buffer, and everything needed from
-  // it has just been copied out. Holding it through the run is what made the
-  // gate below refuse with 43,884 B free while PSRAM had megabytes idle.
-  if (body.length() >= 1024) {
-    const unsigned freed = static_cast<unsigned>(body.length());
-    body = String();
-    deviceTrace("[agent] released %u B of request text, heap=%u\n", freed,
-                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-  }
+  body = String();  // Parsed fields own the data now.
   if (net == nullptr || !net->uplinkUp()) {
     sendPlain(sink, 503, "Service Unavailable",
               F("{\"ok\":false,\"message\":\"上游还没连上（STA 或 C5 都要有租约），请先在 /setup 配网\"}"));
@@ -199,7 +183,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
               F("{\"ok\":false,\"message\":\"还没有 API key：打开 /setup 粘贴一个\"}"));
     return;
   }
-  const String low = AiClient::admissionError(AI_AGENT_MIN_FREE_HEAP);
+  const String low = AiClient::admissionError();
   if (low.length()) {
     sendPlain(sink, 503, "Service Unavailable",
               String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(low) + F("\"}"));
@@ -211,7 +195,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   // The quota was checked and the slot reserved before this task was spawned, so
   // all that is left here is to give it back however this function ends.
   if (!AiClient::beginOrExplain(chunks, sendEvent)) {
-
+    
     return;
   }
   // The board owns this conversation now. The page stopped echoing its transcript
@@ -252,7 +236,7 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
                  sessionId.length() > 0 ? sessionId : session, INT32_MIN,
                  resumeRequested ? &resume : nullptr, skill, openUi, inspectOnly);
 
-
+  
   // After finish(): the stream is what the user waits on, the archive can follow.
   if (completed && user >= 0 && SessionStore::ready() && sessionId.length() > 0) {
     const String answer = AgentSession::lastAnswer(sessionId, user);

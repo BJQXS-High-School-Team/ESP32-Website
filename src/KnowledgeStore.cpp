@@ -25,15 +25,15 @@ bool gPersistent = false;
 // 一次只驻留一个账号的索引。曾经这里是 gIndex[4]，四份索引常驻，静态 RAM
 // 多花 11 KB —— 而空闲堆只有 68 KB 的时候，一次 TLS 握手就会失败。
 // 账号切换时重读（索引每次改动都立刻落盘，所以丢掉它不会丢数据）。
-kb_state_t gIndex;
+EXT_RAM_BSS_ATTR kb_state_t gIndex;
 int gIndexUser = -1;
 
 // 检索时一次只读一块，所以这些缓冲是复用的。它们都在 .bss 里，
 // 不在栈上——4 KB 的栈数组在这块板子上就是一次崩溃。
 EXT_RAM_BSS_ATTR char gChunkBuf[KB_CHUNK_BYTES + 8];
 // tf 用 uint8 就够：一块 4 KB 的正文里同一个词出现超过 255 次，BM25 早就饱和了。
-uint8_t gTf[KB_MAX_CHUNKS][KB_TERMS_MAX];
-uint16_t gDl[KB_MAX_CHUNKS];
+EXT_RAM_BSS_ATTR uint8_t gTf[KB_MAX_CHUNKS][KB_TERMS_MAX];
+EXT_RAM_BSS_ATTR uint16_t gDl[KB_MAX_CHUNKS];
 
 struct Lock {
   explicit Lock(uint32_t ticks)

@@ -3,10 +3,12 @@
 #include "NativeText.h"
 
 #include "AiProvider.h"
+#include "PsramJson.h"
 
 // Destination for streamed bytes. HTTP sends them straight to a socket, TLS
 // encrypts them, and the SSE layer wraps them in chunked framing.
 class StreamSink {
+  PsramString frame_;
  public:
   virtual ~StreamSink() {}
   virtual void start(int,const char*,const char*) {}
@@ -22,11 +24,27 @@ class StreamSink {
   }
   size_t print(const String& text) { return writeAll(text.c_str(), text.length()); }
   size_t print(const char* text) { return writeAll(text, strlen(text)); }
+  // One reusable buffer per response. Type is a firmware-defined event name.
+  bool event(const char* type, const char* data, size_t length) {
+    frame_.clear();
+    if (!frame_.reserve(length + 48) || !frame_.append("data: {\"t\":\"") ||
+        !frame_.append(type) || !frame_.append("\",\"d\":\"") ||
+        !PsramJson::escapeAppend(frame_, data, length) || !frame_.append("\"}\n\n"))
+      return false;
+    return writeAll(frame_.c_str(), frame_.length()) == frame_.length();
+  }
+  bool event(const char* type, const String& data) {
+    return event(type, data.c_str(), data.length());
+  }
 };
 
 // Streaming proxy for the OpenAI-compatible providers in AiProvider.h. Keys are
 // never sent to the browser: the board holds them and dials upstream itself.
+class TlsStream;
 namespace AiClient {
+
+bool writeRequest(TlsStream& client, const char* data, size_t total,
+                  uint32_t deadlineMs, size_t* sentOut = nullptr);
 
 bool modelAllowed(const String& model);
 String defaultModel();
@@ -42,8 +60,7 @@ String defaultModel();
 // One FIFO ticket per request, including all progress notifications.
 bool runBegin();
 bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, const String&));
-String admissionError(uint32_t floor);
-uint32_t queuedHeapFloor();
+String admissionError();
 void runEnd();
 bool runBusy();
 int runCount();
@@ -77,6 +94,6 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 void captureBegin();
 String captureTake();
 // Used by AgentLoop, which emits its own frames.
-void captureAppend(const String& text);
+void captureAppend(const char* text, size_t length);
 
 }  // namespace AiClient

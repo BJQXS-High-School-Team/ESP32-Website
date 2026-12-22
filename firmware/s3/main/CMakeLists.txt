@@ -1,5 +1,5 @@
-set(app_sources ap_router.cpp main.cpp update.cpp link_service.cpp completion.cpp native_io.cpp native_stream.cpp device_routes.cpp music_service.cpp http_metrics.cpp capture_service.cpp)
-set(modules MusicApi MusicPage SdioBench AiClient AiProvider AiKey AgentLoop AgentTools AgentSession AiServer AgentServer SystemMonitor Cloud CloudSync CloudPage ConfigPage MonitorPage AiPage AgentPage ImageStore QrJs C5Link C5Netif StorageService CaptureLog EventBus PsramJson PsramString ChatStore UserService SkillService HarnessStore SessionStore AppManager WorkspaceStore KnowledgeStore PageStore SyncStore BackupStore WorkflowStore PortalPages UiKit UiRuntime DesktopPage KnowledgePage ChatPage AccountsPage LoginPage AppsPage SkillsPage StudioPage WorkflowsPage BackupPage DuelRoom BuiltinGames PlayPage PortalRoutes CapturePortal ProxyCache Prefetch WebProxy CaptureDns RelayGateway TlsPortal TlsSniffer TlsHello RoutePolicy sta_egress native_radio)
+set(app_sources ap_router.cpp main.cpp update.cpp link_service.cpp completion.cpp native_io.cpp native_stream.cpp model_worker.cpp device_routes.cpp music_service.cpp http_metrics.cpp capture_service.cpp)
+set(modules MusicApi MusicPage SdioBench AiClient AiProvider AiKey AgentLoop AgentTools AgentSession AiServer AgentServer SystemMonitor Cloud CloudSync CloudPage ConfigPage MonitorPage AiPage AgentPage ImageStore QrJs C5Link C5Netif StorageService CaptureLog EventBus PsramJson PsramString ChatStore UserService SkillService HarnessStore SessionStore AppManager WorkspaceStore KnowledgeStore PageStore SyncStore BackupStore WorkflowStore PortalPages UiKit UiRuntime DesktopPage KnowledgePage ChatPage AccountsPage LoginPage AppsPage SkillsPage StudioPage WorkflowsPage BackupPage DuelRoom BuiltinGames PlayPage PortalRoutes PortalHost CapturePortal ProxyCache Prefetch WebProxy GatewayCookies CaptureDns RelayGateway TlsPortal TlsSniffer TlsHello RoutePolicy DomainPolicy sta_egress native_radio)
 foreach(module IN LISTS modules)
     list(APPEND app_sources "../../../src/${module}.cpp")
 endforeach()
@@ -20,3 +20,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE C5_UPLINK_ONLY=1 C5_SDIO_PCB
 
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -fstack-usage)
+foreach(op read write read_raw write_raw erase_range)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_partition_${op}")
+endforeach()

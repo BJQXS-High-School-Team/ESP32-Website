@@ -42,11 +42,7 @@ bool fwReport(const String& version, bool ok, const String& message, String& err
 // GET /api/search?q=…&n=…  →  the relay's JSON answer, untouched.
 bool search(const String& query, int count, PsramString& out, String& err);
 
-// 空闲的会话要放掉。一条 TLS 会话常驻四十多 KB **内部堆**（mbedTLS 的收发缓冲 +
-// 证书校验的工作区），可它在两次云端请求之间一点用都没有 —— 实测它把板子压到
-// `heap.free 13380 / min 308`，而 /api/agent 的准入线是 45 KB（AI_AGENT_MIN_FREE_HEAP），
-// 于是"云端可用"和"agent 能用"变成了二选一。由 loop 每 5 秒叫一次：拿不到锁说明
-// 有请求正在跑，那就别打扰，等下一轮。
+// 定期释放空闲云端会话，让模型连接复用网络资源。有请求持锁时留到下一轮。
 void idle();
 
 // ---- the cloud API (/api/v1/…), authenticated by a device token -------------

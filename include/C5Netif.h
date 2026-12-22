@@ -95,6 +95,10 @@ class C5Netif {
   // unspecified source lwIP's ip4_route_src() hook finds nothing and
   // tcp_connect() bails out with ERR_RTE without sending a frame.
   bool localAddr(uint32_t* addr) const;
+  // The name lwIP's SO_BINDTODEVICE/netif_find() actually expects. lwIP
+  // formats interface names as two characters plus netif->num (for example
+  // "c53"), not just the two-character prefix registered by netifInit.
+  bool deviceName(char* name, size_t cap) const;
   // True while lwIP would send an off-subnet packet out this netif.
   bool isDefaultRoute() const;
   bool uplinkAddr(uint32_t* ip, uint32_t* mask, uint32_t* gw) const;
