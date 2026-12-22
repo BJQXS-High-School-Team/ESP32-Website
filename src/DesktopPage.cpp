@@ -25,6 +25,7 @@ const App kApps[] = {
     {"/chat", "聊天室", "room", "mint", false, true, false},
     {"/p", "已发布网页", "page", "blue", false, false, false},
     {"/play", "街机厅", "play", "violet", false, true, false},
+    {"/play/archers", "弓箭手们", "archers", "amber", false, true, false},
     {"/apps#run0", "Blackmi OS", "blackmi", "blue", false, true, false},
     {"/apps", "应用管理", "apps", "violet", false, false, true},
     {"/skills", "Skills", "skill", "amber", true, false, true},
@@ -675,6 +676,7 @@ const char* tileArt(const char* name) {
   if (!strcmp(name, "music")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-music" x2=".2" y2="1"><stop stop-color="#ff8d76"/><stop offset="1" stop-color="#e72c4c"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-music)"/><circle fill="#291f31" cx="32" cy="32" r="24"/><path fill="#514251" d="M32 32 12 19Q18 10 28 8zm0 0 20 13Q46 54 36 56Z"/><circle cx="32" cy="32" r="18" stroke="#ffffff36"/><circle fill="#ff735f" cx="32" cy="32" r="10"/><circle fill="#fff" cx="32" cy="32" r="3"/></svg>)ICON";
   if (!strcmp(name, "room")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-room" x2=".2" y2="1"><stop stop-color="#5cd9bd"/><stop offset="1" stop-color="#079482"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-room)"/><path fill="#acf4da" d="M55 49l2 7-10-4a17 15 0 1 1 8-3"/><path fill="#fff" d="M12 39l-3 9 12-5a20 17 0 1 0-9-4"/><path stroke="#189d8c" stroke-width="4.2" stroke-linecap="round" d="M19 27h.1m7 0h.1m7 0h.1"/></svg>)ICON";
   if (!strcmp(name, "play")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-play" x2=".2" y2="1"><stop stop-color="#ffc564"/><stop offset="1" stop-color="#ff803a"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-play)"/><path fill="#fff" d="M23 16h18q11 0 14 24 2 16-14 1H23Q7 56 9 40q3-24 14-24Z"/><path stroke="#353447" stroke-width="4" stroke-linecap="round" d="M17 29h11m-5.5-5.5v11"/><circle cx="40" cy="31" r="3.3" fill="#688fff"/><circle cx="46" cy="25" r="3.3" fill="#ff664e"/></svg>)ICON";
+  if (!strcmp(name, "archers")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-archers" x2=".3" y2="1"><stop stop-color="#1c485b"/><stop offset="1" stop-color="#102136"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-archers)"/><path stroke="#ffca79" stroke-width="3.5" stroke-linecap="round" d="M12 16Q43 18 48 52"/><path stroke="#ffca79" stroke-width="1.6" d="M12 16v36h36"/><path stroke="white" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" d="M12 52L51 13l-10 2m10-2-2 10"/></svg>)ICON";
   if (!strcmp(name, "blackmi")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-blackmi" x2=".2" y2="1"><stop stop-color="#404756"/><stop offset="1" stop-color="#0a0e18"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-blackmi)"/><path fill="#fff" d="M7 46l17-29h8L15 46zm14 0 17-29h4l16 29H48l-8-16-9 16Z"/></svg>)ICON";
   if (!strcmp(name, "apps")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-apps" x2=".2" y2="1"><stop stop-color="#f9fbff"/><stop offset="1" stop-color="#d8e1ee"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-apps)"/><rect x="12" y="12" width="18" height="18" rx="5" fill="#6088da"/><rect x="34" y="12" width="18" height="18" rx="5" fill="#fa8e6a"/><rect x="12" y="34" width="18" height="18" rx="5" fill="#40b49d"/><path stroke="#45577c" stroke-width="4" stroke-linecap="round" d="M36 43h14m-7-7v14"/></svg>)ICON";
   if (!strcmp(name, "book")) return R"ICON(<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="tile-book" x2=".2" y2="1"><stop stop-color="#ffd070"/><stop offset="1" stop-color="#f49322"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#tile-book)"/><path fill="#fff" d="M10 16q10-4 20 2v32q-10-6-20-2zm44 0q-10-4-20 2v32q10-6 20-2z"/></svg>)ICON";
@@ -724,7 +726,7 @@ String DesktopPage::html(bool admin) {
     appendApp(catalog, app);
   }
   out.replace("@@APPS@@", apps);
-  out.replace("@@SIZE@@", admin ? "" : " standard");
+  out.replace("@@SIZE@@", admin ? " compact" : "");
   out.replace("@@PINNED@@", pinned);
   out.replace("@@CATALOG@@", catalog);
   // Keep controls responsive even when a separate shell.js request stalls.

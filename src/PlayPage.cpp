@@ -14,6 +14,7 @@ struct GameLabel {
 
 const GameLabel kLabels[] = {
     {"arcade", "街机厅"},
+    {"archers", "弓箭手们"},
     {"neon-drift", "NEON DRIFT"},
     {"orbital-siege", "ORBITAL SIEGE"},
     {"stack-tower", "STACK TOWER"},

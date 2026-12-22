@@ -470,6 +470,7 @@ const char* iconPath(const char* name) {
   if (!strcmp(name, "tasks")) return "M5 7h14 M5 12h9 M5 17h11";
   if (!strcmp(name, "page")) return "M7 4h7l4 4v12H7z M14 4v4h4 M10 13h4 M10 16h4";
   if (!strcmp(name, "skill")) return "M13 4l-6 9h4l-1 7 6-9h-4z";
+  if (!strcmp(name, "archers")) return "M4 6Q17 7 18 20H4V6 M4 20 20 4l-5 1m5-1-1 5";
   if (!strcmp(name, "blackmi")) return "M5 18V6l7 8 7-8v12 M9 18h6";
   if (!strcmp(name, "apps")) return "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";
   if (!strcmp(name, "cloud")) return "M7 18h10a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1.4A3.8 3.8 0 0 0 7 18z";

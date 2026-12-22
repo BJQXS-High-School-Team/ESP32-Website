@@ -78,6 +78,13 @@ def check(tmp, playwright):
                 route.fulfill(json=dict(meta, admin=True))
             else:
                 route.fulfill(body=uploads[key]["data"], content_type="text/plain")
+        elif path == "play/archers":
+            route.fulfill(content_type="text/html", body=(
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<iframe sandbox="allow-scripts" src="/play/archers/raw" '
+                'style="position:fixed;top:0;left:0;width:calc(100% - 44px);height:100%;border:0"></iframe>'))
+        elif path == "play/archers/raw":
+            route.fulfill(path=ROOT / "games/embedded/archers.html", content_type="text/html")
         elif path == "api/status":
             route.fulfill(json={})
         elif path in ("user", "admin", "shell", "shell.js", "ui.css", "apps"):
@@ -98,7 +105,7 @@ def check(tmp, playwright):
             page.wait_for_timeout(22)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
 
-    for role, count in (("user", 8), ("admin", 10)):
+    for role, count in (("user", 9), ("admin", 11)):
         page.goto(origin + role)
         assert page.locator(".desk-shortcuts a").count() == count
         assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
@@ -152,18 +159,33 @@ def check(tmp, playwright):
     assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
     page.goto(origin + "user")
     shortcut.wait_for()
-    assert page.locator(".desk-shortcuts a").count() == 9
+    assert page.locator(".desk-shortcuts a").count() == 10
     assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
     shortcut.click()
     page.frame_locator("iframe").locator("#result").wait_for()
     assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
+    # Verify the new shortcut, the short viewport and switching out of a partial draft.
+    page.goto(origin + "user")
+    page.tap('.desk-shortcuts a[href="/play/archers"]')
+    game = page.frame_locator("iframe")
+    game.locator('[data-tab="team"]').tap()
+    start = game.locator("#startBtn")
+    assert start.is_disabled() and game.locator("audio").count() == 0
+    assert game.locator("#tmRoles [data-tm]").count() == 10
+    for mode in ("pvp", "pve"):
+        game.locator('[data-tab="' + mode + '"]').tap()
+        assert start.is_enabled()
+        assert game.locator("#menu .panel").evaluate("p => p.scrollHeight <= p.clientHeight + 1")
+        start.tap()
+        game.locator("#quitBtn").tap()
+        game.locator("#menu").wait_for()
     # File previewers may render the initial HTML without running scripts.
     static = browser.new_page(viewport={"width": 1024, "height": 560},
                               java_script_enabled=False)
     static.route("**/*", serve)
     static.goto(origin + "user")
     assert static.locator(".vista svg").first.is_visible()
-    assert static.locator(".desk-shortcuts [data-art]").count() == 8
+    assert static.locator(".desk-shortcuts [data-art]").count() == 9
     assert static.locator("#deskStart").is_visible()
     static.close()
     assert not errors, errors

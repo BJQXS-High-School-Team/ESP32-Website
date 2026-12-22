@@ -1261,6 +1261,12 @@ void resolve(const String& method,const String& path,const String& query,const S
         out.contentType = "text/html; charset=utf-8";
         out.raw = game->html;
         out.rawLen = game->length;
+        if (game->gzip) out.extraHeader += F("Content-Encoding: gzip\r\n");
+        if (wanted == "archers") {
+          out.extraHeader += F("Content-Security-Policy: sandbox allow-scripts; default-src 'none'; "
+                               "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                               "img-src data:; base-uri 'none'; form-action 'none'\r\n");
+        }
       } else if (strcmp(wanted.c_str(), "arcade") == 0) {
         out.contentType = "text/html; charset=utf-8";
         out.body = PlayPage::hub(*game);
