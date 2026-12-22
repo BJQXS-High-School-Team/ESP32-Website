@@ -77,9 +77,11 @@ def check(tmp, playwright):
         assert page.locator(".desk-shortcuts a").count() == count
         assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
     page.tap("#deskStart")
-    swipe(340, 250)
+    menu = page.locator(".desk-menu").bounding_box()
+    swipe(menu["x"] + 80, menu["y"] + menu["height"] - 30)
     page.wait_for_function("deskLauncher.open && document.querySelector('.desk-menu').scrollTop > 0")
     page.tap("#deskStart")
+    page.wait_for_selector(".desk-menu", state="hidden", timeout=2000)
     for _ in range(4):
         page.tap('.desk-shortcuts a[href="/ai"]')
         page.tap("#homeLink")
@@ -100,6 +102,15 @@ def check(tmp, playwright):
     page.wait_for_selector(".drawer-backdrop")
     page.evaluate("window.dispatchEvent(new Event('pageshow'))")
     page.wait_for_selector(".drawer-backdrop", state="hidden")
+    # File previewers may render the initial HTML without running scripts.
+    static = browser.new_page(viewport={"width": 1024, "height": 560},
+                              java_script_enabled=False)
+    static.route("**/*", serve)
+    static.goto(origin + "user")
+    assert static.locator(".vista svg").first.is_visible()
+    assert static.locator(".desk-shortcuts [data-art]").count() == 8
+    assert static.locator("#deskStart").is_visible()
+    static.close()
     assert not errors, errors
     browser.close()
 
