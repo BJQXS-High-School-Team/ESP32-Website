@@ -1,6 +1,7 @@
 #include "AiPage.h"
 
 #include "Config.h"
+#include "PhotoPicker.h"
 #include "PortalPages.h"
 #include "UiKit.h"
 
@@ -107,11 +108,6 @@ main{flex:1;padding:20px 16px 12px;display:flex;flex-direction:column;gap:18px}
   border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:6px 9px;cursor:pointer;
   white-space:nowrap}
 .toggle input{accent-color:var(--cyan);margin:0}
-.btn.pic{position:relative;white-space:nowrap}
-.pics{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.pics .p{position:relative;line-height:0}
-.pics img{height:26px;width:26px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
-.pics .x{position:absolute;top:-5px;right:-5px;width:14px;height:14px;border:0;border-radius:50%;background:var(--bad);color:#fff;font:9px/14px var(--sans);padding:0;cursor:pointer}
 header select{max-width:132px}
 .ap footer{position:sticky;bottom:0;z-index:5;background:var(--surface);border:1px solid var(--line);
   border-radius:12px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
@@ -165,7 +161,7 @@ html[data-embedded] .ap #aiMain{flex:1}
 .tb-title h2{margin:0;font-size:15px;font-weight:600;letter-spacing:.01em}
 html.pad-gap .think summary > *:not(:last-child),html.pad-gap .composer > *:not(:last-child),html.pad-gap .drawer-head > *:not(:last-child),html.pad-gap .srow .m > *:not(:last-child){margin-right:8px}
 html.pad-gap .turn > *:not(:last-child){margin-right:12px}
-html.pad-gap .toggle > *:not(:last-child),html.pad-gap .pics > *:not(:last-child),html.pad-gap .srow .acts > *:not(:last-child){margin-right:6px}
+html.pad-gap .toggle > *:not(:last-child),html.pad-gap .srow .acts > *:not(:last-child){margin-right:6px}
 html.pad-gap #aiMain > .turn:not(:last-child){margin-bottom:14px}
 html.pad-gap .ap > *:not(:last-child){margin-bottom:14px}
 html.pad-gap .slist > *:not(:last-child){margin-bottom:6px}
@@ -189,10 +185,6 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     <label class="toggle" id="toolsBox" title="允许 AI 抓取网页">
       <input type="checkbox" id="tools" checked> 联网抓取
     </label>
-    <label class="btn pic" id="picBtn" title="发图片给模型看，一次最多 4 张，板子会先缩到 768 像素再传">图片
-      <input type="file" id="pic" accept="image/*" multiple hidden>
-    </label>
-    <div class="pics" id="pics"></div>
     <button class="btn" id="deskOpen" type="button">工作区</button>
     <button class="btn" id="new" title="开一个新对话">新对话</button>
     <button class="btn" id="sessionsBtn" title="这台板子上存着的对话">会话</button>
@@ -222,6 +214,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   </div>
 
   <footer>
+    @@PHOTOS@@
     <div class="composer">
       <textarea id="text" rows="1" aria-label="对话内容" placeholder="输入消息"></textarea>
       <button class="primary" id="send">发送</button>
@@ -251,86 +244,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   var sessionId=(function(){try{return sessionStorage.getItem('ai-session')||''}catch(e){return ''}})();
   var drawer=document.getElementById('drawer'), sessList=document.getElementById('sessList'),
       sessQ=document.getElementById('sessQ'), sessNote=document.getElementById('sessNote');
-  var picInput=document.getElementById('pic'), picBtn=document.getElementById('picBtn'),
-      picsBox=document.getElementById('pics');
-  // Uploaded pictures, in the order the board gave them ids: {id:'img1',url:'blob:...'}.
-  // The id is the slot's for life, so a × on the first thumbnail cannot shift the
-  // second one's name out from under the board.
-  var pics=[];
-
-  // Downscale in the browser before uploading: a 12 MP phone shot is 4 MB and the
-  // board would spend a minute pushing it upstream. 768 px / q0.72 lands around
-  // 60-120 KB, which is a normal image for the model and a quick POST for us.
-  function shrink(file){
-    return new Promise(function(resolve,reject){
-      var img=new Image(), url=URL.createObjectURL(file);
-      img.onload=function(){
-        var max=768, w=img.naturalWidth||img.width, h=img.naturalHeight||img.height;
-        var s=Math.min(1,max/Math.max(w,h));
-        var c=document.createElement('canvas');
-        c.width=Math.max(1,Math.round(w*s)); c.height=Math.max(1,Math.round(h*s));
-        c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-        URL.revokeObjectURL(url);
-        c.toBlob(function(b){ b?resolve(b):reject(new Error('canvas 出不了图')) },'image/jpeg',0.72);
-      };
-      img.onerror=function(){ URL.revokeObjectURL(url); reject(new Error('读不出这张图')) };
-      img.src=url;
-    });
-  }
-  function renderPics(){
-    picsBox.innerHTML='';
-    pics.forEach(function(p){
-      var wrap=document.createElement('span'); wrap.className='p';
-      var im=document.createElement('img'); im.src=p.url; im.alt=p.id;
-      var x=document.createElement('button'); x.type='button'; x.className='x'; x.textContent='×';
-      x.title='去掉这张';
-      x.onclick=function(){ dropPic(p.id) };
-      wrap.appendChild(im); wrap.appendChild(x); picsBox.appendChild(wrap);
-    });
-    picBtn.textContent=pics.length?('图片 '+pics.length):'图片';
-  }
-  function forgetPic(id){
-    for(var i=0;i<pics.length;i++){
-      if(pics[i].id===id){ URL.revokeObjectURL(pics[i].url); pics.splice(i,1); break }
-    }
-    renderPics();
-  }
-  // The board is the one that has to forget it: dropping only the blob here would
-  // leave a picture the next question still sends.
-  function dropPic(id){
-    fetch('/api/image?id='+encodeURIComponent(id),{method:'DELETE',cache:'no-store'})
-      .catch(function(){}).then(function(){ forgetPic(id) });
-  }
-  function clearPics(){
-    fetch('/api/image',{method:'DELETE',cache:'no-store'}).catch(function(){});
-    pics.forEach(function(p){ URL.revokeObjectURL(p.url) });
-    pics=[]; renderPics();
-  }
-  if(picInput){
-    picInput.addEventListener('change',function(){
-      var files=Array.prototype.slice.call(picInput.files||[]);
-      picInput.value='';
-      if(!files.length) return;
-      picBtn.textContent='上传中…';
-      // One at a time: the portal has a single socket and four parallel POSTs
-      // would just take turns, with a harder-to-read failure when one loses.
-      files.reduce(function(chain,f){
-        return chain.then(function(){
-          return shrink(f).then(function(blob){
-            return fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},
-                                       body:blob,cache:'no-store'})
-              .then(function(r){ return r.json() })
-              .then(function(j){
-                if(!j.ok) throw new Error(j.message||'上传失败');
-                pics.push({id:j.id,url:URL.createObjectURL(f)});
-                renderPics();
-              });
-          });
-        });
-      },Promise.resolve()).catch(function(e){ alert(String(e.message||e)) })
-        .then(function(){ renderPics() });
-    });
-  }
+  var photos=window.photoPicker;
 
   // Each provider serves its own model names; swapping the list keeps the
   // request valid instead of letting the board silently fall back to a default.
@@ -388,6 +302,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   try{uiToggle.checked=localStorage.getItem('desk-openui')!=='0'}catch(e){}
   uiToggle.onchange=function(){try{localStorage.setItem('desk-openui',this.checked?'1':'0')}catch(e){}};
   function setBusy(on){
+    photos.setBusy(on);
     uiToggle.disabled=on;
     busy=on;
     sendBtn.hidden=on; stopBtn.hidden=!on;
@@ -395,7 +310,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   }
 
   function send(){
-    if(busy) return;
+    if(busy||photos.pending()) return;
     var text=field.value.trim();
     if(!text) return;
     field.value=''; field.style.height='46px';
@@ -412,7 +327,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   }
 
   function sendText(text){
-    if(busy||!text) return;
+    if(busy||photos.pending()||!text) return;
     loadGeneration++;
     var prompt=text;
     turns.push({role:'user',text:text});
@@ -440,7 +355,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({prompt:prompt,model:modelSel.value,session:stopHandle,
-                           provider:providerSel.value,tools:toolsChk.checked,markdownOnly:!uiToggle.checked,image:pics.length>0,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
+                           provider:providerSel.value,tools:toolsChk.checked,markdownOnly:!uiToggle.checked,image:photos.hasPhotos(),workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
       signal:ctrl.signal,
       cache:'no-store'
     }).then(function(r){
@@ -535,7 +450,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       // A finished turn has already had its pictures read by the board; keeping
       // them would attach them to the next question too. Aborted turns keep them,
       // because the request may never have gone out.
-      if(!aborted&&pics.length) clearPics();
+      if(!aborted) photos.clear();
     }
   }
 
@@ -792,6 +707,7 @@ String AiPage::icon() {
 
 String AiPage::html(const String& apIp, const String& apSsid) {
   String page(kAiTemplate);
+  PhotoPicker::insert(page);
   page.replace("@@UIHEAD@@", UiKit::head());
   page.replace("@@SHELL@@", UiKit::shell("/ai", "AI 对话", ""));
   page.replace("@@HOST@@", PortalPages::escape(apSsid.length() ? apSsid : String("IFLYTEK-DEMO")));

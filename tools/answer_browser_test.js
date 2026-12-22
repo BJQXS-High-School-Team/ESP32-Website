@@ -19,6 +19,8 @@ function html(name) {
     page += body.split('\n').map(l=>l.trim().replace(/;$/,'')).filter(l=>l.startsWith('"'))
       .map(l=>JSON.parse(l.endsWith('"')?l:l+'"')).join('')+'</body></html>';
   }
+  const photos=read('include/PhotoPicker.h').split('R"PHOTO(')[1].split(')PHOTO"')[0];
+  page=page.replace('@@PHOTOS@@',photos).replace('@@PHOTO_LIMIT@@',read('include/Config.h').match(/#define IMAGE_MAX_COUNT (\d+)/)[1]);
   return page.replace('@@NAMEMAX@@','24').replace('@@TEXTMAX@@','512').replace('@@UIHEAD@@',head).replace('@@SKILLS@@',"<option value='intelligent-ui'>智能界面</option>").replace(/@@\w+@@/g,'');
 }
 (async()=>{
@@ -85,8 +87,18 @@ function html(name) {
       let loads=0,request;
       page.setDefaultTimeout(3500);
       const template=html(name);
+      let uploads=0, cleared=false;
       await page.route('**/*',route=>{
         const path=new URL(route.request().url()).pathname;
+        if(path==='/api/image'){
+          if(route.request().method()==='DELETE'){
+            cleared=!new URL(route.request().url()).searchParams.has('id');
+            return route.fulfill({json:{ok:true}});
+          }
+          assert.equal(route.request().headers()['content-type'],'image/jpeg');
+          assert.equal(route.request().postDataBuffer().readUInt16BE(0),0xffd8);
+          return route.fulfill({json:{ok:true,id:'img'+(++uploads)}});
+        }
         if(path==='/openui.js')bundleRequests++;
         if(path==='/openui.js'&&failFirstBundle){
           failFirstBundle=false;
@@ -114,6 +126,42 @@ function html(name) {
       });
       await page.goto('http://board.test/'+name.toLowerCase());
       assert.deepEqual(errors,[]);
+      if(process.env.PHOTO_TEST){
+        const data=await page.evaluate(()=>{
+          const c=document.createElement('canvas');c.width=1200;c.height=600;
+          return c.toDataURL().split(',')[1];
+        });
+        const photo={name:'same.png',mimeType:'image/png',buffer:Buffer.from(data,'base64')};
+        async function pick(id,count,file=photo){
+          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.click('#'+id+'Btn')]);
+          assert.equal(chooser.isMultiple(),false);
+          assert.equal(await chooser.element().getAttribute('capture'),id==='camera'?'environment':null);
+          await chooser.setFiles(file);
+          await page.waitForFunction(n=>document.querySelector('#photoStatus').textContent===n+'/4',count);
+          assert.equal(await page.locator('#pics img').count(),count);
+        }
+        await pick('camera',1);
+        await pick('camera',1,[]);
+        await pick('camera',2);
+        await pick('pic',3);
+        await pick('pic',4);
+        assert(await page.isDisabled('#picBtn')&&await page.isDisabled('#cameraBtn'));
+        await page.locator('#pics button').first().click();
+        await page.waitForFunction(()=>document.querySelector('#photoStatus').textContent==='3/4');
+        await pick('camera',4);
+        assert.equal(uploads,5);
+        await page.waitForFunction(()=>document.querySelector('#pics img').naturalWidth===768);
+        await page.fill(name==='Ai'?'#text':'#q','查看照片');
+        await page.click('#send');
+        await page.waitForFunction(()=>document.querySelector('#photoStatus').textContent==='0/4');
+        assert.equal(request.image,true);
+        assert(cleared);
+        await pick('camera',1);
+        assert.deepEqual(errors,[]);
+        console.log(name,'PASS repeated camera and album, cancel, cap, remove, send and reuse');
+        await page.close();
+        continue;
+      }
       assert.equal(loads,0);
       if(name==='Agent'){
         await page.fill('#q','做一个进度面板');
@@ -172,7 +220,7 @@ function html(name) {
       await box.getByText('保存到工作区').click();
       await box.getByText('已保存',{exact:true}).waitFor();
       await box.getByText('独立预览').click();
-      const dialog=page.locator('dialog.desk');
+      const dialog=page.locator('dialog.desk[open]');
       await dialog.getByText('全屏').click();
       assert.equal(await dialog.evaluate(e=>e.classList.contains('desk-full')),true);
       await dialog.getByText('关闭').click();

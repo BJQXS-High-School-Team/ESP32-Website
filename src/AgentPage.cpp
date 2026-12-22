@@ -1,6 +1,7 @@
 #include "AgentPage.h"
 
 #include "Config.h"
+#include "PhotoPicker.h"
 #include "PortalPages.h"
 #include "UiKit.h"
 #include "SkillService.h"
@@ -76,7 +77,6 @@ const char kHead[] = R"HTML(<!doctype html><html lang=zh-CN><head><meta charset=
 .agwrap button:disabled{opacity:.45;cursor:default}
 .agwrap button.ghost{background:var(--surface-2);color:var(--fg);border:1px solid var(--line);font-weight:500;padding:.5rem .8rem}
 .agwrap button.danger.armed{background:var(--err);color:var(--text);border-color:var(--err)}
-.agwrap label.pick{background:var(--surface-2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:.5rem .8rem;font:inherit;cursor:pointer;white-space:nowrap}
 .agwrap .chips{max-width:820px;margin:.5rem auto 0;display:flex;gap:.4rem;flex-wrap:wrap}
 .agwrap .chip{background:var(--surface-2);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:.2rem .65rem;font-size:.78rem;cursor:pointer}
 .agwrap #skillPick{max-width:140px;padding:3px 8px;border-radius:10px;border:1px solid var(--line);color:var(--fg);background:var(--surface-2);font:inherit;font-size:13px}
@@ -175,10 +175,8 @@ const char kBody[] =
     "<button type=button id=inspBtn class=inspBtn aria-expanded=false>详情</button></div>"
     "<div id=log class=aglog><div class=hint id=hint><h2>交给 Agent 一项任务</h2>"
     "<p>运行中可查看工具调用和文件变化。需要你确认的操作会在这里提示。</p>"
-    "</div></div><footer><form id=f>"
+    "</div></div><footer>@@PHOTOS@@<form id=f>"
     "<textarea id=q rows=1 placeholder='让板子做点事，例如：做个状态页发布到 /p/status'></textarea>"
-    "<label id=picBtn class=pick title='发图片给模型看，一次最多 4 张，浏览器会先缩到 768 像素'>图片"
-    "<input id=pic type=file accept='image/*' multiple hidden></label>"
     "<button id=send type=submit>发送</button>"
     "<button id=pause class='ghost' type=button disabled title='在下一步之前挂住；上游正在生成的那一段会先收完'>暂停</button>"
     "<button id=stop class='ghost danger' type=button disabled title='立刻停：断开这一轮的流，板子这一步结束就收工'>停止</button>"
@@ -215,7 +213,7 @@ const char kScript[] =
     "q=document.getElementById('q'),btn=document.getElementById('send'),"
     "pauseBtn=document.getElementById('pause'),stopBtn=document.getElementById('stop'),"
     "meta=document.getElementById('meta'),busy=false,ctl=null,paused=false;"
-    "var pic=document.getElementById('pic'),picBtn=document.getElementById('picBtn'),pics=[];"
+    "var photos=window.photoPicker;"
     "var stState=document.getElementById('stState'),stDot=document.getElementById('stDot'),"
     "stStep=document.getElementById('stStep'),stModel=document.getElementById('stModel'),"
     "stTime=document.getElementById('stTime'),tick=0,t0=0,stepNo=0;"
@@ -457,7 +455,7 @@ const char kScript[] =
     // 日志区自己滚（.agwrap 是固定高的 flex 列，window 根本没有可滚的高度）
     "var follow=true;log.addEventListener('scroll',function(){follow=log.scrollHeight-log.clientHeight-log.scrollTop<72});"
     "function scroll(){if(follow)log.scrollTop=log.scrollHeight}"
-    "function setBusy(v){busy=v;btn.disabled=v;uiToggle.disabled=inspect.disabled=skillPick.disabled=v;"
+    "function setBusy(v){busy=v;photos.setBusy(v);uiToggle.disabled=inspect.disabled=skillPick.disabled=v;"
     "pauseBtn.disabled=!v;stopBtn.disabled=!v;btn.textContent=v?'运行中…':'发送';"
     "if(!v){pauseBtn.textContent='暂停';paused=false;ctl=null}}"
     "function thinkCard(){var d=el('div','tick');"
@@ -515,7 +513,7 @@ const char kScript[] =
     "function mountUi(box,body,streaming){"
     "return window.UIPage.mount(box,body,{streaming:streaming,session:sid||'',send:send})}"
     "function send(prompt,resumeRun){"
-    "if(busy||!prompt.trim())return;follow=true;"
+    "if(busy||photos.pending()||!prompt.trim())return;follow=true;"
     "setBusy(true);"
     "ensureSid().then(function(){"
     "if(!prompt.trim()){setBusy(false);return}"
@@ -532,7 +530,7 @@ const char kScript[] =
     "fileCount.textContent='';inspTabTo(0);"
     "scroll();"
     "fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},"
-    "body:JSON.stringify(resumeRun?{resume:true,session:sid,inspectOnly:inspect.checked,markdownOnly:!uiToggle.checked}:{prompt:prompt.trim(),inspectOnly:inspect.checked,markdownOnly:!uiToggle.checked,skill:skillPick.value,image:pics.length>0,session:sid,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),cache:'no-store',"
+    "body:JSON.stringify(resumeRun?{resume:true,session:sid,inspectOnly:inspect.checked,markdownOnly:!uiToggle.checked}:{prompt:prompt.trim(),inspectOnly:inspect.checked,markdownOnly:!uiToggle.checked,skill:skillPick.value,image:photos.hasPhotos(),session:sid,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),cache:'no-store',"
     "signal:ctl?ctl.signal:undefined})"
     ".then(function(r){if(!r.ok||!r.body){return r.text().then(function(t){"
     "var d={};try{d=JSON.parse(t)}catch(ignore){}if(!q.value&&!resumeRun)q.value=prompt;throw new Error(d.message||('HTTP '+r.status+' '+t.slice(0,140)))})}"
@@ -603,8 +601,7 @@ const char kScript[] =
     "if(stState.textContent!=='失败'&&stState.textContent!=='已停止'&&stState.textContent!=='重连中'){setState('完成','ok');"
     // The board has read the pictures by now; leaving them would attach them to
     // the next question as well.
-    "if(pics.length){fetch('/api/image',{method:'DELETE',cache:'no-store'}).catch(function(){});"
-    "pics=[];picBtn.textContent='图片'}}"
+    "if(!resumeRun)photos.clear()}"
     "scroll();if(resumeRun||stState.textContent==='失败')refreshState(false)}})}"
     "pauseBtn.addEventListener('click',function(){"
     "if(!busy)return;paused=!paused;pauseBtn.textContent=paused?'继续':'暂停';"
@@ -615,30 +612,8 @@ const char kScript[] =
     "stopBtn.addEventListener('click',function(){"
     "if(!busy||!ctl)return;var stopCtl=ctl;"
     "fetch('/api/agent/stop'+qs(),{method:'POST',cache:'no-store'}).then(function(r){if(!r.ok)throw Error();stopCtl.abort()}).catch(function(){setState('停止失败，请重试','bad')})});"
-        "pic.addEventListener('change',function(){"
-    "var files=Array.prototype.slice.call(pic.files||[]);pic.value='';"
-    "if(!files.length)return;picBtn.textContent='上传中…';"
-    // One at a time: the portal has a single socket, and the nth picture's id is
-    // what the × (or a later wipe) needs to be able to name.
-    "files.reduce(function(chain,file){return chain.then(function(){"
-    "return new Promise(function(resolve,reject){"
-    "var img=new Image(),url=URL.createObjectURL(file);"
-    "img.onload=function(){var max=768,w=img.naturalWidth,h=img.naturalHeight,"
-    "s=Math.min(1,max/Math.max(w,h)),cv=document.createElement('canvas');"
-    "cv.width=Math.max(1,Math.round(w*s));cv.height=Math.max(1,Math.round(h*s));"
-    "cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);URL.revokeObjectURL(url);"
-    "cv.toBlob(function(b){if(!b){reject(new Error('canvas 出不了图'));return}"
-    "fetch('/api/image',{method:'POST',headers:{'Content-Type':'image/jpeg'},"
-    "body:b,cache:'no-store'}).then(function(r){return r.json()}).then(function(j){"
-    "if(!j.ok)throw new Error(j.message||'上传失败');"
-    "pics.push(j.id);picBtn.textContent='图片 '+pics.length;resolve()}).catch(reject)},"
-    "'image/jpeg',0.72)};"
-    "img.onerror=function(){URL.revokeObjectURL(url);reject(new Error('读不出这张图'))};"
-    "img.src=url})})},Promise.resolve())"
-    ".catch(function(e){alert(String(e.message||e))})"
-    ".then(function(){if(!pics.length)picBtn.textContent='图片'})});"
-"f.addEventListener('submit',function(e){e.preventDefault();"
-    "if(busy)return;var t=q.value;q.value='';send(t)});"
+    "f.addEventListener('submit',function(e){e.preventDefault();"
+    "if(busy||photos.pending())return;var t=q.value;q.value='';send(t)});"
     "var skillPick=document.getElementById('skillPick');"
     "skillPick.hidden=skillPick.options.length<2;"
     "skillPick.onchange=function(){if(!this.value)return;"
@@ -682,6 +657,7 @@ String html(const String& apIp, const String& apSsid) {
   out += kHead;
   out += kBody;
   out += kScript;
+  PhotoPicker::insert(out);
   String options;
   for (size_t i = 0; i < SkillService::count(); ++i) {
     const char* id;
