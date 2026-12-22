@@ -45,6 +45,18 @@ def tablet_css(text):
     return re.sub(r"(?<![-\w])inset:((?:auto|[-.0-9]+(?:px|%)?)(?: +(?:auto|[-.0-9]+(?:px|%)?)){0,3})(?=[;}])", expand, text)
 
 
+def tablet_game(name: str, text: str) -> str:
+    # Only the board wrapper has its own persistent back control. Keep the
+    # standalone relay pages unchanged and below their 48 KiB page limit.
+    css = 'a[href="/p"]{display:none!important}\n'
+    sheet = GAMES / "embedded/tablet" / (name + ".css")
+    if sheet.is_file():
+        css += sheet.read_text(encoding="utf-8")
+    if "</head>" not in text:
+        raise ValueError(f"Missing head in game {name}")
+    return tablet_css(text.replace("</head>", "<style>\n" + css + "</style>\n</head>", 1))
+
+
 def compressed_literal(data: bytes) -> str:
     # Adjacent byte literals avoid source-encoding problems with binary data.
     return "\n".join('"' + "".join(f"\\x{b:02x}" for b in data[i:i+64]) + '"'
@@ -73,7 +85,7 @@ def build() -> None:
             continue
         if path.stem == "arcade":
             continue  # handled below
-        pages.append((path.stem, tablet_css(text)))
+        pages.append((path.stem, tablet_game(path.stem, text)))
 
     # Embedded-only games do not use the relay's 48 KiB PageStore slots.
     archers = (GAMES / "embedded/archers.html").read_text(encoding="utf-8-sig")

@@ -1,0 +1,7 @@
+@media(orientation:landscape){
+  .cta{min-height:44px;min-width:152px}
+  #pads{height:clamp(68px,19vh,112px)}
+  #pads i{font-size:23px}
+  footer{justify-content:flex-end}
+  body.playing footer button{pointer-events:none}
+}

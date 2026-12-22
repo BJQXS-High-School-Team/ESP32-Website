@@ -469,7 +469,7 @@ window.PIPES = (function () {
     var wide=W>H;
     var top = wide?4:86, bottom = wide?6:52;
     var avail = H - top - bottom;
-    var S = Math.floor(Math.max(120, Math.min(W - m * 2, avail - 82)));
+    var S = Math.floor(Math.max(120, Math.min(wide ? W * 0.58 - 24 : W - m * 2, avail - 82)));
     L.S = S; L.cell = S / n;
     L.bx = Math.round(((wide?W*.58:W) - S) / 2);
     L.by = top + Math.round((avail - S) / 2);
@@ -824,7 +824,7 @@ window.PIPES = (function () {
     if (state !== 'playing') return;
     if (e.button !== undefined && e.button > 0) return;
     var r = cv.getBoundingClientRect();
-    var x = e.clientX - r.left, y = e.clientY - r.top, i = cellAt(x, y);
+    var x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height, i = cellAt(x, y);
     if (i < 0) return;
     cancelPress();
     press = { id: e.pointerId, i: i, x: x, y: y, t0: performance.now(), fired: false, timer: 0 };
@@ -841,7 +841,7 @@ window.PIPES = (function () {
   function onMove(e) {
     if (!press || e.pointerId !== press.id) return;
     var r = cv.getBoundingClientRect();
-    if (Math.abs(e.clientX - r.left - press.x) > 14 || Math.abs(e.clientY - r.top - press.y) > 14) cancelPress();
+    if (Math.abs((e.clientX - r.left) * W / r.width - press.x) > 14 || Math.abs((e.clientY - r.top) * H / r.height - press.y) > 14) cancelPress();
   }
 
   function onUp(e) {

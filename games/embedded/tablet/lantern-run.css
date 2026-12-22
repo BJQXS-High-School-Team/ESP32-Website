@@ -1,0 +1,6 @@
+@media(orientation:landscape){
+  .stage{height:100vh;height:min(100vh,62.5vw)}
+  .go{min-height:44px;min-width:132px}
+  .how li+li{margin-top:4px}
+  .mute{width:42px;height:42px}
+}

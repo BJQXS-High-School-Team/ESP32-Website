@@ -65,6 +65,15 @@ h2.c0{color:#ffd166}
 #ring i{width:14px;height:14px;border-radius:50%;background:#38e1ff;box-shadow:0 0 18px #38e1ff;animation:pulse 1.6s ease-in-out infinite}
 @keyframes pulse{50%{transform:scale(1.55);opacity:.5}}
 #fs{font-size:clamp(30px,11vw,46px);font-weight:800;letter-spacing:.08em;font-variant-numeric:tabular-nums;color:#ffd166;text-shadow:0 0 22px rgba(255,209,102,.5);line-height:1}
+.sideways #hud{flex-direction:row;justify-content:center;padding:5px 0}
+.sideways #board{flex-direction:row;padding:7px 12px}
+.sideways #board .row>*+*,.sideways #stat,.sideways #who{margin-left:7px}
+.sideways #bar,.sideways #tip{top:10px;max-width:25vw;white-space:normal;font-size:10px;padding:4px 8px}
+.sideways #bar{left:14%}
+.sideways #tip{left:80%;max-width:20vw}
+.sideways .screen{padding:8px 36px;gap:6px}
+.sideways .screen h1{font-size:40px}
+.sideways .screen .cta{margin:8px 0}
 </style>
 </head>
 <body>
@@ -219,19 +228,26 @@ function sfxTurn() { tone(430, 0.09, 'sine', 0.07, 620); }
 
 /* ---------------- layout ---------------- */
 const AR = 1.62;
+let sideways = false;
 function resize() {
   const uv = balls.map((b) => ({ n: b.n, u: (b.x - B.x) / (B.w || 1), v: (b.y - B.y) / (B.h || 1) }));
   W = innerWidth; H = innerHeight;
   DPR = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  const top = Math.max(66, H * 0.088);
-  const bot = Math.max(76, H * 0.098);
+  // Keep physics and room packets in the original coordinate system.
+  // Rotate only the table, leaving labels and the power meter upright.
+  sideways = W > H && W >= 490;
+  document.body.classList.toggle('sideways', sideways);
+  G.drag = null;
+  const top = sideways ? 48 : Math.max(66, H * 0.088);
+  const bot = sideways ? 42 : Math.max(76, H * 0.098);
   const pad = Math.max(10, W * 0.035);
-  const aw = W - pad * 2, ah = H - top - bot;
+  const aw = sideways ? H - top - bot : W - pad * 2;
+  const ah = sideways ? W - pad * 2 : H - top - bot;
   const h = Math.min(ah, aw * AR), w = h / AR;
   V.w = w; V.h = h;
-  V.x = (W - w) / 2; V.y = top + (ah - h) / 2;
+  V.x = (W - w) / 2; V.y = (H + top - bot - h) / 2;
   CUSH = Math.max(6, w * 0.034);
   RAD = Math.max(4, w * 0.0212);
   B.x = V.x + CUSH + RAD; B.y = V.y + CUSH + RAD;
@@ -618,16 +634,23 @@ function shoot() {
   sfxCue();
   hudSet();
 }
+function tablePoint(e) {
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+  const cx = V.x + V.w / 2, cy = V.y + V.h / 2;
+  return sideways ? { id: e.pointerId, x: cx + y - cy, y: cy - x + cx }
+                  : { id: e.pointerId, x, y };
+}
 cv.addEventListener('pointerdown', (e) => {
   audio();
   if (G.drag || !canShoot()) return;
-  G.drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  G.drag = tablePoint(e);
   try { cv.setPointerCapture(e.pointerId); } catch (er) { }
   e.preventDefault();
 }, { passive: false });
 cv.addEventListener('pointermove', (e) => {
   if (!G.drag || G.drag.id !== e.pointerId) return;
-  G.drag.x = e.clientX; G.drag.y = e.clientY;
+  G.drag = tablePoint(e);
   e.preventDefault();
 }, { passive: false });
 function up(e) {
@@ -784,7 +807,11 @@ function drawBall(b, now) {
     g.font = '700 ' + Math.max(6, Math.round(r * 0.78)) + 'px ui-sans-serif,system-ui,sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(String(b.n), x, y + r * 0.04);
+    g.save();
+    g.translate(x, y);
+    if (sideways) g.rotate(-Math.PI / 2);
+    g.fillText(String(b.n), 0, r * 0.04);
+    g.restore();
   } else {
     g.strokeStyle = 'rgba(56,225,255,.5)';
     g.lineWidth = 1;
@@ -859,7 +886,7 @@ function drawBar() {
   const g = ctx;
   if (G.phase === 'menu') return;
   const bw = Math.min(V.w * 0.7, 300), bh = Math.max(7, V.w * 0.018);
-  const x = (W - bw) / 2, y = V.y + V.h + Math.max(9, H * 0.012);
+  const x = (W - bw) / 2, y = V.y + V.h / 2 + (sideways ? V.w : V.h) / 2 + Math.max(9, H * 0.012);
   const a = aimState();
   const can = canShoot();
   g.save();
@@ -914,6 +941,12 @@ function draw() {
   g.fillRect(0, 0, W, H);
   g.save();
   if (G.shake > 0.2) g.translate((Math.random() - .5) * G.shake, (Math.random() - .5) * G.shake);
+  if (sideways) {
+    const cx = V.x + V.w / 2, cy = V.y + V.h / 2;
+    g.translate(cx, cy);
+    g.rotate(Math.PI / 2);
+    g.translate(-cx, -cy);
+  }
   drawTable();
   g.save();
   if (G.phase === 'menu') g.globalAlpha = 0.25;

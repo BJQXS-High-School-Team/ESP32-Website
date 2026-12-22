@@ -1,0 +1,8 @@
+@media(orientation:landscape){
+  .mute{width:42px;height:42px;bottom:-50px}
+  .panel{bottom:20%;padding:8px}
+  .hud{top:10%}
+  .stats div{margin:0 10px}
+  .hpw{margin:0 9px}
+  .chips>*+*{margin-left:7px}
+}
