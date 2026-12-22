@@ -12,7 +12,7 @@ class NetManager;
 // clean end of stream.
 namespace AiServer {
 
-void stream(StreamSink& sink, const String& method, const String& body, NetManager* net);
+void stream(StreamSink& sink, const String& method, String& body, NetManager* net);
 
 // Same answer, executed in its own task with ownership of `client`, so the SSE
 // stream can be stopped from the page instead of by closing the tab.

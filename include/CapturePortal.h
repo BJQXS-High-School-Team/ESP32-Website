@@ -2,22 +2,24 @@
 
 #include "NativeText.h"
 #include "PortalRoutes.h"
+#include "WebProxy.h"
 
-// Public, unauthenticated surface reachable through a captured Host.
-// It deliberately has no access to PortalRoutes, user data or device APIs.
+// Authenticated proxy routes. A captured Host is only a name for the normal
+// portal; it is classified by PortalHost and reaches PortalRoutes first.
+// This module serves the /web address bar and WebProxy's rewritten path
+// grammar after the portal has accepted the account and role.
 namespace CapturePortal {
 
-// Only the single hijacked host, optionally with a decimal port or trailing
-// dot. Anything else must go through the authenticated local portal.
-bool allowedHost(const String& rawHost);
+// True for the browser-facing same-origin gateway addresses. The address bar
+// entry at /web remains a separate legacy landing; both enter through the
+// authenticated CAPTURE worker.
+bool isGatewayPath(const String& path);
 
-// GET /ca.crt, GET /web (address bar), and the WebProxy path grammar.
-// Returns true when `out` has been populated.
-bool route(const String& method, const String& path, const String& query,
-           const String& body, bool secure, const String& host,
-           PortalRoutes::Response& out);
-// The same address bar and proxy grammar for an authenticated local request.
+// GET /web (address bar) and the WebProxy path grammar. Returns true when
+// `out` has been populated.
 bool localRoute(const String& method, const String& path, const String& query,
-                const String& body, bool secure, PortalRoutes::Response& out);
+                const String& body, bool secure, PortalRoutes::Response& out,
+                const String& host = String(), const String& client = String(),
+                const WebProxy::ClientInfo& info = WebProxy::ClientInfo());
 
 }  // namespace CapturePortal

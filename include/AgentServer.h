@@ -11,9 +11,7 @@ class NetManager;
 // Everything the model asks the board to do happens through AgentTools.
 namespace AgentServer {
 
-// `body` is mutable on purpose: once the fields are parsed the request text is
-// dropped, because it is an Arduino String (internal RAM) and the run needs
-// that heap back for the TLS handshake. See AgentServer.cpp.
+// Release the original request once the parsed fields own their data.
 void stream(StreamSink& sink, const String& method, String& body, NetManager* net);
 
 // Same run, executed in its own task with ownership of `client`: the portal

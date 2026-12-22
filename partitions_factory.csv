@@ -4,6 +4,7 @@
 # Name,     Type, SubType,  Offset,    Size,      Flags
 nvs,        data, nvs,      0x9000,    0x4000,
 phy_init,   data, phy,      0xd000,    0x1000,
-factory,    app,  factory,  0x20000,   0x400000,
-littlefs,   data, spiffs,   0x420000,  0xb80000,
+# +1 MiB application headroom; the filesystem moves and must be migrated.
+factory,    app,  factory,  0x20000,   0x500000,
+littlefs,   data, spiffs,   0x520000,  0xa80000,
 coredump,   data, coredump, 0xfa0000,  0x60000,

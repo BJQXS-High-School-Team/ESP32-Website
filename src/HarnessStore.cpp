@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "HarnessStore.h"
 
 #include <cstdarg>
@@ -16,7 +17,7 @@
 namespace {
 
 CaptureLog* gLog = nullptr;
-harness_checkpoint_t gCheckpoints[AUTH_MAX_USERS];
+EXT_RAM_BSS_ATTR harness_checkpoint_t gCheckpoints[AUTH_MAX_USERS];
 int gLoadedUsers = 0;
 bool gRestored = false;
 

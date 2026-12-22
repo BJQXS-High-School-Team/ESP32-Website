@@ -294,6 +294,24 @@
     ]
   },
   {
+    "name": "ai_memory",
+    "sources": [
+      "tests/host/ai_memory_test.cpp",
+      "src/PsramString.cpp",
+      "src/PsramJson.cpp"
+    ],
+    "defines": ["NATIVE_TEXT_HOST_TEST"],
+    "include_dirs": ["tests/host/ai_stubs"]
+  },
+  {
+    "name": "model_worker",
+    "sources": [
+      "tests/host/model_worker_test.cpp",
+      "firmware/s3/main/model_worker.cpp"
+    ],
+    "defines": ["MODEL_WORKER_HOST_TEST"]
+  },
+  {
     "name": "native_policy",
     "sources": [
       "tests/host/native_policy_test.cpp"
@@ -340,6 +358,44 @@
     "defines": [
       "NATIVE_TEXT_HOST_TEST"
     ],
+    "parse": false
+  },
+  {
+    "name": "portal_host",
+    "sources": [
+      "tests/host/portal_host_test.cpp",
+      "src/PortalHost.cpp"
+    ],
+    "defines": [
+      "NATIVE_TEXT_HOST_TEST"
+    ],
+    "parse": false
+  },
+  {
+    "name": "domain_policy",
+    "sources": [
+      "tests/host/domain_policy_test.cpp",
+      "src/DomainPolicy.cpp"
+    ],
+    "defines": [
+      "NATIVE_TEXT_HOST_TEST"
+    ],
+    "parse": false
+  },
+  {
+    "name": "gateway_cookies",
+    "sources": [
+      "tests/host/gateway_cookies_test.cpp",
+      "src/GatewayCookies.cpp"
+    ],
+    "defines": [
+      "NATIVE_TEXT_HOST_TEST"
+    ],
+    "parse": false
+  },
+  {
+    "name": "gateway_body",
+    "sources": ["tests/host/gateway_body_test.cpp"],
     "parse": false
   }
 ]

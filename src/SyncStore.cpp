@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "SyncStore.h"
 
 #include <mbedtls/sha256.h>
@@ -50,7 +51,7 @@ sync_state_t* syncScratch() {
 }
 
 #define gState (*syncState())
-sync_queue_t gQueue;
+EXT_RAM_BSS_ATTR sync_queue_t gQueue;
 bool gReady = false;
 bool gLoaded = false;
 
@@ -176,7 +177,7 @@ struct BodyCache {
   bool armed;
 };
 
-BodyCache gBodies = {{}, {0}, {0}, {false}, false};
+EXT_RAM_BSS_ATTR BodyCache gBodies = {{}, {0}, {0}, {false}, false};
 
 void resetBodiesLocked() {
   gBodies.text.clear();

@@ -37,13 +37,13 @@ static bool waitFd(int fd, bool out, uint32_t ms) {
   fd_set f; FD_ZERO(&f); FD_SET(fd, &f); timeval tv{int(ms/1000), int((ms%1000)*1000)};
   return select(fd + 1, out ? nullptr : &f, out ? &f : nullptr, nullptr, &tv) > 0;
 }
-bool WiFiClient::connect(const char* host, uint16_t port, uint32_t ms) {
+bool WiFiClient::connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress) {
   stop(); if (!host || !*host) return false;
   addrinfo hints{}, *res = nullptr; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
   if (getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) return false;
   int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (fd < 0) { freeaddrinfo(res); return false; }
   sockaddr_in a{}; memcpy(&a, res->ai_addr, sizeof a); a.sin_port = htons(port); freeaddrinfo(res);
-  if (!RoutePolicy::bindSocket(fd, RoutePolicy::egressFor(host, port, nullptr), nullptr, 0)) {
+  if (!RoutePolicy::bindSocket(fd, egress, nullptr, 0)) {
     close(fd); return false;
   }
   int fl = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -52,6 +52,9 @@ bool WiFiClient::connect(const char* host, uint16_t port, uint32_t ms) {
   if (rc < 0) { close(fd); return false; }
   sock_ = std::make_shared<NativeSocket>(); sock_->fd = fd;
   peer_ = IPAddress(a.sin_addr.s_addr); return true;
+}
+bool WiFiClient::connect(const char* host, uint16_t port, uint32_t ms) {
+  return connectPinned(host, port, ms, RoutePolicy::egressFor(host, port, nullptr));
 }
 void WiFiClient::setNoDelay(bool on) { if (sock_ && sock_->fd >= 0) { int v = on; setsockopt(sock_->fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof v); } }
 void WiFiClient::stop() {
@@ -100,15 +103,15 @@ size_t WiFiClient::write(const uint8_t* b, size_t n) {
   return off;
 }
 
-bool WiFiClientSecure::connect(const char* host, uint16_t port, uint32_t ms) {
+bool WiFiClientSecure::connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress) {
   stop(); void* t = esp_tls_init(); if (!t) return false;
   esp_tls_cfg_t cfg{}; cfg.timeout_ms = ms;
   // esp_tls applies cfg.if_name with SO_BINDTODEVICE before connecting. The
-  // names are "c5" for the SDIO uplink and "st" for the default Wi-Fi station
-  // netif, so neither egress depends on whichever default route happens to win.
+  // name must include lwIP's numeric netif suffix (for example "c53"), not
+  // just the two-character netif prefix. Otherwise setsockopt() returns
+  // ENODEV and a caller could mistakenly fall back to the default route.
   struct ifreq ifr{};
-  if (!RoutePolicy::deviceName(RoutePolicy::egressFor(host, port, nullptr),
-                               ifr.ifr_name, sizeof ifr.ifr_name)) {
+  if (!RoutePolicy::deviceName(egress, ifr.ifr_name, sizeof ifr.ifr_name)) {
     esp_tls_conn_destroy((esp_tls_t*)t); return false;
   }
   cfg.if_name = &ifr;
@@ -120,6 +123,9 @@ bool WiFiClientSecure::connect(const char* host, uint16_t port, uint32_t ms) {
   if (esp_tls_conn_new_sync(host, strlen(host), port, &cfg, (esp_tls_t*)t) != 1) { esp_tls_conn_destroy((esp_tls_t*)t); return false; }
   int fd = -1; if (esp_tls_get_conn_sockfd((esp_tls_t*)t, &fd) != ESP_OK) { esp_tls_conn_destroy((esp_tls_t*)t); return false; }
   tls_ = t; fd_ = fd; connected_ = true; return true;
+}
+bool WiFiClientSecure::connect(const char* host, uint16_t port, uint32_t ms) {
+  return connectPinned(host, port, ms, RoutePolicy::egressFor(host, port, nullptr));
 }
   int WiFiClientSecure::available() {
     if (!connected_) return 0;

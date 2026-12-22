@@ -77,14 +77,7 @@ void sendPlain(StreamSink& sink,int code,const char* reason,const String& body){
 }
 
 void sendEvent(StreamSink& sink, const char* type, const String& data) {
-  String frame;
-  frame.reserve(data.length() + 40);
-  frame += F("data: {\"t\":\"");
-  frame += type;
-  frame += F("\",\"d\":\"");
-  frame += PortalPages::jsonEscape(data);
-  frame += F("\"}\n\n");
-  sink.print(frame);
+  sink.event(type, data);
 }
 
 // Gives the account's run slot back at scope exit. The slot was reserved by the
@@ -104,7 +97,7 @@ struct RunQuota {
 
 namespace AiServer {
 
-void stream(StreamSink& sink, const String& method, const String& body, NetManager* net) {
+void stream(StreamSink& sink, const String& method, String& body, NetManager* net) {
   RunQuota quotaGuard;
   if (!method.equalsIgnoreCase("POST")) {
     sendPlain(sink, 405, "Method Not Allowed", F("{\"ok\":false,\"message\":\"POST only\"}"));
@@ -152,11 +145,11 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
     PsramJson::Span span;
     if (PsramJson::containerSpan(body.c_str(), body.length(), "\"history\"", span) &&
         span.length > 2 && span.length <= AI_CHAT_CONTEXT_BYTES) {
-      history.reserve(span.length + 1);
-      for (size_t i = span.start; i < span.start + span.length; ++i) history += body[i];
+      history = body.substring(span.start, span.start + span.length);
     }
   }
 
+  body = String();  // Drop the original JSON before TLS and session storage.
   const AiProvider::Info& provider = AiProvider::find(providerId);
   if (prompt.length() == 0) {
     sendPlain(sink, 400, "Bad Request", F("{\"ok\":false,\"message\":\"prompt 不能为空\"}"));
@@ -185,7 +178,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   const uint32_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   const uint32_t minHeap = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   deviceTrace("[ai] heap free=%u min=%u\n", freeHeap, minHeap);
-  const String low = AiClient::admissionError(AI_MIN_FREE_HEAP);
+  const String low = AiClient::admissionError();
   if (low.length()) {
     sendPlain(sink, 503, "Service Unavailable",
               String(F("{\"ok\":false,\"message\":\"")) + PortalPages::jsonEscape(low) + F("\"}"));
@@ -236,7 +229,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   if (!AI_CHAT_TOOLS) tools = false;  // 编译期关掉 /ai 的联网抓取（页面上那个勾还在，只是不生效）
   deviceTrace("[ai] provider=%s model=%s tools=%d\n", provider.id, model.c_str(), tools ? 1 : 0);
   if (!AiClient::beginOrExplain(chunks, sendEvent)) {
-
+    
     return;
   }
   if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
@@ -256,7 +249,7 @@ void stream(StreamSink& sink, const String& method, const String& body, NetManag
   if (sessionId.length() > 0 && answer.length() > 0) {
     SessionStore::appendTurn(user, sessionId, "assistant", answer, 0);
   }
-
+  
 }
 
 }

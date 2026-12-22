@@ -1,3 +1,4 @@
+#include <esp_attr.h>
 #include "SessionStore.h"
 #include "context_core.h"
 #include "PsramJson.h"
@@ -44,7 +45,7 @@ constexpr uint8_t kRoleAssistant = 1;
 // than a convention spread over two files.
 constexpr const char* kAutoTitle = "新会话";
 
-session_t gIndex;
+EXT_RAM_BSS_ATTR session_t gIndex;
 SemaphoreHandle_t gMutex = nullptr;
 CaptureLog* gLog = nullptr;
 bool gReady = false;

@@ -5,9 +5,12 @@
 #include <string.h>
 
 #include "Config.h"
-#include "PortalCerts.h"
 #include "CapturePortal.h"
+#include "PortalCerts.h"
+#include "PortalHost.h"
 #include "PortalRoutes.h"
+#include "UserService.h"
+#include "policy.h"
 
 namespace {
 
@@ -38,6 +41,82 @@ String tlsHeaderValue(const char* request, const char* name) {
   }
   return String();
 }
+
+// The legacy TLS listener is synchronous and writes directly to mbedTLS, not
+// to esp_http_server. Stream media through the same socket with HTTP/1.1
+// chunked framing, so the whole file never has to fit in PSRAM.
+struct TlsStreamSink final : WebProxy::StreamSink {
+  mbedtls_ssl_context* ssl;
+  bool ok = true;
+  bool began = false;
+  bool chunked = false;
+  explicit TlsStreamSink(mbedtls_ssl_context* s) : ssl(s) {}
+  bool sendAll(const unsigned char* p, size_t n) {
+    while (n > 0) {
+      const int r = mbedtls_ssl_write(ssl, p, n);
+      if (r > 0) {
+        p += static_cast<size_t>(r);
+        n -= static_cast<size_t>(r);
+      } else if (r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+      } else {
+        ok = false;
+        return false;
+      }
+    }
+    return true;
+  }
+  bool begin(int status, const String& reason, const String& type,
+             const String& extraHeader) override {
+    if (began) return false;
+    began = true;
+    char line[128];
+    snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", status, reason.c_str());
+    String head(line);
+    head += F("Server: esp32-trace\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nContent-Type: ");
+    head += type;
+    head += F("\r\nCache-Control: private, max-age=0\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n");
+    String headers = extraHeader;
+    for (char* h = headers.data(); *h;) {
+      char* e = strstr(h, "\r\n");
+      if (e) *e = 0;
+      char* v = strchr(h, ':');
+      if (!v) { ok = false; return false; }
+      *v++ = 0;
+      while (*v == ' ') ++v;
+      // Framing is ours; never copy a Content-Length next to chunked output.
+      if (strcasecmp(h, "Content-Length") && strcasecmp(h, "Transfer-Encoding") &&
+          strcasecmp(h, "Connection") && strcasecmp(h, "Server") &&
+          strcasecmp(h, "Content-Type") && strcasecmp(h, "Cache-Control")) {
+        head += h;
+        head += F(": ");
+        head += v;
+        head += F("\r\n");
+      }
+      if (!e) break;
+      h = e + 2;
+    }
+    head += F("\r\n");
+    ok = sendAll(reinterpret_cast<const unsigned char*>(head.c_str()), head.length());
+    chunked = true;
+    return ok;
+  }
+  bool write(const uint8_t* data, size_t n) override {
+    if (!ok || !chunked || n == 0) return ok;
+    char prefix[24];
+    snprintf(prefix, sizeof prefix, "%x\r\n", static_cast<unsigned>(n));
+    ok = sendAll(reinterpret_cast<const unsigned char*>(prefix), strlen(prefix));
+    if (ok) ok = sendAll(data, n);
+    if (ok) ok = sendAll(reinterpret_cast<const unsigned char*>("\r\n"), 2);
+    return ok;
+  }
+  void abortStream() override { ok = false; }
+  void end() override {
+    if (ok && chunked) {
+      ok = sendAll(reinterpret_cast<const unsigned char*>("0\r\n\r\n"), 5);
+    }
+  }
+};
 
 }  // namespace
 
@@ -235,10 +314,14 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
   // posts a transcript, so the cap depends on the path.
   String body;
   const int declared = tlsHeaderValue(request, "Content-Length").toInt();
-  const size_t bodyCap = String(path) == "/api/ai" ? 4096 : 512;
-  if (declared > 0 && got > 0) {
+  // The legacy TLS listener has a bounded request reader. It serves all
+  // ordinary portal pages and small form writes; larger uploads/streaming
+  // endpoints are refused explicitly instead of handing PortalRoutes a
+  // silently truncated body.
+  constexpr size_t bodyCap = 8192;
+  const bool bodyTooLarge = declared < 0 || static_cast<size_t>(declared) > bodyCap;
+  if (declared > 0 && !bodyTooLarge && got > 0) {
     size_t want = static_cast<size_t>(declared);
-    if (want > bodyCap) want = bodyCap;
     const char* sep = strstr(request, "\r\n\r\n");
     if (sep != nullptr) {
       const size_t start = static_cast<size_t>(sep - request) + 4;
@@ -274,8 +357,18 @@ void TlsPortal::serve(WiFiClient& client, const uint8_t* replay, size_t replayLe
 
   logRequest(hostForLog, String(method[0] ? method : "-"), pathStr, agent,
              client.remoteIP().toString());
-  answer(&ssl, client, String(method[0] ? method : "GET"), hostForLog, pathStr, query, agent,
-         body);
+  const String cookie = tlsHeaderValue(request, "Cookie");
+  const String origin = tlsHeaderValue(request, "Origin");
+  WebProxy::ClientInfo info;
+  info.cookie = cookie;
+  info.contentType = tlsHeaderValue(request, "Content-Type");
+  info.accept = tlsHeaderValue(request, "Accept");
+  info.authorization = tlsHeaderValue(request, "Authorization");
+  info.referer = tlsHeaderValue(request, "Referer");
+  info.range = tlsHeaderValue(request, "Range");
+  info.ifRange = tlsHeaderValue(request, "If-Range");
+  answer(&ssl, client, String(method[0] ? method : "GET"), host, pathStr, query, agent,
+         body, cookie, origin, bodyTooLarge, info);
   mbedtls_ssl_close_notify(&ssl);
   mbedtls_ssl_free(&ssl);
   client.stop();
@@ -292,15 +385,97 @@ void TlsPortal::logRequest(const String& host, const String& method, const Strin
 
 void TlsPortal::answer(mbedtls_ssl_context* ssl, WiFiClient& client, const String& method,
                        const String& host, const String& path, const String& query,
-                       const String& agent, const String& body) {
+                       const String& agent, const String& body, const String& cookie,
+                       const String& origin, bool bodyTooLarge,
+                       const WebProxy::ClientInfo& info) {
   (void)client;
-  // The captured TLS origin has only the public proxy surface. It must never
-  // enter PortalRoutes, which serves accounts, files and the admin API.
+  (void)agent;
   PortalRoutes::Response out;
-  CapturePortal::route(method, path, query, body, true, host, out);
+  const String apIp = WiFi.softAPIP().toString();
+  const bool appdata = path == "/api/appdata";
+  const bool get = method == "GET";
+  const bool readOnly = get || method == "HEAD";
+  const bool post = method == "POST";
+  const bool write = post || method == "PUT" || method == "PATCH" || method == "DELETE";
+  auto fail = [&](int code, const char* reason, const char* mime, const char* message) {
+    out.code = code;
+    out.reason = reason;
+    out.contentType = mime;
+    out.body = message;
+  };
+
+  // A captured TLS connection is not a public proxy-only origin any more.
+  // Resolve its Host with the same alias table as the native HTTP listeners,
+  // then enforce the same account, role, Origin, and body-size gates before
+  // handing the request to the shared portal router.
+  if (PortalHost::classify(host, String(), true) == PortalHost::Kind::Invalid) {
+    fail(400, "Bad Request", "application/json", "{}");
+  } else if (!UserService::ready()) {
+    fail(503, "Unavailable", "application/json",
+         R"({"message":"存储或账户初始化失败，管理入口已锁定"})");
+  } else {
+    char why[96]{};
+    const std::string token = policy::session(cookie.c_str());
+    const int user = token.empty() ? -1 : UserService::check(String(token), why, sizeof why);
+    bool allowed = true;
+    if (!readOnly && !write) {
+      if (method == "OPTIONS" && !appdata) {
+        out.code = 204;
+        out.reason = "No Content";
+        out.contentType = "text/plain";
+      } else {
+        fail(405, "Method Not Allowed", "application/json", "{}");
+      }
+      allowed = false;
+    } else if (!readOnly && !origin.isEmpty() && !PortalHost::sameOrigin(origin, host, true) &&
+               !(appdata && origin == "null")) {
+      fail(403, "Forbidden", "application/json", "{}");
+      allowed = false;
+    } else if (!appdata && !policy::guest(path.c_str()) && user < 0) {
+      if (path.startsWith("/api/")) {
+        fail(401, "Unauthorized", "application/json", R"({"need_login":true})");
+      } else {
+        fail(303, "See Other", "text/plain", "");
+        out.extraHeader = "Location: /login\r\nCache-Control: no-store\r\n";
+      }
+      allowed = false;
+    } else if (user >= 0 && !policy::member(path.c_str()) &&
+               UserService::role(user) != AUTH_ROLE_ADMIN) {
+      fail(403, "Forbidden", "application/json", "{}");
+      allowed = false;
+    }
+    if (allowed && bodyTooLarge) {
+      fail(413, "Payload Too Large", "application/json",
+           R"({"ok":false,"message":"HTTPS 表单超过 8 KiB，请使用本机 HTTP 门户"})");
+      allowed = false;
+    }
+    if (allowed) {
+      struct Identity {
+        ~Identity() {
+          UserService::setCurrentUser(-1);
+          UserService::setCurrentToken("");
+        }
+      } identity;
+      UserService::setCurrentUser(user);
+      UserService::setCurrentToken(user < 0 ? String() : String(token));
+      const String clientId(token);
+      if (WebProxy::wantsStream(method, path, query, info)) {
+        TlsStreamSink sink(ssl);
+        if (WebProxy::tryStream(method, path, query, true, host, clientId, info, sink)) return;
+      }
+      if (CapturePortal::isGatewayPath(path) || WebProxy::matches(path) || path == "/web" ||
+          path == "/web/" || path == "/web/r") {
+        CapturePortal::localRoute(method, path, query, body, true, out, host, clientId, info);
+      } else {
+        PortalRoutes::resolve(method, path, query, body, apIp, ssid_, out);
+      }
+    }
+  }
 
   // 不写浏览器缓存：TLS 这一侧和明文那一侧同一条规矩，一律 no-store、不发
   // ETag、不答 304（以前按路由给 max-age 的那套已删）。
+  if (out.extraHeader.indexOf("Set-Cookie: sid=") >= 0)
+    out.extraHeader.replace("; HttpOnly", "; Secure; HttpOnly");
   String head;
   head.reserve(300);
   const bool raw = out.rawLen > 0;

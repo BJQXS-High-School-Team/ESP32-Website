@@ -8,7 +8,8 @@
 #include "Config.h"
 #include "AiKey.h"
 #include "AiProvider.h"
-#include "PortalPages.h"
+#include "AiMemory.h"
+#include "esp_attr.h"
 
 #include "sched_core.h"
 #include "provider_core.h"
@@ -17,69 +18,48 @@
 #include "SystemMonitor.h"
 #include "UserService.h"
 
-namespace {
-
-// `write()` on a TLS client hands the buffer to mbedTLS in one call and returns
-// how many bytes it actually took; the rest is dropped on the floor. A 3.7 KB
-// chat body written in one go therefore reached the server half-sent, the server
-// sat waiting for the remainder and the socket died without a status line. Loop
-// in 1 KB pieces (one TLS record, one lwIP send buffer) until every byte is
-// accepted or the deadline passes, and say how far it got when it does not.
-bool writeAllSliced(TlsStream& client, const char* data, size_t total, uint32_t deadlineMs) {
+// TlsStream handles WANT_WRITE/WANT_READ. Recheck pressure between records
+// and wait for lwIP buffers to drain instead of abandoning a partial body.
+bool AiClient::writeRequest(TlsStream& client, const char* data, size_t total,
+                            uint32_t deadlineMs, size_t* sentOut) {
   size_t sent = 0;
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data);
   const uint32_t started = millis();
-  constexpr size_t kChunk = 1024;
-  while (sent < total) {
-    const size_t offer = total - sent > kChunk ? kChunk : total - sent;
-    const size_t n = client.write(bytes + sent, offer);
-    if (n > 0) {
-      sent += n;
+  while (sent < total && client.connected() && millis()-started < deadlineMs) {
+    const auto window = AiMemory::writeWindow(
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!window.bytes) {
+      delay(window.pauseMs);
       continue;
     }
-    if (millis() - started > deadlineMs) {
-      deviceTrace("[ai] short write %u/%u (connected=%d available=%d err=%d)\n",
-                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
-                    client.connected() ? 1 : 0, client.available(),
-                    static_cast<int>(client.getWriteError()));
-      return false;
+    const size_t n = client.write(bytes+sent, std::min(total-sent,window.bytes));
+    sent += n;
+    if (sent < total && client.connected()) {
+      if (!n) delay(5);
+      else if (window.pauseMs) delay(window.pauseMs);
     }
-    delay(5);
   }
-  return true;
+  if (sentOut) *sentOut = sent;
+  if (sent != total) {
+    deviceTrace("[ai] short write %u/%u connected=%d error=%d\n",
+                unsigned(sent), unsigned(total), int(client.connected()), int(client.getWriteError()));
+  }
+  return sent == total;
 }
+
+namespace {
 
 // The answer currently being streamed, for the transcript (Phase 3.2). Bounded
 // at SESS_TURN_BYTES because that is the most appendTurn() will ever store: a
 // buffer that keeps growing past the point where it would be truncated buys
 // nothing and costs a reallocation every few tokens.
-String gCaptured;
+EXT_RAM_BSS_ATTR char gCaptured[SESS_TURN_BYTES];
+size_t gCapturedLength = 0;
 bool gCapturing = false;
-constexpr size_t kCaptureCap = SESS_TURN_BYTES;
-
-void captureText(const String& data) {
-  if (!gCapturing) return;
-  if (gCaptured.length() >= kCaptureCap) return;
-  const size_t room = kCaptureCap - gCaptured.length();
-  if (data.length() <= room) {
-    gCaptured += data;
-  } else {
-    gCaptured += data.substring(0, room);
-  }
-}
 
 void emitEvent(StreamSink& sink, const char* type, const String& data) {
-  String line;
-  line.reserve(data.length() + 40);
-  line += F("data: {\"t\":\"");
-  line += type;
-  line += F("\",\"d\":\"");
-  line += PortalPages::jsonEscape(data);
-  line += F("\"}\n\n");
-  sink.print(line);
-  // After the write: a client that hung up must not cost the transcript its
-  // last words, since the answer did arrive.
-  if (strcmp(type, "text") == 0) captureText(data);
+  sink.event(type, data);
+  if (strcmp(type, "text") == 0) AiClient::captureAppend(data.c_str(), data.length());
 }
 
 // Appends one UTF-8 code point for a \uXXXX escape, pairing surrogates.
@@ -195,20 +175,20 @@ bool readLine(TlsStream& client, String& line, uint32_t idleMs) {
 // that as a dead client (our own C5 relay reclaims an answered connection after
 // 6 s of silence). An SSE comment frame - a line starting with ':' - is ignored
 // by EventSource and by this repository's own parsers, so the page never sees it.
-bool readLineLive(TlsStream& client, String& line, uint32_t idleMs, StreamSink& sink,
+bool readLineLive(TlsStream& client, PsramString& line, uint32_t idleMs, StreamSink& sink,
                   uint32_t& lastBeat) {
-  line = "";
+  line.clear();
   const uint32_t deadline = millis() + idleMs;
   while (true) {
     if (client.available() > 0) {
       const int c = client.read();
       if (c < 0) return false;
       if (c == '\n') {
-        if (line.endsWith("\r")) line.remove(line.length() - 1);
+        if (!line.empty() && line[line.length()-1]=='\r') line.truncate(line.length()-1);
         return true;
       }
       if (line.length() >= 8192) return false;
-      line += static_cast<char>(c);
+      if (!line.append(static_cast<char>(c))) return false;
       continue;
     }
     if (!client.connected()) return line.length() > 0;
@@ -233,26 +213,22 @@ namespace {
 //
 std::mutex schedulerMutex;
 thread_local uint16_t taskTicket=0;
-sched_t gSched;
+EXT_RAM_BSS_ATTR sched_t gSched;
 bool gSchedReady = false;
 
-// The stack is already allocated when the scheduler tests the ticket.
-struct RunBudget {
-  uint32_t freeBytes;
-  uint32_t block;
-};
-RunBudget runBudget(uint32_t floor) {
-  const bool external = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= AI_PSRAM_HEADROOM;
-  const uint32_t reserve = external ? AI_PSRAM_RUN_RESERVE : AI_RUN_RESERVE;
-  const uint32_t needed = AI_RUN_MIN_HEAP + reserve;
-  return {floor > needed ? floor : needed, external ? AI_PSRAM_MIN_BLOCK : AI_RUN_RESERVE};
+AiMemory::Budget runBudget(size_t requested = 0) {
+#if CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+  return AiMemory::budget(true, heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT), requested);
+#else
+  return AiMemory::budget(false, 0, requested);
+#endif
 }
 bool heapAdmit(void*, size_t want) {
   const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   const uint32_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   const auto budget = runBudget(want);
   const uint32_t need = budget.freeBytes;
-  const bool ok = largest >= budget.block && freeHeap >= need;
+  const bool ok = budget.accepts(freeHeap, largest);
   if (!ok) {
     static uint32_t lastPrint = 0;
     const uint32_t now = millis();
@@ -267,7 +243,7 @@ bool heapAdmit(void*, size_t want) {
 
 void ensureSched() {
   if (gSchedReady) return;
-  sched_init(&gSched, heapAdmit, nullptr, AI_RUN_MIN_HEAP);
+  sched_init(&gSched, heapAdmit, nullptr, AiMemory::networkReserve);
   gSchedReady = true;
 }
 
@@ -303,16 +279,11 @@ bool runBegin() {
   return false;
 }
 
-uint32_t queuedHeapFloor() {
-  if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < AI_PSRAM_HEADROOM) return AI_STREAM_MIN_FREE_HEAP;
-  // A waiting task still needs its stack plus room for the active request.
-  return AI_TASK_STACK + AI_RUN_MIN_HEAP + AI_PSRAM_RUN_RESERVE + AI_AGENT_MIN_FREE_HEAP;
-}
-
-String admissionError(uint32_t floor) {
-  const auto budget = runBudget(floor);
+String admissionError() {
+  const auto budget = runBudget();
+  if (!budget.externalReady) return "PSRAM 连续空间不足 128 KiB，无法创建模型连接";
   const unsigned free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT), largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-  if (free >= budget.freeBytes && largest >= budget.block) return String();
+  if (budget.accepts(free, largest)) return String();
   char reason[192];
   snprintf(reason, sizeof(reason), "内部堆可用 %u B，需 %u B；最大连续块 %u B，需 %u B；PSRAM 可用 %u KB",
            free, unsigned(budget.freeBytes), largest, unsigned(budget.block), heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
@@ -355,7 +326,7 @@ bool beginOrExplain(StreamSink& sink, void (*event)(StreamSink&, const char*, co
       last = now;
       const int position = sched_position(&gSched, ticket);
       String msg = String("排队第 ") + String(position) + " 位，已等 " + String(elapsed / 1000) + " 秒。";
-      const String low = admissionError(AI_RUN_MIN_HEAP);
+      const String low = admissionError();
       if (low.length()) msg += low;
       else msg += String("运行中 ") + String(sched_running_count(&gSched)) + " 个请求";
       guard.unlock();event(sink,"queue",msg);guard.lock();
@@ -419,20 +390,23 @@ bool jsonString(const String& blob, const char* key, String& out) {
 }
 
 void captureBegin() {
-  gCaptured = "";
+  gCapturedLength = 0;
   gCapturing = true;
 }
 
 String captureTake() {
   gCapturing = false;
-  // The Arduino String has no swap(): a copy of at most SESS_TURN_BYTES, once
-  // per run, is cheaper than hand-rolling the move.
-  String out = gCaptured;
-  gCaptured = "";
-  return out;
+  String answer(gCaptured, gCapturedLength);
+  gCapturedLength = 0;
+  return answer;
 }
 
-void captureAppend(const String& text) { captureText(text); }
+void captureAppend(const char* text, size_t length) {
+  if (!gCapturing || !length) return;
+  const size_t count = std::min(length, sizeof(gCaptured) - gCapturedLength);
+  if (count) memcpy(gCaptured + gCapturedLength, text, count);
+  gCapturedLength += count;
+}
 
 String defaultModel() { return AiProvider::defaultModel(AiProvider::fallbackDefault()); }
 
@@ -461,6 +435,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
 
   // The whole request body lives in PSRAM: forty turns of chat plus a picture is
   // far more than the internal heap would ever hold.
+  Psram::ExternalOnly externalBuffers;
   PsramString payload;
   if (!payload.reserve(static_cast<size_t>(prompt.length()) +
                        static_cast<size_t>(historyJson.length()) + 640)) {
@@ -526,6 +501,11 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     payload += '"';
   }
   payload += F("}]}");
+  if (payload.failed()) {
+    emitEvent(sink, "err", "PSRAM 不足，未发送不完整的请求");
+    emitEvent(sink, "end", "");
+    return false;
+  }
 
   // One socket reused across attempts: a failed try is closed before the next
   // connect, because a half-read response cannot be resumed.
@@ -552,6 +532,11 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
     uint32_t retryAfterMs = 0;
     bool hasRetryAfter = false;
 
+    if (const auto low = admissionError(); low.length()) {
+      emitEvent(sink, "err", low);
+      emitEvent(sink, "end", "");
+      return false;
+    }
     if (!client->connect(endpoint.host.c_str(), endpoint.port, 15000, endpoint.tls)) {
       // Status 0 is the classification's word for "nothing came back".
       failure = provider_error_classify(0, nullptr, 0);
@@ -577,9 +562,9 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       head += String(payload.length());
       head += F("\r\nConnection: close\r\n\r\n");
       const bool wrote =
-          writeAllSliced(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) &&
-          writeAllSliced(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS);
-
+          writeRequest(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) &&
+          writeRequest(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS);
+      
 
       if (!wrote) {
         // Nothing was read, so the request may or may not have been processed:
@@ -673,6 +658,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
   // Last time a frame went out; readLineLive() beats every 2 s while the model
   // is quiet so the relay between the board and the page does not reap us.
   uint32_t lastBeat = millis();
+  PsramString sse, piece;
   // Token counts as the provider reported them. Stays zeroed when it reports
   // nothing, which is the signal to fall back to the character estimate.
   usage_tokens_t usage = {};
@@ -681,49 +667,51 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       emitEvent(sink, "err", "上游超时，已断开");
       break;
     }
-    if (!readLineLive(*client, line, AI_READ_TIMEOUT_MS, sink, lastBeat)) break;
+    if (!readLineLive(*client, sse, AI_READ_TIMEOUT_MS, sink, lastBeat)) {
+      if (sse.failed()) emitEvent(sink, "err", "PSRAM 不足，无法接收模型回复");
+      break;
+    }
     if (!sink.alive()) {
       deviceTrace("[ai] browser hung up, stopping");
       break;
     }
-    if (line.length() == 0) continue;
-    if (!line.startsWith("data:")) continue;
-
-    String chunk = line.substring(5);
-    chunk.trim();
-    if (chunk.length() == 0) continue;
-    if (chunk == "[DONE]") {
+    if (!sse.startsWith("data:")) continue;
+    const char* chunk = sse.c_str() + 5;
+    size_t len = sse.length() - 5;
+    while (len && isspace(static_cast<unsigned char>(*chunk))) { ++chunk; --len; }
+    while (len && isspace(static_cast<unsigned char>(chunk[len-1]))) --len;
+    if (!len) continue;
+    if (len == 6 && !memcmp(chunk, "[DONE]", 6)) {
       sawDone = true;
       break;
     }
-    if (chunk.indexOf("\"error\"") >= 0) {
-      String message;
-      if (!scanJsonString(chunk, "\"message\"", message) || message.isEmpty()) {
-        message = chunk.substring(0, 200);
-      }
-      emitEvent(sink, "err", message);
+    if (PsramJson::hasKey(chunk, len, "\"error\"")) {
+      if (!PsramJson::stringValue(chunk, len, "\"message\"", piece) || piece.empty())
+        piece.assign(chunk, std::min<size_t>(len, 200));
+      sink.event("err", piece.c_str(), piece.length());
       continue;
     }
 
     usage_tokens_t got;
-    if (usage_scan(chunk.c_str(), chunk.length(), &got)) {
+    if (usage_scan(chunk, len, &got)) {
       // The final chunk carries the whole object, so the newest one wins. A
       // provider that only reports completion_tokens still counts: usage.seen is
       // what decides whether the estimate is used at all.
       usage = got;
     }
 
-    String think;
-    if (scanJsonString(chunk, "\"reasoning_content\"", think) && think.length() > 0) {
-      emitEvent(sink, "think", think);
+    if (!piece.reserve(len)) {
+      emitEvent(sink, "err", "PSRAM 不足，无法解析模型回复");
+      break;
     }
-    String text;
-    if (scanJsonString(chunk, "\"content\"", text) && text.length() > 0) {
-      emitEvent(sink, "text", text);
-      if (firstTextMs == 0) {
-        firstTextMs = millis() - started;
-      }
-      emitted += text.length();
+    if (PsramJson::stringValue(chunk, len, "\"reasoning_content\"", piece) && !piece.empty()) {
+      if (!sink.event("think", piece.c_str(), piece.length())) break;
+    }
+    if (PsramJson::stringValue(chunk, len, "\"content\"", piece) && !piece.empty()) {
+      if (!sink.event("text", piece.c_str(), piece.length())) break;
+      captureAppend(piece.c_str(), piece.length());
+      if (!firstTextMs) firstTextMs = millis() - started;
+      emitted += piece.length();
     }
   }
 

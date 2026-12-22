@@ -91,23 +91,16 @@ RunCtx* findRun(const String& id) {
   return nullptr;
 }
 
-void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
-  String frame;
-  frame.reserve(data.length() + 40);
-  frame += F("data: {\"t\":\"");
-  frame += type;
-  frame += F("\",\"d\":\"");
-  frame += PortalPages::jsonEscape(data);
-  frame += F("\"}\n\n");
-  if (sink.print(frame) < frame.length()) ctx.clientGone = true;
-  // The transcript the other tabs poll needs the answer as it grows.
-  if (ctx.share && strcmp(type, "text") == 0) {
-    AgentSession::appendAnswer(ctx.id, data.c_str(), data.length(), ctx.ownerUser);
+void emitBytes(RunCtx& ctx, StreamSink& sink, const char* type, const char* data, size_t len) {
+  if (!sink.event(type, data, len)) ctx.clientGone = true;
+  if (strcmp(type, "text") == 0) {
+    if (ctx.share) AgentSession::appendAnswer(ctx.id, data, len, ctx.ownerUser);
+    AiClient::captureAppend(data, len);
   }
-  // The same text also feeds the chat transcript the device now owns (3.2). It
-  // is a separate sink because the agent's own share buffer belongs to a run
-  // that may outlive the connection, while a session turn belongs to a thread.
-  if (strcmp(type, "text") == 0) AiClient::captureAppend(data);
+}
+
+void emit(RunCtx& ctx, StreamSink& sink, const char* type, const String& data) {
+  emitBytes(ctx, sink, type, data.c_str(), data.length());
 }
 
 // Reads one CRLF/LF terminated line. Returns false on timeout or disconnect.
@@ -139,87 +132,6 @@ bool readLine(TlsStream& client, String& line, uint32_t idleMs) {
 size_t gBodySent = 0;
 size_t gBodyTotal = 0;
 
-// `print()` on a TLS client hands the whole string to mbedTLS in one call
-// and silently drops whatever the socket refused. Loop until every byte is
-// accepted, otherwise the server waits for the rest of the body and the
-// connection dies without an answer.
-bool writeAll(TlsStream& client, const char* data, size_t total, uint32_t deadlineMs,
-              size_t* sentOut = nullptr) {
-  size_t sent = 0;
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
-  const uint32_t started = millis();
-  const uint32_t heapBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-  // Writing a long body is what starves lwIP: every kilobyte needs an internal
-  // pbuf, and after the TLS handshake there are only about ten kilobytes left.
-  // On 2026-12-10 a 14,453 B body died at 5,120 B with the heap at 10,540 B and
-  // took the whole portal down with it. Refuse instead, while there is still
-  // enough memory to say why.
-  if (heapBefore < AI_AGENT_WRITE_MIN_HEAP) {
-    deviceTrace("[agent] body write refused: internal heap %u B < %u B\n",
-                  static_cast<unsigned>(heapBefore),
-                  static_cast<unsigned>(AI_AGENT_WRITE_MIN_HEAP));
-    return false;
-  }
-  int tries = 0;
-  // Paced, not batched. `TlsStream::write()` calls `stop()` on ANY
-  // negative return from mbedTLS - including MBEDTLS_ERR_SSL_WANT_WRITE, which
-  // only means "the TCP send window is full right now". So a body written as
-  // fast as the loop allows kills its own connection the moment the window
-  // fills: the 2026-12-10 trace stops at exactly 5,120 B, which is the ESP-IDF
-  // TCP_SND_BUF (5,744 B) minus a little. 512 B per call with a short pause
-  // between them keeps the window from ever filling, and that is cheap next to
-  // a failed run.
-  constexpr size_t kChunk = 256;
-  constexpr uint32_t kPaceMs = 8;
-  while (sent < total) {
-    const size_t offer = total - sent > kChunk ? kChunk : total - sent;
-    const size_t n = client.write(bytes + sent, offer);
-    if (n == 0 && !client.connected()) {
-      // The session is gone: waiting out the deadline just keeps eight kilobytes
-      // of half-sent body queued in lwIP while the next attempt queues another
-      // copy. On 2026-12-09 that was enough to leave the whole stack without
-      // buffers - HTTP and ICMP both silent for minutes - so stop at once and
-      // let the caller decide.
-      deviceTrace("[agent] socket died at %u/%u (heap=%u->%u)\n",
-                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
-                    static_cast<unsigned>(heapBefore),
-                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-      if (sentOut != nullptr) *sentOut = sent;
-      return false;
-    }
-    if (n == 0 && tries < 4) {
-      // A zero write with the socket still up means the peer is not taking bytes
-      // right now: the window is full or the uplink is behind. Printing the state
-      // on the first few attempts says which.
-      deviceTrace("[agent] write %u/%u n=0 connected=%d err=%d\n",
-                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
-                    client.connected() ? 1 : 0, static_cast<int>(client.getWriteError()));
-      ++tries;
-    }
-    if (n > 0) {
-      sent += n;
-      if (sent % 4096 < kChunk) {
-        deviceTrace("[agent] write %u/%u heap=%u\n", static_cast<unsigned>(sent),
-                      static_cast<unsigned>(total), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-      }
-      delay(kPaceMs);
-      continue;
-    }
-    if (millis() - started > deadlineMs) {
-      deviceTrace("[agent] short write %u/%u (connected=%d available=%d err=%d heap=%u)\n",
-                    static_cast<unsigned>(sent), static_cast<unsigned>(total),
-                    client.connected() ? 1 : 0, client.available(),
-                    static_cast<int>(client.getWriteError()),
-                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-      if (sentOut != nullptr) *sentOut = sent;
-      return false;
-    }
-    delay(5);
-  }
-  if (sentOut != nullptr) *sentOut = sent;
-  return true;
-}
-
 // Event-stream bodies arrive either chunk-framed or plain, and now they are
 // read line by line as the model talks instead of being buffered whole. This
 // unwraps chunked framing into bytes; PsramString keeps the line off the
@@ -238,8 +150,7 @@ class BodyReader {
         if (line.length() > 0 && line[line.length() - 1] == '\r') line.truncate(line.length() - 1);
         return true;
       }
-      if (line.length() >= kMaxLine) continue;  // never let one line eat the heap
-      line += static_cast<char>(c);
+      if (line.length() >= kMaxLine || !line.append(static_cast<char>(c))) return false;
     }
   }
 
@@ -321,10 +232,21 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                 StreamSink& sink, PsramString& content, ToolCall* calls, size_t maxCalls,
                 size_t& callCount, size_t& thinkBytes, bool& cutByLength, int& status) {
   status = 0;
+  gBodySent = gBodyTotal = 0;
   content.clear();
   callCount = 0;
   thinkBytes = 0;
   cutByLength = false;
+  if (payload.failed()) {
+    status = -1;
+    emit(ctx, sink, "err", "PSRAM 不足，未发送不完整的请求");
+    return false;
+  }
+  if (const auto low = AiClient::admissionError(); low.length()) {
+    status = -1; // Local refusal, no upstream retry or duplicate network error.
+    emit(ctx, sink, "err", low);
+    return false;
+  }
   for (size_t i = 0; i < maxCalls; ++i) {
     calls[i].id.clear();
     calls[i].name.clear();
@@ -370,13 +292,13 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   head += F("\r\nConnection: close\r\n\r\n");
   gBodySent = 0;
   gBodyTotal = payload.length();
-  if (!writeAll(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) ||
-      !writeAll(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS,
+  if (!AiClient::writeRequest(*client, head.c_str(), head.length(), AI_AGENT_WRITE_TIMEOUT_MS) ||
+      !AiClient::writeRequest(*client, payload.c_str(), payload.length(), AI_AGENT_WRITE_TIMEOUT_MS,
                 &gBodySent)) {
     client->stop();
     return false;
   }
-
+  
 
   String line;
   if (!readLine(*client, line, AI_AGENT_READ_TIMEOUT_MS)) {
@@ -413,7 +335,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   }
 
   BodyReader reader(*client, chunked, AI_AGENT_READ_TIMEOUT_MS, &ctx);
-  PsramString sse;
+  PsramString sse, piece, reason, value;
   bool sawDone = false, finished = false, streamError = false;
   while (reader.readLine(sse)) {
     // Stop as soon as asked: a stopped run must not keep paying for tokens.
@@ -441,14 +363,14 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
       continue;
     }
 
-    PsramString piece;
+    if (!piece.reserve(len)) return false;
     if (PsramJson::stringValue(p, len, "\"reasoning_content\"", piece) && piece.length() > 0) {
       thinkBytes += piece.length();
-      emit(ctx, sink, "think", piece.toString());
+      emitBytes(ctx, sink, "think", piece.c_str(), piece.length());
     }
     if (PsramJson::stringValue(p, len, "\"content\"", piece) && piece.length() > 0) {
-      content += piece;
-      emit(ctx, sink, "text", piece.toString());
+      if (!content.append(piece.c_str(), piece.length())) return false;
+      emitBytes(ctx, sink, "text", piece.c_str(), piece.length());
     }
 
     PsramJson::Span span;
@@ -465,7 +387,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
             (index >= 0 && index < static_cast<long>(maxCalls)) ? static_cast<size_t>(index) : callCount;
         if (slot >= maxCalls) continue;
         ToolCall& call = calls[slot];
-        PsramString value;
+        if (!value.reserve(objLen)) return false;
         if (PsramJson::stringValue(obj, objLen, "\"id\"", value) && value.length() > 0) {
           call.id.assign(value.c_str(), value.length());
         }
@@ -475,11 +397,11 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
         if (PsramJson::stringValue(obj, objLen, "\"arguments\"", value) && value.length() > 0) {
           call.args += value;
         }
+        if (call.id.failed() || call.name.failed() || call.args.failed()) return false;
         if (slot + 1 > callCount) callCount = slot + 1;
       }
     }
 
-    PsramString reason;
     if (PsramJson::stringValue(p, len, "\"finish_reason\"", reason) && reason.length() > 0) {
       if (reason.startsWith("length")) cutByLength = true;
       finished=reason.startsWith("stop") || reason.startsWith("tool_calls");
@@ -491,7 +413,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                 static_cast<unsigned>(callCount));
   // Never execute a partially received tool call or treat a broken SSE
   // stream as a successful answer.
-  if (streamError || cutByLength || (!sawDone && !finished)) return false;
+  if (sse.failed() || reason.failed() || streamError || cutByLength || (!sawDone && !finished)) return false;
   return true;
 }
 
@@ -561,6 +483,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // One control block per run, on this run's own stack: stopping or pausing a
   // session must not touch the other client's stream.
   RunCtx ctx;
+  Psram::ExternalOnly externalBuffers;
   ctx.id = sessionId.length() > 0 ? sessionId : String();
 #if !AI_AGENT_ENABLED
   // 编译期把 agent 关掉：/api/agent 与到点的工单都停在同一处，免得"页面用不了、
@@ -585,13 +508,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     emit(ctx, sink, "end", "");
     return false;
   }
-  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) < AI_AGENT_MIN_FREE_HEAP) {
-    // Internal heap only, and on purpose: `messages`, `payload` and the tool
-    // results are all PsramString, so PSRAM cannot rescue a handshake.
-    emit(ctx, sink, "err",
-         "内部堆不足（" + String(static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) / 1024)) + " KB / 需要 " +
-             String(static_cast<unsigned>(AI_AGENT_MIN_FREE_HEAP / 1024)) + " KB），PSRAM 还有 " +
-             String(static_cast<unsigned>(Psram::freeBytes() / 1024)) + " KB");
+  if (const auto low = AiClient::admissionError(); low.length()) {
+    emit(ctx, sink, "err", low);
     emit(ctx, sink, "end", "");
     return false;
   }
@@ -654,7 +572,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   checkpoint.inspectOnly=inspectOnly;
   checkpoint.markdownOnly=!openUi;
   PsramString catalog;
-  if (!(fetchOnly ? AgentTools::catalogFetchOnly(catalog) : AgentTools::catalog(catalog))) {
+  if (!(fetchOnly ? AgentTools::catalogFetchOnly(catalog) : AgentTools::catalog(catalog)) || catalog.failed()) {
     emit(ctx,sink,"err","无法准备工具目录");
     emit(ctx,sink,"end","");
     unregisterRun(&ctx);
@@ -758,7 +676,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     checkpoint.prompt = prompt;
     checkpoint.model = useModel;
     checkpoint.provider = provider.id;
-    if (resume == nullptr && !HarnessStore::saveResume(runUser, checkpoint, messages)) {
+    if (resume == nullptr && !messages.failed() && !HarnessStore::saveResume(runUser, checkpoint, messages)) {
       deviceTrace("[agent] initial resume snapshot unavailable");
     }
   }
@@ -802,8 +720,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                             " s，先停在这里（可以问得更具体一点）");
       break;
     }
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT) < AI_AGENT_MIN_FREE_HEAP) {
-      emit(ctx, sink, "err", "内存不足，提前结束");
+    if (const auto low = AiClient::admissionError(); low.length()) {
+      emit(ctx, sink, "err", low);
       break;
     }
     // 3.6 预算不是悬崖。整轮的花费在收尾时才记帐（见 chargedChars），所以这里
@@ -841,7 +759,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
     emit(ctx, sink, "step", String(step));
 
     PsramString payload;
-    if (!payload.reserve(messages.length()+catalog.length()+512)) {
+    if (messages.failed() || !payload.reserve(messages.length()+catalog.length()+512)) {
       emit(ctx,sink,"err","PSRAM 不足，已停止本轮");
       break;
     }
@@ -958,10 +876,15 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
 
     // An interruption before the next committed snapshot leaves no runnable
     // checkpoint for this batch. An in-flight write is never replayed blindly.
+    if (messages.failed()) {
+      emit(ctx, sink, "err", "PSRAM 不足，本批工具尚未执行");
+      break;
+    }
     if (journalRun && !HarnessStore::markToolBatchStarted(runUser)) {
       emit(ctx, sink, "err", "无法更新续跑记录，本批工具尚未执行");
       break;
     }
+    bool toolMemoryError = false;
     for (size_t i = 0; i < callCount; ++i) {
       // A stopped run also stops calling tools: each fetch_url can take 12 s and
       // there is no point in spending them after the user pressed 停止.
@@ -1072,6 +995,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                       static_cast<unsigned>(millis() - toolStarted));
       }
 
+      if (result.failed()) { toolMemoryError = true; break; }
       // The UI only shows a preview: keep the copy small even when the tool
       // handed back 16 KB or the model sent a whole page.
       String preview;
@@ -1127,9 +1051,14 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       messages += F("\",\"content\":\"");
       PsramJson::escapeAppend(messages, result.c_str(), result.length());
       messages += F("\"}");
+      if (messages.failed()) { toolMemoryError = true; break; }
     }
 
     if (ctx.stop || ctx.clientGone) break;
+    if (toolMemoryError) {
+      emit(ctx, sink, "err", "PSRAM 不足，工具结果不完整，已停止后续操作");
+      break;
+    }
 
     if (journalRun && (maxSteps <= 0 || step < maxSteps)) {
       checkpoint.completedStep = static_cast<uint32_t>(step);
@@ -1146,7 +1075,10 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
                     "\u7ed3\u679c\u7ed9\u51fa\u6700\u7ec8\u7ed3\u8bba\uff0c\u4e0d\u8981"
                     "\u518d\u8c03\u7528\u5de5\u5177\u3002\"}");
       PsramString wrap;
-      wrap.reserve(messages.length() + 400);
+      if (messages.failed() || !wrap.reserve(messages.length() + 400)) {
+        emit(ctx, sink, "err", "PSRAM 不足，无法生成总结");
+        break;
+      }
       wrap += F("{\"model\":\"");
       wrap += useModel;
       wrap += F("\",\"stream\":true");
@@ -1164,7 +1096,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
       int tailStatus = 0;
       if (!streamChat(ctx, provider, wrap, sink, tail, calls, 0, tailCalls, tailThink, tailCut,
                       tailStatus)) {
-        emit(ctx, sink, "err", "到达步数上限，先给你已拿到的结果");
+        if (tailStatus >= 0) emit(ctx, sink, "err", "到达步数上限，先给你已拿到的结果");
       }
       else completed=!tail.empty() && !tailCut;
       if (tailStatus == 200) {

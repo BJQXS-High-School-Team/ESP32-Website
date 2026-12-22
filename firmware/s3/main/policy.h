@@ -36,12 +36,13 @@ inline bool control(string_view p) {
     return p=="/api/c5/connect" || p=="/api/c5/reconnect" || p=="/api/c5/disconnect" ||
            p=="/api/c5/scan" || p=="/api/c5/probe" || p=="/api/ap" || p=="/api/aikey" ||
            p=="/api/credentials" || p=="/api/net/sta" || p=="/api/net/routes" || p=="/api/net/bench" ||
+           p=="/api/net/domain" ||
            p=="/api/wifi" || p=="/api/wifi/forget" || p=="/api/scan" ||
            p=="/api/agent/stop" || p=="/api/agent/pause" || p=="/api/agent/approve";
 }
 inline bool guest(string_view p) {
     return p=="/login" || p=="/api/login" || p=="/api/setup" || p=="/api/session" ||
-           p=="/ui.css" || p=="/ui.js" || p=="/shell.js";
+           p=="/ui.css" || p=="/ui.js" || p=="/shell.js" || p=="/ca.crt";
 }
 inline bool member(string_view p) {
     return p=="/api/lan" || p=="/api/html" || p=="/api/sessions" || p=="/api/sessions/turns" || p=="/api/events" || p=="/api/monitor" || p=="/monitor/" || p=="/ai/" ||
@@ -58,6 +59,7 @@ inline bool member(string_view p) {
            p=="/api/workspace" || p.starts_with("/api/workspace/") ||
            p.starts_with("/api/duel/") || p=="/openui.js" || p=="/copilot.js" || p.starts_with("/p/") ||
            p.starts_with("/a/") || p=="/api/appdata" || p=="/web" || p.starts_with("/web/") ||
+           p=="/__ifly/web" || p.starts_with("/__ifly/web/") || p=="/__ifly/go" ||
            p=="/ca.crt" || p.starts_with("/https://") || p.starts_with("/http://") ||
            p.starts_with("/raw/") || p.starts_with("/text/") || p.starts_with("/fresh/");
 }

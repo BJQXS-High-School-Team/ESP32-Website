@@ -6,6 +6,7 @@
 #include "PortalPages.h"
 #include "RelayGateway.h"
 #include "TlsHello.h"
+#include "DomainPolicy.h"
 
 namespace {
 
@@ -158,10 +159,37 @@ void TlsSniffer::handle(WiFiClient& client, uint16_t port) {
   }
 
 #if CAPTURE_PASS_THROUGH
+  // Optional domain policy. www.iflytek.com stays the board's own portal; for
+  // every other SNI, only allowlisted suffixes are relayed with their genuine
+  // certificate. Missing/invalid SNI and names outside the list close here.
+  if (DomainPolicy::enabled()) {
+    const bool named = hello.valid && hello.sni[0] != '\0' && !ipLiteral(hello.sni);
+    if (!named) {
+      Serial.printf("[policy] %s:%u TLS without a usable SNI -> close\n", peer.c_str(), port);
+      client.stop();
+      return;
+    }
+    const String target(hello.sni);
+    if (!PortalPages::isIflytekHost(target)) {
+      if (!DomainPolicy::allowed(target)) {
+        Serial.printf("[policy] %s:%u SNI %s is not in the domain allowlist -> close\n",
+                      peer.c_str(), port, target.c_str());
+        client.stop();
+        return;
+      }
+      if (port == DOT_PORT || port == TLS_PORT) {
+        if (RelayGateway::pass(client, target, port, buffer_, total)) return;
+      }
+      Serial.printf("[policy] %s:%u relay for %s refused -> close\n",
+                    peer.c_str(), port, target.c_str());
+      client.stop();
+      return;
+    }
+  }
   // Anything that is not www.iflytek.com is spliced to the real server. The
   // SNI is only used to pick the destination: the connection stays end-to-end,
   // so the client still sees the genuine certificate chain.
-  if (hello.valid && hello.sni[0] != '\0' && !ipLiteral(hello.sni) &&
+  if (!DomainPolicy::enabled() && hello.valid && hello.sni[0] != '\0' && !ipLiteral(hello.sni) &&
       !PortalPages::isIflytekHost(String(hello.sni))) {
     const String target(hello.sni);
     if (RelayGateway::pass(client, target, port, buffer_, total)) return;
