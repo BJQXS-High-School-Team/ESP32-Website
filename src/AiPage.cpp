@@ -243,6 +243,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   var sid=(function(){try{var v=sessionStorage.getItem('ai-sid');
     if(!v){v='a'+Math.random().toString(36).slice(2,10);sessionStorage.setItem('ai-sid',v)}
     return v}catch(e){return 'main'}})();
+  var stopHandle=sid;
   var busy=false, ctrl=null, turns=[];   // turns: {role:'user'|'bot', text:'...'}
   // The thread id the BOARD assigned, or '' when this tab has not sent anything
   // yet. It lives in sessionStorage rather than localStorage so a second tab on
@@ -434,10 +435,11 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     var watchdog=setTimeout(function(){request.abort();},180000);
     setBusy(true);
 
+    stopHandle=sessionId||sid;
     fetch('/api/ai',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({prompt:prompt,model:modelSel.value,session:sessionId||sid,
+      body:JSON.stringify({prompt:prompt,model:modelSel.value,session:stopHandle,
                            provider:providerSel.value,tools:toolsChk.checked,markdownOnly:!uiToggle.checked,image:pics.length>0,workspaceOwner:desk?desk.owner():'',workspaceContext:desk?desk.context():''}),
       signal:ctrl.signal,
       cache:'no-store'
@@ -543,7 +545,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     // With tools on this is an agent run; the board needs the hint to stop
     // paying for tokens instead of just losing the socket.
     if(toolsChk.checked){
-      fetch('/api/agent/stop?s='+encodeURIComponent(sid),{method:'POST',cache:'no-store'}).catch(function(){});
+      fetch('/api/agent/stop?s='+encodeURIComponent(stopHandle),{method:'POST',cache:'no-store'}).catch(function(){});
     }
   });
 
@@ -712,6 +714,9 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
     loadGeneration++;cancelTurn();
     turns=[]; main.innerHTML='';
     main.appendChild(hero);
+    // Rotate the fallback handle even if the persistent store is unavailable.
+    sid='a'+Math.random().toString(36).slice(2,12);
+    try{sessionStorage.setItem('ai-sid',sid);}catch(e){}
     // Forgetting the id is what makes the next send a NEW thread: the board
     // creates one and names it in the `sess` frame.
     sessionId=''; if(desk)desk.switched();

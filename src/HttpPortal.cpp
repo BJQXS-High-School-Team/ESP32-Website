@@ -313,7 +313,7 @@ bool adminOnlyPath(const String& path) {
          path == "/api/sync" || path.startsWith("/api/sync/") || path == "/api/cloud" || path.startsWith("/api/cloud/") || path == "/api/workflows" || path.startsWith("/api/workflows/") ||
          // Where the board sends every prompt is as sensitive as the key it
          // sends with it: a base URL is a place a token can be made to go.
-         path == "/api/ai/base" || path == "/api/ai/ping" ||
+         path == "/api/ai/base" || path == "/api/ai/ping" || path == "/api/ai/verify-key" ||
          // The workspace allocates flash and publishes pages that run in the
          // portal's origin. Until 5.4 gives each account its own quota'd slice,
          // editing it is an admin act. /a/ itself stays public: a published app

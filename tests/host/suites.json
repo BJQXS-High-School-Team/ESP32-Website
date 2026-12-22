@@ -397,5 +397,11 @@
     "name": "gateway_body",
     "sources": ["tests/host/gateway_body_test.cpp"],
     "parse": false
+  },
+  {
+    "name": "command_code",
+    "sources": ["tests/host/command_code_test.cpp"],
+    "defines": ["NATIVE_TEXT_HOST_TEST"],
+    "parse": false
   }
 ]

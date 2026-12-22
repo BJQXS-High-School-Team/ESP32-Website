@@ -305,7 +305,7 @@ esp_err_t handle(httpd_req_t* req){
     const bool fastControl=policy::control(path.c_str());
     if(fastControl && req->content_len>4096)return error("413 Payload Too Large","{}");
     const bool slow=ota || model || path=="/web/r" || path=="/api/c5/fetch" || proxyPath || path=="/api/net/probe" ||
-        path=="/api/events" || path=="/api/ai/ping" || path.startsWith("/api/music/") ||
+        path=="/api/events" || path=="/api/ai/ping" || path=="/api/ai/verify-key" || path.startsWith("/api/music/") ||
         path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") ||
         (user>=0 && req->content_len>0 && !fastControl);
     if(slow){

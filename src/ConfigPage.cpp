@@ -174,16 +174,19 @@ const char kTemplate[] = R"HTML(<!doctype html>
   <div class="row" style="margin-top:12px">
     <button class="btn" id="saveBase">保存地址</button>
     <button class="btn" id="clearBase">恢复内置</button>
-    <button class="btn" id="pingBase">测试连接</button>
+    <button class="btn" id="pingBase">测试 TLS 连接</button>
     <span class="hint" style="margin:0 0 11px 4px">当前：<span class="mono" id="baseState">-</span></span>
   </div>
 
   <div class="row" style="margin-top:12px">
     <button class="btn p" id="saveKey">保存 key</button>
+    <button class="btn" id="verifyKey">验证 Command Code 密钥</button>
     <button class="btn" id="clearKey">清除</button>
     <span class="hint" style="margin:0 0 11px 4px">当前：<span class="mono" id="keyState">-</span></span>
   </div>
-  <div class="hint">key 只存在板子的 NVS（命名空间 <span class="mono">aikey</span>），浏览器请求 /ai 时先到板子、再由板子带上 key 转给上游，页面和源码里都不会出现它。</div>
+  <div class="hint" id="verifyResult" role="status" aria-live="polite"></div>
+  <div class="hint">请输入密钥原文，不含 Bearer 前缀。验证会向 Command Code 发送一次最小请求，可能计费。</div>
+  <div class="hint">页面保存的 key 优先从板子的 NVS 读取（命名空间 <span class="mono">aikey</span>），浏览器请求 /ai 时先到板子、再由板子带上 key 转给上游，页面和源码里都不会出现它。</div>
 </div>
 
 <h2>服务凭据</h2><div class="card">
@@ -286,7 +289,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
       var timer = setTimeout(function () {
         reject(new Error('设备响应超时'));
         if (ctl) ctl.abort();
-      }, 7000);
+      }, path === '/api/ai/verify-key' ? 40000 : path === '/api/ai/ping' ? 15000 : 7000);
       fetch(origin + path, init).then(function (r) {
         return r.text().then(function (text) {
           var data = null;
@@ -567,6 +570,24 @@ const char kTemplate[] = R"HTML(<!doctype html>
     });
   });
 
+  $('verifyKey').addEventListener('click', function () {
+    var btn = this, result = $('verifyResult');
+    if ($('aikey').value.trim()) {
+      result.textContent = '输入框中有未保存的密钥，请先保存或清空输入框。';
+      return;
+    }
+    if (!confirm('用板子当前生效的密钥向 Command Code 发送一次 Hi？最多请求 1 个输出 token，可能计费。不会发送聊天记录。')) return;
+    btn.disabled = $('saveKey').disabled = $('clearKey').disabled = true;
+    result.textContent = '正在验证…';
+    postJson('/api/ai/verify-key', {provider:'commandcode', confirm:'verify'}).then(function (d) {
+      result.textContent = d.message + (d.status ? ' · HTTP ' + d.status : '');
+    }).catch(function (e) {
+      result.textContent = '未完成验证，' + e.message;
+    }).then(function () {
+      btn.disabled = $('saveKey').disabled = $('clearKey').disabled = false;
+    });
+  });
+
   $('saveKey').addEventListener('click', function () {
     var key = $('aikey').value.trim();
     if (!key) { toast('先粘贴一个 key', true); return; }
@@ -574,6 +595,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
     body.set('key', key);
     api('/api/aikey', { method: 'POST', body: body }).then(function (res) {
       if (!res.ok) { toast(res.message || '保存失败', true); return; }
+      $('verifyResult').textContent = '';
       $('aikey').value = '';
       toast('key 已保存到板子');
       refresh();
@@ -584,6 +606,7 @@ const char kTemplate[] = R"HTML(<!doctype html>
 
   $('clearKey').addEventListener('click', function () {
     api('/api/aikey', { method: 'POST', body: new URLSearchParams({ key: '' }) }).then(function () {
+      $('verifyResult').textContent = '';
       toast('key 已清除');
       refresh();
     }).catch(function (e) {

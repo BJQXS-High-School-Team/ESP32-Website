@@ -33,7 +33,7 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
          StreamSink& sink, bool fetchOnly = false, const String& historyJson = String(),
          bool useImage = false, const String& sessionId = String(), int asUser = INT32_MIN,
          HarnessStore::Resume* resume = nullptr, const String& skillId = String(),
-         bool openUi = true, bool inspectOnly = false);
+         bool openUi = true, bool inspectOnly = false, const String& conversation = String());
 
 // 3.4 待确认操作: a run that reaches a tool which changes stored bytes (delete a
 // project or a published page, wipe the log, take a site offline, flash the

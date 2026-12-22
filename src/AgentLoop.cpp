@@ -11,6 +11,7 @@
 #include "ImageStore.h"
 #include "UserService.h"
 #include "AiClient.h"
+#include "CommandCode.h"
 #include "AiKey.h"
 #include "AiProvider.h"
 #include "Config.h"
@@ -48,6 +49,7 @@ String yuanText(uint32_t milli) {
 // looking at even when two clients are streaming at the same time.
 struct RunCtx {
   String id;           // who ?s=<id> addresses; empty = anonymous run
+  String sessionHeader;  // Reused across tool calls and retries.
   int ownerUser = -1;
   bool share = false;  // record the transcript for /agent (never for /ai)
   std::atomic<bool> stop{false};
@@ -275,7 +277,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
                 static_cast<unsigned>(payload.length()));
 
   String head;
-  head.reserve(320);
+  head.reserve(512);
   head += F("POST ");
   head += endpoint.path;
   head += F(" HTTP/1.1\r\nHost: ");
@@ -286,6 +288,7 @@ bool streamOnce(RunCtx& ctx, const AiProvider::Info& provider, const PsramString
   }
   head += F("\r\nAuthorization: Bearer ");
   head += apiKey;
+  head += ctx.sessionHeader;
   head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
   head += F("Content-Length: ");
   head += String(payload.length());
@@ -475,7 +478,7 @@ uint32_t callSignature(const char* name, size_t nameLen, const char* args, size_
 bool run(const AiProvider::Info& provider, const String& prompt, const String& model,
          StreamSink& sink, bool fetchOnly, const String& historyJson, bool useImage,
          const String& sessionId, int asUser, HarnessStore::Resume* resume,
-         const String& skillId, bool openUi, bool inspectOnly) {
+         const String& skillId, bool openUi, bool inspectOnly, const String& conversation) {
   if (resume) {
     inspectOnly = inspectOnly || resume->inspectOnly;
     openUi = openUi && !resume->markdownOnly;
@@ -535,6 +538,8 @@ bool run(const AiProvider::Info& provider, const String& prompt, const String& m
   // different identity than the request that started it.
   const int runUser = (asUser == INT32_MIN) ? UserService::currentUser() : asUser;
   ctx.ownerUser = runUser;
+  ctx.sessionHeader = CommandCode::sessionHeader(
+      provider.id, conversation.isEmpty() ? ctx.id : conversation, runUser, esp_random);
   const bool checkpointRun = ctx.share && runUser >= 0;
   HarnessStore::Resume checkpoint;
   const bool journalRun = checkpointRun && !useImage && sessionId.length() < HARNESS_ID_LEN &&

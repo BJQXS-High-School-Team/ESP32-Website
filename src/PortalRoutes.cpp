@@ -9,6 +9,8 @@
 #include "CloudSync.h"
 #include "AgentSession.h"
 #include "AgentLoop.h"
+#include "AiClient.h"
+#include "CommandCode.h"
 #include "AgentPage.h"
 #include "AiProvider.h"
 #include "AiKey.h"
@@ -1125,6 +1127,39 @@ void resolve(const String& method,const String& path,const String& query,const S
                     jsonQuote(AiProvider::baseUrl(AiProvider::find(providerId))) + '}');
     return;
   }
+  if (path == "/api/ai/verify-key") {
+    if (!post) {
+      out.code = 405;
+      out.reason = "Method Not Allowed";
+      setJson(out, R"({"ok":false,"message":"POST only"})");
+      return;
+    }
+    if (UserService::role(UserService::currentUser()) != AUTH_ROLE_ADMIN) {
+      out.code = 403;
+      out.reason = "Forbidden";
+      setJson(out, R"({"ok":false,"message":"仅管理员可验证密钥"})");
+      return;
+    }
+    if (bodyValue(body, "provider") != "commandcode" || bodyValue(body, "confirm") != "verify") {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, R"({"ok":false,"message":"请确认验证 Command Code 密钥"})");
+      return;
+    }
+    if (!AiClient::runBegin()) {
+      out.code = 409;
+      out.reason = "Conflict";
+      setJson(out, R"({"ok":false,"message":"模型忙，请稍后再试"})");
+      return;
+    }
+    String message;
+    int status = 0;
+    const bool ok = AiClient::verifyCommandKey(message, status);
+    AiClient::runEnd();
+    setJson(out, String("{\"ok\":") + (ok ? "true" : "false") +
+                 ",\"status\":" + String(status) + ",\"message\":" + jsonQuote(message) + "}");
+    return;
+  }
   if (path == "/api/ai/ping") {
     if (!post) {
       out.code = 405;
@@ -1147,6 +1182,12 @@ void resolve(const String& method,const String& path,const String& query,const S
       out.code = 400;
       out.reason = "Bad Request";
       setJson(out, F("{\"ok\":false,\"message\":\"key 太长（上限 200 字节）\"}"));
+      return;
+    }
+    if (!key.isEmpty() && !CommandCode::validKey(key)) {
+      out.code = 400;
+      out.reason = "Bad Request";
+      setJson(out, R"({"ok":false,"message":"请只粘贴完整的 API Key，不含 Bearer 前缀或空格"})");
       return;
     }
     if(!AiKey::save(key)){out.code=500;setJson(out,R"({"ok":false,"message":"NVS 保存失败"})");return;}

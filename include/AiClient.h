@@ -82,7 +82,11 @@ bool jsonString(const String& blob, const char* key, String& out);
 // historyJson is the browser's own transcript: a JSON array of {role,content}
 // objects it sends back with every question so /ai can hold a real conversation.
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage = false, const String& historyJson = String(), bool openUi = true);
+            StreamSink& sink, bool useImage = false, const String& historyJson = String(), bool openUi = true,
+            const String& conversation = String());
+
+// One explicit, minimal request to the built-in Command Code endpoint.
+bool verifyCommandKey(String& message, int& status);
 
 // --- the answer as it is being streamed (Phase 3.2) ---
 // The device keeps the transcript now, so somebody has to hold the answer until

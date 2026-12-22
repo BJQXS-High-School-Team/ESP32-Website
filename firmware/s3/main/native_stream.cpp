@@ -283,7 +283,7 @@ esp_err_t serveAsync(httpd_req_t* r,const String& verb,const String& path,const 
     Kind kind=path=="/api/html"?HTML:path=="/api/events"?EVENTS:
         (path=="/api/ai" || path=="/api/agent")?MODEL:
         path=="/api/music/file"?AUDIO:path.startsWith("/api/music/")?MUSIC:
-        (path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") || path=="/api/ai/ping" || path=="/web/r" || path=="/api/c5/fetch")?CLOUD:GENERAL;
+        (path=="/cloud" || path.startsWith("/cloud/") || path=="/api/cloud" || path.startsWith("/api/cloud/") || path=="/api/ai/ping" || path=="/api/ai/verify-key" || path=="/web/r" || path=="/api/c5/fetch")?CLOUD:GENERAL;
     const bool localProxy=path=="/web" || path=="/web/" || path=="/web/r" ||
                           WebProxy::matches(path) || CapturePortal::isGatewayPath(path);
     if(localProxy)kind=CAPTURE;

@@ -1,3 +1,9 @@
+## 2026-12-23 — Command Code 会话与密钥验证
+
+- AI 对话和 Agent 现在会向 Command Code 发送会话 ID。同一对话的追问、工具调用和重试复用该 ID，新对话使用新的 ID。
+- 设备配置页将 TLS 连接测试与密钥验证分开。管理员确认后，板子会向内置 Command Code 地址发送一次可能计费的最小请求，不附带聊天记录。
+- 保存密钥时会检查格式，提示去掉多余的 Bearer 前缀或空格。
+
 ## 2026-12-20 — 原生 ESP-IDF 主线与 Agent 审查修复
 
 - 主线纳入 S3 原生 ESP-IDF 移植及 C5 配套代码；保留既有 Arduino 源码供历史参考，构建入口见 `firmware/s3/README-native.md`。

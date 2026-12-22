@@ -143,12 +143,13 @@
 
 ### 3.3 HTTP 报文
 
-`src/AiClient.cpp:504-524`，逐字：
+普通 AI 对话与 Agent 的请求头如下。Command Code 通道使用账号与对话 ID 生成会话标识。同一对话的追问、工具调用、重试及恢复共用该标识。没有可用对话 ID 时，为本次运行生成随机标识。
 
 ```
 POST <path> HTTP/1.1
 Host: <host>[:<port>]        ← 端口只在非默认时才带（:510-515）
 Authorization: Bearer <key>
+CommandCode-Session-Id: <conversation-id>  ← 仅 Command Code 通道
 Content-Type: application/json
 Accept: text/event-stream
 Content-Length: <N>
@@ -281,7 +282,7 @@ auth_spend(...); auth_spend_cost(...);
 1. `/config`（= `/setup`）→「AI 助手」卡 → `#aibaseProvider` 选 `Command Code`；
 2. `#aibase` 填网关的 **base**，例如 `https://gw.example.com/v1`。板子会自己去补 `/chat/completions`；
 3. 点「保存地址」，成功 toast 是「地址已保存，下次请求就走它」；
-4. 点「测试连接」。它做 DNS → TCP →（TLS 握手）三段计时，返回 `dns_ms`/`connect_ms`，成功文案是「通了：<host>:<port>（TLS 握手完成）」；
+4. 点「测试 TLS 连接」，查看域名解析和连接耗时。
 5. 回到 `/ai` 发一句话。
 
 要满足的前提，缺一条都会以「请求本身有问题」或「模型名服务端不认」的形式失败：
@@ -319,11 +320,16 @@ tests\host\run_tests.bat prov      # provider_core 策略层（URL 解析、错�
 tests\host\run_tests.bat usg       # usage_core 的 18 项，含真末块原文
 ```
 
-板上验证只有一条现成的通道：`POST /api/ai/ping`（`src/PortalRoutes.cpp:3120-3128`）。它**只测传输**——不发请求、不花 token、key 不出板（`:575-579`）。返回 `{ok, provider, host, port, tls, custom, path, dns_ms, connect_ms, message}`，`path` 已经是归一化后的 `/chat/completions`，所以它能证明自定义 base URL 被正确拆解了，但证明不了 key 对、也证明不了模型存在。
+管理员可在设备配置的「AI 助手」中分两步排查。
+
+1. 「测试 TLS 连接」调用 `POST /api/ai/ping`。它检查 DNS 和 TLS，返回 `dns_ms`、`connect_ms`、`ok` 和 `message`。不会发送密钥。
+2. 「验证 Command Code 密钥」在用户确认后调用 `POST /api/ai/verify-key`，请求体为 `{"provider":"commandcode","confirm":"verify"}`。仅支持内置 Command Code 地址。板子使用当前生效的密钥向默认模型发送一次独立的 `Hi`，设置 `max_tokens=1`，可能计费。不会携带用户聊天记录或自动重试。响应中的 `status` 是上游 HTTP 状态，0 表示没有可用的上游状态。只有 200 会显示成功。公开的模型列表无需登录，不能验证密钥。
+
+NVS 保存的密钥优先于固件内置值。只填写原始密钥，不附加 `Bearer`。遇到 401 请核对有效密钥。缺少会话 ID 对应 `400 session_id_required`，详见 [Command Code Provider API](https://commandcode.ai/docs/provider)。
 
 `tools/` 下 68 个脚本里**没有一个是专门测 provider 或 base URL 的**。能碰到这条链的只有两个，都直连真板子（默认 `http://192.168.1.59`），本次不动硬件的前提下不跑：`tools/regress.py`（全表面回归，覆盖门与主链路，不覆盖上游；`docs/ROUTES.md:136` 写「87 项」，脚本里 `check(` 的调用点是 65 处，前者按检查点数、后者按函数调用数，两个数都是真的）与 `tools/concurrency_check.py`（并发与排队，14 个 `check()` 调用，其中一个直接断言第二个并发请求拿到 `429` 且带原因）。
 
-新增 provider 之后的自检顺序（前三步不需要板子）：`tests\host\run_tests.bat prov` 与 `usg` 先过一遍纯 C 层；再编译一次，看 `include/Config.h` 的四个新宏有没有写错；然后 `POST /api/ai/ping` 确认 `host`/`port`/`tls`/`path` 与预期一致；再看 `/api/status` 里 `ai.providers` 新 id 的 `model`/`key`/`ready`/`chat` 四个字段；最后才发一次真请求——这一步会花钱，也会真的花掉一次配额。
+新增 provider 之后的自检顺序（前三步不需要板子）：`tests\host\run_tests.bat prov` 与 `usg` 先过一遍纯 C 层；再编译一次，看 `include/Config.h` 的四个新宏有没有写错；然后 `POST /api/ai/ping` 确认 TLS 握手成功；再看 `/api/status` 里 `ai.providers` 新 id 的 `model`/`key`/`ready`/`chat` 四个字段；最后才发一次真请求——这一步会花钱，也会真的花掉一次配额。
 
 ## 6. 已知限制
 

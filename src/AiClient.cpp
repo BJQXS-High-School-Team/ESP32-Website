@@ -1,5 +1,6 @@
 #include "native_io.h"
 #include "AiClient.h"
+#include "CommandCode.h"
 
 #include "ImageStore.h"
 #include "PsramJson.h"
@@ -414,8 +415,46 @@ bool modelAllowed(const String& model) {
   return AiProvider::modelAllowed(AiProvider::fallbackDefault(), model);
 }
 
+bool verifyCommandKey(String& message, int& status) {
+  status = 0;
+  const auto provider = AiProvider::find("commandcode");
+  const auto dest = AiProvider::endpoint(provider);
+  if (dest.custom || !dest.tls || dest.host != "api.commandcode.ai" || dest.port != 443) {
+    message = "仅支持验证内置 Command Code 地址，请先检查自定义地址";
+    return false;
+  }
+  const String key = AiProvider::key(provider);
+  if (!CommandCode::validKey(key)) {
+    message = "密钥为空或格式有误，请只粘贴密钥，不要带 Bearer 前缀或空格";
+    return false;
+  }
+  if (const auto low = admissionError(); low.length()) { message = low; return false; }
+  TlsStream client;
+  client.setTimeout(15);
+  if (!client.connect(dest.host.c_str(), dest.port, 8000, true)) {
+    message = "无法建立 TLS 连接，未验证密钥";
+    return false;
+  }
+  // The models catalog is public. Only an authenticated request tests the key.
+  const String request = CommandCode::verificationRequest(dest.host, dest.path, provider.model, key,
+      CommandCode::sessionHeader(provider.id, String(), UserService::currentUser(), esp_random));
+  String line;
+  if (!writeRequest(client, request.c_str(), request.length(), 5000) ||
+      !readLine(client, line, 15000) || !line.startsWith("HTTP/1.") ||
+      line.length() < 13 || line[8] != ' ' || line[12] != ' ') {
+    message = "未收到有效的上游响应，无法确认密钥";
+    return false;
+  }
+  status = line.substring(9, 12).toInt();
+  message = CommandCode::verificationMessage(status);
+  return status == 200;
+}
+
 bool stream(const AiProvider::Info& provider, const String& prompt, const String& model,
-            StreamSink& sink, bool useImage, const String& historyJson, bool openUi) {
+            StreamSink& sink, bool useImage, const String& historyJson, bool openUi,
+            const String& conversation) {
+  const String sessionHeader = CommandCode::sessionHeader(
+      provider.id, conversation, UserService::currentUser(), esp_random);
   const String useModel = AiProvider::modelAllowed(provider, model)
                               ? model
                               : AiProvider::defaultModel(provider);
@@ -544,7 +583,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
                     endpoint.port, attempt, provider_error_name(failure));
     } else {
       String head;
-      head.reserve(320);
+      head.reserve(512);
       head += F("POST ");
       head += endpoint.path;
       head += F(" HTTP/1.1\r\nHost: ");
@@ -557,6 +596,7 @@ bool stream(const AiProvider::Info& provider, const String& prompt, const String
       }
       head += F("\r\nAuthorization: Bearer ");
       head += apiKey;
+      head += sessionHeader;
       head += F("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n");
       head += F("Content-Length: ");
       head += String(payload.length());

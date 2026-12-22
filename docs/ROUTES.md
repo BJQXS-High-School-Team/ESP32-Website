@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | 公开 | `HttpPortal::serveOne()` 的 `openPath` 包含 `/login`、`/api/login`、`/api/setup`、`/ca.crt`、`/favicon.ico`、`/favicon.svg`、`/ui.css`、`/a` 与 `/a/…`、`/api/appdata`、`/api/apps/error` | — |
 | 登录 | 其余全部：请求头 `Cookie: sid=<令牌>` 能换到一个账号（`UserService::check`） | 页面 303 到 `/login`；API 回 `401 {"ok":false,"need_login":true}` |
-| 管理员 | `HttpPortal::adminOnlyPath()`：`/config`、`/setup`、`/accounts`、`/skills`、`/studio`、`/workflows`、`/apps`、`/backup`，以及 `/api/setup`、`/api/aikey`、`/api/wipe`、`/api/clear`、`/api/ota*`、`/api/wifi*`、`/api/ap`、`/api/scan`、`/api/users*`、`/api/audit*`、`/api/skills*`、`/api/apps*`（`/api/apps/error` 除外）、`/api/kb`、`/api/sync*`、`/api/backup*`、`/api/cloud*`、`/api/workflows*`、`/api/ai/base`、`/api/ai/ping`、`/api/workspace*` | 页面 403 页；API 回 `403 {"ok":false,"forbidden":true,"message":"这个操作需要管理员"}` |
+| 管理员 | `HttpPortal::adminOnlyPath()`：`/config`、`/setup`、`/accounts`、`/skills`、`/studio`、`/workflows`、`/apps`、`/backup`，以及 `/api/setup`、`/api/aikey`、`/api/wipe`、`/api/clear`、`/api/ota*`、`/api/wifi*`、`/api/ap`、`/api/scan`、`/api/users*`、`/api/audit*`、`/api/skills*`、`/api/apps*`（`/api/apps/error` 除外）、`/api/kb`、`/api/sync*`、`/api/backup*`、`/api/cloud*`、`/api/workflows*`、`/api/ai/base`、`/api/ai/ping`、`/api/ai/verify-key`、`/api/workspace*` | 页面 403 页；API 回 `403 {"ok":false,"forbidden":true,"message":"这个操作需要管理员"}` |
 | 应用令牌 | `/api/appdata` 自己验：`token` 必须等于该项目的 `WorkspaceStore::appToken(index)` | `403 应用的令牌不对` |
 | 设备令牌 | 出板子的（同步、备份推送）：`X-Device-Token`，签发在 `cloud/main.py device-add` | 云端 401；板子侧先看 `/api/cloud` 的 `configured` |
 | 无 | 还没有任何账号（首次开机）时，所有非公开路径都指向 `/setup` 的建号表单 | `403 {"ok":false,"need_setup":true}` |
@@ -137,6 +137,7 @@
 | `/api/image` | POST | 上传一张图当附件：body 就是原始字节（`Content-Type` 记下来，JPEG/PNG 都行），1 B 到 320 KB（`IMAGE_MAX_BYTES`），超出 413、没收全 400；回 `{ok,id,bytes,type}`。板上只留最近一张，`/api/ai` 会把当前这张当附件带上 |
 | `/api/clear`、`/api/wipe` | POST | 清日志 / 擦存储（管理员） |
 | `/api/scan`、`/api/wifi`、`/api/wifi/forget`、`/api/ap` | GET/POST | Wi-Fi 扫描、STA 配置、忘记、AP 配置（管理员） |
+| `/api/ai/verify-key` | POST | 管理员确认后验证当前 Command Code 密钥。仅限内置地址，发送一次可能计费的最小请求。详见 [通道说明](PROVIDERS.md)。 |
 | `/api/ai/base`、`/api/ai/ping`、`/api/aikey` | POST | 上游地址（`{"provider","url"}`）、连通性探测（`{"provider"}`）、API key（`{"key"}`，上限 200 字节）。三个都是 **POST only**，GET 回 405（管理员） |
 | `/api/ota`、`/api/ota/pull` | POST | 已停用（410），请使用 USB |
 | `/api/c5/probe` | GET | `?mode=high|low|float|pulse|reset|climb|climb4|trace|pinmap|opwalk`：总线电平 + SDIO 建链 / 复位脉冲 / 逐级测速 / 引脚扫描（管理员）。链路已起时 409（`float`/`release`/`reset`/`climb`/`climb4` 例外——它们本来就要动链路） |

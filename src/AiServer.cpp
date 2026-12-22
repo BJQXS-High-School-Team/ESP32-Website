@@ -234,11 +234,13 @@ void stream(StreamSink& sink, const String& method, String& body, NetManager* ne
   }
   if (sessionId.length() > 0) SessionStore::appendTurn(user, sessionId, "user", prompt, 0);
   AiClient::captureBegin();
+  // Keep the stop handle separate from the persistent ID minted on turn one.
+  const String& conversation = sessionId.isEmpty() ? session : sessionId;
   if (tools) {
     AgentLoop::run(provider, prompt, model, chunks, true, history, image, session,
-                   INT32_MIN, nullptr, skill, openUi);
+                   INT32_MIN, nullptr, skill, openUi, false, conversation);
   } else {
-    AiClient::stream(provider, prompt, model, chunks, image, history, openUi);
+    AiClient::stream(provider, prompt, model, chunks, image, history, openUi, conversation);
   }
 
   // The answer is saved whatever the outcome: a stream that died halfway is
