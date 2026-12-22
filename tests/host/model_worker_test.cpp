@@ -1,6 +1,8 @@
 #include "model_worker.h"
 #include "model_worker_stubs.h"
 #include <cstdio>
+#include <cerrno>
+#include <sys/socket.h>
 
 static esp_partition_t partition;
 static uint8_t bytes[32];
@@ -10,6 +12,14 @@ static void check(const esp_partition_t* p, size_t off, size_t n) {
     assert(p == &partition && off == 7 && n == 4);
 }
 extern "C" {
+int __wrap_lwip_connect(int, const sockaddr*, socklen_t);
+int __real_lwip_connect(int fd, const sockaddr* peer, socklen_t len) {
+    assert(!modelThread && std::this_thread::get_id()==owner);
+    assert(peer && len==sizeof(*peer) && peer->sa_family==AF_INET);
+    if (fd==7) return 0;
+    errno = fd==8 ? EINPROGRESS : ECONNREFUSED;
+    return -1;
+}
 int __wrap_esp_partition_read(const esp_partition_t*,size_t,void*,size_t);
 int __wrap_esp_partition_read_raw(const esp_partition_t*,size_t,void*,size_t);
 int __wrap_esp_partition_write(const esp_partition_t*,size_t,const void*,size_t);
@@ -34,8 +44,17 @@ int __real_esp_partition_erase_range(const esp_partition_t* p,size_t off,size_t 
 
 int main() {
     owner = std::this_thread::get_id();
+    sockaddr peer{};
+    peer.sa_family = AF_INET;
+    assert(__wrap_lwip_connect(7,&peer,sizeof peer)==0);
     auto process = [](void* ptr) {
         assert(modelThread);
+        sockaddr target{};
+        target.sa_family = AF_INET;
+        errno = 0;
+        assert(__wrap_lwip_connect(8,&target,sizeof target)==-1 && errno==EINPROGRESS);
+        assert(__wrap_lwip_connect(9,&target,sizeof target)==-1 && errno==ECONNREFUSED);
+        assert(__wrap_lwip_connect(7,&target,sizeof target)==0);
         for (uint32_t i=0; i<256; ++i) {
             uint32_t got = 0;
             assert(__wrap_esp_partition_write(&partition,7,&i,4)==0);

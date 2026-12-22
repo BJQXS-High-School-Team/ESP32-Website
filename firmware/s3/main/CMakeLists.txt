@@ -20,6 +20,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE C5_UPLINK_ONLY=1 C5_SDIO_PCB
 
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -fstack-usage)
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=lwip_connect")
 foreach(op read write read_raw write_raw erase_range)
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_partition_${op}")
 endforeach()
