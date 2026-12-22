@@ -110,6 +110,7 @@ struct TlsStreamSink final : WebProxy::StreamSink {
     if (ok) ok = sendAll(reinterpret_cast<const unsigned char*>("\r\n"), 2);
     return ok;
   }
+  void abortStream() override { ok = false; }
   void end() override {
     if (ok && chunked) {
       ok = sendAll(reinterpret_cast<const unsigned char*>("0\r\n\r\n"), 5);

@@ -65,17 +65,20 @@ struct GatewayChunks final : WebProxy::StreamSink {
     bool ok=true;
     int code=200;
     bool began=false;
+    // ESP-IDF borrows these pointers until the first chunk is sent.
+    char line[96]{};
+    String headers,contentType;
     explicit GatewayChunks(httpd_req_t* r):req(r){}
     bool begin(int status,const String& reason,const String& type,const String& extraHeader) override {
         if(began)return false;
         began=true;code=status;
-        char line[96];
+        contentType=type;
         snprintf(line,sizeof line,"%d %s",status,reason.c_str());
         if(httpd_resp_set_status(req,line)!=ESP_OK ||
-           httpd_resp_set_type(req,type.c_str())!=ESP_OK ||
+           httpd_resp_set_type(req,contentType.c_str())!=ESP_OK ||
            httpd_resp_set_hdr(req,"X-Content-Type-Options","nosniff")!=ESP_OK ||
            httpd_resp_set_hdr(req,"X-Frame-Options","SAMEORIGIN")!=ESP_OK){ok=false;return false;}
-        String headers=extraHeader;
+        headers=extraHeader;
         bool cache=false;
         for(char* h=headers.data();*h;){
             char* e=strstr(h,"\r\n");
@@ -102,6 +105,7 @@ struct GatewayChunks final : WebProxy::StreamSink {
         if(n && ok)ok=httpd_resp_send_chunk(req,(const char*)data,n)==ESP_OK;
         return ok;
     }
+    void abortStream() override {ok=false;}
     void end() override {
         if(ok)ok=httpd_resp_send_chunk(req,nullptr,0)==ESP_OK;
     }

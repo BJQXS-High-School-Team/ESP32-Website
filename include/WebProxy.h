@@ -41,6 +41,7 @@ struct StreamSink {
   virtual bool begin(int status, const String& reason, const String& contentType,
                      const String& extraHeader) = 0;
   virtual bool write(const uint8_t* data, size_t length) = 0;
+  virtual void abortStream() = 0;
   virtual void end() = 0;
 };
 

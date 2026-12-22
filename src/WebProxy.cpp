@@ -6,6 +6,7 @@
 
 #include "Config.h"
 #include "GatewayCookies.h"
+#include "GatewayBody.h"
 #include "PortalPages.h"
 #include "Prefetch.h"
 #include "ProxyCache.h"
@@ -2611,7 +2612,7 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     String acceptRanges;
     String disposition;
     size_t declared = 0;
-    bool chunked = false;
+    bool chunked = false, hasLength = false;
     for (;;) {
       const String line = readLine(*c, deadline);
       if (line.isEmpty()) break;
@@ -2627,7 +2628,15 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
       else if (name == "content-range") contentRange = value;
       else if (name == "accept-ranges") acceptRanges = value;
       else if (name == "content-disposition") disposition = value;
-      else if (name == "content-length") declared = static_cast<size_t>(strtoul(value.c_str(), nullptr, 10));
+      else if (name == "content-length") {
+        size_t length;
+        if (!GatewayBody::number(value.c_str(), 10, length) || (hasLength && length != declared)) {
+          c->stop();
+          return false;
+        }
+        declared = length;
+        hasLength = true;
+      }
       else if (name == "transfer-encoding") { value.toLowerCase(); chunked = value.indexOf("chunked") >= 0; }
       else if (name == "set-cookie" && !client.isEmpty()) {
         GatewayCookies::store(client, url.host, url.path, url.tls, value);
@@ -2668,73 +2677,22 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     if (!sink.begin(status, reason, contentType, extra)) { c->stop(); return true; }
     if (method == "HEAD") { sink.end(); c->stop(); return true; }
 
-    uint8_t buf[3072];
-    uint32_t idle = millis();
-    bool ok = true;
-    if (chunked) {
-      for (;;) {
-        const String sizeLine = readLine(*c, millis() + 15000);
-        if (sizeLine.isEmpty()) break;
-        String digits = sizeLine;
-        const int semi = digits.indexOf(';');
-        if (semi >= 0) digits = digits.substring(0, semi);
-        digits.trim();
-        const unsigned long chunk = strtoul(digits.c_str(), nullptr, 16);
-        if (chunk == 0) break;
-        size_t left = static_cast<size_t>(chunk);
-        idle = millis();
-        while (left > 0 && ok) {
-          if (millis() - idle > 15000) { ok = false; break; }
-          const int avail = c->available();
-          if (avail <= 0) {
-            if (!c->connected()) break;
-            vTaskDelay(pdMS_TO_TICKS(2));
-            continue;
-          }
-          size_t want = left < sizeof(buf) ? left : sizeof(buf);
-          const int got = c->read(buf, want);
-          if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
-          idle = millis();
-          ok = sink.write(buf, static_cast<size_t>(got));
-          left -= static_cast<size_t>(got);
+    auto readBody = [&](uint8_t* data, size_t want) -> int {
+      const uint32_t start = millis();
+      while (millis() - start < (chunked || hasLength ? 15000u : 20000u)) {
+        int available = c->available();
+        if (available > 0) {
+          int got = c->read(data, size_t(available) < want ? size_t(available) : want);
+          if (got > 0) return got;
+        } else if (!c->connected()) {
+          return 0;
         }
-        if (!ok || left > 0) break;
-        (void)readLine(*c, millis() + 3000);
+        vTaskDelay(pdMS_TO_TICKS(2));
       }
-    } else if (declared > 0) {
-      size_t left = declared;
-      idle = millis();
-      while (left > 0 && ok) {
-        if (millis() - idle > 15000) break;
-        const int avail = c->available();
-        if (avail <= 0) {
-          if (!c->connected()) break;
-          vTaskDelay(pdMS_TO_TICKS(2));
-          continue;
-        }
-        size_t want = left < sizeof(buf) ? left : sizeof(buf);
-        const int got = c->read(buf, want);
-        if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
-        idle = millis();
-        ok = sink.write(buf, static_cast<size_t>(got));
-        left -= static_cast<size_t>(got);
-      }
-    } else {
-      idle = millis();
-      while (ok && millis() - idle < 20000) {
-        const int avail = c->available();
-        if (avail <= 0) {
-          if (!c->connected()) break;
-          vTaskDelay(pdMS_TO_TICKS(2));
-          continue;
-        }
-        const int got = c->read(buf, sizeof(buf));
-        if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
-        idle = millis();
-        ok = sink.write(buf, static_cast<size_t>(got));
-      }
-    }
-    sink.end();
+      return -1;
+    };
+    if (GatewayBody::copy(readBody, sink, chunked, hasLength, declared)) sink.end();
+    else sink.abortStream();
     c->stop();
     return true;
   }
