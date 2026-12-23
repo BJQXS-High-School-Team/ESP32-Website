@@ -42,7 +42,12 @@ html[data-theme="light"]{
 }
 
 *,*::before,*::after{box-sizing:border-box}
-html,body{height:100%}
+html,body{height:100%;overscroll-behavior-y:none}
+/* Keep native WebView away from both refresh edges. Content scrolls inside body. */
+html.wv-scroll{overflow-y:scroll}
+html.wv-scroll:before,html.wv-scroll:after{content:"";display:block;height:3px}
+html.wv-scroll body{overflow-y:auto;overscroll-behavior-y:none}
+html.wv-scroll body.desktop{overflow:hidden}
 body{margin:0;background:var(--bg);color:var(--text);font:var(--fs)/1.6 var(--font);
   -webkit-text-size-adjust:100%;text-rendering:optimizeLegibility}
 h1,h2,h3,h4{margin:0;font-weight:650;letter-spacing:-.01em}
@@ -539,6 +544,15 @@ String themeHead() {
   root.appendChild(p);
   if(p.scrollHeight!==1)root.classList.add('pad-gap');
   root.removeChild(p);
+  if(window===window.top && /Android.*;\s*wv\b/i.test(navigator.userAgent)){
+    root.classList.add('wv-scroll');
+    function centerViewport(){
+      if(root.scrollHeight>root.clientHeight+2 && root.scrollTop!==3)root.scrollTop=3;
+    }
+    document.addEventListener('DOMContentLoaded',centerViewport);
+    window.addEventListener('pageshow',centerViewport);
+    window.addEventListener('scroll',centerViewport,{passive:true});
+  }
 })();
 </script>)PAD"
                   "<script>try{var t=localStorage.getItem('ui-theme');"
@@ -552,7 +566,7 @@ String themeHead() {
 
 String head() {
   String out = themeHead();
-  out += F("<link rel=\"stylesheet\" href=\"/ui.css?v=4\">");
+  out += F("<link rel=\"stylesheet\" href=\"/ui.css?v=5\">");
   return out;
 }
 

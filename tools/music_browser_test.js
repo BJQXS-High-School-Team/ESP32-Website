@@ -21,7 +21,7 @@ const qr = literal('QrJs','QRJS');
   try {
     const page = await browser.newPage({viewport:{width:375,height:800}});
     page.setDefaultTimeout(5000);
-    const errors = [], posted = [];
+    const errors = [], posted = [], leases = [];
     let recRequests=0;
     let retry = false, signed = false, cache = {state:'idle'}, slow = true, replace = false;
     page.on('pageerror',e=>errors.push(e.message));
@@ -68,6 +68,7 @@ const qr = literal('QrJs','QRJS');
         return json({ok:true,trial:!first,lrc:'[00:01.2][00:02.5]歌词'});
       }
       if(op==='cache'){
+        if(url.searchParams.has('keep')) leases.push(url.searchParams.get('keep'));
         if(req.method()==='POST'){
           const body=req.postDataJSON(); posted.push(body);
           cache={state:'ready',id:body.id};
@@ -165,6 +166,8 @@ const qr = literal('QrJs','QRJS');
     await page.click('#recTab');
     await page.waitForSelector('#recSource:has-text("公开推荐")');
     assert.doesNotMatch(await page.textContent('#results'),/每日精选/);
+    signed=true;
+    await page.clock.install();
     await page.setViewportSize({width:1280,height:800});
     await page.goto('http://board.test/desktop');
     await page.click('#deskStart');
@@ -173,6 +176,30 @@ const qr = literal('QrJs','QRJS');
     assert.equal(await page.locator('iframe').count(),1);
     await page.frameLocator('iframe[title="音乐"]').locator('#listsTab').waitFor();
     assert.equal(await page.locator('.desk-shortcuts a[href="/music"] svg path').count(),1);
+    assert.deepEqual(errors,[]);
+    // No actual audio. Model a playing element while the workspace hides the frame.
+    const music=page.frameLocator('iframe[title="音乐"]');
+    await music.locator('#recTab').click();
+    await music.locator('#results li:first-child button:last-child').click();
+    const player=music.locator('#au[data-play*="id=91"]');
+    await player.waitFor();
+    const src=await player.getAttribute('src');
+    await player.evaluate(el=>Object.defineProperty(el,'paused',{value:false}));
+    await page.click('.front [data-action=min]');
+    await page.waitForSelector('.front',{state:'hidden'});
+    await page.clock.runFor(136000);
+    assert.deepEqual(leases.slice(-3),['91','91','91']);
+    await page.click('.desk-task');
+    assert.equal(await player.getAttribute('src'),src);
+    await page.setViewportSize({width:375,height:800});
+    await page.click('#homeLink');
+    assert.equal(await page.locator('iframe').count(),1);
+    await page.click('.desk-shortcuts a[href="/music"]');
+    assert.equal(await player.getAttribute('src'),src);
+    await player.dispatchEvent('ended');
+    await music.locator('#au[data-play*="id=92"]').waitFor();
+    await page.click('#closeApp');
+    assert.equal(await page.locator('iframe').count(),0);
     assert.deepEqual(errors,[]);
     console.log('Music browser checks passed');
   } finally { await browser.close(); }

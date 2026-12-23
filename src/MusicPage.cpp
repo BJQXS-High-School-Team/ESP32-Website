@@ -530,13 +530,18 @@ const char kMusic[] = R"HTML(<!doctype html>
     $('lrcTitle').textContent = ''; paintLrc([]);
   }
   window.addEventListener('pagehide',stopTrack);
-  window.addEventListener('workspace:suspend',stopTrack);
-  var leaseTimer;
+  window.addEventListener('workspace:destroy',stopTrack);
+  var leaseTimer, suspended=false;
+  window.addEventListener('workspace:suspend',function(){suspended=true;});
+  function resumeWindow(){suspended=false;}
+  window.addEventListener('workspace:activate',resumeWindow);
+  window.addEventListener('workspace:resume',resumeWindow);
   function keepAudio(id,seq){
     clearTimeout(leaseTimer);
     leaseTimer=setTimeout(function(){
       if(seq!==st.seq||!audio.hasAttribute('src'))return;
-      if(!document.hidden)api('/api/music/cache?keep='+encodeURIComponent(id)).catch(function(){});
+      // Keep active playback leased even when the desktop hides this window.
+      if(!audio.paused || (!suspended && !document.hidden))api('/api/music/cache?keep='+encodeURIComponent(id)).catch(function(){});
       keepAudio(id,seq);
     },45000);
   }

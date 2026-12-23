@@ -50,7 +50,8 @@ namespace UserService { int currentUser(){return 1;} int role(int){return 1;} }
 def check(tmp, playwright):
     browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM"))
     page = browser.new_page(viewport={"width": 834, "height": 360},
-                            is_mobile=True, has_touch=True)
+                            is_mobile=True, has_touch=True,
+                            user_agent="Mozilla/5.0 (Linux; Android 9; Tablet; wv) Chrome/80.0 Mobile")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     origin = "http://workspace.test/"
@@ -96,11 +97,11 @@ def check(tmp, playwright):
     page.route("**/*", serve)
     cdp = page.context.new_cdp_session(page)
 
-    def swipe(x, y):
+    def swipe(x, y, step=17):
         for index in range(9):
             cdp.send("Input.dispatchTouchEvent", {
                 "type": "touchMove" if index else "touchStart",
-                "touchPoints": [{"x": x, "y": y - 17 * index}]
+                "touchPoints": [{"x": x, "y": y - step * index}]
             })
             page.wait_for_timeout(22)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
@@ -109,6 +110,7 @@ def check(tmp, playwright):
         page.goto(origin + role)
         assert page.locator(".desk-shortcuts a").count() == count
         assert page.evaluate("desktopContent.scrollHeight <= desktopContent.clientHeight")
+    assert page.evaluate("scrollY > 0 && scrollY + innerHeight < document.documentElement.scrollHeight")
     page.tap("#deskStart")
     menu = page.locator(".desk-menu").bounding_box()
     swipe(menu["x"] + 80, menu["y"] + menu["height"] - 30)
@@ -117,9 +119,15 @@ def check(tmp, playwright):
     page.wait_for_selector(".desk-menu", state="hidden", timeout=2000)
     for _ in range(4):
         page.tap('.desk-shortcuts a[href="/ai"]')
+        page.tap('.front [data-action="max"]')
+        assert page.locator(".desk-window.front.max").count() == 1
+        page.tap('.front [data-action="max"]')
+        page.tap('.front [data-action="min"]')
+        page.tap(".desk-task")
+        assert page.locator(".front .win-caption").is_visible()
         page.tap("#homeLink")
         page.tap('.desk-shortcuts a[href="/monitor"]')
-        page.tap("#closeApp")
+        page.tap('.front [data-action="close"]')
         page.wait_for_selector("body:not(.working)")
         assert page.evaluate("workspaceStats.frames") == 1
     page.evaluate("localStorage.setItem('ui-side','collapsed')")
@@ -135,6 +143,14 @@ def check(tmp, playwright):
     page.wait_for_selector(".drawer-backdrop")
     page.evaluate("window.dispatchEvent(new Event('pageshow'))")
     page.wait_for_selector(".drawer-backdrop", state="hidden")
+    page.evaluate("document.querySelector('main').style.minHeight='1800px'")
+    swipe(410, 280)
+    page.wait_for_function("document.body.scrollTop > 40", timeout=2000)
+    page.wait_for_timeout(500)
+    before = page.evaluate("document.body.scrollTop")
+    swipe(410, 90, -17)
+    page.wait_for_function("prev => document.body.scrollTop < prev", arg=before, timeout=2000)
+    assert page.evaluate("scrollY > 0 && scrollY + innerHeight < document.documentElement.scrollHeight")
     # Use the real upload form, a mock device endpoint and an exact 460 KiB payload.
     page.goto(origin + "admin")
     page.locator('.desk-menu a[href="/apps"]').evaluate("link => link.click()")

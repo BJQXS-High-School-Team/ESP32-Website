@@ -37,39 +37,36 @@ const App kApps[] = {
 };
 
 const char kFrameCss[] = R"CSS(<style>
-body.desktop{--art:34%;--edge:4.5vw;--canvas-ink:var(--accent);height:var(--view,100vh);overflow:hidden;
-  background:var(--side);display:flex;flex-direction:column;padding-left:var(--art);position:relative;
+body.desktop{--edge:14px;--canvas-ink:var(--accent);height:var(--view,100vh);overflow:hidden;
+  background:var(--side);display:flex;flex-direction:column;position:relative;
   --side:#16191f;--surface:#1f232c;--surface-2:#282e39;--text:#f2f4fb;--dim:#abb4c6;--line:#2e343f}
 html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9edf5;--text:#192236;--dim:#5c6980;--line:#e1e6ee}
 @media(prefers-color-scheme:light){html[data-theme="auto"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9edf5;--text:#192236;--dim:#5c6980;--line:#e1e6ee}}
-.vista{position:absolute;left:0;top:0;bottom:0;width:var(--art);overflow:hidden;color:white;background:#283f59;pointer-events:none}
+.vista{position:absolute;z-index:0;left:0;top:0;bottom:0;width:100%;overflow:hidden;color:white;background:#283f59;pointer-events:none}
 .vista>svg{display:block}
-.almanac{position:absolute;left:0;right:0;top:11%;text-align:center;font-size:14px;letter-spacing:.06em}
-#clock{display:block;font:300 7.7vw/1.12 "Helvetica Neue",Arial,sans-serif;letter-spacing:-.065em;margin:0 .055em 6px 0;font-variant-numeric:tabular-nums}
-.signature{position:absolute;bottom:6%;left:0;right:0;display:flex;justify-content:center;align-items:center;font:600 16px Arial,sans-serif;letter-spacing:-.035em}
-.signature svg{width:27px;margin-right:7px}
+.vista:after{content:"";position:absolute;top:0;bottom:0;left:0;right:0;background:linear-gradient(110deg,#071d3d94,transparent 72%)}
+.almanac{position:absolute;right:5%;top:13%;z-index:1;text-align:right;font-size:14px;text-shadow:0 2px 10px #10203c99}
+#clock{display:block;font:300 64px/1.12 "Helvetica Neue",Arial,sans-serif;letter-spacing:-.055em;font-variant-numeric:tabular-nums}
 .desk-bar,.desk-foot,.desk-brand,.desk-tray,.desk-dock,.device-pair{display:flex;align-items:center;min-width:0}
-.desk-bar,.desk-foot{margin:0 var(--edge);justify-content:space-between;flex:none}
-.desk-bar{height:16vh;min-height:56px;max-height:112px}
-.desk-brand{color:var(--text);font-weight:650;font-size:26px;letter-spacing:-.035em;white-space:nowrap;min-height:44px}
+.desk-bar,.desk-foot{justify-content:space-between;flex:none;padding:0 var(--edge);position:relative}
+.desk-bar{height:44px;color:white;background:#0a1c3859;border-bottom:1px solid #ffffff26;z-index:1}
+.desk-brand{display:flex;color:white;font-size:14px;font-weight:600;min-height:44px;white-space:nowrap}
+.desk-brand svg{width:24px;margin-right:9px}
 .desk-brand:hover{text-decoration:none}
 .desk-brand span{overflow:hidden;text-overflow:ellipsis}
 .desk-tray{margin-left:8px}
-.desk-tray .icon-btn{width:44px;height:44px;flex:none;border-radius:50%;touch-action:manipulation}
-#themeBtn{background:var(--surface-2)}
+.desk-tray .icon-btn{color:white;width:44px;height:44px;flex:none;border-radius:50%;touch-action:manipulation}
+#themeBtn{color:white}
 .desk-tray .icon-btn svg{width:20px;height:20px}
 .desk-stage{flex:1;min-height:0;position:relative;isolation:isolate;display:flex}
 .desk-content{width:100%;overflow-y:auto;overscroll-behavior:contain;display:flex}
-.desk-shortcuts{width:100%;max-width:900px;margin:auto;display:flex;flex-wrap:wrap;justify-content:center;
-  --cols:5;--tile:6.9vw;padding:0 2.5vw}
-.desk-shortcuts.standard{--cols:4;--tile:7.2vw}
-@media(min-width:760px) and (orientation:landscape){
-  .desk-shortcuts.compact{--cols:6;--tile:6vw}
-  .desk-shortcuts.compact .desk-app{font-size:12px}
-}
+.desk-shortcuts{display:grid;grid-template-columns:repeat(auto-fill,92px);align-content:start;
+  width:76%;padding:14px;--tile:48px;grid-auto-rows:96px}
 .desk-app{display:flex;align-items:center;min-width:0;touch-action:manipulation;color:var(--text);font-size:14px}
 .desk-app:hover{text-decoration:none}
-.desk-shortcuts .desk-app{width:calc(100% / var(--cols));flex-direction:column;padding:4vh 2px;line-height:1.4;font-size:15px;font-weight:500}
+.desk-shortcuts .desk-app{flex-direction:column;justify-content:center;color:white;text-shadow:0 1px 4px #04132b,0 1px 2px #04132b;
+  padding:4px;line-height:1.4;font-size:13px;border:1px solid transparent;border-radius:9px}
+.desk-shortcuts .desk-app:hover,.desk-shortcuts .desk-app:focus{background:#ffffff26;border-color:#ffffff59}
 .app-symbol{flex:none;display:grid;place-items:center}
 .desk-shortcuts .app-symbol{width:var(--tile);height:var(--tile);max-width:86px;max-height:86px;overflow:hidden;border-radius:24%;margin-bottom:11px;
   box-shadow:0 1px 2px #11234c17,0 5px 11px #24385e16;transition:transform .14s}
@@ -94,7 +91,10 @@ html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9e
   min-height:44px;padding:0 12px;font-size:16px}
 .desk-prompt input::placeholder{color:var(--faint)}
 .desk-prompt button{flex:none;min-height:44px;white-space:nowrap}
-.desk-foot{height:14vh;min-height:56px;max-height:90px;--menu-bottom:calc(7vh + 28px);z-index:3;border-top:1px solid var(--line)}
+.desk-foot{height:54px;--menu-bottom:60px;z-index:3;border-top:1px solid var(--line);background:var(--side);box-shadow:0 -4px 20px #09193022}
+.desk-dock{order:-1}
+.desk-dock details{flex:none;margin-right:10px}
+.desk-dock summary.btn svg{color:var(--accent)}
 .device-pair{color:var(--dim);font-size:12px;white-space:nowrap}
 .device-pair .dev i{margin-right:6px}
 .device-pair .dev{gap:0}
@@ -104,7 +104,7 @@ html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9e
 .desk-dock summary::-webkit-details-marker{display:none}
 .desk-dock summary svg{width:18px;margin-right:7px}
 .desk-dock details[open] summary,.desk-dock summary:hover{background:var(--surface-2)}
-.desk-menu{position:fixed;right:var(--edge);bottom:var(--menu-bottom);width:460px;max-width:calc(100vw - 20px);
+.desk-menu{position:fixed;left:var(--edge);bottom:var(--menu-bottom);width:460px;max-width:calc(100vw - 20px);
   max-height:calc(var(--view,100vh) - var(--menu-bottom) - 12px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;padding:12px;
   background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 42px #09193033}
 .desk-menu-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
@@ -120,9 +120,9 @@ html[data-theme="light"] .desktop{--side:#f8f9fc;--surface:#fff;--surface-2:#e9e
 .desk-task[aria-pressed=true]:after{width:16px;background:var(--accent)}
 .desk-layer{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none}
 .desk-window{position:absolute;display:flex;flex-direction:column;left:var(--x,5%);top:var(--y,14px);
-  width:90%;height:calc(100% - 32px);min-width:0;pointer-events:auto;overflow:hidden;
+  width:86%;height:calc(100% - 32px);min-width:0;pointer-events:auto;overflow:hidden;
   border:1px solid var(--line);border-radius:12px;background:var(--bg);box-shadow:0 16px 48px #0005}
-.desk-window.front{border-color:var(--canvas-ink)}
+.desk-window.front{border-color:#ffffff70;box-shadow:0 22px 64px #03112766,0 2px 8px #03112733}
 .desk-window.max{top:0;right:0;bottom:0;left:0;width:100%;height:100%;border-radius:0}
 .desk-window[hidden]{display:none}
 .desk-winbar{display:flex;align-items:center;min-height:44px;flex:none;background:var(--side);
@@ -143,47 +143,29 @@ html.pad-gap .desk-winbar > *:not(:last-child),html.pad-gap .win-caption > *:not
 .desk-running .app-symbol{width:32px;height:32px;border-radius:8px;overflow:hidden}
 .desk-running .app-symbol svg{width:22px;height:22px}
 #closeApp{display:none}
-body.desktop.working{padding-left:0}
-.working .vista,.working .desk-content{display:none}
-.working .desk-bar{height:44px;min-height:44px;margin:0 12px;border-bottom:1px solid var(--line)}
-.working .desk-brand{font-size:15px;letter-spacing:0}
-.working #themeBtn{background:none}
+.desk-window.front .desk-winbar{color:var(--text);background:var(--surface)}
+.desk-winbar .win-caption{align-self:stretch}
+.desk-winbar .icon-btn{border-radius:0}
+.desk-winbar .icon-btn[data-action=max][aria-pressed=true]{background:var(--surface-2)}
 @media(max-height:480px){
-  .desk-shortcuts .desk-app{padding:2.4vh 2px;font-size:13px}
-  .desk-shortcuts .app-symbol{max-width:54px;max-height:54px;margin-bottom:8px}
-  .desk-brand{font-size:21px}
-  .signature{font-size:14px}.signature svg{width:22px}
-  .almanac{font-size:12px;top:9%}
-  #clock{font-size:15vh;margin-bottom:4px}
+  .desk-shortcuts{grid-auto-rows:80px;--tile:40px;padding:6px}
+  .desk-shortcuts .app-symbol{margin-bottom:6px}
+  #clock{font-size:42px}
+  .almanac{top:16%;font-size:12px}
+  .desk-window{height:calc(100% - 12px);width:93%}
+  .desk-foot{height:46px;--menu-bottom:50px}
 }
 @media(max-width:720px){
   .desk-device{display:none}
+  .desk-shortcuts{grid-template-columns:repeat(auto-fill,80px)}
+}
+@media(max-width:600px){
+  .almanac{display:none}
+  .desk-shortcuts{width:100%;grid-template-columns:repeat(4,minmax(0,1fr));padding:8px;--tile:42px}
   .desk-shortcuts .desk-app{font-size:12px}
-}
-@media(max-width:600px),(max-aspect-ratio:1/1){
-  body.desktop{--art:0px;--edge:6vw}
-  .vista{display:none}
-  .desk-brand{font-size:21px}
-  .desk-bar{height:11vh}.desk-foot{height:10vh;--menu-bottom:calc(5vh + 30px)}
-  .desk-shortcuts,.desk-shortcuts.standard{--cols:4;--tile:13vw}
-  .desk-shortcuts .desk-app{padding:3vh 2px}
-  .desk-menu-apps .desk-app{font-size:12px}
-}
-@media(max-width:400px){
-  .desk-shortcuts,.desk-shortcuts.standard{--cols:3}
-  .desk-menu-apps{grid-template-columns:1fr}
-}
-@media(max-aspect-ratio:1/1) and (min-height:540px){
-  .vista{display:block;position:relative;flex:none;width:100%;height:28vh;order:-1}
-  .vista:after{content:"";position:absolute;top:0;bottom:0;left:0;right:0;background:linear-gradient(115deg,#112a4e91,transparent 65%)}
-  .almanac{z-index:1;top:12%;left:6%;right:auto;text-align:left;text-shadow:0 1px 8px #0e233ea6;font-size:12px}
-  #clock{font-size:12vw;margin-bottom:0}
-  .signature{display:none}
-  .desk-shortcuts,.desk-shortcuts.standard{--cols:4;--tile:12vw}
-  .desk-shortcuts .desk-app{padding:3vh 2px}
-  .working .vista{display:none}
-}
-@media(max-width:1024px),(pointer:coarse){
+  .working .desk-content{display:none}
+  .working .desk-foot{background:none;padding:0;box-shadow:none}
+  .working #deskStart{color:white}
   .working .device-pair,.desk-winbar,.working .desk-running{display:none}
   .working .desk-bar{padding-left:44px}
   .working #closeApp{display:grid}
@@ -193,14 +175,18 @@ body.desktop.working{padding-left:0}
   .working .desk-menu{left:8px;right:auto;top:48px;bottom:auto;max-height:calc(var(--view,100vh) - 56px)}
   .desktop .desk-window{left:0;top:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
 }
+@media(max-width:400px){
+  .desk-menu-apps{grid-template-columns:1fr}
+  .desk-shortcuts{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .desk-foot .device-pair{display:none}
+}
 </style>)CSS";
 
 const char kDesktop[] = R"HTML(</head><body class="desktop">
 <a class="skip" href="#workspace">跳到桌面</a>
 <header class="desk-bar">
-  <a id="homeLink" class="desk-brand" href="/"><span>工作空间</span></a>
+  <a id="homeLink" class="desk-brand" href="/"><svg viewBox="0 0 36 24" aria-hidden="true"><path fill="currentColor" d="M0 22 12 2h6L6 22zm10 0L22 2h3l11 20h-7l-6-11-6 11z"/></svg><span>桌面</span></a>
   <div class="desk-tray">
-    <div class="desk-running" id="deskRunning"></div>
     <button class="icon-btn" id="themeBtn" type="button" aria-label="切换主题">
       <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z"/></svg>
       <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
@@ -209,7 +195,7 @@ const char kDesktop[] = R"HTML(</head><body class="desktop">
   </div>
 </header>
 <aside class="vista" aria-label="本地时间">
-  <svg viewBox="0 0 320 420" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <svg viewBox="0 0 320 420" width="100%" height="100%" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="sky" x2="0" y2="1">
         <stop stop-color="#173354"/><stop offset=".27" stop-color="#708cae"/><stop offset=".46" stop-color="#ffc4a0"/><stop offset=".62" stop-color="#ffebbd"/>
@@ -260,7 +246,6 @@ const char kDesktop[] = R"HTML(</head><body class="desktop">
       <use href="#grove" transform="translate(211 263) scale(1.53)"/><use href="#grove" transform="translate(99 296) scale(1.2)"/></g>
   </svg>
   <div class="almanac"><time id="clock"></time><div id="calendar"></div></div>
-  <div class="signature"><svg viewBox="0 0 36 24" aria-hidden="true"><path fill="currentColor" d="M0 22 12 2h6L6 22zm10 0L22 2h3l11 20h-7l-6-11-6 11z"/></svg>Blackmi</div>
 </aside>
 <main class="desk-stage" id="workspace">
   <div class="desk-content" id="desktopContent">
@@ -286,6 +271,7 @@ const char kDesktop[] = R"HTML(</head><body class="desktop">
         <div class="desk-menu-apps">@@CATALOG@@</div>
       </div>
     </details>
+    <div class="desk-running" id="deskRunning"></div>
   </nav>
 
   <div class="desk-notice" id="deskNotice" role="status"></div>
@@ -316,7 +302,7 @@ const char kDesktopScript[] = R"JS(<script>
   const template=document.getElementById('deskTemplate');
   const draftForm=document.getElementById('deskPrompt');
   const draft=document.getElementById('deskDraft');
-  const small=window.matchMedia('(max-width:1024px), (pointer:coarse)');
+  const small=window.matchMedia('(max-width:600px)');
   const catalog=document.querySelector('.desk-menu-apps');
   const home=document.getElementById('homeLink');
   const homeTitle=home.lastElementChild;
@@ -372,7 +358,7 @@ const char kDesktopScript[] = R"JS(<script>
     });
   }
   function retained(app){
-    return ['/ai','/agent','/studio'].includes(app.path)||
+    return ['/ai','/agent','/studio','/music'].includes(app.path)||
       (app.path==='/apps'&&app.frame.contentDocument&&app.frame.contentDocument.documentElement.dataset.htmlDirty==='true');
   }
   function focusWindow(app,focus){

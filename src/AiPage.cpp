@@ -273,7 +273,11 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
   }
 
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
-  function atBottom(){return document.documentElement.scrollHeight-window.scrollY-window.innerHeight<80;}
+  function chatScroller(){
+    return document.documentElement.classList.contains('wv-scroll')?document.body:document.scrollingElement;
+  }
+  function atBottom(){var el=chatScroller();return el.scrollHeight-el.scrollTop-el.clientHeight<80;}
+  function scrollToLatest(){var el=chatScroller();el.scrollTop=el.scrollHeight;}
 
   var desk=window.UIPage&&window.UIPage.workspace(document.getElementById('deskOpen'),function(){return sessionId;},sendText);
   function render(text,streaming){return window.UIPage?window.UIPage.markdown(text,uiToggle.checked?mountUi:null,streaming,desk):document.createTextNode(text);}
@@ -342,7 +346,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
       if(ctrl!==request)return;
       var follow=atBottom();
       if(window.UIPage)window.UIPage.paintAnswer(answer,buffer,streaming,render,uiToggle.checked?mountUi:null,desk);else answer.textContent=buffer;
-      if(follow)window.scrollTo(0,document.body.scrollHeight);
+      if(follow)scrollToLatest();
     }
     var thinkBox=null, thinkInner=null, buffer='', think='', toolLine=null, queueLine=null;
 
@@ -588,7 +592,7 @@ html.pad-gap .tb-title > *:not(:last-child){margin-bottom:2px}
         offset+=8;
         if(offset<history.length){requestAnimationFrame(batch);return;}
         drawer.hidden=true;
-        window.scrollTo(0,document.body.scrollHeight);
+        scrollToLatest();
       }
       batch();
       if(d.truncated) say('这个会话太长，早期的轮次已经被丢掉了（保留最近的部分）。');
