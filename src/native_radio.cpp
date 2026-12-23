@@ -103,7 +103,7 @@ size_t WiFiClient::write(const uint8_t* b, size_t n) {
   return off;
 }
 
-bool WiFiClientSecure::connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress) {
+bool WiFiClientSecure::connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress, const char* serverName) {
   stop(); void* t = esp_tls_init(); if (!t) return false;
   esp_tls_cfg_t cfg{}; cfg.timeout_ms = ms;
   // esp_tls applies cfg.if_name with SO_BINDTODEVICE before connecting. The
@@ -115,10 +115,8 @@ bool WiFiClientSecure::connectPinned(const char* host, uint16_t port, uint32_t m
     esp_tls_conn_destroy((esp_tls_t*)t); return false;
   }
   cfg.if_name = &ifr;
-  // Always pass the requested hostname so SNI is sent. In the legacy proxy's
-  // insecure mode there is no trust anchor and the build's SKIP_SERVER_CERT_VERIFY
-  // selects VERIFY_NONE; clearing skip_common_name would also drop SNI and break
-  // virtual-hosted HTTPS origins behind CDNs.
+  // A validated numeric destination still needs the original DNS name for SNI and verification.
+  cfg.common_name = serverName;
   if (!insecure_) cfg.crt_bundle_attach = esp_crt_bundle_attach;
   if (esp_tls_conn_new_sync(host, strlen(host), port, &cfg, (esp_tls_t*)t) != 1) { esp_tls_conn_destroy((esp_tls_t*)t); return false; }
   int fd = -1; if (esp_tls_get_conn_sockfd((esp_tls_t*)t, &fd) != ESP_OK) { esp_tls_conn_destroy((esp_tls_t*)t); return false; }

@@ -3,6 +3,38 @@
 #include <stdint.h>
 
 namespace GatewayBody {
+struct Gzip {
+  size_t offset = 0, bytes = 0;
+  uint32_t crc = 0, size = 0;
+};
+
+// Single RFC 1952 member. The device decoder also checks the consumed byte
+// count and trailer CRC, so concatenated or truncated members cannot pass.
+inline bool gzipHeader(const uint8_t* data, size_t length, Gzip& meta) {
+  if (length < 20 || data[0] != 31 || data[1] != 139 || data[2] != 8 || (data[3] & 0xe0)) return false;
+  size_t i = 10;
+  const size_t end = length - 8;
+  if (data[3] & 4) {
+    if (i+2 > end) return false;
+    const size_t extra = data[i] | (size_t(data[i+1]) << 8);
+    i += 2 + extra;
+    if (i > end) return false;
+  }
+  for (unsigned flag = 8; flag <= 16; flag <<= 1) {
+    if (!(data[3] & flag)) continue;
+    while (i < end && data[i]) ++i;
+    if (i >= end) return false;
+    ++i;
+  }
+  if (data[3] & 2) i += 2;
+  if (i >= end) return false;
+  auto word = [](const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+  };
+  meta = {i, end-i, word(data+end), word(data+end+4)};
+  return true;
+}
+
 inline bool number(const char* p, unsigned base, size_t& out) {
   const char* start = p;
   out = 0;
@@ -18,9 +50,10 @@ inline bool number(const char* p, unsigned base, size_t& out) {
 
 // read returns zero for EOF and a negative value for timeout/error.
 // Only a complete response may receive a downstream terminating chunk.
-template<class Read, class Sink>
+template<size_t BufferSize = 3072, class Read, class Sink>
 bool copy(Read read, Sink& sink, bool chunked, bool hasLength, size_t length) {
-  uint8_t buf[3072];
+  static_assert(BufferSize >= 512);
+  uint8_t buf[BufferSize];
   auto payload = [&](size_t left, bool untilClose) {
     while (untilClose || left) {
       size_t want = untilClose || left > sizeof buf ? sizeof buf : left;

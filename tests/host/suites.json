@@ -394,6 +394,12 @@
     "parse": false
   },
   {
+    "name": "gateway_url",
+    "sources": ["tests/host/gateway_url_test.cpp"],
+    "defines": ["NATIVE_TEXT_HOST_TEST"],
+    "parse": false
+  },
+  {
     "name": "gateway_body",
     "sources": ["tests/host/gateway_body_test.cpp"],
     "parse": false

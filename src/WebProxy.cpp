@@ -6,6 +6,8 @@
 
 #include "Config.h"
 #include "GatewayCookies.h"
+#include "GatewayUrl.h"
+#include "GatewayShim.h"
 #include "GatewayBody.h"
 #include "PortalPages.h"
 #include "Prefetch.h"
@@ -15,6 +17,9 @@
 #include "lwip/sockets.h"
 #include <netdb.h>
 #include <mutex>
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "miniz.h"
+#include "esp_rom_crc.h"
 
 // The proxy is a translator, not a tunnel. The board fetches one resource on its
 // own uplink and hands it back in a shape the browser can use while it is only
@@ -32,6 +37,7 @@
 // submits its fields as the query string, and with ?u= that overwrote the target
 // URL - which is exactly why "百度一下" used to escape the hotspot.
 namespace {
+using namespace GatewayUrl;
 
 enum Mode { kPage = 0, kRaw = 1, kText = 2 };
 const char* const kGatewayPath = "/__ifly/web";
@@ -61,7 +67,10 @@ String percentEncode(const String& absolute) {
 }
 
 String gatewayUrl(const String& absolute) {
-  return String(kGatewayPath) + "?u=" + percentEncode(absolute);
+  const int hash = absolute.indexOf('#');
+  if (hash < 0) return String(kGatewayPath) + "?u=" + percentEncode(absolute);
+  return String(kGatewayPath) + "?u=" + percentEncode(absolute.substring(0, hash)) +
+         "#" + percentEncode(absolute.substring(hash + 1));
 }
 
 String jsQuote(const String& value) {
@@ -107,40 +116,16 @@ String urlDecode(const String& in, bool plusIsSpace) {
 String gatewaySlug(const String& target) {
   // A readable generated path for a form action.  Unlike ?__gw_u=..., a GET
   // form cannot overwrite this target when the browser builds the query.
-  return String(kGatewayPath) + "/" + percentEncode(target);
-}
-
-bool startsGatewayPath(const String& path) {
-  return path == kGatewayPath || path == "/web/gateway" || path.startsWith("/web/gateway?") ||
-         path == "/__ifly/go" || path == "/web/gateway/" || path.startsWith("/__ifly/web/");
+  const int hash = target.indexOf('#');
+  if (hash < 0) return String(kGatewayPath) + "/" + percentEncode(target);
+  return String(kGatewayPath) + "/" + percentEncode(target.substring(0, hash)) +
+         "#" + percentEncode(target.substring(hash + 1));
 }
 
 String siteOrigin() {
   if (gSecure) return String("https://") + (gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
   if (strlen(SITE_ORIGIN) != 0) return String(SITE_ORIGIN);
   return String("http://") + (gSiteHost.isEmpty() ? String(SITE_HOST) : gSiteHost);
-}
-
-struct Url {
-  bool tls = false;
-  String host;
-  uint16_t port = 80;
-  String path = "/";  // includes the query string, exactly as sent upstream
-};
-
-bool isSpaceChar(char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
-}
-
-char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
-// `lit` must already be lowercase.
-bool startsWithNoCase(const String& s, size_t pos, const char* lit) {
-  for (size_t i = 0; lit[i] != '\0'; ++i) {
-    if (pos + i >= s.length()) return false;
-    if (lowerAscii(s[pos + i]) != lit[i]) return false;
-  }
-  return true;
 }
 
 bool hasAt(const String& s, size_t pos, const char* lit) {
@@ -161,58 +146,6 @@ int indexOfNoCase(const String& s, size_t from, const char* lit) {
 // Case-insensitive search over a raw buffer: the fetched body lives in PSRAM and
 // stays a byte array until we know which slice of it is worth converting.
 int findNoCase(const char* buf, size_t len, const char* needle);
-
-const char* schemeOf(bool tls) { return tls ? "https" : "http"; }
-
-String hostHeader(const Url& url) {
-  String h = url.host;
-  const bool defaultPort = (url.tls && url.port == 443) || (!url.tls && url.port == 80);
-  if (!defaultPort) {
-    h += ':';
-    h += String(url.port);
-  }
-  return h;
-}
-
-String originOf(const Url& url) {
-  String o = schemeOf(url.tls);
-  o += F("://");
-  o += hostHeader(url);
-  return o;
-}
-
-// Path of the directory `url` sits in, used for the injected <base>.
-String dirOf(const String& path) {
-  String p = path;
-  const int q = p.indexOf('?');
-  if (q >= 0) p = p.substring(0, q);
-  const int slash = p.lastIndexOf('/');
-  return slash > 0 ? p.substring(0, slash + 1) : String("/");
-}
-
-bool parseUrl(const String& in, Url& url) {
-  String s = in;
-  s.trim();
-  if (!s.startsWith("http://") && !s.startsWith("https://")) return false;
-  url.tls = s.startsWith("https://");
-  const int schemeEnd = s.indexOf("://");
-  const String rest = s.substring(schemeEnd + 3);
-  const int slash = rest.indexOf('/');
-  String authority = slash < 0 ? rest : rest.substring(0, slash);
-  url.path = slash < 0 ? String("/") : rest.substring(slash);
-  if (url.path.isEmpty()) url.path = "/";
-  const int hash = url.path.indexOf('#');
-  if (hash >= 0) url.path = url.path.substring(0, hash);
-  const int colon = authority.lastIndexOf(':');
-  if (colon > 0 && authority.indexOf(']') < colon) {
-    url.host = authority.substring(0, colon);
-    url.port = static_cast<uint16_t>(authority.substring(colon + 1).toInt());
-  } else {
-    url.host = authority;
-    url.port = url.tls ? 443 : 80;
-  }
-  return !url.host.isEmpty() && url.port != 0;
-}
 
 // The board must not proxy itself: it would resolve to the captive portal and
 // either loop or eat the heap the DNS/relay tasks still need.
@@ -248,78 +181,27 @@ bool isBlockedIpv4(uint32_t hostOrder) {
          (hostOrder & 0xFFFE0000u) == 0xC6120000u || ab == 0xC000;
 }
 
-bool isBlockedHost(const String& host) {
-  if (isSelfHost(host)) return true;
-  String h = host;
-  h.trim();
-  h.toLowerCase();
-  if (h.isEmpty() || h.startsWith("[")) return true;
-
-  in_addr literal{};
-  if (inet_aton(h.c_str(), &literal) != 0) {
-    return isBlockedIpv4(ntohl(literal.s_addr));
-  }
-
+bool publicDestination(Url& url) {
+  const String& host=url.host;
+  if (isSelfHost(host)) return false;
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
   addrinfo* result = nullptr;
-  if (getaddrinfo(h.c_str(), nullptr, &hints, &result) != 0 || result == nullptr) {
-    if (result != nullptr) freeaddrinfo(result);
-    return true;
-  }
-  bool blocked = false;
-  for (addrinfo* item = result; item != nullptr; item = item->ai_next) {
-    if (item->ai_family != AF_INET || item->ai_addr == nullptr) continue;
-    const auto* address = reinterpret_cast<const sockaddr_in*>(item->ai_addr);
-    if (isBlockedIpv4(ntohl(address->sin_addr.s_addr))) {
-      blocked = true;
+  if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) return false;
+  // Connect to exactly the address checked here. Keep the hostname for TLS and HTTP.
+  url.address.clear();
+  for (auto* item=result; item; item=item->ai_next) {
+    if (item->ai_family!=AF_INET || !item->ai_addr) continue;
+    const auto* peer=reinterpret_cast<const sockaddr_in*>(item->ai_addr);
+    if (isBlockedIpv4(ntohl(peer->sin_addr.s_addr))) {
+      url.address.clear();
       break;
     }
+    if (url.address.isEmpty()) url.address=IPAddress(peer->sin_addr.s_addr).toString();
   }
   freeaddrinfo(result);
-  return blocked;
-}
-
-// Collapses ./ and ../ segments. A query stays on the last segment, which is
-// fine for the shapes we rewrite (the URL is escaped anyway).
-String normalizePath(const String& path) {
-  String out;
-  int i = 0;
-  const int n = static_cast<int>(path.length());
-  while (i < n) {
-    int j = path.indexOf('/', i + 1);
-    if (j < 0) j = n;
-    const String seg = path.substring(i + 1, j);
-    if (seg == "..") {
-      const int last = out.lastIndexOf('/');
-      out = last > 0 ? out.substring(0, last) : String("");
-    } else if (seg.length() > 0 && seg != ".") {
-      out += '/';
-      out += seg;
-    }
-    i = j;
-  }
-  if (out.isEmpty()) out = "/";
-  return out;
-}
-
-String joinUrl(const Url& base, const String& ref) {
-  if (ref.startsWith("//")) return String(schemeOf(base.tls)) + ':' + ref;
-  if (startsWithNoCase(ref, 0, "http://") || startsWithNoCase(ref, 0, "https://")) return ref;
-  const String origin = originOf(base);
-  const int hash = ref.indexOf('#');
-  String target = hash >= 0 ? ref.substring(0, hash) : ref;
-  const String fragment = hash >= 0 ? ref.substring(hash) : String();
-  if (target.isEmpty()) return origin + base.path + fragment;
-  if (target[0] == '?') return origin + base.path + target + fragment;
-  const int q = target.indexOf('?');
-  const String queryPart = q >= 0 ? target.substring(q) : String();
-  String pathPart = q >= 0 ? target.substring(0, q) : target;
-  if (!pathPart.startsWith("/")) {
-    pathPart = dirOf(base.path) + pathPart;
-  }
-  return origin + normalizePath(pathPart) + queryPart + fragment;
+  return !url.address.isEmpty();
 }
 
 // Characters that cannot appear in a request-target or would end the attribute
@@ -331,7 +213,7 @@ String encodePath(const String& s) {
   out.reserve(s.length() + s.length() / 8 + 8);
   for (size_t i = 0; i < s.length(); ++i) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
-    const bool bad = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '`' ||
+    const bool bad = c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' ||
                      c == '\\' || c == '^' || c == '{' || c == '|' || c == '}';
     if (!bad) {
       out += static_cast<char>(c);
@@ -351,58 +233,59 @@ String proxyLink(const String& absolute) {
   return s;
 }
 
-String proxyLink(const char* prefix, const String& absolute) {
-  String s(prefix);
-  s += encodePath(absolute);
-  return s;
-}
-
 // --- socket helpers --------------------------------------------------------
 
-// mbedTLS hands back a short read when a record spans packets, so every body
-// read asks for exactly the bytes we already know are there. The old byte-wise
-// loop dropped frames and (worse) treated a zero inside a PNG as end of stream.
-bool readExact(Client& client, uint8_t* buf, size_t want, uint32_t deadline) {
-  size_t got = 0;
-  while (got < want) {
-    if (static_cast<int32_t>(millis() - deadline) >= 0) return false;
-    const int avail = client.available();
-    if (avail <= 0) {
-      if (!client.connected()) return false;
-      delay(1);
-      continue;
-    }
-    size_t take = want - got;
-    if (static_cast<size_t>(avail) < take) take = static_cast<size_t>(avail);
-    const int n = client.read(buf + got, take);
-    if (n <= 0) {
-      delay(1);
-      continue;
-    }
-    got += static_cast<size_t>(n);
-  }
-  return true;
-}
+// An interrupted header must not be interpreted as the blank line before a
+// body. Cap aggregate metadata as well as individual fields on both paths.
+struct ResponseHeaders {
+  Client& client;
+  uint32_t deadline;
+  size_t remaining = 32768;
 
-String readLine(Client& client, uint32_t deadline) {
-  String line;
-  line.reserve(96);
-  for (;;) {
-    if (static_cast<int32_t>(millis() - deadline) >= 0) break;
-    if (client.available() <= 0) {
-      if (!client.connected()) break;
-      delay(1);
-      continue;
+  bool line(String& out) {
+    out.clear();
+    bool cr = false;
+    while (remaining && static_cast<int32_t>(millis() - deadline) < 0) {
+      if (client.available() <= 0) {
+        if (!client.connected()) break;
+        delay(1);
+        continue;
+      }
+      const int c = client.read();
+      if (c < 0) {
+        if (!client.connected()) break;
+        delay(1);
+        continue;
+      }
+      --remaining;
+      if (c == '\n') return true;
+      if (cr || c == 0 || (c < 32 && c != '\r' && c != '\t')) return false;
+      if (c == '\r') cr = true;
+      else if (out.length() >= 8192) return false;
+      else out += static_cast<char>(c);
     }
-    const int c = client.read();
-    if (c < 0) break;
-    if (c == '\n') break;
-    if (c != '\r') {
-      if (line.length() < 512) line += static_cast<char>(c);
+    return false;
+  }
+
+  int status(String& reason) {
+    String field;
+    for (;;) {
+      if (!line(field) || !field.startsWith("HTTP/")) return 0;
+      const int sp = field.indexOf(' ');
+      if (sp < 0) return 0;
+      const int code = field.substring(sp+1).toInt();
+      if (code < 100 || code > 599 || code == 101) return 0;
+      if (code >= 200) {
+        reason = field.substring(sp+4);
+        reason.trim();
+        if (reason.isEmpty()) reason = "Upstream";
+        return code;
+      }
+      // 100 Continue / 103 Early Hints can precede the final response.
+      do { if (!line(field)) return 0; } while (!field.isEmpty());
     }
   }
-  return line;
-}
+};
 
 // Bodies live in PSRAM: a 1 MB image must not fragment the heap the TLS client
 // needs, and the cache wants the same bytes anyway.
@@ -559,12 +442,42 @@ struct Fetched {
   bool truncated = false;
 };
 
+// The ROM inflater's state is several KB. Keep it off the worker stack.
+bool unpackMarkup(Fetched& f) {
+  const auto* bytes = reinterpret_cast<const uint8_t*>(f.body.data);
+  GatewayBody::Gzip member;
+  if (!GatewayBody::gzipHeader(bytes, f.body.length, member) ||
+      member.size > WEB_PROXY_MAX_SOURCE_BYTES) return false;
+  auto* state = static_cast<tinfl_decompressor*>(heap_caps_malloc(
+      sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!state) return false;
+  const size_t capacity = size_t(member.size) + 1;
+  auto* decoded = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!decoded) { free(state); return false; }
+  size_t in = member.bytes, out = capacity;
+  tinfl_init(state);
+  const auto status = tinfl_decompress(state, bytes + member.offset, &in, decoded, decoded,
+                                       &out, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+  free(state);
+  if (status != TINFL_STATUS_DONE || in != member.bytes || out != member.size ||
+      esp_rom_crc32_le(0, decoded, out) != member.crc) {
+    free(decoded);
+    return false;
+  }
+  decoded[out] = 0;
+  f.body.release();
+  f.body.data = reinterpret_cast<char*>(decoded);
+  f.body.capacity = capacity;
+  f.body.length = out;
+  f.encoding.clear();
+  return true;
+}
+
 struct FetchInput {
   String client;
   String contentType;
   String accept;
   String authorization;
-  String referer;
 };
 
 void fetchedReset(Fetched& f) {
@@ -592,15 +505,18 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
   const uint32_t connectMs = deadline - millis() > 6000 ? 6000 : deadline - millis();
 
   if (url.tls) {
-    tls.setInsecure();  // no RTC on the board: pinning a chain would just fail
+    if (time(nullptr)<1700000000) {
+      err = F("系统时间尚未同步，无法验证 HTTPS 证书");
+      return false;
+    }
     tls.setHandshakeTimeout(10);
-    if (!tls.connectPinned(url.host.c_str(), url.port, connectMs, RouteEgress::C5)) {
+    if (!tls.connectPinned(url.address.c_str(), url.port, connectMs, RouteEgress::C5, url.host.c_str())) {
       err = String(F("连不上 ")) + host;
       return false;
     }
     client = &tls;
   } else {
-    if (!plain.connectPinned(url.host.c_str(), url.port, connectMs, RouteEgress::C5)) {
+    if (!plain.connectPinned(url.address.c_str(), url.port, connectMs, RouteEgress::C5)) {
       err = String(F("连不上 ")) + host;
       return false;
     }
@@ -633,11 +549,9 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
                  "image/webp,*/*;q=0.8\r\n");
   }
   request += F("Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n");
-  const String effectiveReferer =
-      input != nullptr && !input->referer.isEmpty() ? input->referer : referer;
-  if (effectiveReferer.length() > 0) {
+  if (!referer.isEmpty()) {
     request += F("Referer: ");
-    request += effectiveReferer;
+    request += referer;
     request += F("\r\n");
   }
   if (input != nullptr && input->client.length() > 0) {
@@ -666,9 +580,7 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
       request += F("\r\n");
     }
   }
-  // We never inflate: markup has to be readable to be rewritten, and a resource
-  // we hand on untouched keeps its Content-Encoding for the browser. Asking for
-  // identity is the only way to get plain text out of every origin.
+  // Prefer identity to minimize peak memory. Some origins still send gzip.
   request += F("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
   if (sendsBody || !body.isEmpty()) request += body;
   if (client->print(request) != request.length()) {
@@ -677,24 +589,24 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
     return false;
   }
 
-  const String statusLine = readLine(*client, deadline);
-  if (!statusLine.startsWith("HTTP/")) {
-    err = F("上游回的不是 HTTP");
-    client->stop();
-    return false;
-  }
-  const int firstSpace = statusLine.indexOf(' ');
-  out.status = firstSpace > 0 ? statusLine.substring(firstSpace + 1).toInt() : 0;
+  ResponseHeaders headers{*client, deadline};
+  String reason;
+  out.status = headers.status(reason);
   if (out.status == 0) {
     err = F("上游状态行看不懂");
     client->stop();
     return false;
   }
 
-  bool chunked = false;
+  bool chunked = false, hasLength = false;
   size_t declared = 0;
   for (;;) {
-    const String line = readLine(*client, deadline);
+    String line;
+    if (!headers.line(line)) {
+      err = F("上游响应头中断或超过限制");
+      client->stop();
+      return false;
+    }
     if (line.isEmpty()) break;
     const int colon = line.indexOf(':');
     if (colon <= 0) continue;
@@ -712,7 +624,14 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
       value.toLowerCase();
       if (value != "identity") out.encoding = value;
     } else if (name == "content-length") {
-      declared = static_cast<size_t>(value.toInt());
+      size_t length;
+      if (!GatewayBody::number(value.c_str(), 10, length) || (hasLength && length != declared)) {
+        err = F("上游响应长度无效");
+        client->stop();
+        return false;
+      }
+      declared = length;
+      hasLength = true;
     } else if (name == "transfer-encoding") {
       value.toLowerCase();
       chunked = value.indexOf("chunked") >= 0;
@@ -747,73 +666,70 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
   // source budget and let the rewriter - which skips an oversized head - decide.
   String type = out.contentType;
   type.toLowerCase();
-  const bool isMarkup = type.isEmpty() || type.indexOf("html") >= 0 || type.indexOf("xml") >= 0 ||
+  const bool manifest = playlist(url, type);
+  const bool isMarkup = manifest || type.isEmpty() || type.indexOf("html") >= 0 || type.indexOf("xml") >= 0 ||
                         type.indexOf("css") >= 0;
   const size_t cap = isMarkup ? WEB_PROXY_MAX_SOURCE_BYTES : limit;
   const bool bodyExpected = !(out.status == 204 || out.status == 304 || verb == "HEAD" ||
                               (out.status >= 300 && out.status < 400));
 
-  if (bodyExpected && out.encoding.isEmpty() && !out.body.ensure(4096)) {
-    err = F("PSRAM 里腾不出缓冲");
-    client->stop();
+  if (bodyExpected) {
+    struct Collector {
+      Body& body;
+      size_t cap;
+      bool full = false;
+      bool write(const uint8_t* data, size_t size) {
+        const size_t left = cap - body.length;
+        const size_t n = size < left ? size : left;
+        if (!body.ensure(body.length + n)) return false;
+        if (n) memcpy(body.data + body.length, data, n);
+        body.length += n;
+        full = n != size;
+        return !full;
+      }
+    } collector{out.body, cap};
+    auto read = [&](uint8_t* dst, size_t want) -> int {
+      while (static_cast<int32_t>(millis() - deadline) < 0) {
+        const int available = client->available();
+        if (available > 0) {
+          const size_t n = static_cast<size_t>(available);
+          const int got = client->read(dst, n < want ? n : want);
+          if (got > 0) return got;
+        }
+        if (!client->connected()) return 0;
+        delay(1);
+      }
+      return -1;
+    };
+    // Keep the buffered worker's stack small. Never serve partial binary files as 200.
+    if (!GatewayBody::copy<512>(read, collector, chunked, hasLength, declared)) {
+      if (!collector.full || !isMarkup || !out.encoding.isEmpty()) {
+        err = collector.full ? F("文件超过板载缓冲上限") : F("上游传输中断或缓冲不足");
+        client->stop();
+        return false;
+      }
+      out.truncated = true;
+    }
+  }
+  client->stop();
+  if (bodyExpected && isMarkup && out.encoding == "gzip" && !unpackMarkup(out)) {
+    err = F("网页 gzip 数据无效、解压后超限或 PSRAM 不足");
     return false;
   }
-
-  uint8_t buf[512];
-  size_t chunkLeft = 0;
-  size_t lastScan = 0;
-  while (bodyExpected && out.body.length < cap) {
-    if (chunked && chunkLeft == 0) {
-      String sizeLine = readLine(*client, deadline);
-      if (sizeLine.isEmpty()) break;
-      const int semi = sizeLine.indexOf(';');
-      if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
-      sizeLine.trim();
-      const long chunk = strtol(sizeLine.c_str(), nullptr, 16);
-      if (chunk <= 0) break;
-      chunkLeft = static_cast<size_t>(chunk);
+  if (bodyExpected && manifest && out.status == 200 && out.body.data &&
+      out.body.length >= 7 && !memcmp(out.body.data, "#EXTM3U", 7)) {
+    String rewritten;
+    if (out.truncated || !rewritePlaylist(String(out.body.data, out.body.length), url,
+          WEB_PROXY_MAX_SOURCE_BYTES, [](const String& u){ return proxyLink(u); }, rewritten) ||
+        !out.body.ensure(rewritten.length())) {
+      err = F("媒体播放列表无效或过大");
+      return false;
     }
-    size_t want = sizeof(buf);
-    if (chunked && chunkLeft < want) want = chunkLeft;
-    const size_t room = cap - out.body.length;
-    if (want > room) want = room;
-    if (!chunked && declared > 0) {
-      const size_t left = declared - out.body.length;
-      if (left == 0) break;
-      if (want > left) want = left;
-    }
-    if (!out.body.ensure(out.body.length + want)) {
-      out.truncated = true;
-      break;
-    }
-    if (!readExact(*client, buf, want, deadline)) {
-      out.truncated = true;
-      break;
-    }
-    memcpy(out.body.data + out.body.length, buf, want);
-    out.body.length += want;
-    if (chunked) {
-      chunkLeft -= want;
-      if (chunkLeft == 0) readLine(*client, deadline);  // CRLF that closes the chunk
-    }
-    // Markup: stop as soon as the body has started and we already hold a page's
-    // worth of it. A search page carries 200 KB of <head> before its first
-    // result; reading the rest of the document would only cost seconds.
-    if (isMarkup && out.body.length >= lastScan + 16384) {
-      lastScan = out.body.length;
-      const int headMark = findNoCase(out.body.data, out.body.length, "</head");
-      int start = headMark;
-      if (start < 0) start = findNoCase(out.body.data, out.body.length, "<body");
-      if (start > 0 && out.body.length >= static_cast<size_t>(start) + WEB_PROXY_MAX_TAIL) break;
-    }
+    memcpy(out.body.data, rewritten.c_str(), rewritten.length());
+    out.body.length = rewritten.length();
+    out.contentType = "application/vnd.apple.mpegurl";
+    out.cacheControl = "no-store";
   }
-  if (out.body.length >= cap) out.truncated = true;
-  if (declared > 0 && out.body.length < declared) {
-    // A zero byte in a PNG is data, not end of stream: only the length decides.
-    out.truncated = true;
-  }
-
-  client->stop();
   return true;
 }
 
@@ -821,7 +737,7 @@ bool fetchOnce(const Url& url, const String& method, const String& body, const S
 
 String cacheKey(const Url& url, int mode) {
   String key = mode == kRaw ? F("r ") : (mode == kText ? F("t ") : F("p "));
-  key += hostHeader(url);
+  key += originOf(url);
   key += url.path;
   return key;
 }
@@ -835,22 +751,33 @@ void addHeader(String& extra, const char* name, const String& value) {
 
 // --- markup rewriting ------------------------------------------------------
 
-// A remote <base href> would fight ours, so drop it and put our own in charge.
-String stripBaseTags(const String& html) {
+// Preserve the first upstream base for resolution, replacing it with our local
+// base in the output. Ignore examples in comments and raw script/style text.
+String stripBaseTags(const String& html, Url& base, bool& explicitBase) {
   String out;
   out.reserve(html.length());
-  size_t i = 0;
-  while (i < html.length()) {
-    if (html[i] == '<' && startsWithNoCase(html, i, "<base") && i + 5 < html.length() &&
-        (isSpaceChar(html[i + 5]) || html[i + 5] == '>' || html[i + 5] == '/')) {
-      const int close = html.indexOf('>', static_cast<unsigned>(i));
-      if (close < 0) break;
-      i = static_cast<size_t>(close) + 1;
+  size_t start = 0;
+  for (size_t i = 0; i < html.length(); ++i) {
+    if (html[i] != '<') continue;
+    const char* terminator = startsWithNoCase(html,i,"<!--") ? "-->" :
+        startsWithNoCase(html,i,"<script") ? "</script" :
+        startsWithNoCase(html,i,"<style") ? "</style" : nullptr;
+    if (terminator) {
+      const int end = indexOfNoCase(html, i+1, terminator);
+      if (end < 0) break;
+      i = end + strlen(terminator) - 1;
       continue;
     }
-    out += html[i];
-    ++i;
+    if (!startsWithNoCase(html,i,"<base") || i+5>=html.length() ||
+        (!isSpaceChar(html[i+5]) && html[i+5]!='>' && html[i+5]!='/')) continue;
+    const int close = html.indexOf('>',i+5);
+    if (close < 0) break;
+    if (!explicitBase) explicitBase = applyBase(html.substring(i,close+1),base);
+    out.concat(html.c_str()+start,i-start);
+    i = close;
+    start = i+1;
   }
+  out.concat(html.c_str()+start,html.length()-start);
   return out;
 }
 
@@ -907,6 +834,7 @@ String rewriteRef(const String& raw, const Url& base, bool gatewayMode = false,
   if (gatewayMode && navigation) {
     // Same-origin gateway navigation. Forms use a path-shaped target so a GET
     // submission can never replace the destination with the form fields.
+    absolute.replace("&amp;", "&");
     return formAction ? gatewaySlug(absolute) : gatewayUrl(absolute);
   }
   // A bare "#fragment" stays on the page; a reference to the same origin keeps
@@ -914,26 +842,20 @@ String rewriteRef(const String& raw, const Url& base, bool gatewayMode = false,
   return proxyLink(absolute);
 }
 
-// "a.png 1x, b.png 2x" -> both URLs proxied, descriptors untouched.
+// Candidate URLs can contain commas (data URLs, image processing parameters).
 String rewriteSrcset(const String& raw, const Url& base) {
   String out;
   out.reserve(raw.length());
-  int i = 0;
-  const int n = static_cast<int>(raw.length());
-  while (i < n) {
-    int comma = raw.indexOf(',', i);
-    if (comma < 0) comma = n;
-    String piece = raw.substring(i, comma);
-    piece.trim();
-    if (piece.length() > 0) {
-      const int space = piece.indexOf(' ');
-      const String url = space < 0 ? piece : piece.substring(0, space);
-      const String rest = space < 0 ? String("") : piece.substring(space);
-      if (out.length() > 0) out += F(", ");
-      out += rewriteRef(url, base);
-      out += rest;
-    }
-    i = comma + 1;
+  size_t i = 0;
+  while (i < raw.length()) {
+    if (isSpaceChar(raw[i]) || raw[i] == ',') { out += raw[i++]; continue; }
+    const size_t start = i;
+    while (i < raw.length() && !isSpaceChar(raw[i])) ++i;
+    size_t end = i;
+    while (end > start && raw[end-1] == ',') --end;
+    out += rewriteRef(raw.substring(start, end), base, true);
+    if (end < i) out += raw.substring(end, i);
+    else while (i < raw.length() && raw[i] != ',') out += raw[i++];
   }
   return out;
 }
@@ -951,20 +873,33 @@ void rewriteCssInto(const String& css, const Url& base, bool* cut, Out& out) {
       break;
     }
     if (startsWithNoCase(css, i, "url(")) {
-      const int close = css.indexOf(')', static_cast<unsigned>(i));
+      size_t cursor = i+4;
+      char quoted = 0;
+      for (; cursor < n; ++cursor) {
+        const char c = css[cursor];
+        if (c == '\\') { ++cursor; continue; }
+        if (quoted) { if (c == quoted) quoted = 0; }
+        else if (c == '"' || c == '\'') quoted = c;
+        else if (c == ')') break;
+      }
+      const int close = cursor < n ? static_cast<int>(cursor) : -1;
       if (close < 0) {
         out += css.substring(i);
         break;
       }
       String inner = css.substring(i + 4, static_cast<unsigned>(close));
       inner.trim();
+      char delimiter = 0;
       if (inner.length() >= 2 && (inner[0] == '"' || inner[0] == '\'') &&
           inner[inner.length() - 1] == inner[0]) {
+        delimiter = inner[0];
         inner = inner.substring(1, inner.length() - 1);
       }
       out += F("url(");
       // Same budget guard as in markup: a monster value is a data blob.
-      out += inner.length() > 400 ? inner : rewriteRef(inner, base);
+      if (delimiter) out += delimiter;
+      out += inner.length() > 4096 ? inner : rewriteRef(inner, base, true);
+      if (delimiter) out += delimiter;
       out += ')';
       i = static_cast<size_t>(close) + 1;
       continue;
@@ -983,7 +918,7 @@ void rewriteCssInto(const String& css, const Url& base, bool* cut, Out& out) {
         if (end > 0) {
           const String ref = css.substring(j + 1, static_cast<unsigned>(end));
           out += quote;
-          out += ref.length() > 400 ? ref : rewriteRef(ref, base);
+          out += ref.length() > 4096 ? ref : rewriteRef(ref, base, true);
           out += quote;
           i = static_cast<size_t>(end) + 1;
           continue;
@@ -1038,7 +973,7 @@ String barHtml(const Url& base, int mode, bool truncated, size_t cached, bool ga
            "font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;"
            "background:rgba(11,18,32,.95);color:#dbe6f5;border-top:1px solid #22304a\">");
   if (gatewayMode) {
-    bar += F("<a href=\"/__ifly/web\" style=\"color:#7cc4ff;text-decoration:none;"
+    bar += F("<a data-board-home href=\"/web\" style=\"color:#7cc4ff;text-decoration:none;"
              "white-space:nowrap\">&#8592; 网页访问</a>");
   } else {
     bar += F("<a href=\"/web\" style=\"color:#7cc4ff;text-decoration:none;"
@@ -1058,7 +993,7 @@ String barHtml(const Url& base, int mode, bool truncated, size_t cached, bool ga
     bar += String(cached);
     bar += F(" 个资源已缓存</span>");
   }
-  if (mode != kPage) {
+  if (!gatewayMode && mode != kPage) {
     bar += F("<span style=\"color:#ffc861;white-space:nowrap\">原样视图</span>");
   }
   bar += F("<span style=\"margin-left:auto;opacity:.6;white-space:nowrap\">ESP32 转发</span>"
@@ -1150,198 +1085,6 @@ const char* const kFormFixer =
     "var n=P(a);if(n)f[i].setAttribute('action',n);}"
     "})();</script>";
 
-// Same-origin gateway shim. Injected immediately after <base>, before any page
-// script executes. Everything the browser would send to an upstream origin is
-// mapped to the portal: documents stay in /__ifly/web?u=..., resources and APIs
-// use the path-shaped /https://... proxy, forms use a path-shaped target, and
-// fetch/XHR/beacon keep their method/body. The board replays the request with
-// the server-side cookie jar.
-const char* const kGatewayShim = R"GATEWAY(<script>(function(){
-var GW="/__ifly/web";
-function dec(s){try{return decodeURIComponent(s.replace(/\+/g," "));}catch(e){return "";}}
-function gwTarget(p,s){
- try{
-  if(p===GW||p==="/web/gateway"||p===GW+"/"){
-   var q=s.charAt(0)==="?"?s.substring(1):"";if(!q)return null;
-   var ps=q.split("&");for(var i=0;i<ps.length;i++){var j=ps[i].indexOf("=");if(j<1)continue;
-    var k=dec(ps[i].substring(0,j));if(k==="u"||k==="__gw_u")return dec(ps[i].substring(j+1));}
-   return null;
-  }
-  if(p.indexOf(GW+"/")===0)return dec(p.substring(GW.length+1));
- }catch(e){}return null;
-}
-function up(h){
- if(h===undefined||h===null)return null;
- try{
-  h=String(h);
-  if(/^(#|javascript:|data:|mailto:|tel:|about:|blob:|cid:)/i.test(h))return null;
-  if(/^\/(?:(?:raw|text|fresh)\/)*(?:https?:)\/\//i.test(h))return new URL(h.substring(1));
-  // Our own gateway links are root-relative on the portal. They must be
-  // resolved against location, not window.__gwUp (which is the upstream
-  // site): otherwise a rewritten link looks like an upstream path and gets
-  // wrapped again on every MutationObserver pass, growing without bound.
-  if(/^\/(?:__ifly\/(?:web|go)(?:[\/?]|$)|web\/gateway(?:[\/?]|$))/i.test(h)){
-   var g=new URL(h,location.href);
-   if(g.origin===location.origin){var t=gwTarget(g.pathname,g.search);if(t)return new URL(t);}
-   return null;
-  }
-  var u;
-  if(/^[a-z][a-z0-9+.-]*:/i.test(h)||h.indexOf("//")===0)u=new URL(h,window.__gwUp||location.href);
-  else u=new URL(h,window.__gwUp||document.baseURI);
-  if(u.origin===location.origin){
-   var t=gwTarget(u.pathname,u.search);
-   if(t)return new URL(t);
-   var m=u.pathname.match(/^\/(?:(?:raw|text|fresh)\/)*(https?:)\/\//i);
-   if(m)return new URL(u.pathname.substring(1)+(u.search||""));
-   return null;
-  }
-  return (u.protocol==="http:"||u.protocol==="https:")?u:null;
- }catch(e){return null;}
-}
-function px(u){return "/"+u.protocol+"//"+u.host+u.pathname+u.search;}
-function gw(u){return GW+"?u="+encodeURIComponent(u.href);}
-function formUrl(u){return GW+"/"+encodeURIComponent(u.href);}
-function set(el,a,n){if(el&&n&&el.getAttribute(a)!==n)el.setAttribute(a,n);}
-function ownGateway(u){return /^\/(?:__ifly\/(?:web|go)(?:[\/?]|$)|web\/gateway(?:[\/?]|$))/i.test(u.pathname);}
-function sameDoc(a){try{var b=new URL(window.__gwUp||location.href);a=new URL(a);
- return a.protocol===b.protocol&&a.host===b.host&&a.pathname===b.pathname&&a.search===b.search;
-}catch(e){return false;}}
-// Sites such as music.163.com inspect location.pathname and rewrite or route
-// with location.href / location.replace. A gateway page has the portal's path,
-// not the upstream path, so those navigation APIs need a small adapter. Keep
-// the gateway and every same-document hash route local; send real page changes
-// back through the gateway. Re-evaluate every destination, including those
-// produced by this adapter, so it can never wrap a gateway URL recursively.
-if(window.navigation&&window.navigation.addEventListener){
- window.navigation.addEventListener("navigate",function(e){
-  try{
-   if(!e.cancelable||!e.destination)return;
-   var d=new URL(e.destination.url,location.href);
-   if(d.protocol!=="http:"&&d.protocol!=="https:")return;
-   var here=new URL(location.href);
-   if(d.origin===location.origin){
-    var h=d.hash||"";
-    if(/^#\/?(?:__ifly\/(?:web|go)|web\/gateway)(?:[\/?]|$)/i.test(h)){e.preventDefault();return;}
-    // Query/hash edits and native history routing do not reload the document.
-    if(d.pathname===here.pathname&&d.search===here.search)return;
-    if(ownGateway(d))return;
-    // The music site's desktop fallback executes location.replace(origin+'/#/...').
-    // It only wants a hash view of this already-loaded document. Do not reload
-    // the portal root (or rewrap it as another upstream page): update the hash
-    // on the current gateway route instead.
-    if((d.pathname==="/"||d.pathname==="/index.html")&&/^#\//.test(h)){
-     e.preventDefault();
-     var local=here.pathname+here.search+h;
-     if(local!==here.pathname+here.search+here.hash)location.replace(local);
-     return;
-    }
-    var a=up(d.pathname+d.search+d.hash);
-    if(a){
-     if(sameDoc(a)){e.preventDefault();return;}
-     e.preventDefault();location.href=gw(a);
-    }
-    return;
-   }
-   var a=up(d.href);
-   if(a){
-    if(sameDoc(a)){e.preventDefault();return;}
-    e.preventDefault();location.href=gw(a);
-   }
-  }catch(err){}
- });
-}
-function fixMeta(m){
- if(!m||!m.getAttribute)return;
- var he=String(m.getAttribute("http-equiv")||"").toLowerCase();if(he!=="refresh")return;
- var v=m.getAttribute("content")||"",g=v.split(/url\s*=/i);if(g.length<2)return;
- var raw=g[1].replace(/^[\s'"]+|[\s'"]+$/g,""),u=up(raw);if(u)set(m,"content",g[0]+"url="+gw(u));
-}
-function fixForm(f){
- if(!f||!f.getAttribute)return;
- var v=f.getAttribute("action");
- var u=v?up(v):(window.__gwUp?new URL(window.__gwUp):null);
- if(!u)return;
- // A path-shaped target survives a GET form's query string unchanged.
- set(f,"action",formUrl(u));
-}
-function fixLink(a){
- if(!a||!a.getAttribute)return;
- var u=up(a.getAttribute("href"));if(!u)return;
- set(a,"href",a.hasAttribute("download")?px(u):gw(u));
-}
-function srcset(v){
- var out=[],p=String(v).split(",");
- for(var i=0;i<p.length;i++){
-  var t=p[i].replace(/^\s+|\s+$/g,"").split(/\s+/),u=up(t[0]);
-  if(u)t[0]=px(u);out.push(t.join(" "));
- }
- return out.join(", ");
-}
-function fixResource(e){
- if(!e||e.nodeType!==1||!e.getAttribute)return;
- var tag=e.tagName?e.tagName.toLowerCase():"";
- var attrs=["src","poster","data","data-src"];
- for(var k=0;k<attrs.length;k++){
-  var a=attrs[k],v=e.getAttribute(a);if(!v)continue;var u=up(v);if(!u)continue;
-  set(e,a,(tag==="iframe"||tag==="frame")&&a==="src"?gw(u):px(u));
- }
- var s=e.getAttribute("srcset");if(s){set(e,"srcset",srcset(s));}
- var ds=e.getAttribute("data-srcset");if(ds){set(e,"data-srcset",srcset(ds));}
- if(tag==="link"){var h=e.getAttribute("href");if(h){var u=up(h);if(u)set(e,"href",px(u));}}
-}
-function scan(r){
- if(!r||!r.querySelectorAll)return;
- var a=r.querySelectorAll("a[href],area[href]");for(var i=0;i<a.length;i++)fixLink(a[i]);
- var f=r.querySelectorAll("form");for(var i=0;i<f.length;i++)fixForm(f[i]);
- var m=r.querySelectorAll("meta[http-equiv]");for(var i=0;i<m.length;i++)fixMeta(m[i]);
- var l=r.querySelectorAll("img,script,link,iframe,frame,video,audio,source,embed,object,input");
- for(var i=0;i<l.length;i++)fixResource(l[i]);
-}
-function fixNode(n){
- if(!n||n.nodeType!==1)return;
- var t=n.tagName?n.tagName.toLowerCase():"";
- if(t==="a"||t==="area")fixLink(n);
- if(t==="form")fixForm(n);if(t==="meta")fixMeta(n);fixResource(n);scan(n);
-}
-scan(document);
-if(window.MutationObserver)new MutationObserver(function(ms){
- for(var i=0;i<ms.length;i++){
-  var m=ms[i];
-  if(m.type==="attributes"){fixNode(m.target);continue;}
-  for(var j=0;j<m.addedNodes.length;j++)fixNode(m.addedNodes[j]);
- }
-}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,
-  attributeFilter:["href","action","src","data","poster","data-src","srcset","data-srcset","content"]});
-if(window.fetch){var F=window.fetch;window.fetch=function(i,n){
- try{
-  if(typeof i==="string"||(window.URL&&i instanceof URL)){var u=up(String(i));if(u)i=px(u);}
-  else if(i&&i.url){var u=up(i.url);if(u)i=new Request(px(u),i);}
- }catch(e){}
- return F.call(this,i,n);
-};}
-if(window.XMLHttpRequest){var X=XMLHttpRequest.prototype,XO=X.open;
- X.open=function(m,u){try{var a=up(String(u));if(a)u=px(a);}catch(e){}return XO.call(this,m,u);};}
-if(navigator.sendBeacon){var SB=navigator.sendBeacon;navigator.sendBeacon=function(u,d){
- var a=up(String(u));if(a){try{return SB.call(navigator,px(a),d);}catch(e){}}
- return SB.call(navigator,u,d);};}
-if(window.History){["pushState","replaceState"].forEach(function(k){
- var o=history[k];if(!o)return;history[k]=function(s,t,u){
-   if(u!==undefined&&u!==null){
-    try{
-     var v=String(u),here=new URL(location.href),n=new URL(v,here);
-     if(n.origin===here.origin&&ownGateway(n))u=v;
-     else if(n.origin===here.origin&&(n.pathname==="/"||n.pathname==="/index.html")&&/^#\//.test(n.hash||""))
-      u=here.pathname+here.search+n.hash;
-     else{var a=up(v);if(a)u=gw(a);}
-    }catch(e){}
-   }
-  return o.call(this,s,t,u);
- };});
-}
-if(window.open){var WO=window.open;window.open=function(u){var a=up(String(u));if(a)u=gw(a);
- return WO.call(window,u);};}
-})();</script>)GATEWAY";
-
 // --- slimming --------------------------------------------------------------
 
 int findNoCase(const char* buf, size_t len, const char* needle) {
@@ -1415,14 +1158,6 @@ size_t dropElement(const String& src, size_t at, const char* name) {
 
 // --- rewriting driver ------------------------------------------------------
 
-size_t skipScriptBlock(const String& src, size_t at) {
-  if (!startsWithNoCase(src, at + 1, "script")) return at;
-  const int close = indexOfNoCase(src, at, "</script");
-  if (close < 0) return src.length();
-  const int gt = src.indexOf('>', static_cast<unsigned>(close));
-  return gt < 0 ? src.length() : static_cast<size_t>(gt) + 1;
-}
-
 void rememberResource(String* resources, size_t* count, const String& absolute, int mode) {
   if (count == nullptr || *count >= WEB_PROXY_PREFETCH_MAX) return;
   if (absolute.isEmpty()) return;
@@ -1432,9 +1167,11 @@ void rememberResource(String* resources, size_t* count, const String& absolute, 
   (void)mode;
 }
 
-void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
+void rewriteHtml(const String& html, const Url& document, int mode, bool truncated,
                  String* resources, size_t* resourceCount, Out& out, bool gatewayMode) {
-  const String src = stripBaseTags(html);
+  Url base = document;
+  bool explicitBase = false;
+  const String src = stripBaseTags(html, base, explicitBase);
   const bool slim = mode == kPage;
   out.reserve(src.length() + src.length() / 3 + 1800);
   bool inTag = false;
@@ -1619,7 +1356,8 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
         const bool isStyleAttr =
             startsWithNoCase(src, i, "style") &&
             (i + 5 >= n || isSpaceChar(src[i + 5]) || src[i + 5] == '=');
-        const size_t nameLen = isStyleAttr ? 5 : matchAttrName(src, i);
+        size_t nameLen = isStyleAttr ? 5 : matchAttrName(src, i);
+        if (nameLen == 4 && startsWithNoCase(src, i, "data") && currentTag != "object") nameLen = 0;
         if (nameLen > 0) {
           size_t j = i + nameLen;
           while (j < n && isSpaceChar(src[j])) ++j;
@@ -1646,7 +1384,7 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
             // re-encoding it would triple it and eat the whole budget.
             if (isStyleAttr) {
               out += value.length() > 1200 ? value : rewriteCss(value, base, &cut);
-            } else if (value.length() > 400) {
+            } else if (value.length() > 4096) {
               out += value;
             } else {
               const bool formAction = startsWithNoCase(src, i, "action") ||
@@ -1663,7 +1401,7 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
               out += rewritten;
               // Feed the prefetcher: what the browser asks for next is exactly
               // what we just rewrote.
-              if (slim || mode == kRaw) {
+              if (!gatewayMode && (slim || mode == kRaw)) {
                 const bool wantsIt = isSrcset || startsWithNoCase(src, i, "src") ||
                                      startsWithNoCase(src, i, "href");
                 if (wantsIt && rewritten.length() > 1 && rewritten[0] == '/' &&
@@ -1690,8 +1428,9 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
     const int baseAt = out.indexOfNoCase("<base");
     if (baseAt >= 0) {
       const char* gt = static_cast<const char*>(memchr(out.data + baseAt, '>', out.len - baseAt));
-      const String boot = String(F("<script>window.__gwUp=")) + jsQuote(originOf(base) + base.path) +
-                          F(";</script>");
+      String boot = String(F("<script>window.__gwUp=")) + jsQuote(originOf(document) + document.path);
+      if (explicitBase) boot += String(";window.__gwBase=") + jsQuote(originOf(base) + base.path);
+      boot += F(";</script>");
       if (gt != nullptr) {
         // Inject before any page script runs, so early fetch/XHR/history calls
         // are already captured. The visual bar is appended at the body end.
@@ -1707,7 +1446,7 @@ void rewriteHtml(const String& html, const Url& base, int mode, bool truncated,
     if (out.data != nullptr) out.data[out.len] = '\0';
     cut = true;
   }
-  String tail = barHtml(base, mode, cut, resourceCount != nullptr ? *resourceCount : 0,
+  String tail = barHtml(document, mode, cut, resourceCount != nullptr ? *resourceCount : 0,
                         gatewayMode);
   if (!gatewayMode) {
     tail += kLinkFixer;
@@ -1877,25 +1616,41 @@ struct Busy {
 bool fetchFollowing(Url& url, const String& method, const String& body, size_t limit,
                     String& referer, Fetched& out, String& err,
                     const FetchInput* input = nullptr) {
+  String verb = method;
+  verb.toUpperCase();
+  const String empty;
+  const String* payload = &body;
+  FetchInput options;
+  if (input) options = *input;
   for (int hops = 0;; ++hops) {
-      fetchedReset(out);
-      if (!fetchOnce(url, hops == 0 ? method : String("GET"), hops == 0 ? body : String(""), referer,
-                   millis() + WEB_PROXY_TIMEOUT_MS, limit, out, err, input)) {
-      return false;
-    }
-    if (out.status < 300 || out.status >= 400 || out.location.isEmpty()) return true;
+    fetchedReset(out);
+    if (!fetchOnce(url, verb, *payload, referer, millis() + WEB_PROXY_TIMEOUT_MS,
+                   limit, out, err, input ? &options : nullptr)) return false;
+    if (!redirect(out.status) || out.location.isEmpty()) return true;
     if (hops >= WEB_PROXY_MAX_REDIRECTS) {
       err = F("重定向太多");
       return false;
     }
-    const String next = joinUrl(url, out.location);
     Url hop;
-    if (!parseUrl(next, hop) || isBlockedHost(hop.host)) {
-      err = String(F("重定向到了不能去的地方：")) + next;
+    if (!parseUrl(joinUrl(url, out.location), hop) || !publicDestination(hop)) {
+      err = F("跳转目标无效、无法解析或属于内网");
       return false;
     }
+    if (changeToGet(out.status, verb)) {
+      verb = "GET";
+      payload = &empty;
+    }
+    if (!sameOrigin(url, hop)) {
+      options.authorization.clear();
+      if (url.tls && !hop.tls && !payload->isEmpty()) {
+        err = F("已阻止将表单降级发送至 HTTP");
+        return false;
+      }
+      referer = url.tls && !hop.tls ? String() : originOf(url) + "/";
+    } else {
+      referer = originOf(url) + url.path;
+    }
     url = hop;
-    referer = originOf(url) + url.path;
   }
 }
 
@@ -1903,7 +1658,7 @@ bool fetchFollowing(Url& url, const String& method, const String& body, size_t l
 // browser will ask for these in a moment, and a hit costs nothing.
 void prefetchFetch(const String& absolute, int mode) {
   Url url;
-  if (!parseUrl(absolute, url) || isBlockedHost(url.host)) return;
+  if (!parseUrl(absolute, url) || !publicDestination(url)) return;
   if (WiFi.status() != WL_CONNECTED) return;
   if (ESP.getFreeHeap() < WEB_PROXY_MIN_FREE_HEAP) return;
   if (ProxyCache::usedBytes() >= WEB_PROXY_CACHE_BYTES) return;
@@ -1932,7 +1687,11 @@ void prefetchFetch(const String& absolute, int mode) {
     fetchedReset(fetched);
     return;
   }
-  if (fetched.truncated) {
+  fetched.cacheControl.toLowerCase();
+  if ((!fetched.encoding.isEmpty() && fetched.encoding != "gzip") ||
+      fetched.truncated || !fetched.setCookies.isEmpty() ||
+      fetched.cacheControl.indexOf("no-store") >= 0 || fetched.cacheControl.indexOf("no-cache") >= 0 ||
+      fetched.cacheControl.indexOf("private") >= 0) {
     fetchedReset(fetched);
     return;
   }
@@ -2084,32 +1843,11 @@ String WebProxy::page(bool secure, const String& host) {
             "<li>表单 action 与链接一样写成路径式，所以 GET 提交的字段不会把目标地址冲掉 —— "
             "「百度一下」现在留在域名内。</li>"
             "</ul>"
-            "<h2>给只放行 www.iflytek.com 的设备</h2>"
-            "<ul class=\"limits\">"
-            "<li>被代理页面里的 <code>href</code>/<code>src</code>/<code>action</code>/"
-            "<code>poster</code>/<code>srcset</code> 在服务端改写；<code>&lt;base&gt;</code> "
-            "兜住没改写的相对地址；样式表里的 <code>url()</code>/<code>@import</code> 也改。</li>"
-            "<li>页面自己的 JS 后插的节点、<code>fetch</code>/<code>XHR</code> 由注入的一小段脚本"
-            "接回代理；非 GET 会被拒绝（控制台会写明）。</li>"
-            "<li>抓回来的图片、样式、脚本进 PSRAM 缓存（最多 ");
-  html += String(WEB_PROXY_CACHE_BYTES / (1024 * 1024));
-  html += F(" MB），页面拿到后板子会先替你预取一层，所以刷新时多半是本地命中。</li>"
-            "</ul>"
-            "<h2>这一版做不到哪儿</h2>"
-            "<ul class=\"limits\">"
-            "<li>正文上限 ");
-  html += String(WEB_PROXY_MAX_BYTES / 1024);
-  html += F(" KB，单个资源上限 ");
-  html += String(WEB_PROXY_MAX_ASSET_BYTES / 1024);
-  html += F(" KB，超了会截断并在底部标出来。</li>"
-            "<li>靠 JS 渲染出来的内容拿不到：板子只读服务端给的那段 HTML。搜索结果这种"
-            "「先加载脚本再画列表」的页，看到的会是搜索框而不是列表。</li>"
-            "<li>原站把几十上百 KB 塞在 <code>&lt;head&gt;</code> 里时（搜索页常见），"
-            "瘦身模式会把它换成一行精简头，直接从正文开始，样式会糙一些。</li>"
-            "<li>不保存 Cookie，登录态带不过来 —— 要登录的站点请直接用原站。</li>"
-            "<li>证书不校验（板子没有实时时钟，跟 AI 那边同一个原因）。</li>"
-            "<li>一次只抓一个连接：WebSocket、<code>EventSource</code>、<code>sendBeacon</code> "
-            "不走代理。</li>"
+            "<h2>使用范围</h2><ul class=\"limits\">"
+            "<li>网页由 C5 联网获取，浏览器执行网页脚本。HTTPS 请求需要板子完成校时并验证证书。</li>"
+            "<li>网关按门户会话保存上游 Cookie。远程脚本与门户共享来源，仅打开可信站点，"
+            "不要在此输入敏感凭据。</li>"
+            "<li>支持普通网页、表单和部分媒体流。WebSocket、DRM 及依赖独立站点身份的登录可能不可用。</li>"
             "</ul>"
             "<p style=\"margin-top:26px\"><a class=\"back\" href=\"");
   html += siteOrigin();
@@ -2169,10 +1907,10 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
                   F("</code>，需要 <code>/https://</code> 或 <code>/http://</code> 开头。"));
     return;
   }
-  if (isBlockedHost(url.host)) {
-    errorPage(out, 400, "Bad Request", F("不代理板子自己"),
+  if (!publicDestination(url)) {
+    errorPage(out, 400, "Bad Request", F("无法访问目标"),
               String(F("<code>")) + PortalPages::escape(url.host) +
-                  F("</code> 就是这块板子，绕回去只会打转。"));
+                  F("</code> 无法解析或指向本机、内网。"));
     return;
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -2229,7 +1967,7 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   input.contentType = info.contentType;
   input.accept = info.accept;
   input.authorization = info.authorization;
-  input.referer = info.referer;
+
   if (!fetchFollowing(url, method, body, WEB_PROXY_MAX_ASSET_BYTES, referer, fetched, err,
                       &input)) {
     errorPage(out, 502, "Bad Gateway", F("没抓到这一页"),
@@ -2238,7 +1976,15 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
     fetchedReset(fetched);
     return;
   }
-  if (fetched.status >= 400) {
+  out.code = fetched.status;
+  out.reason = fetched.status == 200 ? "OK" : fetched.status == 204 ? "No Content" : "Upstream";
+  if (method == "HEAD" || fetched.status == 204 || fetched.status == 304) {
+    out.contentType = fetched.contentType;
+    fetchedReset(fetched);
+    return;
+  }
+  if (fetched.status >= 400 && (fetched.contentType.isEmpty() ||
+      fetched.contentType.indexOf("html") >= 0)) {
     const int code = fetched.status;
     fetchedReset(fetched);
     errorPage(out, code, code == 404 ? "Not Found" : "Bad Gateway",
@@ -2259,7 +2005,7 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
     errorPage(out, 502, "Bad Gateway", F("上游硬塞了压缩内容"),
               String(F("这一页带的是 <code>Content-Encoding: ")) +
                   PortalPages::escape(fetched.encoding) +
-                  F("</code>，板子不解压。用 <code>/raw/</code> 前缀可以让它原样过去，"
+                  F("</code>，暂不支持这种编码。用 <code>/raw/</code> 前缀可以让它原样过去，"
                     "由浏览器自己解。"));
     fetchedReset(fetched);
     return;
@@ -2328,7 +2074,11 @@ void WebProxy::handle(const String& method, const String& path, const String& qu
   if (!fetched.encoding.isEmpty()) addHeader(out.extraHeader, "Content-Encoding", fetched.encoding);
   // 2026-12-08: 浏览器不再拿到可缓存的副本（no-store 由响应头那一层统一补上）。
   // 板子里的 PSRAM 缓存留着：它省的是回源，不是浏览器的事。
-  const bool cacheable = !bypassCache && fetched.setCookies.isEmpty() && !fetched.truncated &&
+  fetched.cacheControl.toLowerCase();
+  const bool cacheable = (fetched.encoding.isEmpty() || fetched.encoding == "gzip") &&
+                         fetched.status == 200 && fetched.cacheControl.indexOf("no-store") < 0 &&
+                         fetched.cacheControl.indexOf("private") < 0 && fetched.cacheControl.indexOf("no-cache") < 0 &&
+                         !bypassCache && fetched.setCookies.isEmpty() && !fetched.truncated &&
                          fetched.body.length >= 1024 && fetched.body.length <= WEB_PROXY_CACHE_ITEM;
   bool cached = false;
   if (cacheable) {
@@ -2388,14 +2138,18 @@ void WebProxy::handleGateway(const String& method, const String& path, const Str
   const bool getOrHead = method == "GET" || method == "HEAD";
   const bool pathForm = path.startsWith(String(kGatewayPath) + "/");
   const String& formFields = pathForm ? query : extraQuery;
+  if (!safeField(formFields)) {
+    errorPage(out, 400, "Bad Request", F("查询参数无效"), F("请检查网址。"));
+    return;
+  }
   if (getOrHead && !formFields.isEmpty()) {
     url.path += url.path.indexOf('?') >= 0 ? "&" : "?";
     url.path += formFields;
   }
-  if (isBlockedHost(url.host)) {
-    errorPage(out, 400, "Bad Request", F("不打开板子自己"),
+  if (!publicDestination(url)) {
+    errorPage(out, 400, "Bad Request", F("无法访问目标"),
               String(F("<code>")) + PortalPages::escape(url.host) +
-                  F("</code> 指向本机或内网地址，网关不会回环请求。"));
+                  F("</code> 无法解析或指向本机、内网。"));
     return;
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -2428,7 +2182,15 @@ void WebProxy::handleGateway(const String& method, const String& path, const Str
     errorPage(out, 502, "Bad Gateway", F("没抓到这一页"), detail);
     return;
   }
-  if (fetched.status >= 400) {
+  out.code = fetched.status;
+  out.reason = fetched.status == 200 ? "OK" : fetched.status == 204 ? "No Content" : "Upstream";
+  if (method == "HEAD" || fetched.status == 204 || fetched.status == 304) {
+    out.contentType = fetched.contentType;
+    fetchedReset(fetched);
+    return;
+  }
+  if (fetched.status >= 400 && (fetched.contentType.isEmpty() ||
+      fetched.contentType.indexOf("html") >= 0)) {
     const int code = fetched.status;
     fetchedReset(fetched);
     errorPage(out, code, code == 404 ? "Not Found" : "Bad Gateway",
@@ -2443,7 +2205,7 @@ void WebProxy::handleGateway(const String& method, const String& path, const Str
   const bool isCss = type.indexOf("css") >= 0;
   if ((isHtml || isCss) && !fetched.encoding.isEmpty()) {
     errorPage(out, 502, "Bad Gateway", F("上游返回了压缩内容"),
-              F("目标无视 Accept-Encoding: identity，板子无法改写压缩的 HTML/CSS。可尝试使用旧的路径代理或原始地址。"));
+              F("网页改写支持未压缩内容和 gzip，当前上游编码不受支持。"));
     fetchedReset(fetched);
     return;
   }
@@ -2519,7 +2281,7 @@ bool WebProxy::wantsStream(const String& method, const String& path, const Strin
   if (q >= 0) p = p.substring(0, q);
   p.toLowerCase();
   static const char* const kExt[] = {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".mp3", ".m4a",
-                                     ".aac", ".flac", ".ogg", ".opus", ".wav"};
+                                     ".aac", ".flac", ".ogg", ".opus", ".wav", ".m4s", ".ts", ".ogv", ".pdf", ".zip"};
   for (const char* ext : kExt) if (p.endsWith(ext)) return true;
   return false;
 }
@@ -2545,27 +2307,29 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     if (!query.isEmpty()) { target += '?'; target += query; }
   }
   Url url;
-  if (!parseUrl(target, url) || isBlockedHost(url.host)) return false;
+  if (!parseUrl(target, url) || !publicDestination(url)) return false;
   const bool pathForm = path.startsWith(String(kGatewayPath) + "/");
   const bool getOrHead = method == "GET" || method == "HEAD";
   const String& formFields = pathForm ? query : extraQuery;
+  if (!safeField(formFields)) return false;
   if (gateway && getOrHead && !formFields.isEmpty()) {
     url.path += url.path.indexOf('?') >= 0 ? "&" : "?";
     url.path += formFields;
   }
   if (!gateway && WiFi.status() != WL_CONNECTED) return false;
 
-  for (int hops = 0; hops <= 3; ++hops) {
+  bool sendAuthorization = !info.authorization.isEmpty();
+  for (int hops = 0; hops <= WEB_PROXY_MAX_REDIRECTS; ++hops) {
     WiFiClient plain;
     WiFiClientSecure tls;
     Client* c = nullptr;
     if (url.tls) {
-      tls.setInsecure();
+      if (time(nullptr)<1700000000) return false;
       tls.setHandshakeTimeout(10);
-      if (!tls.connectPinned(url.host.c_str(), url.port, 6000, RouteEgress::C5)) return false;
+      if (!tls.connectPinned(url.address.c_str(), url.port, 6000, RouteEgress::C5, url.host.c_str())) return false;
       c = &tls;
     } else {
-      if (!plain.connectPinned(url.host.c_str(), url.port, 6000, RouteEgress::C5)) return false;
+      if (!plain.connectPinned(url.address.c_str(), url.port, 6000, RouteEgress::C5)) return false;
       c = &plain;
     }
     String req;
@@ -2585,7 +2349,7 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     const String cookie = client.isEmpty() ? String() :
         GatewayCookies::requestHeader(client, url.host, url.path, url.tls);
     if (!cookie.isEmpty()) req += cookie;
-    if (!info.authorization.isEmpty()) {
+    if (sendAuthorization) {
       req += F("Authorization: "); req += info.authorization; req += F("\r\n");
     }
     // Do not forward the portal Cookie header; the browser's portal session
@@ -2594,16 +2358,9 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     if (c->print(req) != req.length()) { c->stop(); return false; }
 
     uint32_t deadline = millis() + WEB_PROXY_TIMEOUT_MS;
-    const String statusLine = readLine(*c, deadline);
-    if (!statusLine.startsWith("HTTP/")) { c->stop(); return false; }
-    const int sp = statusLine.indexOf(' ');
-    if (sp <= 0) { c->stop(); return false; }
-    const int sp2 = statusLine.indexOf(' ', static_cast<size_t>(sp + 1));
-    const String codeText = sp2 < 0 ? statusLine.substring(sp + 1) : statusLine.substring(sp + 1, sp2);
-    const int status = static_cast<int>(strtol(codeText.c_str(), nullptr, 10));
-    String reason = sp2 < 0 ? String("OK") : statusLine.substring(sp2 + 1);
-    reason.trim();
-    if (reason.isEmpty()) reason = "OK";
+    ResponseHeaders headers{*c, deadline};
+    String reason;
+    const int status = headers.status(reason);
     if (status == 0) { c->stop(); return false; }
     String contentType = "application/octet-stream";
     String location;
@@ -2611,10 +2368,12 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     String contentRange;
     String acceptRanges;
     String disposition;
+    String etag, modified;
     size_t declared = 0;
     bool chunked = false, hasLength = false;
     for (;;) {
-      const String line = readLine(*c, deadline);
+      String line;
+      if (!headers.line(line)) { c->stop(); return false; }
       if (line.isEmpty()) break;
       const int colon = line.indexOf(':');
       if (colon <= 0) continue;
@@ -2625,6 +2384,8 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
       if (name == "content-type") contentType = value;
       else if (name == "location") location = value;
       else if (name == "content-encoding") { value.toLowerCase(); if (value != "identity") encoding = value; }
+      else if (name == "etag") etag = value;
+      else if (name == "last-modified") modified = value;
       else if (name == "content-range") contentRange = value;
       else if (name == "accept-ranges") acceptRanges = value;
       else if (name == "content-disposition") disposition = value;
@@ -2642,20 +2403,25 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
         GatewayCookies::store(client, url.host, url.path, url.tls, value);
       }
     }
-    if (status >= 300 && status < 400 && !location.isEmpty() && hops < 3) {
+    if (redirect(status) && !location.isEmpty() && hops < WEB_PROXY_MAX_REDIRECTS) {
       const String next = joinUrl(url, location);
       Url hop;
       c->stop();
-      if (!parseUrl(next, hop) || isBlockedHost(hop.host)) return false;
+      if (!parseUrl(next, hop) || !publicDestination(hop)) return false;
+      if (!sameOrigin(url, hop)) sendAuthorization = false;
       url = hop;
       continue;
     }
     String typeLower = contentType;
     typeLower.toLowerCase();
+    if (status == 200 && playlist(url, typeLower)) {
+      c->stop();
+      return false;  // The buffered path rewrites segment locations.
+    }
     const bool exclude = typeLower.indexOf("text/") >= 0 || typeLower.indexOf("html") >= 0 ||
                          typeLower.indexOf("javascript") >= 0 || typeLower.indexOf("json") >= 0 ||
                          typeLower.indexOf("xml") >= 0;
-    const bool media = status == 206 || (!exclude && (typeLower.startsWith("video/") ||
+    const bool media = status == 206 || (status == 416 && !info.range.isEmpty()) || (!exclude && (typeLower.startsWith("video/") ||
                        typeLower.startsWith("audio/") || typeLower.indexOf("octet-stream") >= 0 ||
                        typeLower.indexOf("pdf") >= 0 || typeLower.indexOf("zip") >= 0 ||
                        typeLower.indexOf("mpegurl") >= 0));
@@ -2669,10 +2435,12 @@ bool WebProxy::tryStream(const String& method, const String& path, const String&
     String extra;
     if (!contentRange.isEmpty()) addHeader(extra, "Content-Range", contentRange);
     if (!acceptRanges.isEmpty()) addHeader(extra, "Accept-Ranges", acceptRanges);
-    else addHeader(extra, "Accept-Ranges", "bytes");
+    else if (status == 206) addHeader(extra, "Accept-Ranges", "bytes");
+    if (!etag.isEmpty()) addHeader(extra, "ETag", etag);
+    if (!modified.isEmpty()) addHeader(extra, "Last-Modified", modified);
     if (!disposition.isEmpty()) addHeader(extra, "Content-Disposition", disposition);
     if (!encoding.isEmpty()) addHeader(extra, "Content-Encoding", encoding);
-    if (!chunked && declared > 0) addHeader(extra, "Content-Length", String((unsigned long)declared));
+    if (!chunked && hasLength) addHeader(extra, "Content-Length", String((unsigned long)declared));
     addHeader(extra, "Cache-Control", "private, max-age=0");
     if (!sink.begin(status, reason, contentType, extra)) { c->stop(); return true; }
     if (method == "HEAD") { sink.end(); c->stop(); return true; }

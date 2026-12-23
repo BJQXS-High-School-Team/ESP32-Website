@@ -81,7 +81,7 @@ class WiFiClientSecure : public Client {
   void setHandshakeTimeout(unsigned) {}
   bool connect(const char* host, uint16_t port, uint32_t ms = 5000);
   // Explicit egress, with no RouteTable lookup and no STA fallback.
-  bool connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress);
+  bool connectPinned(const char* host, uint16_t port, uint32_t ms, RouteEgress egress, const char* serverName = nullptr);
   int available() override;
   bool connected() override { return connected_; }
   int read(uint8_t* b, size_t n) override;

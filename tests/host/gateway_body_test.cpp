@@ -37,6 +37,15 @@ int main() {
   check("2\r\nab\r\n0\r\n", true, -1, -1, false, "ab");
   check("2\r\nabX\r\n0\r\n\r\n", true, -1, 0, false, "ab");
   check("xyz\r\n", true, -1, 0, false, "");
+  check(std::string(513, 'x'), false, -1, 0, true, std::string(513, 'x'));
+  check(std::string("a\0b", 3), false, 3, 0, true, std::string("a\0b", 3));
+  GatewayBody::Gzip gzip;
+  uint8_t member[] = {31,139,8,8,0,0,0,0,0,3,'x',0,3,0,0,0,0,0,0,0,0,0};
+  assert(GatewayBody::gzipHeader(member, sizeof member, gzip));
+  assert(gzip.bytes == 2 && gzip.offset == 12 && gzip.size == 0);
+  member[3] = 4;
+  assert(!GatewayBody::gzipHeader(member, sizeof member, gzip));
+  assert(!GatewayBody::gzipHeader(member, 9, gzip));
   size_t value;
   assert(!GatewayBody::number("18446744073709551616", 10, value));
   assert(!GatewayBody::number("1a", 10, value));
