@@ -4,6 +4,7 @@ Build the actual firmware page generators with a fake session. App bodies
 are placeholders: this exercises the workspace, not hardware or services.
 """
 from pathlib import Path
+import gzip
 import os
 import subprocess
 import tempfile
@@ -56,6 +57,8 @@ def check(tmp, playwright):
     page.on("pageerror", lambda error: errors.append(str(error)))
     origin = "http://workspace.test/"
 
+    packed = (ROOT / "vendor/blackmi/blackmi.html.gz").read_bytes()
+    builtin = gzip.decompress(packed)
     uploads = {}
 
     def serve(route):
@@ -63,9 +66,16 @@ def check(tmp, playwright):
         if path == "api/html":
             args = parse_qs(urlsplit(route.request.url).query)
             if args.get("action") == ["list"]:
-                route.fulfill(json=[[k, v["label"], v["icon"]] for k, v in uploads.items()])
+                route.fulfill(json=[[k, v["label"], v["icon"]] for k, v in uploads.items() if k != 0])
                 return
             key = int(args["id"][0])
+            if key == 0 and key not in uploads:
+                assert route.request.method == "GET"
+                if args.get("action") == ["info"]:
+                    route.fulfill(json=dict(size=len(packed), crc=zlib.crc32(packed), builtin=True))
+                else:
+                    route.fulfill(body=builtin, content_type="text/plain")
+                return
             if route.request.method == "PUT":
                 data = route.request.post_data_buffer
                 crc = zlib.crc32(data)
@@ -180,6 +190,16 @@ def check(tmp, playwright):
     shortcut.click()
     page.frame_locator("iframe").locator("#result").wait_for()
     assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
+    # Slot zero is a top-level shortcut. Test the bundled client and an override.
+    page.goto(origin + "user")
+    page.tap('.desk-shortcuts a[href="/apps#run0"]')
+    page.frame_locator("iframe").get_by_text("热点联机", exact=True).first.wait_for(timeout=5000)
+    assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
+    assert page.locator("#htmlAdmin").is_hidden()
+    uploads[0] = dict(data=b'<p id="custom">installed</p>', size=28, crc=42)
+    page.goto(origin + "admin")
+    page.tap('.desk-shortcuts a[href="/apps#run0"]')
+    page.frame_locator("iframe").locator("#custom").wait_for(timeout=5000)
     # Verify the new shortcut, the short viewport and switching out of a partial draft.
     page.goto(origin + "user")
     page.tap('.desk-shortcuts a[href="/play/archers"]')

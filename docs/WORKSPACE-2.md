@@ -1,5 +1,7 @@
 # ESP Workspace 2.0 候选版交付与验收
 
+> **当前主线请先读[原生固件说明](../firmware/s3/README-native.md)。** Blackmi OS 已随 S3 固件内置，独立部署仅供更新。下文是旧版交付记录，USB 脚本和空间测量针对旧 4 MiB 应用分区，不适用于当前 5 MiB 布局。
+
 本分支从 ESP32-Website 16217ca 与 Blackmi-os 53c41d3 开始。执行时默认分支与给定基线一致。未推送或合并主分支，未烧录、擦除或改变分区。S3 源码和出包使用 ESP-IDF v5.5，C5 工程与 SDIO 配置沿用。仅构建 S3 factory，未验证 A/B 镜像。
 
 ## 安装与回退

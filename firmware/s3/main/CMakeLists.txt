@@ -13,6 +13,7 @@ idf_component_register(
     INCLUDE_DIRS "." "../../../protocol" "../../../include"
     PRIV_INCLUDE_DIRS "../../../vendor/essl" "../../../vendor/essl/include" "../../../vendor/essl/include/esp_serial_slave_link"
     EMBED_FILES "../../../vendor/intelligent-ui/openui.js.gz" "../../../vendor/intelligent-ui/copilot.js.gz"
+                "../../../vendor/blackmi/blackmi.html.gz"
     REQUIRES app_update esp_https_server esp-tls esp_wifi esp_event esp_netif esp_http_server nvs_flash littlefs esp_driver_sdmmc esp_driver_gpio esp_timer heap esp_psram mbedtls json esp_http_client
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE C5_UPLINK_ONLY=1 C5_SDIO_PCB=1

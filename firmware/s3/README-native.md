@@ -2,6 +2,10 @@
 
 本目录包含可编译的原生应用，入口是 `main/main.cpp`。模型 HTTPS、AI/Agent 流式服务和云同步已接入；不再是仅启动和打印状态的骨架。完整功能与证据见 [原生移植状态](../../docs/refactor/native-idf-status.md)。
 
+## Blackmi OS 启动
+
+首次安装后，登录桌面并点击 Blackmi OS 即可。S3 在 0 号槽为空时使用[内置客户端](../../vendor/blackmi/README.md)，不依赖另一个仓库或首次联网下载。若已使用管理员工具部署过客户端，仍以该版本为准。无需重刷 C5。
+
 ## 构建与主机验证
 
 在工作区根目录使用 PowerShell：
@@ -20,11 +24,11 @@ python tests/host/test_s3_http_bench.py
 
 | 配置 | 镜像 | 存储布局 |
 |---|---|---|
-| s3 | build/website_s3_native.bin | 保持 factory 与原 LittleFS 偏移，USB 更新 |
-| s3-ab | build-ab/website_s3_ab.bin | 双 4 MiB app 槽，签名上传与回滚，LittleFS 改偏移 |
+| s3 | build/website_s3_native.bin | 5 MiB factory，LittleFS 从 0x520000 开始，USB 更新 |
+| s3-ab | build-ab/website_s3_ab.bin | 双 5 MiB app 槽，签名上传与回滚，LittleFS 改偏移 |
 | c5 | ../c5/build/esp32c5_coproc.bin | C5 独立固件 |
 
-从 factory 切换 A/B 会移动 LittleFS；必须先备份并准备恢复，不能直接把分区表刷到现有数据上。本次工作没有执行烧录、重分区或擦除。
+旧 4 MiB 机型升级到 5 MiB 布局或从 factory 切换 A/B 都会移动 LittleFS；必须先备份并准备恢复，不能直接把分区表刷到现有数据上。本次工作没有执行烧录、重分区或擦除。
 
 ## 运行
 

@@ -163,9 +163,12 @@ inline constexpr char htmlLibrary[]=R"LIB(
   }
   if(requested)action(async function(){
     lib.open=true;
+    note.textContent='正在检查应用…';
     var meta=await info();
-    if(!meta.size)throw Error('应用尚未部署');
+    if(!meta.size)throw Error(selected==='0'?'未找到 Blackmi OS，请更新 S3 固件或由管理员部署客户端。':'应用尚未部署');
+    note.textContent=selected==='0'?'正在加载 Blackmi OS（'+(meta.builtin?'固件内置':'已安装')+'）…':'正在加载应用…';
     run(await api('&v='+meta.crc),selected==='0');
+    note.textContent='';
   });
 })();
 </script>)LIB";

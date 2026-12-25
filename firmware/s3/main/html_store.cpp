@@ -22,6 +22,9 @@ struct Index {
     char label[128]{};
     uint8_t icon=0;
 };
+// IDF embeds the gzip bytes in flash. Never persist this fallback as a bank.
+extern const uint8_t blackmiStart[] asm("_binary_blackmi_html_gz_start");
+extern const uint8_t blackmiEnd[] asm("_binary_blackmi_html_gz_end");
 constexpr unsigned slots=8;
 std::mutex writer;
 std::mutex metadata;
@@ -92,16 +95,23 @@ int serveHtml(httpd_req_t* r,const String& q){
            (idx.previous.bank<'a'||idx.previous.bank>'c'))||idx.label[127])return reply(500);
     }else if(errno!=ENOENT)return reply(500);
     auto& v=idx.live;
+    const bool builtin=read && slot==0 && !v.bank;
+    if(builtin){
+        static const uint32_t size=uint32_t(blackmiEnd-blackmiStart);
+        static const uint32_t crc=esp_rom_crc32_le(0,blackmiStart,size);
+        v={0,true,size,crc};
+        strcpy(idx.label,"Blackmi%20OS");
+    }
     String action=arg("action");
     if(read&&action=="info"){
         char result[256];
-        snprintf(result,sizeof result,R"({"size":%lu,"crc":%lu,"rollback":%s,"label":"%s","icon":%u,"admin":%s})",
-            (unsigned long)v.size,(unsigned long)v.crc,idx.previous.bank?"true":"false",idx.label,unsigned(idx.icon),
+        snprintf(result,sizeof result,R"({"builtin":%s,"size":%lu,"crc":%lu,"rollback":%s,"label":"%s","icon":%u,"admin":%s})",
+            builtin?"true":"false",(unsigned long)v.size,(unsigned long)v.crc,idx.previous.bank?"true":"false",idx.label,unsigned(idx.icon),
             UserService::role(UserService::currentUser())==AUTH_ROLE_ADMIN?"true":"false");
         lock.unlock();
         return reply(200,result);
     }
-    if(!v.bank&&r->method!=HTTP_PUT)return reply(404);
+    if(!v.bank&&!builtin&&r->method!=HTTP_PUT)return reply(404);
     if(r->method==HTTP_DELETE){
         for(auto n:readers[slot])if(n)return reply(409);
         if(unlink(path))return reply(500);
@@ -122,11 +132,13 @@ int serveHtml(httpd_req_t* r,const String& q){
         if(r->method==HTTP_POST&&action=="rename")return reply(save(path,idx)?200:507);
         if(r->method!=HTTP_PUT||!r->content_len)return reply(400);
     }
-    std::unique_ptr<uint8_t,decltype(&free)> buf(static_cast<uint8_t*>(ps_malloc(4096)),free);
-    if(!buf)return reply(503);
+    std::unique_ptr<uint8_t,decltype(&free)> buf(builtin?nullptr:static_cast<uint8_t*>(ps_malloc(4096)),free);
+    if(!builtin&&!buf)return reply(503);
     if(read){
-        ++readers[slot][v.bank-'a'];
-        lease.count=&readers[slot][v.bank-'a'];
+        if(!builtin){
+            lease.count=&readers[slot][v.bank-'a'];
+            ++*lease.count;
+        }
         lock.unlock();
         char tag[40],match[40]{};
         snprintf(tag,sizeof tag,"\"%08lx-%lu\"",(unsigned long)v.crc,(unsigned long)v.size);
@@ -137,19 +149,24 @@ int serveHtml(httpd_req_t* r,const String& q){
             httpd_resp_set_status(r,"304 Not Modified");
             return httpd_resp_send(r,nullptr,0)==ESP_OK?304:500;
         }
-        snprintf(file,sizeof file,"%s-%c",path,v.bank);
-        FILE* f=fopen(file,"rb");
-        if(!f)return reply(500);
+        FILE* f=nullptr;
+        if(!builtin){
+            snprintf(file,sizeof file,"%s-%c",path,v.bank);
+            f=fopen(file,"rb");
+            if(!f)return reply(500);
+        }
         httpd_resp_set_type(r,"text/plain; charset=utf-8");
         httpd_resp_set_hdr(r,"Content-Security-Policy","sandbox; default-src 'none'");
         if(v.gzip)httpd_resp_set_hdr(r,"Content-Encoding","gzip");
         size_t left=v.size;
         while(left){
-            size_t n=fread(buf.get(),1,std::min<size_t>(4096,left),f);
-            if(!n||httpd_resp_send_chunk(r,(char*)buf.get(),n)!=ESP_OK)break;
+            size_t n=std::min<size_t>(4096,left);
+            if(f)n=fread(buf.get(),1,n,f);
+            const uint8_t* data=builtin?blackmiStart+(v.size-left):buf.get();
+            if(!n||httpd_resp_send_chunk(r,reinterpret_cast<const char*>(data),n)!=ESP_OK)break;
             left-=n;
         }
-        fclose(f);
+        if(f)fclose(f);
         return !left&&httpd_resp_send_chunk(r,nullptr,0)==ESP_OK?200:500;
     }
     char bank='a';
