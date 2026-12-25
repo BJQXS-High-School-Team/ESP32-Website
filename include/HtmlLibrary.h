@@ -102,6 +102,35 @@ inline constexpr char htmlLibrary[]=R"LIB(
       await info();
     });
   });
+  // Runs inside the opaque Blackmi iframe. Only accept a direction from its parent.
+  function blackmiPaging(){
+    var rows='.ghand,.unohand,.unoseats,.tk-hand,.creative-footer,.arch-bar';
+    var last=null;
+    document.addEventListener('pointerdown',function(e){
+      var row=e.target.closest(rows);
+      if(row)last=row;
+    },true);
+    function visible(row){
+      if(!row||!row.isConnected||!row.clientWidth||row.scrollWidth<=row.clientWidth+1||
+         row.closest('.window.min,.window.inactive'))return false;
+      var rect=row.getBoundingClientRect();
+      return rect.right>0&&rect.left<innerWidth&&rect.bottom>0&&rect.top<innerHeight;
+    }
+    window.addEventListener('message',function(e){
+      if(e.source!==parent||!e.data)return;
+      var dir=e.data.blackmiPage;
+      if(dir!==1&&dir!==-1)return;
+      var moved=false;
+      function step(row){
+        var before=row.scrollLeft;
+        row.scrollLeft+=dir*Math.max(40,Math.floor(row.clientWidth*.8));
+        if(row.scrollLeft!==before)moved=true;
+      }
+      if(visible(last))step(last);
+      else document.querySelectorAll(rows).forEach(function(row){if(visible(row))step(row)});
+      if(!moved)parent.postMessage({blackmiEdge:dir},'*');
+    });
+  }
   function run(text,trusted){
     if(!text)throw Error('没有可运行的源码');
     var host=window.frameElement&&window.frameElement.hasAttribute('data-desktop-app')?parent.document:document;
@@ -111,9 +140,30 @@ inline constexpr char htmlLibrary[]=R"LIB(
     frame.sandbox='allow-scripts';
     exit.textContent='返回';exit.className='btn';
     exit.style.cssText='position:absolute;right:0;top:0;width:44px;height:100%;writing-mode:vertical-rl;padding:0';
-    var owner=host.defaultView;
+    var owner=host.defaultView,tip,timerId;
+    if(trusted){
+      box.style.overscrollBehaviorX='none';
+      box.style.background='#152237';
+      exit.style.top='33%';exit.style.height='34%';
+      [-1,1].forEach(function(dir){
+        var b=host.createElement('button');
+        b.type='button';b.className='btn';
+        b.textContent=dir<0?'‹':'›';
+        b.setAttribute('aria-label',dir<0?'向左翻页':'向右翻页');
+        b.style.cssText='position:absolute;right:0;width:44px;height:33%;padding:0;font:26px system-ui;touch-action:manipulation;'+(dir<0?'top:0':'bottom:0');
+        b.onclick=function(){frame.contentWindow.postMessage({blackmiPage:dir},'*')};
+        box.appendChild(b);
+      });
+      tip=host.createElement('div');tip.hidden=true;
+      tip.style.cssText='position:absolute;bottom:10px;right:54px;background:#142134eb;color:white;padding:6px 12px;border-radius:12px;pointer-events:none';
+      box.appendChild(tip);
+    }
     function message(e){
       if(e.source!==frame.contentWindow||!e.data)return;
+      if(trusted&&e.data.blackmiEdge){
+        tip.textContent='当前方向没有更多内容';tip.hidden=false;
+        clearTimeout(timerId);timerId=setTimeout(function(){tip.hidden=true},1100);
+      }
       if(trusted&&typeof e.data.lan==='string'&&e.data.lan.length<=18128&&e.ports.length===1){
         var port=e.ports[0],c=new AbortController(),timer=setTimeout(function(){c.abort()},6000);
         fetch('/api/lan',{method:'POST',body:e.data.lan,signal:c.signal}).then(function(r){
@@ -125,6 +175,7 @@ inline constexpr char htmlLibrary[]=R"LIB(
       if(typeof e.data.htmlError==='string')note.textContent=e.data.htmlError.slice(0,300);
     }
     function close(){
+      clearTimeout(timerId);
       owner.removeEventListener('message',message);
       window.removeEventListener('pagehide',close);
       box.remove();
@@ -134,6 +185,7 @@ inline constexpr char htmlLibrary[]=R"LIB(
     window.addEventListener('pagehide',close);
     owner.addEventListener('message',message);
     var prefix='<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;unsafe-inline&apos; blob:; style-src &apos;unsafe-inline&apos;; img-src data: blob:; media-src data: blob:; font-src data:; frame-src about: blob:; worker-src blob:; form-action &apos;none&apos;; base-uri &apos;none&apos;"><script>onerror=function(m){parent.postMessage({htmlError:String(m)},"*")}<\/script>';
+    if(trusted)prefix+='<style>html,body{overscroll-behavior-x:none}.arch-bar{justify-content:flex-start!important}</style><script>('+blackmiPaging.toString()+')()<\/script>';
     frame.srcdoc='<!doctype html>'+prefix+text.replace(/^\s*<!doctype html>/i,'');
     box.append(frame,exit);host.body.appendChild(box);
   }

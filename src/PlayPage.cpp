@@ -97,6 +97,7 @@ const char kArcadeCss[] = R"CSS(
 )CSS";
 
 const char kFrameCss[] = R"CSS(
+html,body{overscroll-behavior-x:none}
 body{overflow:hidden}
 .play-stage{position:fixed;left:0;right:44px;top:0;height:var(--view,100vh);background:#04060b}
 .play-stage iframe{display:block;width:100%;height:100%;border:0}

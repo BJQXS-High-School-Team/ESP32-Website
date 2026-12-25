@@ -103,7 +103,7 @@ h2.c0{color:#ffd166}
     </section>
     <section class="card c2c">
       <h3><b>2</b><span>轮流出杆</span></h3>
-      <p>按住台面往后拉，松手出杆</p>
+      <p>点白球后方出杆，距离越远力度越大</p>
     </section>
   </div>
   <button id="go" class="cta" type="button">加入对战</button>
@@ -915,10 +915,10 @@ function drawBar() {
     g.fillStyle = 'rgba(255,255,255,.055)';
     rrect(x, y, bw, bh, bh / 2);
     g.fill();
-    let t = '轮到你 · 按住台面往后拉，松手出杆';
+    let t = '点白球后方出杆 · 越远越用力';
     if (G.over) t = '本局结束';
     else if (anyMoving()) t = '球在运动中…';
-    else if (G.offline) t = '单机练习 · 按住台面往后拉';
+    else if (G.offline) t = '点白球后方出杆 · 越远越用力';
     else if (G.me === 0) t = '观战模式 · 等待双方出杆';
     else if (G.turn !== G.me) t = '对手回合 · 等待同步';
     else if (G.players < 2) t = '等待对手加入';

@@ -50,6 +50,7 @@ def tablet_game(name: str, text: str) -> str:
     # Only the board wrapper has its own persistent back control. Keep the
     # standalone relay pages unchanged and below their 48 KiB page limit.
     css = 'a[href="/p"]{display:none!important}\n'
+    css += "html,body{overscroll-behavior-x:none}\n"
     sheet = GAMES / "embedded/tablet" / (name + ".css")
     if sheet.is_file():
         css += sheet.read_text(encoding="utf-8")

@@ -196,10 +196,17 @@ def check(tmp, playwright):
     page.frame_locator("iframe").get_by_text("热点联机", exact=True).first.wait_for(timeout=5000)
     assert page.locator("iframe").get_attribute("sandbox") == "allow-scripts"
     assert page.locator("#htmlAdmin").is_hidden()
-    uploads[0] = dict(data=b'<p id="custom">installed</p>', size=28, crc=42)
+    # Exercise paging without lateral motion, including pre-installed clients.
+    demo = (b'<p id="custom">installed</p><div class="ghand" style="width:160px;overflow:auto">'
+            b'<div style="width:500px;height:48px"></div></div>')
+    uploads[0] = dict(data=demo, size=len(demo), crc=zlib.crc32(demo))
     page.goto(origin + "admin")
     page.tap('.desk-shortcuts a[href="/apps#run0"]')
     page.frame_locator("iframe").locator("#custom").wait_for(timeout=5000)
+    page.get_by_role("button", name="向右翻页").tap()
+    page.frames[-1].wait_for_function("document.querySelector('.ghand').scrollLeft>0")
+    page.get_by_role("button", name="向左翻页").tap()
+    page.frames[-1].wait_for_function("document.querySelector('.ghand').scrollLeft===0")
     # Verify the new shortcut, the short viewport and switching out of a partial draft.
     page.goto(origin + "user")
     page.tap('.desk-shortcuts a[href="/play/archers"]')
@@ -213,7 +220,16 @@ def check(tmp, playwright):
         assert start.is_enabled()
         assert game.locator("#menu .panel").evaluate("p => p.scrollHeight <= p.clientHeight + 1")
         start.tap()
+        pad = game.locator("#aimPad")
+        pad.wait_for(timeout=2500)
+        game.locator('[aria-label="提高角度"]').tap()
+        assert game.locator("#tapAngle").text_content() == "角度 43°"
+        game.locator("#tapPower").tap()
+        assert game.locator("#tapPower").text_content() != "力度 85%"
+        game.locator("#tapFire").tap()
+        pad.wait_for(state="hidden", timeout=1500)
         game.locator("#quitBtn").tap()
+        assert pad.is_hidden()
         game.locator("#menu").wait_for()
     # File previewers may render the initial HTML without running scripts.
     static = browser.new_page(viewport={"width": 1024, "height": 560},

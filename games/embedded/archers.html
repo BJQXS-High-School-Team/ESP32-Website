@@ -229,6 +229,16 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0b1224;
   font-family:'Noto Sans SC',system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;
   color:#fff;-webkit-tap-highlight-color:transparent}
 #app{position:relative;width:1280px;height:calc(100 * var(--h5-vh));margin:0 auto;overflow:hidden;background:#8fdcff}
+html,body{overscroll-behavior-x:none}
+#aimPad:not([hidden]){display:grid}
+#aimPad{position:absolute;right:16px;bottom:66px;z-index:6;display:none;
+ grid-template-columns:72px 180px 72px 108px;grid-template-rows:72px 72px;gap:6px;
+ padding:8px;border-radius:24px;background:rgba(10,24,46,.86);font-variant-numeric:tabular-nums}
+#aimPad button{font:700 28px system-ui,sans-serif;cursor:pointer;touch-action:none;
+ background:#314763;border:0;border-radius:16px;color:white}
+#aimPad .meter{font-size:23px;background:linear-gradient(to right,#156b77 var(--level),#213550 var(--level))}
+#aimPad #tapFire{grid-area:1/4/3/5;color:#38220a;background:#ffd568}
+#aimPad button:active{filter:brightness(1.3)}
 #cv{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
 /* ===== 主菜单：深空氛围 ===== */
 #menu.overlay{background:radial-gradient(120% 90% at 50% 0%, #1b2f5e 0%, #101a33 45%, #070c1a 100%);
@@ -525,13 +535,22 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0b1224;
 <body>
 <div id="app" data-nx-edit-id="nxn_0015" data-nx-edit-kind="block">
   <canvas id="cv"></canvas>
+  <div id="aimPad" hidden role="group" aria-label="点按瞄准">
+    <button data-step="-1" aria-label="降低角度">−</button>
+    <button class="meter" id="tapAngle" aria-label="点按设置角度"></button>
+    <button data-step="1" aria-label="提高角度">+</button>
+    <button data-power data-step="-1" aria-label="减小力度">−</button>
+    <button data-power class="meter" id="tapPower" aria-label="点按设置力度"></button>
+    <button data-power data-step="1" aria-label="增大力度">+</button>
+    <button id="tapFire">发射</button>
+  </div>
 
   <button class="quitbtn hidden" id="quitBtn" type="button" data-nx-edit-id="nxn_0001" data-nx-edit-kind="text">退出</button>
 
   <div class="overlay" id="menu">
     <div class="panel wide" data-nx-edit-id="nxn_0016" data-nx-edit-kind="block">
       <div class="logo" data-nx-edit-id="nxn_0002" data-nx-edit-kind="text">弓箭手们</div>
-      <div class="sub" data-nx-edit-id="nxn_0003" data-nx-edit-kind="text">抛物线对战 · 拖动瞄准，松手发射</div>
+      <div class="sub" data-nx-edit-id="nxn_0003" data-nx-edit-kind="text">抛物线对战 · 点按调节角度和力度，或拖弓发射</div>
       <div class="modes" data-nx-edit-id="nxn_0017" data-nx-edit-kind="block">
         <span class="mode-pill" id="modePill"></span>
         <button class="mtab active" data-tab="pve" data-nx-edit-id="nxn_0004" data-nx-edit-kind="text">人机闯关</button>
@@ -4508,7 +4527,7 @@ function drawHUD(){
   var hint = '';
   if (state.phase === 'aim'){
     if (state.mode === 'pve' && state.turn === 1) hint = '电脑正在瞄准…';
-    else hint = '按住画面拖动瞄准，松手发射';
+    else hint = '点按数值条瞄准，＋ / − 微调';
   } else if (state.phase === 'fly'){
     hint = '飞行中…';
   } else if (state.phase === 'over'){
@@ -6070,6 +6089,8 @@ function loop(ts){
   if (dt > 0.05) dt = 0.05;
   if (dt < 0) dt = 0;
   update(dt);
+  if (!canPlay() && dragging) onCancel();
+  syncPad();
   render();
   requestAnimationFrame(loop);
 }
@@ -6098,7 +6119,49 @@ function beep(freq, dur, type, vol){
 }
 
 /* ---------- 交互 ---------- */
-var dragging = false;
+var dragging = false, bowPointer = null;
+var aimPad = document.getElementById('aimPad');
+var meters = [document.getElementById('tapAngle'),document.getElementById('tapPower')];
+var presets = [[42,85],[42,85]], padTurn = -1;
+
+function refreshPad(){
+  var values = presets[state.turn];
+  meters[0].textContent = '角度 '+values[0]+'°';
+  meters[1].textContent = '力度 '+values[1]+'%';
+  meters[0].style.setProperty('--level', (values[0]+14)/98*100+'%');
+  meters[1].style.setProperty('--level', values[1]+'%');
+}
+function buttonAim(){
+  var values = presets[state.turn], a = values[0]*Math.PI/180, power = values[1]/100;
+  var anchor = aimAnchor(state.turn), dir = archers[state.turn].dir;
+  return {angle:a,power:power,dir:dir,px:anchor.x-dir*Math.cos(a)*power*240,
+          py:anchor.y+Math.sin(a)*power*240,fromPad:true};
+}
+function syncPad(){
+  var show = canPlay() && !dragging;
+  if (aimPad.hidden !== !show) aimPad.hidden = !show;
+  if (!show){ padTurn = -1; return; }
+  if (padTurn !== state.turn){ padTurn = state.turn; refreshPad(); }
+}
+aimPad.addEventListener('click',function(e){
+  var b = e.target;
+  if (!canPlay() || dragging || b.tagName !== 'BUTTON') return;
+  if (b.id === 'tapFire'){
+    state.aim = buttonAim();
+    var wpn = archers[state.turn].wpn, v = aimVelocity(state.aim,wpn);
+    shoot(v.vx,v.vy,wpn);
+    syncPad();
+    return;
+  }
+  var row = b.hasAttribute("data-power") ? 1 : 0;
+  var values = presets[state.turn], min = row ? 6 : -14, max = row ? 100 : 84;
+  var rect = b.getBoundingClientRect();
+  var next = b.dataset.step ? values[row] + Number(b.dataset.step)
+                           : Math.round(min+(max-min)*(e.clientX-rect.left)/rect.width);
+  values[row] = clamp(next,min,max);
+  refreshPad();
+  state.aim = buttonAim();
+});
 
 function canPlay(){
   return state.phase === 'aim' && !(state.mode === 'pve' && state.turn === 1);
@@ -6115,6 +6178,7 @@ function moveArcher(delta){
   if (Math.abs(actual) < 0.5) return;
   a.x = nx;
   a.footY = groundY(a.x);
+  if (state.aim && state.aim.fromPad) state.aim = buttonAim();
   state.moveLeft = Math.max(0, state.moveLeft - Math.abs(actual));
   spawnHit(a.x, a.footY, 'rgba(200,180,150,.85)', 4);
   beep(300 + Math.random() * 60, 0.05, 'square', 0.03);
@@ -6123,6 +6187,7 @@ function moveArcher(delta){
 var lastBowPct = -1;
 
 function onDown(ev){
+  if (dragging || ev.isPrimary === false || ev.button !== 0) return;
   if (!actx) beep(1, 0.01, 'sine', 0.001);
   var pt = toWorld(ev);
   if (state.phase === 'aim' && !(state.mode === 'pve' && state.turn === 1)){
@@ -6165,6 +6230,7 @@ function onDown(ev){
   }
   if (!canPlay()) return;
   dragging = true;
+  bowPointer = ev.pointerId;
   lastBowPct = -1;
   state.aim = computeAim(pt.x, pt.y);
   if (cv.setPointerCapture && ev.pointerId !== undefined){
@@ -6174,7 +6240,7 @@ function onDown(ev){
 }
 
 function onMove(ev){
-  if (!dragging || !state.aim) return;
+  if (!dragging || bowPointer !== ev.pointerId || !state.aim) return;
   var pt = toWorld(ev);
   state.aim = computeAim(pt.x, pt.y);
   // 拉弓音高随力度上升
@@ -6195,8 +6261,10 @@ window.addEventListener('keydown', function(ev){
 }, false);
 
 function onUp(ev){
-  if (!dragging) return;
+  if (!dragging || ev.pointerId !== bowPointer) return;
   dragging = false;
+  bowPointer = null;
+  if (!canPlay()) return;
   if (!state.aim) return;
   var aim = state.aim;
   if (aim.power < 0.06){
@@ -6211,8 +6279,10 @@ function onUp(ev){
   ev.preventDefault();
 }
 
-function onCancel(){
+function onCancel(ev){
+  if (!dragging || (ev && ev.pointerId !== undefined && ev.pointerId !== bowPointer)) return;
   dragging = false;
+  bowPointer = null;
   state.aim = null;
 }
 
@@ -6220,6 +6290,10 @@ cv.addEventListener('pointerdown', onDown, false);
 cv.addEventListener('pointermove', onMove, false);
 cv.addEventListener('pointerup', onUp, false);
 cv.addEventListener('pointercancel', onCancel, false);
+cv.addEventListener('lostpointercapture',onCancel);
+window.addEventListener('blur',onCancel);
+document.addEventListener('visibilitychange',function(){ if(document.hidden) onCancel(); });
+cv.addEventListener('touchmove',function(e){if(e.cancelable)e.preventDefault();},{passive:false});
 
 /* ---------- 流程 ---------- */
 // 牛马：切换形态（每回合限一次，切换会取消当前瞄准）
@@ -6298,6 +6372,7 @@ function applyRole(a, role, dir, x){
 }
 
 function quitToMenu(){
+  aimPad.hidden = true;
   teamInit();
   var thud0 = document.getElementById('teamHud');
   if (thud0) thud0.classList.add('hidden');
@@ -6426,6 +6501,9 @@ function resetGame(mode, level, forceR1, forceR2){
   state.msgT = 1.8;
   document.getElementById('menu').classList.add('hidden');
   document.getElementById('result').classList.add('hidden');
+  presets = [[42,85],[42,85]];
+  padTurn = -1;
+  syncPad();
   document.getElementById('quitBtn').classList.remove('hidden');
 }
 

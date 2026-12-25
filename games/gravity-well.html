@@ -61,7 +61,10 @@ header{flex:0 0 auto;display:flex;flex-direction:column;gap:7px;padding-bottom:9
 .dots span.cur{background:#ffd27a;box-shadow:0 0 8px rgba(255,210,122,.95);transform:scale(1.18)}
 main{flex:1 1 auto;min-height:0;position:relative;display:flex;border-radius:16px;overflow:hidden}
 #cv{display:block;position:absolute;inset:0;width:100%;height:100%;min-width:0;min-height:0;touch-action:none}
-footer{flex:0 0 auto;padding-top:10px}
+footer{flex:0 0 auto;padding-top:10px;display:grid;grid-template-columns:1fr 2fr 1fr;column-gap:6px}
+footer .steer{height:100%;font-size:25px;touch-action:none}
+footer .steer[aria-pressed=true]{background:#165675}
+footer .flip .sm{display:none}
 .flip{
   appearance:none;width:100%;height:72px;border-radius:16px;cursor:pointer;padding:0;font-family:inherit;
   display:flex;align-items:center;justify-content:center;gap:13px;position:relative;overflow:hidden;
@@ -131,9 +134,11 @@ footer{flex:0 0 auto;padding-top:10px}
   </header>
   <main id="stage"><canvas id="cv"></canvas></main>
   <footer>
+    <button class="flip steer" data-dir="-1" aria-label="按住左移" aria-pressed="false">◀</button>
     <button id="flip" class="flip" type="button">
       <span class="arw">⇅</span><span class="lb">翻转</span><span class="sm">FLIP</span>
     </button>
+    <button class="flip steer" data-dir="1" aria-label="按住右移" aria-pressed="false">▶</button>
   </footer>
 </div>
 <div id="ov" class="ov"><div class="card" id="card"></div></div>
@@ -333,7 +338,7 @@ function panel(html){ card.innerHTML=html; ov.classList.add('on'); }
 function closePanel(){ ov.classList.remove('on'); }
 function startPanel(){
   panel('<div class="k">GRAVITY WELL</div><h1>重力翻转</h1>'+
-    '<p>轻点屏幕翻转重力<br>左右拖动（或倾斜手机）微调方向<br>把光球送进终点光环</p>'+
+    '<p>轻点屏幕翻转重力<br>按住 ◀ ▶ 或拖动画面调整方向<br>把光球送进终点光环</p>'+
     '<div class="best">最深 '+(best>0?'第 <b>'+best+'</b> 关':'<b>—</b>')+'</div>'+
     '<div class="cta">点一下开始</div>'+
     (best>0?'<div class="cont" id="contBtn">从第 '+Math.min(best+1,LV.length)+' 关继续</div>':''));
@@ -383,6 +388,24 @@ stage.addEventListener('pointerup',endPress,{passive:false});
 stage.addEventListener('pointercancel',function(){ press=null; targetSteer=0; },{passive:false});
 /* Tilt is a bonus: it needs a secure page and, on iOS, a permission prompt, so
    the game never depends on it. */
+var held=null;
+function releaseSteer(e){
+  if(!held || (e && e.pointerId!==undefined && e.pointerId!==held.id))return;
+  held.btn.setAttribute('aria-pressed','false');
+  held=null;
+}
+D.querySelectorAll('.steer').forEach(function(btn){
+  btn.addEventListener('pointerdown',function(e){
+    if(held||st!=='play')return;
+    e.preventDefault();
+    held={btn:btn,id:e.pointerId,dir:Number(btn.dataset.dir)};
+    btn.setAttribute('aria-pressed','true');
+    try{btn.setPointerCapture(e.pointerId);}catch(_){}
+  });
+  btn.addEventListener('lostpointercapture',releaseSteer);
+});
+['pointerup','pointercancel','blur'].forEach(function(t){window.addEventListener(t,releaseSteer);});
+D.addEventListener('visibilitychange',releaseSteer);
 function tiltFrom(e){
   if(e.gamma===null||e.gamma===undefined) return;
   tiltSeen=true;
@@ -462,7 +485,7 @@ if(window.ResizeObserver){ try{ new ResizeObserver(resize).observe(stage); }catc
 function update(dt){
   var i;
   if(st==='play'){
-    steer+=(targetSteer-steer)*Math.min(1,dt*9);
+    steer+=((held?held.dir:targetSteer)-steer)*Math.min(1,dt*9);
     if(ball) ball.steer=steer;
     acc+=dt;
     var guard=0;

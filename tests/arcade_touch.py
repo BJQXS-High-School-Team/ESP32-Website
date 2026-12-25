@@ -62,11 +62,15 @@ def exercise(page, game, name):
           const b=__duel.B(), c=__duel.ball(0);
           return [b.x+b.w/2+b.y+b.h/2-c.y, b.y+b.h/2+c.x-b.x-b.w/2];
         }""")
-        cdp = page.context.new_cdp_session(page)
-        for event, points in (("touchStart", [{"x": x, "y": y}]),
-                              ("touchMove", [{"x": x-90, "y": y}]), ("touchEnd", [])):
-            cdp.send("Input.dispatchTouchEvent", {"type": event, "touchPoints": points})
-        cdp.detach()
+        if page.viewport_size["width"] == 834:
+            # No touchMove at all on the short tablet.
+            page.touchscreen.tap(x-90, y)
+        else:
+            cdp = page.context.new_cdp_session(page)
+            for event, points in (("touchStart", [{"x": x, "y": y}]),
+                                  ("touchMove", [{"x": x-90, "y": y}]), ("touchEnd", [])):
+                cdp.send("Input.dispatchTouchEvent", {"type": event, "touchPoints": points})
+            cdp.detach()
         game.wait_for_function("Math.abs(__duel.ball(0).vx)<5 && __duel.ball(0).vy<0")
     elif name == "pulse-grid":
         game.wait_for_selector("#start", state="hidden")
@@ -94,6 +98,14 @@ def exercise(page, game, name):
         game.locator("#pauseBtn").tap()
         game.locator("#resumeBtn").tap()
     elif name == "gravity-well":
+        for direction in ("-1", "1"):
+            button = game.locator('.steer[data-dir="' + direction + '"]')
+            box = button.bounding_box()
+            page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
+            page.mouse.down()
+            assert button.get_attribute("aria-pressed") == "true"
+            page.mouse.up()
+            assert button.get_attribute("aria-pressed") == "false"
         game.locator("#flip").tap()
     elif name == "orbital-siege":
         for selector in ("#orbL", "#orbR"):
